@@ -1106,9 +1106,12 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
         c: u32,
         n: h::NodeId,
     ) -> Result<(), Box<Error>> {
+        self.registers.written(opcode, a, c);
+        self.emit_op(bc::Instruction::new(opcode, a, b, c), n)
+    }
+    fn emit_op(&mut self, instruction: bc::Instruction, n: h::NodeId) -> Result<(), Box<Error>> {
         self.l.b.span = self.span(n);
         self.instruction()?;
-        self.registers.written(opcode, a, c);
         let current = self.current.ok_or_else(|| {
             self.l
                 .b
@@ -1117,10 +1120,7 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
         let span = self.span(n);
         self.l.b.push(
             &mut self.ir.blocks[current.0 as usize].operations,
-            Operation {
-                instruction: bc::Instruction::new(opcode, a, b, c),
-                span,
-            },
+            Operation { instruction, span },
         )
     }
     fn terminate(&mut self, term: Terminator, n: h::NodeId) -> Result<(), Box<Error>> {

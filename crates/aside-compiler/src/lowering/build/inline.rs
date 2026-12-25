@@ -159,6 +159,7 @@ impl FunctionBuilder<'_, '_> {
         if f.kind != h::FunctionKind::Plain
             || !f.captures.is_empty()
             || f.known_wait
+            || f.declared_context.no_wait
             || f.parameters.iter().any(|p| p.rest || p.default.is_some())
             || receiver.is_some() != (f.receiver == h::Receiver::ExplicitSelf)
         {

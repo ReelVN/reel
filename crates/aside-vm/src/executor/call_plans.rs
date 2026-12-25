@@ -5,7 +5,6 @@ pub(super) enum InstructionPlan {
     None,
     Constant(constants::ConstantLoad),
     StringLiteral(Result<Option<Value>, FaultKind>),
-    TextMatch { branch: Pc, accepted: bool },
 }
 
 #[derive(Clone, Copy)]

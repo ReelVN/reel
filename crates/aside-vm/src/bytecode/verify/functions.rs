@@ -7,7 +7,7 @@ pub(super) fn validate_function(
     f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
     uses: &mut InstructionUses,
     b: &mut Budget,
-) -> Result<(usize, ParameterMode), Error> {
+) -> Result<ParameterMode, Error> {
     get(&p.modules, f.module.0, "function module")?;
     symbol(p, f.name)?;
     let s = get(&p.signatures, f.signature.0, "function signature")?;
@@ -25,7 +25,7 @@ pub(super) fn validate_function(
             ErrorKind::Signature,
             "native callable uses the registration's preparation contract",
         )?;
-        return validate_source_map(p, f, true).map(|()| (0, ParameterMode::Bind));
+        return validate_source_map(p, f, true).map(|()| ParameterMode::Bind);
     }
     let fixed = s.parameters.len();
     let count = fixed + usize::from(s.rest.is_some());
@@ -91,7 +91,6 @@ pub(super) fn validate_function(
     }
     validate_source_map(p, f, false)?;
     validate_regions(f, b)?;
-    let mut literal_checks = 0;
     let mut generator_ready = 0;
     for (range, i) in f.code.ranged_iter() {
         let pc = range.start;
@@ -99,9 +98,6 @@ pub(super) fn validate_function(
             .map_err(|e| located(p, fi, pc, e))?;
         if i.opcode == Opcode::GeneratorReady as u16 {
             generator_ready += 1;
-        }
-        if f.regions.is_empty() && text_matches::is_case(&p.types, i) {
-            literal_checks += 1;
         }
         if matches!(i.opcode, op if op == Opcode::GetFieldIC as u16 || op == Opcode::SetFieldIC as u16)
         {
@@ -133,7 +129,7 @@ pub(super) fn validate_function(
         ErrorKind::ControlFlow,
         "generator entry must suspend once before the body",
     )?;
-    Ok((literal_checks, mode))
+    Ok(mode)
 }
 pub(super) fn validate_source_map(
     p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,

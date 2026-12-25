@@ -100,6 +100,7 @@ fn run(source: &str) {
 #[test]
 fn fields_methods_and_author_data() {
     for source in [
+        "class C{fn init(self,n){null}} fn main(){let n=1;let c=C(n);try{c.init(n);}catch e{return 42;}0}",
         "class Word { let text:string; let score:int; fn init(self,text,score=42){self.text=text;self.score=score;} fn value(self){self.score} } fn main(){let word:Word=Word(text:\"poem\");let score=word.value;score()}",
         "class Counter {let mut value:int=0; let items=[]; fn add(self,n=1){self.value+=n;} } fn main(){let a=Counter();let b=Counter();a.add(42);a.items.append(1);if b.value==0 && b.items.len()==0 {a.value}else{0}}",
         "fn main(){let seed=40;let C=class {let value=seed;fn read(self){self.value+2}};C().read()}",

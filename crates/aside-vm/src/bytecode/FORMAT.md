@@ -47,7 +47,7 @@ B02 uses little-endian 32-bit words. The low seven bits select the opcode. Bit 7
 
 | Form | Bits above the low byte | Use |
 |---|---|---|
-| ABC | A, B, C (8 bits each) | Registers or a final index. Only an index can extend C. |
+| ABC | A, B, C (8 bits each) | Registers or a final index. A comparison branch packs its two registers in A and B and the signed displacement in C. Only a final index or displacement can extend C. |
 | ABx | A (8), Bx (16) | Register and index. BindInit and BindWrite put the register in A. CellNew and EndFinally omit the register. |
 | AsBx | A (8), signed Bx (16) | Conditional jump. The other path falls through. |
 | sAx | signed Ax (24) | Jump or Leave. |
@@ -100,6 +100,8 @@ Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b
 | 0035 | BranchProvided | x,p | jump for a supplied parameter, including null | no | - |
 | 0036 | GeneratorReady | — | return the generator and suspend before its body | yes | - |
 | 0037 | BranchTrue | x,p | jump on true, strict bool | yes | - |
+| 0038 | BranchLt | x,p,y | jump if x < y | yes | - |
+| 0039 | BranchNotLt | x,p,y | jump if x < y is false, including unordered values | yes | - |
 | 0040 | MakeClosure | d,q:Closure(function,capture sources) | next | yes | - |
 | 0041 | Call | d,q:Call(target,window/packed args,names,optional positional contract) | next after return/resume | yes | W |
 | 0042 | Return | x | return through cleanup | yes | - |

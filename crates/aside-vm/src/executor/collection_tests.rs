@@ -4,7 +4,6 @@ mod dict_index;
 mod equality;
 mod key_comparison;
 mod search_tests;
-mod text_dispatch;
 
 fn op(opcode: Opcode, a: u32, b: u32, c: u32) -> Instruction {
     Instruction::new(opcode, a, b, c)
@@ -1074,3 +1073,44 @@ fn text_method_package(method: &str) -> BytecodePackage {
 mod lookup;
 mod mutation;
 mod text;
+
+#[test]
+fn segmented_string_literal_check_charges_payload_only_for_matching_lengths() {
+    let expected = "a".repeat(64);
+    let run = |subject: &str, accepted| {
+        let mut p = package(
+            vec![Const::Utf8(subject.into())],
+            vec![op(Opcode::LoadConst, 0, 0, 0), op(Opcode::Return, 0, 0, 0)],
+            vec![],
+            1,
+        );
+        let literal = p.types.len() as u32;
+        p.types.push(TypeDef::StringLiteral(expected.clone()));
+        p.functions[0].code.insert(1, op(Opcode::Is, 0, 0, literal));
+        let mut vm = load_with_limits(
+            p,
+            VmLimits {
+                heap: HeapLimits {
+                    max_mutation_bytes: 1,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        let task = vm
+            .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
+            .unwrap();
+        let out = vm.run_slice(task, SliceBudget::default(), || 0).unwrap();
+        let RunOutcome::Returned(delivery) = out else {
+            panic!("{out:?}")
+        };
+        assert_eq!(
+            vm.delivery_value(delivery).unwrap().as_bool(),
+            Some(accepted)
+        );
+        vm.last_usage.work
+    };
+    let mismatch_work = run("short", false);
+    assert_eq!(run(&expected, true) - mismatch_work, 64);
+    assert_eq!(run(&"b".repeat(64), false) - mismatch_work, 64);
+}

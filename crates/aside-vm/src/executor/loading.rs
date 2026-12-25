@@ -3,7 +3,7 @@ use super::*;
 
 impl Vm {
     pub fn load(
-        mut program: VerifiedProgram,
+        program: VerifiedProgram,
         support: RuntimeSupport,
         limits: VmLimits,
         epoch: SessionEpoch,
@@ -59,10 +59,9 @@ impl Vm {
         })?;
         program.require_text_pool()?;
         let type_checks = types::TypeChecks::new(&program, &usage, &support.host_types)?;
-        let optional_index = program.text_match_capacity_bytes() as u64;
-        let mut program_charge = Reservation::new(
+        let program_charge = Reservation::new(
             &usage,
-            program.execution_capacity_bytes() as u64 - optional_index
+            program.execution_capacity_bytes() as u64
                 + (std::mem::size_of::<CodeLease>() + program.shared_header_bytes()
                     - std::mem::size_of::<BytecodePackage>()
                     + std::mem::size_of::<types::TypeChecks>()
@@ -195,14 +194,6 @@ impl Vm {
             .position(|name| name == "init")
             .map(|i| SymbolId(i as u32));
         let task_index = ChargedVec::new(&usage, 1)?;
-        // Pay for accelerators only after required roots and slots are ready.
-        if optional_index != 0
-            && program_charge
-                .resize(program_charge.bytes() + optional_index)
-                .is_err()
-        {
-            program.disable_text_matches();
-        }
         let type_checks = Rc::new(type_checks);
         let program = Rc::new(CodeLease {
             program,

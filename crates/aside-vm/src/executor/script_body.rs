@@ -14,37 +14,30 @@ impl Vm {
         let [a, b, c] = s.instruction.expect("fetched by the body loop").operands;
         let next = s.instruction_end;
         let mut plan = InstructionPlan::None;
-        let (work, allocation) = if op == Opcode::Is
-            && let Some((branch, accepted, work)) = self.indexed_text_test(s, Reg(b as u8), m)
-        {
-            plan = InstructionPlan::TextMatch { branch, accepted };
-            (work, 0)
-        } else {
-            match self.instruction_cost(s, op, a, b, c, &mut plan) {
-                Ok(cost) => cost,
-                Err(error) => {
-                    if !m.take(1, 1, 0) {
-                        self.publish_body_frame(top, s);
-                        return Ok(false);
-                    }
-                    self.put(s.env, 1, Value::NULL)?;
-                    self.clear(s.env, 2)?;
-                    s.pending = Some(Pending::Exit {
-                        origin: Some(s.pc),
-                        reason: ExitReason::Throw(FaultSeed {
-                            fault: None,
-                            explicit: None,
-                            value_ready: false,
-                            awaited: None,
-
-                            kind: vm_fault(error),
-                            location: self.loc(s.code, s.pc),
-                        }),
-                        skip: None,
-                    });
+        let (work, allocation) = match self.instruction_cost(s, op, a, b, c, &mut plan) {
+            Ok(cost) => cost,
+            Err(error) => {
+                if !m.take(1, 1, 0) {
                     self.publish_body_frame(top, s);
-                    return Ok(true);
+                    return Ok(false);
                 }
+                self.put(s.env, 1, Value::NULL)?;
+                self.clear(s.env, 2)?;
+                s.pending = Some(Pending::Exit {
+                    origin: Some(s.pc),
+                    reason: ExitReason::Throw(FaultSeed {
+                        fault: None,
+                        explicit: None,
+                        value_ready: false,
+                        awaited: None,
+
+                        kind: vm_fault(error),
+                        location: self.loc(s.code, s.pc),
+                    }),
+                    skip: None,
+                });
+                self.publish_body_frame(top, s);
+                return Ok(true);
             }
         };
         if !m.take(1, work, allocation) {
@@ -67,13 +60,6 @@ impl Vm {
                 s.pc = next;
                 Ok(false)
             }),
-            InstructionPlan::TextMatch { branch, accepted } => self
-                .write(s.regs, Reg(a as u8), Value::bool(accepted))
-                .map(|()| {
-                    s.pc = branch;
-                    s.instruction_end = branch;
-                    false
-                }),
             InstructionPlan::None => self.execute(s, op, a, b, c, next),
         };
         match step {
@@ -153,37 +139,5 @@ impl Vm {
         }
         self.publish_script_frame(top, s);
         Ok(true)
-    }
-
-    fn indexed_text_test(
-        &self,
-        s: &ScriptFrame,
-        source: Reg,
-        meter: &mut Meter,
-    ) -> Option<(Pc, bool, u64)> {
-        let index = self.program.text_match(s.code.function, s.pc)?;
-        let subject = self.read(s.regs, source).ok()?;
-        let length = (subject.tag() == ValueTag::Object)
-            .then(|| self.heap.read_object(subject).ok())
-            .flatten()
-            .filter(|object| object.kind() == ObjectKind::String)
-            .map(|object| object.len() as usize)
-            .filter(|&len| index.accepts_length(len));
-        let work = length.map_or(3, |len| index.work(len));
-        // Tight slices still admit the original test one instruction at a time.
-        if !meter.admits(1, work, 0) {
-            return None;
-        }
-        let bytes = if let Some(length) = length {
-            let bytes = self.heap.byte_segment(subject, 0).ok()?;
-            if bytes.len() != length {
-                return None;
-            }
-            Some(bytes)
-        } else {
-            None
-        };
-        let (branch, accepted) = index.select(bytes);
-        Some((branch, accepted, work))
     }
 }

@@ -170,6 +170,8 @@ instructions! {
     BranchProvided = 0x0035 => [ReadReg, Pc, Unused], Branch, false, None;
     GeneratorReady = 0x0036 => [Unused, Unused, Unused], Next, true, None;
     BranchTrue = 0x0037 => [ReadReg, Pc, Unused], Branch, true, None;
+    BranchLt = 0x0038 => [ReadReg, Pc, ReadReg], Branch, true, None;
+    BranchNotLt = 0x0039 => [ReadReg, Pc, ReadReg], Branch, true, None;
     MakeClosure = 0x0040 => [WriteReg, Descriptor(D::Closure), Unused], Next, true, None;
     Call = 0x0041 => [WriteReg, Descriptor(D::Call), Unused], Next, true, Wait;
     Return = 0x0042 => [ReadReg, Unused, Unused], Return, true, None;

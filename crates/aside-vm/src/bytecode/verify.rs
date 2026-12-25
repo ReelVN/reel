@@ -47,11 +47,7 @@ pub enum CleanupDestination {
 }
 /// Construction is restricted to the verifier. Accessors only borrow immutable data.
 #[derive(Clone, Debug)]
-pub struct VerifiedProgram(
-    std::sync::Arc<VerifiedData>,
-    Option<TextPool>,
-    Option<std::sync::Arc<text_matches::TextMatches>>,
-);
+pub struct VerifiedProgram(std::sync::Arc<VerifiedData>, Option<TextPool>);
 
 #[derive(Debug)]
 struct VerifiedData {
@@ -104,7 +100,6 @@ struct DerivedLayouts {
     writes_linked_globals: bool,
     member_symbols: Vec<SymbolId>,
     native_calls: native_calls::NativeCallPlans,
-    match_functions: text_matches::MatchFunctions,
 }
 impl VerifiedProgram {
     pub(crate) fn shared_header_bytes(&self) -> usize {
@@ -245,9 +240,6 @@ impl VerifiedProgram {
     }
     pub fn stats(&self) -> PackageStats {
         let mut stats = self.0.stats;
-        let match_bytes = self.text_match_capacity_bytes();
-        stats.derived_capacity_bytes += match_bytes;
-        stats.owned_capacity_bytes += match_bytes;
         if let Some(pool) = &self.1 {
             stats.owned_capacity_bytes += pool.capacity_bytes();
         }
@@ -290,15 +282,8 @@ impl VerifiedProgram {
             ErrorKind::Encoding,
             "text pool identity does not match bytecode",
         )?;
-        let mut unbound_capacity =
+        let unbound_capacity =
             self.execution_capacity_bytes() - self.1.as_ref().map_or(0, TextPool::capacity_bytes);
-        if unbound_capacity
-            .checked_add(pool.capacity_bytes())
-            .is_none_or(|bytes| bytes > self.0.limits.max_allocation_bytes)
-        {
-            unbound_capacity -= self.text_match_capacity_bytes();
-            self.disable_text_matches();
-        }
         self.0.limits.allocation(
             unbound_capacity.checked_add(pool.capacity_bytes()),
             "package/text pool allocation",
@@ -531,18 +516,12 @@ pub fn verify(package: impl VerifiablePackage, limits: Limits) -> Result<Verifie
 }
 fn publish(
     package: RuntimePackage,
-    mut stats: PackageStats,
+    stats: PackageStats,
     layouts: DerivedLayouts,
     limits: Limits,
     identity: [u8; 32],
     canonical_encoded_size: bool,
 ) -> Result<VerifiedProgram, Error> {
-    let mut budget = Budget::new(limits, stats.owned_capacity_bytes);
-    budget.peak = stats.validation_scratch_peak;
-    budget.work = stats.validation_work;
-    let text_matches = layouts.match_functions.build(&package, &mut budget)?;
-    stats.validation_scratch_peak = budget.peak;
-    stats.validation_work = budget.work;
     Ok(VerifiedProgram(
         std::sync::Arc::new(VerifiedData {
             identity,
@@ -560,7 +539,6 @@ fn publish(
             native_calls: layouts.native_calls,
         }),
         None,
-        text_matches,
     ))
 }
 fn verify_runtime_with_identity(
@@ -1069,7 +1047,6 @@ fn module_bindings(
 
 mod functions;
 mod native_calls;
-mod text_matches;
 use functions::validate_function;
 
 mod control_flow;

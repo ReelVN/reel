@@ -20,6 +20,12 @@ pub enum Terminator {
         yes: BlockId,
         no: BlockId,
     },
+    BranchLt {
+        left: bc::Reg,
+        right: bc::Reg,
+        yes: BlockId,
+        no: BlockId,
+    },
     ForRangeStep {
         base: bc::Reg,
         yes: BlockId,

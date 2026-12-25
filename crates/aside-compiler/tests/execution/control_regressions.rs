@@ -14,6 +14,11 @@ fn wide_integer_arithmetic_keeps_both_operands_and_reassignments() {
             }
             let mut operand = 17;
             operand = -7;
+            let positive = 0 < operand;
+            if positive { throw "bad comparison"; }
+            if positive != false { throw "comparison used after branch"; }
+            let factor = 2;
+            if operand + factor != -5 || factor != 2 { throw "local used after addition"; }
             let result = operand * operand + operand - -4;
             if operand != -7 || result != 46 || operand - operand != 0 {
                 throw "reassignment was lost when computing a new value";

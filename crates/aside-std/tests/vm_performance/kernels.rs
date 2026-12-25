@@ -1,6 +1,6 @@
 //! Small programs isolating particular VM operations, including mock host calls.
 use super::runner::{Host, Machine};
-use aside_compiler::{AnalysisOptions, analyze_module, lowering, semantic::NoModules};
+use aside_compiler::{AnalysisOptions, analyze_module, semantic::NoModules};
 use aside_vm::{
     SessionEpoch, bytecode as bc,
     executor::{Vm, VmLimits},
@@ -70,29 +70,10 @@ pub struct Fixture {
 
 impl Fixture {
     pub fn compile() -> Self {
-        let module = analyze_module(SOURCE, &AnalysisOptions::default(), &mut NoModules)
-            .unwrap()
-            .into_module()
-            .unwrap();
-        let compiled = lowering::compile(
-            &module,
-            &lowering::Linkage::default(),
-            &[],
-            lowering::Options::default(),
-        )
-        .unwrap();
-        let mut package = compiled.program.to_unpacked().unwrap();
-        let any = bc::TypeId(
-            package
-                .types
-                .iter()
-                .position(|ty| *ty == bc::TypeDef::Builtin(bc::BuiltinType::Any))
-                .unwrap() as u32,
-        );
-        let mut support = bc::RuntimeSupport::default();
-        // The test owns both these explicit host declarations and their source
-        // stubs. Conversion uses the shared verifier and ordinary native binder.
-        for (index, (name, parameter)) in [
+        // The header declares six host stubs. Bind them before lowering so
+        // their placeholder bodies cannot be compiled into any workload.
+        use aside_host::{NativeContract, NativeParameter};
+        let contracts = [
             ("bench_echo", &["value"][..]),
             ("bench_model", &["value"][..]),
             ("bench_derive", &["callback"][..]),
@@ -100,65 +81,33 @@ impl Fixture {
             ("bench_host", &["value"][..]),
             ("bench_method", &["receiver", "value"][..]),
         ]
-        .into_iter()
-        .enumerate()
-        {
-            let function = package
-                .functions
+        .map(|(name, params)| NativeContract {
+            symbol: format!("benchmark::{name}"),
+            abi_version: 1,
+            parameters: params
                 .iter()
-                .position(|f| package.symbols[f.name.index()] == name)
-                .unwrap();
-            let native_symbol = bc::SymbolId(package.symbols.len() as u32);
-            let symbol = format!("benchmark::{name}");
-            package.symbols.push(symbol.clone());
-            let signature = bc::Signature {
-                parameters: parameter
-                    .iter()
-                    .map(|name| bc::Parameter {
-                        name: bc::SymbolId(
-                            package
-                                .symbols
-                                .iter()
-                                .position(|symbol| symbol == *name)
-                                .unwrap() as u32,
-                        ),
-                        ty: any,
-                        mutable: false,
-                        default: None,
-                    })
-                    .collect(),
-                rest: None,
-                return_type: any,
-                effects: bc::Effects::ALL,
-                property_bag_tail: None,
-            };
-            let signature_id = bc::SignatureId(package.signatures.len() as u32);
-            package.signatures.push(signature.clone());
-            package.natives.push(bc::NativeDef {
-                symbol: native_symbol,
-                signature: signature_id,
-                abi_version: 1,
-                capabilities: vec![],
-            });
-            let f = &mut package.functions[function];
-            f.name = native_symbol;
-            f.kind = bc::FunctionKind::Native(bc::NativeId(index as u32));
-            f.signature = signature_id;
-            f.register_count = 0;
-            f.bindings.clear();
-            f.descriptors.clear();
-            f.code.clear();
-            f.regions.clear();
-            f.source_map.clear();
-            support.natives.push(bc::NativeSupport {
-                read_only_leaf: None,
-                symbol,
-                abi_version: 1,
-                signature,
-                required_capabilities: vec![],
-            });
-        }
-        support.host_types.push(bc::HostTypeSupport {
+                .map(|name| NativeParameter {
+                    name: (*name).into(),
+                    ty: bc::BuiltinType::Any,
+                    default: None,
+                })
+                .collect(),
+            rest: None,
+            result: bc::BuiltinType::Any,
+            effects: bc::Effects::ALL,
+            required_capabilities: Vec::new(),
+            read_only_leaf: None,
+        });
+        let options = AnalysisOptions {
+            hosts: contracts.iter().map(NativeContract::external).collect(),
+            ..Default::default()
+        };
+        let script = &SOURCE[SOURCE.find("class MotionHost").unwrap()..];
+        let module = analyze_module(script, &options, &mut NoModules)
+            .unwrap()
+            .into_module()
+            .unwrap();
+        let types = [bc::HostTypeSupport {
             await_adapter: None,
             call: None,
             name: "benchmark::Host".into(),
@@ -169,8 +118,11 @@ impl Fixture {
                 native: "benchmark::bench_method".into(),
                 abi_version: 1,
             }],
-        });
-        let program = bc::verify(package, bc::Limits::default()).unwrap();
+        }];
+        let compiled =
+            aside_host::lower(&module, &contracts, &[], &types, &[], Default::default()).unwrap();
+        let program = compiled.program;
+        let support = aside_host::runtime_support(&program, &contracts, &types, &[]).unwrap();
         let encoded = bc::encode(program.package(), bc::Limits::default()).unwrap();
         Self {
             program,

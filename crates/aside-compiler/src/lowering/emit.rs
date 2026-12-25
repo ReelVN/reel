@@ -24,8 +24,10 @@ fn source_run(
 // when layout cannot put that block immediately after the condition.
 fn bridge(term: &Terminator, next: Option<&BlockId>) -> Option<BlockId> {
     let target = match term {
-        Terminator::BranchBool { no, .. } if Some(no) == next => return None,
-        Terminator::BranchBool { yes, .. } => yes,
+        Terminator::BranchBool { no, .. } | Terminator::BranchLt { no, .. } if Some(no) == next => {
+            return None;
+        }
+        Terminator::BranchBool { yes, .. } | Terminator::BranchLt { yes, .. } => yes,
         Terminator::BranchProvided { no, .. } | Terminator::ForRangeStep { no, .. } => no,
         Terminator::BranchNull { value_block, .. } => value_block,
         _ => return None,
@@ -100,6 +102,24 @@ pub(super) fn write(ir: &mut IrModule) -> Result<(), Box<Error>> {
                 }
                 Terminator::Leave(id) => {
                     bc::Instruction::new(bc::Opcode::Leave, target(&pcs, id, b)?, 0, 0)
+                }
+                Terminator::BranchLt {
+                    left,
+                    right,
+                    yes,
+                    no,
+                } => {
+                    let (op, branch) = if Some(&no) == next {
+                        (bc::Opcode::BranchLt, yes)
+                    } else {
+                        (bc::Opcode::BranchNotLt, no)
+                    };
+                    bc::Instruction::new(
+                        op,
+                        left.operand(),
+                        target(&pcs, branch, b)?,
+                        right.operand(),
+                    )
                 }
                 Terminator::BranchBool { value, yes, no } if Some(&no) == next => {
                     bc::Instruction::new(

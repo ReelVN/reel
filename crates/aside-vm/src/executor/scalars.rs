@@ -30,6 +30,8 @@ const OP_GLOBAL_READ: u8 = Opcode::GlobalRead as u8;
 const OP_JUMP: u8 = Opcode::Jump as u8;
 const OP_BRANCH_BOOL: u8 = Opcode::BranchBool as u8;
 const OP_BRANCH_TRUE: u8 = Opcode::BranchTrue as u8;
+const OP_BRANCH_LT: u8 = Opcode::BranchLt as u8;
+const OP_BRANCH_NOT_LT: u8 = Opcode::BranchNotLt as u8;
 const OP_BRANCH_NULL: u8 = Opcode::BranchNull as u8;
 const OP_BRANCH_PROVIDED: u8 = Opcode::BranchProvided as u8;
 const OP_FOR_RANGE_INIT: u8 = Opcode::ForRangeInit as u8;
@@ -253,6 +255,8 @@ impl Vm {
                             | OP_LOAD_UNINIT
                             | OP_BRANCH_BOOL
                             | OP_BRANCH_TRUE
+                            | OP_BRANCH_LT
+                            | OP_BRANCH_NOT_LT
                             | OP_BRANCH_NULL
                             | OP_BRANCH_PROVIDED
                             | OP_FOR_RANGE_INIT
@@ -366,6 +370,20 @@ impl Vm {
                     advance!(next_pc);
                 }
                 OP_JUMP => advance!(word.jump(pc)),
+                OP_BRANCH_LT | OP_BRANCH_NOT_LT => {
+                    let left = read!(a);
+                    let right = read!(b);
+                    let flag = match binary(&self.heap, OP_LT, left, right) {
+                        Ok(Scalar::Ready(value)) => value.as_bool().unwrap(),
+                        Err(kind) => fault!(kind),
+                        Ok(Scalar::Wide(_)) => unreachable!(),
+                    };
+                    advance!(if flag == (op_u8 == OP_BRANCH_LT) {
+                        word.compare_branch(pc)
+                    } else {
+                        next_pc
+                    });
+                }
                 OP_BRANCH_BOOL | OP_BRANCH_TRUE => {
                     let Some(flag) = read!(a).as_bool() else {
                         fault!(FaultKind::Type)

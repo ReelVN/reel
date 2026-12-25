@@ -221,10 +221,12 @@ impl crate::Heap {
     /// Read an immediate or boxed integer from this heap.
     #[inline]
     pub fn as_int(&self, value: Value) -> Option<i64> {
-        if value.is_boxed_int() {
+        if let Some(n) = value.as_int() {
+            Some(n)
+        } else if value.is_boxed_int() {
             self.read_box(value)
         } else {
-            value.as_int()
+            None
         }
     }
 

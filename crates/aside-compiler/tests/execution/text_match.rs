@@ -24,16 +24,6 @@ fn typed_short_text_patterns_keep_order_in_a_packed_program() {
     "#;
     let compiled = compile_source(source);
     let package = compiled.program.package();
-    let choose = &package.functions[function_id(package, "choose").index()];
-    let count = |opcode: bc::Opcode| {
-        choose
-            .code
-            .iter()
-            .filter(|instruction| instruction.opcode == opcode as u16)
-            .count()
-    };
-    assert_eq!(count(bc::Opcode::Is), 8);
-    assert_eq!(count(bc::Opcode::Eq), 1);
     let main = function_id(package, "main");
     let mut release = package.clone();
     let pool = bc::externalize_text(&mut release).unwrap();

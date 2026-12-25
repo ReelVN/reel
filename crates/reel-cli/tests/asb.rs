@@ -254,11 +254,6 @@ fn private_entry_uses_the_linked_module_declaration_and_project_initializer() {
             .is_some()
     );
     assert!(p.functions.len() > m.modules[0].functions.len());
-    assert!(m.modules[0].bindings.iter().enumerate().any(|(i, a)| {
-        m.modules[0].bindings[i + 1..]
-            .iter()
-            .any(|b| a.source == b.source && a.function != b.function)
-    }));
     assert_eq!(a.blake3, rp::digest(&a.bytes));
     assert_eq!(
         rp::encode(

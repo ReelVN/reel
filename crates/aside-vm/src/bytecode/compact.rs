@@ -77,6 +77,8 @@ const EXTRA_ARG: u32 = 0xff;
 #[derive(Clone, Copy)]
 enum Form {
     Abc,
+    // The logical PC remains operand 1. ABC stores the displacement last.
+    AbcBranch,
     Abx,
     // These operations name the binding or region before the register.
     AbxReversed,
@@ -93,6 +95,7 @@ const FORMS: [Form; 128] = {
         assert!(op < 127);
         table[op] = match spec.operands {
             [Pc, _, _] => Form::Sax,
+            [ReadReg, Pc, ReadReg] => Form::AbcBranch,
             [_, Pc, _] => Form::Asbx,
             [Binding | BindingInit | BindingWrite | Region, _, _] => Form::AbxReversed,
             [
@@ -119,6 +122,7 @@ pub(super) fn ordinal_len(pc: usize, i: &Instruction) -> Result<usize, Error> {
     let [a, b, c] = i.operands;
     let wide = match FORMS[spec.opcode as usize] {
         Form::Abc => c > 255,
+        Form::AbcBranch => i8::try_from(2 * (i64::from(b) - pc as i64)).is_err(),
         Form::Abx => b > 65535,
         Form::AbxReversed => a > 65535,
         Form::Asbx => i16::try_from(2 * (i64::from(b) - pc as i64)).is_err(),
@@ -131,6 +135,10 @@ pub(super) fn pack(i: Instruction, pc: u32, wide: bool) -> (u32, Option<u32>) {
     let [a, b, c] = i.operands;
     let (first, high) = match FORMS[i.opcode as usize] {
         Form::Abc => (a | b << 8 | c << 16, c >> 8),
+        Form::AbcBranch => {
+            let delta = b.wrapping_sub(pc);
+            (a | c << 8 | delta << 16, delta >> 8)
+        }
         Form::Abx => (a | b << 8, b >> 16),
         Form::AbxReversed => (b | a << 8, a >> 16),
         Form::Asbx => {
@@ -189,6 +197,16 @@ impl Word {
     }
 
     #[inline(always)]
+    pub(crate) fn compare_branch(self, pc: u32) -> u32 {
+        let delta = if self.0 & EXTENDED == 0 {
+            (self.0 as i32 >> 24) as u32
+        } else {
+            self.index_c()
+        };
+        pc.wrapping_add(delta)
+    }
+
+    #[inline(always)]
     pub(crate) fn branch(self, pc: u32) -> u32 {
         let offset = if self.0 & EXTENDED == 0 {
             (self.0 as i32 >> 16) as u32
@@ -214,6 +232,7 @@ impl Word {
         let [a, b, _] = self.registers();
         let operands = match FORMS[opcode as usize] {
             Form::Abc => [a, b, self.index_c()],
+            Form::AbcBranch => [a, self.compare_branch(pc), b],
             Form::Abx => [a, self.bx(), 0],
             Form::AbxReversed => [self.bx(), a, 0],
             Form::Asbx => [a, self.branch(pc), 0],
@@ -352,6 +371,7 @@ impl CompactCode {
                     Form::Abx | Form::AbxReversed => {
                         spec.operands[1] != OperandKind::Imm16 && (1..=65535).contains(&high)
                     }
+                    Form::AbcBranch => ordinal_len(pc, &i)? == 2,
                     Form::Asbx => high <= 65535 && ordinal_len(pc, &i)? == 2,
                     Form::Sax => high <= 255 && ordinal_len(pc, &i)? == 2,
                 };
@@ -666,7 +686,7 @@ mod tests {
     fn far_branch_rebases_over_extended_constants_in_both_directions() {
         let mut code = vec![Instruction::new(Opcode::LoadConst, 0, 65536, 0); 16386];
         code[0] = Instruction::new(Opcode::BranchBool, 0, 16385, 0);
-        code[16385] = Instruction::new(Opcode::BranchBool, 0, 0, 0);
+        code[16385] = Instruction::new(Opcode::BranchLt, 1, 0, 254);
         let (packed, pcs) = CompactCode::from_ordinal(&code).unwrap();
         assert_eq!(pcs[16385], 32770);
         assert_eq!(packed.instruction(0).unwrap().operands, [0, 32770, 0]);

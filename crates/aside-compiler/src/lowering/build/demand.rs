@@ -95,9 +95,38 @@ impl FunctionBuilder<'_, '_> {
                 let Some(value) = self.operand(node, depth)? else {
                     return Ok(Reach::NONE);
                 };
-                // Retain strict bool validation at the original logical or
-                // condition node, even when both outcomes discard the result.
-                self.terminate(Terminator::BranchBool { value, yes, no }, checked_at)?;
+                // A comparison consumed here never needs a boolean register.
+                // Retain the operator's source span for type errors.
+                let span = self.span(node);
+                if value.index() >= self.def.bindings.len()
+                    && let Some(block) = self.current
+                    && let ops = &mut self.ir.blocks[block.0 as usize].operations
+                    && let Some(op) = ops.last()
+                    && op.span == span
+                    && op.instruction.operands[0] == value.operand()
+                    && (op.instruction.opcode == bc::Opcode::Lt as u16
+                        || op.instruction.opcode == bc::Opcode::Gt as u16)
+                {
+                    let [_, x, y] = op.instruction.operands;
+                    let (x, y) = if op.instruction.opcode == bc::Opcode::Lt as u16 {
+                        (x, y)
+                    } else {
+                        (y, x)
+                    };
+                    ops.pop();
+                    self.l.b.stats.instructions -= 1;
+                    self.terminate(
+                        Terminator::BranchLt {
+                            left: bc::Reg(x as u8),
+                            right: bc::Reg(y as u8),
+                            yes,
+                            no,
+                        },
+                        node,
+                    )?;
+                } else {
+                    self.terminate(Terminator::BranchBool { value, yes, no }, checked_at)?;
+                }
                 self.release(value);
                 Ok(Reach::BOTH)
             }

@@ -349,21 +349,18 @@ pub(super) fn validate_program(
     };
     uses.members.resize(p.symbols.len().div_ceil(32), 0);
     let mut parameter_modes = b.vec(p.functions.len())?;
-    let mut match_functions = text_matches::MatchFunctions::new();
     let mut native_functions = b.vec(p.natives.len())?;
     native_functions.resize(p.natives.len(), None);
     for (fi, f) in p.functions.iter().enumerate() {
         let function = FunctionId(fi as u32);
-        let (literal_checks, mode) =
-            validate_function(p, fi, f, &mut uses, &mut b).map_err(|mut e| {
-                e.function = Some(function);
-                e
-            })?;
+        let mode = validate_function(p, fi, f, &mut uses, &mut b).map_err(|mut e| {
+            e.function = Some(function);
+            e
+        })?;
         if let FunctionKind::Native(native) = f.kind {
             native_functions[native.index()].get_or_insert(function);
         }
         parameter_modes.push(mode);
-        match_functions.note(function, literal_checks);
         instruction_bytes = instruction_bytes
             .checked_add(f.code.capacity_bytes())
             .ok_or_else(|| Error::new(ErrorKind::Limit, "instruction byte count"))?;
@@ -426,7 +423,6 @@ pub(super) fn validate_program(
             writes_linked_globals,
             member_symbols,
             native_calls,
-            match_functions,
         },
     ))
 }

@@ -12,11 +12,11 @@ fn producer() { throw "producer failed"; }
 fn consumer(request) { try { throw 7; } catch previous { await request } }
 fn cooperative(request) { try { await request } catch cancelled { return 42; } }
 fn repeat(request) { let mut total = 0; for i in 0..128 { total += await request; } total }
-fn add(first, second, ignored) { first[0] + second }
+fn add(first, x, y, second, ignored) { first[0] + x + y + second }
 fn window(request) {
     let mut total = 0;
     for i in 0..2 {
-        total += add([20], await request, await request);
+        total += add([16 - i], i + 1, 1 + 2, if i == 0 { await request } else { await request }, await request);
     }
     total
 }

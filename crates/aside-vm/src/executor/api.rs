@@ -424,6 +424,8 @@ pub const SUPPORTED_OPCODES: &[Opcode] = &[
     Opcode::Jump,
     Opcode::BranchBool,
     Opcode::BranchTrue,
+    Opcode::BranchLt,
+    Opcode::BranchNotLt,
     Opcode::ForRangeInit,
     Opcode::ForRangeStep,
     Opcode::BranchProvided,

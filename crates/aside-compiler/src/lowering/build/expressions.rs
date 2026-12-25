@@ -511,13 +511,22 @@ impl FunctionBuilder<'_, '_> {
                 dead[self.def.bindings[id.index()].storage.reg().0 as usize] = true;
             }
         }
+        let mut null = None;
         for (i, _) in dead
             .iter()
             .enumerate()
             .take(self.registers.high as usize)
             .filter(|(_, d)| **d)
         {
-            self.constant_to(bc::Const::Null, n, Demand::Into(bc::Reg(i as u8)))?;
+            // Clearing a future argument must leave its slot reserved.
+            let id = match null {
+                Some(id) => id,
+                None => *null.insert(self.constant_id(bc::Const::Null)?),
+            };
+            self.emit_op(
+                bc::Instruction::new(bc::Opcode::LoadConst, i as u32, id.0, 0),
+                n,
+            )?;
         }
         Ok(())
     }
@@ -597,6 +606,8 @@ impl FunctionBuilder<'_, '_> {
                     0,
                 );
                 lhs.span = span;
+                self.registers
+                    .written(bc::Opcode::LoadInt16, out.operand(), 0);
                 ops.pop();
                 self.l.b.stats.instructions -= 1;
                 if out != left {
@@ -617,6 +628,7 @@ impl FunctionBuilder<'_, '_> {
             _ => None,
         };
         if let Some(op) = immediate
+            && right.index() >= self.def.bindings.len()
             && let Some(block) = self.current
             && let Some(last) = self.ir.blocks[block.0 as usize].operations.last_mut()
             && last.instruction.opcode == bc::Opcode::LoadInt16 as u16
@@ -631,6 +643,7 @@ impl FunctionBuilder<'_, '_> {
             last.instruction =
                 bc::Instruction::new(op, out.operand(), left.operand(), imm as u8 as u32);
             last.span = span;
+            self.registers.written(op, out.operand(), 0);
             self.release(left);
             if out != right {
                 self.release(right);
