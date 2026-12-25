@@ -356,17 +356,12 @@ impl Widget for Slider {
             2.
         };
 
-        // Calculate geometry based on state
         let size = ctx.content_box().size();
-        let track_y = (size.height - track_thickness) / 2.0;
-        let border_box = ctx.border_box();
-
-        // TODO: replace with proper disabled colors
-        // Push semitransparent layer if disabled
+        let thumb_y = size.height / 2.;
         if ctx.is_disabled() {
             const DISABLED_ALPHA: f32 = 0.4;
             // Paint through a semitransparent isolated group when disabled.
-            painter.push_fill_clip(border_box);
+            painter.push_fill_clip(ctx.border_box());
             painter.push_group(
                 GroupRef::new()
                     .with_composite(Composite::new(peniko::BlendMode::default(), DISABLED_ALPHA)),
@@ -377,20 +372,19 @@ impl Widget for Slider {
         let (a, b) = range::endpoints(size.width, thumb_radius);
         let thumb_x = a + progress * (b - a);
         if paint_track {
-            let track_rect = Rect::new(0., track_y, size.width, track_y + track_thickness)
-                .to_rounded_rect(track_thickness / 2.);
-            for (left, right, color) in [
-                (0., thumb_x, track_color.active),
-                (thumb_x, size.width, track_color.inactive),
+            // The two fills share the thumb edge. Only the outer ends are round.
+            let r = track_thickness.min(size.height) / 2.;
+            for (x0, x1, left, right, color) in [
+                (0., thumb_x, r, 0., track_color.active),
+                (thumb_x, size.width, 0., r, track_color.inactive),
             ] {
-                painter.push_fill_clip(Rect::new(left, 0., right, size.height));
-                painter.fill(track_rect, color).draw();
-                painter.pop_clip();
+                let segment = Rect::new(x0, thumb_y - r, x1, thumb_y + r)
+                    .to_rounded_rect((left, right, right, left));
+                painter.fill(segment, color).draw();
             }
         }
 
         if paint_thumb {
-            let thumb_y = size.height / 2.;
             let thumb_circle =
                 Circle::new((thumb_x, thumb_y), thumb_radius - thumb_border_width / 2.);
             painter.fill(thumb_circle, thumb_color).draw();

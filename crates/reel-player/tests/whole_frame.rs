@@ -1,6 +1,6 @@
 //! Dedicated desktop measurements. Run one ignored case per release process.
-//! The story clock advances 1/60 s per frame. Wall time includes the fence and
-//! acceptance, excluding frame pacing and inspection of the completed drawing.
+//! Pace accepted frames at 60 Hz and advance the story by one fixed step per frame.
+//! Wall time includes the fence and acceptance, excluding pacing and inspection.
 #![cfg(feature = "gpu-tests")]
 
 #[path = "whole_frame/assets.rs"]
@@ -48,6 +48,7 @@ struct Scene {
     renderer: Renderer,
     present: SurfacePass,
     output: wgpu::TextureView,
+    next_frame: Instant,
     _files: Files,
 }
 
@@ -132,6 +133,7 @@ impl Scene {
             present: SurfacePass::new(&gpu.device, format).unwrap(),
             output: output.create_view(&Default::default()),
             renderer: Renderer::new(gpu),
+            next_frame: Instant::now(),
             _files: files,
         }
     }
@@ -146,6 +148,13 @@ impl Scene {
     }
 
     fn frame(&mut self, index: u64) -> (RenderFrame, Sample) {
+        let host = Instant::now();
+        if self.next_frame > host {
+            std::thread::sleep(self.next_frame - host);
+        } else {
+            self.next_frame = host;
+        }
+        self.next_frame += Duration::from_nanos(STEP);
         let now = STEP * index;
         let region = Region::new(HEAP);
         let start = Instant::now();
