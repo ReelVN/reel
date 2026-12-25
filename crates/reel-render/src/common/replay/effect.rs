@@ -33,22 +33,9 @@ impl<'a, T> EffectPass<'a, T> {
     }
 
     /// A padded scalar mask draws only the covered source mesh.
-    /// Parent composites always read the destination, even without a mask.
-    pub(crate) fn writes(
-        &self,
-        descriptor: &reel_ui::resources::EffectShaderDescriptor,
-        size: [u32; 2],
-        storage: [u32; 2],
-        scissor: Scissor,
-    ) -> (bool, Option<crate::common::target_writes::FullOverwrite>) {
-        let padded = descriptor.output == reel_ui::stage::effect::EffectType::Float
-            && self.source.size != self.source.storage_size;
-        let replaces =
-            !padded && self.terminal().is_none() && descriptor.full_target_offset.is_some();
-        let overwrite = crate::common::target_writes::FullOverwrite::composite(
-            size, storage, scissor, replaces,
-        );
-        (padded, overwrite)
+    pub(crate) fn padded(&self, descriptor: &reel_ui::resources::EffectShaderDescriptor) -> bool {
+        descriptor.output == reel_ui::stage::effect::EffectType::Float
+            && self.source.size != self.source.storage_size
     }
 
     /// Encode source and composite coordinates on the actual, rounded output grid.

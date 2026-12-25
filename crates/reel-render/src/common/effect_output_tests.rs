@@ -81,7 +81,7 @@ fn cg_normalized_output_accepts_ordered_means_and_static_nonnegative_convolution
             fragment.source.contains(&function),
             "original f32 expression body"
         );
-        assert!(fragment.source.contains(cg::UV_DISCARD) || fragment.source.contains(cg::UV_KILL));
+        assert!(fragment.source.contains(cg::UV_KILL));
         assert!(
             fragment
                 .source

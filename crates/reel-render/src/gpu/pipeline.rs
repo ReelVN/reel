@@ -549,16 +549,7 @@ impl Pipelines {
     ) -> Result<(), GpuError> {
         let pipeline = self.composite_pipeline(&params);
         let (group, block) = self.composite_group(uniforms, target, inputs, &params)?;
-        let full = crate::common::target_writes::FullOverwrite::composite(
-            target.size,
-            target.storage_size(),
-            params.scissor,
-            params.blend != 0 || params.operation.replaces(),
-        );
-        let mut attachment = target.attachment(params.clear);
-        if let Some(proof) = full {
-            attachment.ops.load = super::targets::overwrite_load(proof);
-        }
+        let attachment = target.attachment(params.clear);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("whole group composite"),
             color_attachments: &[Some(attachment)],

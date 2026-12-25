@@ -69,7 +69,6 @@ impl<'a> Paint<'a> {
             direct,
             bounded,
             opaque,
-            replace_transparent: false,
             scissor,
         }
     }
@@ -88,7 +87,6 @@ impl PaintState {
             && self.direct == other.direct
             && self.bounded == other.bounded
             && self.opaque == other.opaque
-            && self.replace_transparent == other.replace_transparent
     }
     pub(super) fn shader_kind(&self) -> super::super::programs::PaintKind {
         use super::super::programs::PaintKind;

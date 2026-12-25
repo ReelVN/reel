@@ -9,7 +9,7 @@ use reel_ui::{frame::RecordLocation};
 use std::rc::Rc;
 
 #[derive(Default)]
-pub(super) struct Cache([effect_cache::Cache<Rc<Compiled>>; 6]);
+pub(super) struct Cache([effect_cache::Cache<Rc<Compiled>>; 4]);
 impl Cache {
     pub fn prune(&mut self) {
         for cache in &mut self.0 {
@@ -33,8 +33,6 @@ fn compile(
     at: RecordLocation,
     padded: bool,
     masked: bool,
-    full_target: bool,
-    diagonal: bool,
 ) -> Result<Rc<Compiled>, GpuError> {
     let effect_plan::Shader {
         lease,
@@ -54,24 +52,18 @@ fn compile(
             record: "effect textures exceed the device capacity",
         });
     }
-    let bytes = if diagonal {
-        descriptor.diagonal_code(bytes)
-    } else if full_target {
-        descriptor.full_target_code(bytes)
-    } else {
-        descriptor.code(bytes, masked)
-    }
-    .ok_or(GpuError::InvalidRecord {
-        at,
-        record: "missing effect variant",
-    })?;
+    let bytes = descriptor
+        .code(bytes, masked)
+        .ok_or(GpuError::InvalidRecord {
+            at,
+            record: "missing effect variant",
+        })?;
     let code = super::super::effect_code(format, bytes, at)?;
     let program = programs::create_program(
         gpu,
         code,
         descriptor.output == reel_ui::stage::effect::EffectType::Float || masked,
         padded,
-        !full_target,
     )
     .map_err(|error| GpuError::Shader {
         at,
@@ -141,42 +133,17 @@ impl GroupEffects for Context<'_> {
         if descriptor.source_sampler {
             self.ensure_sampled(&source.pixels.expect("sampled effect source").view)?;
         }
-        let (padded, overwrite) = pass.writes(descriptor, size, output.view.size(), scissor);
-        // Inspect the final uploaded mapping, including storage padding.
-        // The offline variant hoists only a proved invariant source axis; output
-        // transforms and the author's sampling/accumulation order stay intact.
-        let diagonal = overwrite.is_none()
-            && !padded
-            && coverage.is_none()
-            && descriptor.diagonal_offset.is_some()
-            && context[2][1] == 0.0
-            && context[3][0] == 0.0
-            && context[2..4]
-                .iter()
-                .all(|row| row[..3].iter().all(|v| v.is_finite()));
-        let cache = &mut self.effect_cache.0[if overwrite.is_some() {
-            4
-        } else if diagonal {
-            5
-        } else {
-            usize::from(padded) + 2 * usize::from(coverage.is_some())
-        }];
+        let padded = pass.padded(descriptor);
+        let cache =
+            &mut self.effect_cache.0[usize::from(padded) + 2 * usize::from(coverage.is_some())];
         let compiled = if let Some(compiled) = cache.get(descriptor.shader_key, lease) {
             compiled
         } else {
-            let compiled = compile(
-                self.gpu,
-                &shader,
-                at,
-                padded,
-                coverage.is_some(),
-                overwrite.is_some(),
-                diagonal,
-            )?;
+            let compiled = compile(self.gpu, &shader, at, padded, coverage.is_some())?;
             cache.insert(descriptor.shader_key, lease, compiled.clone());
             compiled
         };
-        self.initialize_target(&output, overwrite)?;
+        self.ensure_target(&output)?;
         self.effects.push(compiled.clone());
         let image_capacity = effect.images.len()
             + usize::from(descriptor.source_sampler)
@@ -292,7 +259,7 @@ impl GroupEffects for Context<'_> {
         if coverage.is_some() {
             self.ensure_sampled(&mask.view)?;
         }
-        self.initialize_target(&output, None)?;
+        self.ensure_target(&output)?;
         let shader = &self.programs.effect_resample;
         let (uv, bounds) = effect_resolution::uv(low.size, low.view.size());
         let mut values = programs::Values::new();

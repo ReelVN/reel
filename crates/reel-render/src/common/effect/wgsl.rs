@@ -6,7 +6,6 @@ pub(super) fn compile(
     program: &EffectProgram,
     generated: GeneratedEffect,
     tail: OutputTail,
-    coverage: FragmentCoverage,
     max_source_bytes: usize,
 ) -> Result<EffectFragment, GenerateError> {
     let source_sampler = generated.samples_source || generated.output_type == EffectType::Float;
@@ -109,13 +108,7 @@ fn reel_output(color: vec4<f32>, coverage: f32) -> vec4<f32> {
     let uv = vec2(dot(reel_context.slots[0].xyz, p), dot(reel_context.slots[1].xyz, p));
 "#,
     );
-    if coverage == FragmentCoverage::Local {
-        source.push_str("    if any(uv < vec2(0.0)) || any(uv > vec2(1.0)) { discard; }\n");
-    } else {
-        source.push_str(
-            "    if any(uv < vec2(0.0)) || any(uv > vec2(1.0)) { return vec4<f32>(0.0); }\n",
-        );
-    }
+    source.push_str("    if any(uv < vec2(0.0)) || any(uv > vec2(1.0)) { discard; }\n");
     source
         .push_str("    let position = reel_context.slots[4].xy + uv * reel_context.slots[4].zw;\n");
     if generated.output_type == EffectType::Float {

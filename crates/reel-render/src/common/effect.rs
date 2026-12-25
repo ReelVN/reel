@@ -23,13 +23,8 @@ use std::rc::Rc;
 mod cg;
 #[path = "effect/control_flow.rs"]
 mod control_flow;
-#[path = "effect/diagonal.rs"]
-mod diagonal;
 #[path = "effect/emit_reduction.rs"]
 mod emit_reduction;
-#[path = "effect/footprint.rs"]
-mod footprint;
-pub use footprint::source_footprint;
 #[path = "effect/gxp_compiler.rs"]
 pub mod gxp_compiler;
 #[path = "effect/preparation.rs"]
@@ -71,18 +66,6 @@ pub enum OutputTail {
     Ordinary,
     /// Attachment quantization, independent clamped alpha coverage, then opacity.
     AlphaCoverage,
-}
-
-/// Raster coverage guaranteed by the caller's shared render plan.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FragmentCoverage {
-    /// Keep the logical UV domain check and native pixel-scissor discard.
-    Local,
-    /// The ordinary output covers the physical attachment. The caller proves
-    /// the complete viewport, scissor and output bounds. The original UV check
-    /// returns transparent color outside its domain, preserving clear followed
-    /// by local discard; native pixel-scissor discard is omitted.
-    FullTarget,
 }
 
 /// Complete prepared shader source; runtime backends load this product verbatim.
@@ -138,30 +121,6 @@ pub fn compile_fragment_with_tail(
     tail: OutputTail,
     max_source_bytes: usize,
 ) -> Result<EffectFragment, GenerateError> {
-    compile_fragment_variant(
-        program,
-        language,
-        tail,
-        FragmentCoverage::Local,
-        max_source_bytes,
-    )
-}
-
-/// Generate one coverage-qualified variant of the unchanged author program.
-/// `FullTarget` requires a full-attachment proof and accepts only the ordinary
-/// tail. UV-domain rejection returns transparent color. Source/image sampling,
-/// parameters and attachment quantization retain the local variant's behavior.
-/// Both variants retain four-tap and single-tap source-limit fallback.
-pub fn compile_fragment_variant(
-    program: &EffectProgram,
-    language: Language,
-    tail: OutputTail,
-    coverage: FragmentCoverage,
-    max_source_bytes: usize,
-) -> Result<EffectFragment, GenerateError> {
-    if coverage == FragmentCoverage::FullTarget && tail != OutputTail::Ordinary {
-        return Err(GenerateError::UnsupportedTail);
-    }
     let compile = |max_block_width| -> Result<_, GenerateError> {
         let generated = generate_inner(program, language, max_source_bytes, max_block_width)?;
         if tail == OutputTail::AlphaCoverage
@@ -174,39 +133,11 @@ pub fn compile_fragment_variant(
             return Err(GenerateError::UnsupportedTail);
         }
         match language {
-            Language::Wgsl => wgsl::compile(program, generated, tail, coverage, max_source_bytes),
-            Language::Cg => cg::compile(program, generated, tail, coverage, max_source_bytes),
+            Language::Wgsl => wgsl::compile(program, generated, tail, max_source_bytes),
+            Language::Cg => cg::compile(program, generated, tail, max_source_bytes),
         }
     };
     source_fallback(compile)
-}
-
-/// Generate an optional ordinary color Cg fragment for a finite diagonal source
-/// mapping. The renderer must check the final uploaded mapping before selecting
-/// this code. A proved single-axis reduction maps and clamps its unchanged axis
-/// once before the loop; every authored tap, varying coordinate expression and
-/// ordered RGBA addition remains intact. Other programs return `None`.
-///
-/// This fragment retains uniform ABI 1 and local coverage. It does not replace
-/// the ordinary, alpha-coverage or full-target fallback fragments. Source-limit
-/// errors use the same complete-fragment byte limit as ordinary generation.
-pub fn compile_diagonal_fragment(
-    program: &EffectProgram,
-    max_source_bytes: usize,
-) -> Result<Option<EffectFragment>, GenerateError> {
-    let Some(proof) = diagonal::Proof::find(program) else {
-        return Ok(None);
-    };
-    source_fallback(|width| {
-        let generated = generate_inner_with_diagonal(
-            program,
-            Language::Cg,
-            max_source_bytes,
-            width,
-            Some(proof),
-        )?;
-        cg::compile_diagonal(program, generated, proof.axis, max_source_bytes).map(Some)
-    })
 }
 
 /// The shader language of a prepared pipeline.
@@ -361,16 +292,6 @@ fn generate_inner(
     max_source_bytes: usize,
     max_block_width: usize,
 ) -> Result<GeneratedEffect, GenerateError> {
-    generate_inner_with_diagonal(program, language, max_source_bytes, max_block_width, None)
-}
-
-fn generate_inner_with_diagonal(
-    program: &EffectProgram,
-    language: Language,
-    max_source_bytes: usize,
-    max_block_width: usize,
-    diagonal: Option<diagonal::Proof>,
-) -> Result<GeneratedEffect, GenerateError> {
     // Every declared parameter needs at least one sixteen-byte slot and more
     // than sixteen source bytes. Reject oversized layouts before allocating them.
     if program.parameters().len() > max_source_bytes / 16 {
@@ -428,7 +349,6 @@ fn generate_inner_with_diagonal(
         reductions: HashMap::new(),
         scalar_reductions: HashMap::new(),
         max_block_width,
-        diagonal,
         varying: control_flow::varying(program),
     };
     emitter.run()?;
@@ -545,7 +465,6 @@ struct Emitter<'a> {
     reductions: HashMap<EffectNodeId, Option<reduction::Reduction>>,
     scalar_reductions: HashMap<EffectNodeId, Option<Rc<scalar_reduction::ScalarReduction>>>,
     max_block_width: usize,
-    diagonal: Option<diagonal::Proof>,
     varying: Vec<bool>,
 }
 
@@ -723,7 +642,7 @@ impl Emitter<'_> {
                         tasks.push(Task::Scope(child, when_true));
                         continue;
                     }
-                    let expression = self.expression(scope, id, node.ty, &node.op)?;
+                    let expression = self.expression(scope, node.ty, &node.op)?;
                     let name = self.next_name;
                     self.next_name += 1;
                     self.line(
@@ -799,7 +718,6 @@ impl Emitter<'_> {
     fn expression(
         &mut self,
         scope: usize,
-        id: EffectNodeId,
         ty: EffectType,
         op: &EffectOp,
     ) -> Result<String, GenerateError> {
@@ -840,11 +758,7 @@ impl Emitter<'_> {
             EffectOp::SourceSample { uv } => {
                 let uv = value(uv);
                 self.samples_source = true;
-                if self.diagonal.is_some_and(|proof| proof.sample == id) {
-                    format!("reel_source_sample_diagonal({uv}, reel_source_fixed)")
-                } else {
-                    format!("reel_source_sample({uv})")
-                }
+                format!("reel_source_sample({uv})")
             }
             EffectOp::Vec2(ids) => construct(self.language, ty, ids.map(value).as_slice()),
             EffectOp::Vec3(ids) => construct(self.language, ty, ids.map(value).as_slice()),

@@ -103,12 +103,6 @@ impl Context<'_> {
             operation,
             CompositeOperation::Transition(_) | CompositeOperation::MaskedTransition(_)
         ) || blend != 0;
-        let overwrite = crate::common::target_writes::FullOverwrite::composite(
-            self.state.size,
-            target.view.size(),
-            self.state.scissor,
-            replacing,
-        );
         let shader = if invert == 0.
             && blend == 0
             && matches!(
@@ -141,11 +135,7 @@ impl Context<'_> {
         if let Some(expression) = expression {
             self.ensure_sampled(&expression.view)?;
         }
-        if overwrite.is_some() {
-            self.target_writes.take(target.slot);
-        } else {
-            self.ensure_target(target)?;
-        }
+        self.ensure_target(target)?;
         let mut values = Values::new();
         for (name, unit) in [
             ("u_source", 0),

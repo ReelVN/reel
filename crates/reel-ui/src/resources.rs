@@ -7,7 +7,6 @@ mod owned;
 use crate::peniko::{Blob, FontData, ImageAlphaType, ImageData, ImageFormat};
 pub use effect::{
     EFFECT_SHADER_ABI, EffectShaderDescriptor, EffectShaderFormat, EffectShaderPayloadError,
-    EffectSourceFootprint,
 };
 use hashbrown::HashTable;
 use reel_core::budget::OwnedBytes;

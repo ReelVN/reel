@@ -142,31 +142,21 @@ fn terminal_effect_submission_preserves_visible_sources_and_culls_invisible_outp
     }
 }
 
-fn coverage_frame_variant(
-    variant: bool,
-    full: bool,
-    materialized: bool,
-) -> reel_ui::frame::RenderFrame {
+fn coverage_frame_variant(variant: bool, materialized: bool) -> reel_ui::frame::RenderFrame {
     let program = source_sample_program();
-    coverage_program_frame(program, variant, full, materialized, |_| {})
+    coverage_program_frame(program, variant, materialized, |_| {})
 }
 
 fn coverage_program_frame(
     program: std::sync::Arc<EffectProgram>,
     variant: bool,
-    full: bool,
     materialized: bool,
     paint: impl FnOnce(&mut Scene),
 ) -> reel_ui::frame::RenderFrame {
     let pool = r01_fixture::pool();
     let fragment =
         crate::effect::compile_fragment(&program, crate::effect::Language::Wgsl, 32768).unwrap();
-    // The full variant fixture rejects an accidental ordinary-program selection.
-    let mut code = if full {
-        b"full-target variant required".to_vec()
-    } else {
-        fragment.source.as_bytes().to_vec()
-    };
+    let mut code = fragment.source.into_bytes();
     let offset = code.len() as u32;
     if variant {
         code.extend_from_slice(
@@ -181,22 +171,6 @@ fn coverage_program_frame(
             .as_bytes(),
         );
     }
-    let full_offset = full.then(|| {
-        let offset = code.len() as u32;
-        code.extend_from_slice(
-            crate::effect::compile_fragment_variant(
-                &program,
-                crate::effect::Language::Wgsl,
-                crate::effect::OutputTail::Ordinary,
-                crate::effect::FragmentCoverage::FullTarget,
-                16384,
-            )
-            .unwrap()
-            .source
-            .as_bytes(),
-        );
-        offset
-    });
     let descriptor = EffectShaderDescriptor::with_textures(
         [4; 32],
         EffectShaderFormat::Wgsl,
@@ -209,11 +183,6 @@ fn coverage_program_frame(
     .unwrap();
     let descriptor = if variant {
         descriptor.with_coverage_variant(offset, &code).unwrap()
-    } else {
-        descriptor
-    };
-    let descriptor = if let Some(offset) = full_offset {
-        descriptor.with_full_target_variant(offset, &code).unwrap()
     } else {
         descriptor
     };
@@ -289,7 +258,7 @@ fn independent_coverage_submission_charges_color_and_mask_targets() {
     let viewport_pixels = 160 * 120;
     let local_source_pixels = 64 * 48;
     for variant in [false, true] {
-        let frame = coverage_frame_variant(variant, false, false);
+        let frame = coverage_frame_variant(variant, false);
         // The fused tail samples the local source directly. The ordinary effect
         // also materializes a viewport-sized color result.
         let color_pixels = local_source_pixels + viewport_pixels * if variant { 1 } else { 2 };
@@ -335,36 +304,6 @@ fn independent_coverage_submission_charges_color_and_mask_targets() {
             eprintln!(
                 "coverage-tail variant={variant} {format:?}: target_bytes={bytes}, completed={submission}"
             );
-        }
-    }
-}
-
-#[test]
-fn full_target_effect_keeps_local_domain_and_initializes_unwritten_pixels() {
-    let make_renderer = || {
-        Renderer::new(
-            pollster::block_on(Gpu::request(
-                &wgpu::Instance::default(),
-                None,
-                DeviceGeneration(1),
-                Default::default(),
-            ))
-            .unwrap(),
-        )
-    };
-    let mut original = make_renderer();
-    let baseline = original
-        .prepare(&coverage_frame_variant(false, false, true))
-        .unwrap();
-    let expected = original.readback(baseline).unwrap();
-    let mut optimized = make_renderer();
-    let frame = coverage_frame_variant(false, true, true);
-    let candidate = optimized.prepare(&frame).unwrap();
-    let actual = optimized.readback(candidate).unwrap();
-    assert_eq!(expected.len(), actual.len());
-    for (before, after) in expected.iter().zip(&actual) {
-        for (a, b) in before.iter().zip(after) {
-            assert!((a - b).abs() <= 0.004);
         }
     }
 }
@@ -439,13 +378,7 @@ fn dynamic_clamp_uniforms_match_scalar_reference_pixels() {
         .unwrap(),
     );
     let mut capture = |minimum, maximum, dynamic| {
-        let frame = coverage_program_frame(
-            program(minimum, maximum, dynamic),
-            false,
-            false,
-            true,
-            |_| {},
-        );
+        let frame = coverage_program_frame(program(minimum, maximum, dynamic), false, true, |_| {});
         let prepared = renderer.prepare(&frame).unwrap();
         renderer.readback(prepared).unwrap()
     };
@@ -524,7 +457,7 @@ fn compact_scalar_sampling_matches_unrolled_pixels() {
                 .unwrap()
                 .source;
         assert_eq!(source.contains("array<f32, 25>"), compact);
-        let frame = coverage_program_frame(program, false, false, true, |scene| {
+        let frame = coverage_program_frame(program, false, true, |scene| {
             scene.draw(Draw::Fill {
                 transform: Affine::IDENTITY,
                 fill_rule: Default::default(),

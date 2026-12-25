@@ -34,8 +34,6 @@ float4 reel_output(float4 color, float coverage) {
 }
 "#;
 
-pub(super) const PIXEL_DISCARD: &str = "if (any(fragment_position.xy < reel_clip_rect.xy) || any(fragment_position.xy >= reel_clip_rect.zw)) discard;";
-pub(super) const UV_DISCARD: &str = "if (any(uv < float2(0.0)) || any(uv > float2(1.0))) discard;";
 pub(super) const PIXEL_KILL: &str = "clip(0.5 - float(any(fragment_position.xy < reel_clip_rect.xy) || any(fragment_position.xy >= reel_clip_rect.zw)));";
 pub(super) const UV_KILL: &str =
     "clip(0.5 - float(any(uv < float2(0.0)) || any(uv > float2(1.0))));";
@@ -44,40 +42,11 @@ pub(super) fn compile(
     program: &EffectProgram,
     generated: GeneratedEffect,
     tail: OutputTail,
-    coverage: FragmentCoverage,
-    limit: usize,
-) -> Result<EffectFragment, GenerateError> {
-    compile_inner(program, generated, tail, coverage, None, limit)
-}
-
-pub(super) fn compile_diagonal(
-    program: &EffectProgram,
-    generated: GeneratedEffect,
-    fixed_axis: u8,
-    limit: usize,
-) -> Result<EffectFragment, GenerateError> {
-    compile_inner(
-        program,
-        generated,
-        OutputTail::Ordinary,
-        FragmentCoverage::Local,
-        Some(fixed_axis),
-        limit,
-    )
-}
-
-fn compile_inner(
-    program: &EffectProgram,
-    generated: GeneratedEffect,
-    tail: OutputTail,
-    coverage: FragmentCoverage,
-    fixed_axis: Option<u8>,
     limit: usize,
 ) -> Result<EffectFragment, GenerateError> {
     // Conditional discard forces otherwise ordinary texture/color programs into
     // per-instance mode on USSE. A kill predicate preserves the same rejection
     // while allowing the compiler to schedule four instances in parallel.
-    let parallel_clip = coverage == FragmentCoverage::Local;
     let source_sampler = generated.samples_source || generated.output_type == EffectType::Float;
     let mut source =
         String::from("uniform float4 reel_context[10];\nuniform float4 reel_clip_rect;\n");
@@ -109,39 +78,6 @@ float4 reel_source_sample(float2 uv) {
 }
 "#);
     }
-    if let Some(axis) = fixed_axis {
-        let (fixed, fixed_row, fixed_extent, varying, varying_row, varying_extent, q) = if axis == 0
-        {
-            ("x", 2, "z", "y", 3, "w", "float2(fixed_axis, mapped)")
-        } else {
-            ("y", 3, "w", "x", 2, "z", "float2(mapped, fixed_axis)")
-        };
-        let fixed_point = if axis == 0 {
-            "float3(clamp(uv, 0.0, 1.0), 0.0, 1.0)"
-        } else {
-            "float3(0.0, clamp(uv, 0.0, 1.0), 1.0)"
-        };
-        let varying_point = if axis == 0 {
-            "float3(0.0, clamp(uv.y, 0.0, 1.0), 1.0)"
-        } else {
-            "float3(clamp(uv.x, 0.0, 1.0), 0.0, 1.0)"
-        };
-        // Keep dot3 rather than scalar multiply/add: Sony retains the original
-        // dot instruction and its rounding. The finite diagonal mapping makes
-        // the omitted coordinate multiply a signed zero. The positive texel
-        // center clamp removes its possible zero-sign difference.
-        writeln!(source, r#"
-float reel_source_fixed_axis(float uv) {{
-    float mapped = dot(reel_context[{fixed_row}].xyz, {fixed_point});
-    return clamp(mapped, reel_context[6].{fixed} + 0.5 / reel_context[5].{fixed_extent}, reel_context[6].{fixed} + reel_context[6].{fixed_extent} - 0.5 / reel_context[5].{fixed_extent});
-}}
-float4 reel_source_sample_diagonal(float2 uv, float fixed_axis) {{
-    float mapped = dot(reel_context[{varying_row}].xyz, {varying_point});
-    mapped = clamp(mapped, reel_context[6].{varying} + 0.5 / reel_context[5].{varying_extent}, reel_context[6].{varying} + reel_context[6].{varying_extent} - 0.5 / reel_context[5].{varying_extent});
-    return tex2Dlod(reel_source, float4({q}, 0.0, 0.0));
-}}
-"#).unwrap();
-    }
     source.push_str(if normalized_output {
         NORMALIZED_OUTPUT
     } else {
@@ -165,14 +101,8 @@ float4 reel_source_sample_diagonal(float2 uv, float fixed_axis) {{
     } else {
         source.push_str("float reel_tail_coverage = 1.0;\n");
     }
-    if coverage == FragmentCoverage::Local {
-        source.push_str(if parallel_clip {
-            PIXEL_KILL
-        } else {
-            PIXEL_DISCARD
-        });
-        source.push('\n');
-    }
+    source.push_str(PIXEL_KILL);
+    source.push('\n');
     if generated.output_type == EffectType::Float {
         source.push_str(
             "float4 reel_implicit_source = tex2D(reel_source, reel_implicit_source_uv);\n",
@@ -184,15 +114,8 @@ float4 reel_source_sample_diagonal(float2 uv, float fixed_axis) {{
     float2 uv = float2(dot(reel_context[0].xyz, p), dot(reel_context[1].xyz, p));
 "#,
     );
-    if coverage == FragmentCoverage::Local {
-        source.push_str("    ");
-        source.push_str(if parallel_clip { UV_KILL } else { UV_DISCARD });
-        source.push('\n');
-    } else {
-        source.push_str(
-            "    if (any(uv < float2(0.0)) || any(uv > float2(1.0))) return float4(0.0);\n",
-        );
-    }
+    source.push_str(UV_KILL);
+    source.push('\n');
     source.push_str("    float2 position = reel_context[4].xy + uv * reel_context[4].zw;\n");
     if generated.output_type == EffectType::Float {
         source.push_str("float coverage = clamp(reel_effect(uv, position, reel_context[4].zw), 0.0, 1.0); float mode = reel_context[0].w; if (mode >= 2.0) { coverage = 1.0 - coverage; } if (mode == 1.0 || mode == 2.0) { return reel_output(float4(coverage), reel_tail_coverage); } return reel_output(reel_implicit_source * coverage, reel_tail_coverage);\n}\n");

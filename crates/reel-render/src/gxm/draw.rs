@@ -56,7 +56,6 @@ struct PaintState {
     direct: Option<mesh::DirectPaint>,
     bounded: bool,
     opaque: Option<mesh::OpaquePaint>,
-    replace_transparent: bool,
     scissor: crate::common::scissor::Scissor,
 }
 
@@ -923,7 +922,7 @@ impl Context<'_> {
         &mut self,
         target: &Target,
         mesh: crate::common::recording_cache::Reference,
-        mut state: PaintState,
+        state: PaintState,
     ) -> Result<(), GpuError> {
         if self
             .paint_batch
@@ -932,12 +931,6 @@ impl Context<'_> {
         {
             self.flush_draws()?;
         }
-        // Keep this first draw in its own entry: merging a later overlapping
-        // image would no longer be source-over on a transparent destination.
-        state.replace_transparent = self.paint_batch.is_none()
-            && self.target_writes.pending(target.slot)
-            && state.opaque.is_none()
-            && crate::common::target_writes::single_quad(&mesh, self.state.size);
         if let Some(mut batch) = self.paint_batch.take() {
             let result = batch.geometry.push(mesh, state);
             self.paint_batch = Some(batch);
@@ -981,7 +974,6 @@ impl Context<'_> {
                 direct: _,
                 bounded: _,
                 opaque,
-                replace_transparent,
                 scissor,
             } = entry.state;
             {
@@ -1032,7 +1024,7 @@ impl Context<'_> {
                         planes.get(1).or(planes.first()).unwrap_or(&texture),
                     ],
                     uniforms: &values,
-                    blend: if opaque.is_some() || replace_transparent {
+                    blend: if opaque.is_some() {
                         native::Blend::Replace
                     } else {
                         native::Blend::Premultiplied

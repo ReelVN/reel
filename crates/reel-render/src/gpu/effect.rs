@@ -9,7 +9,7 @@ use reel_ui::{frame::RecordLocation, resources::EffectShaderFormat};
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
-pub(super) struct Cache(Mutex<[effect_cache::Cache<Arc<Compiled>>; 9]>);
+pub(super) struct Cache(Mutex<[effect_cache::Cache<Arc<Compiled>>; 8]>);
 pub(super) struct Compiled {
     pipeline: wgpu::RenderPipeline,
     shader: Arc<Shader>,
@@ -42,7 +42,6 @@ impl Cache {
         padded: bool,
         terminal: bool,
         masked: bool,
-        full_target: bool,
         shader: &effect_plan::Shader<'_>,
         at: RecordLocation,
     ) -> Result<Arc<Compiled>, GpuError> {
@@ -78,23 +77,13 @@ impl Cache {
             });
         }
         let mut caches = self.0.lock().unwrap();
-        let variant = if full_target {
-            8
-        } else {
-            usize::from(padded) + 2 * usize::from(terminal) + 4 * usize::from(masked)
-        };
+        let variant = usize::from(padded) + 2 * usize::from(terminal) + 4 * usize::from(masked);
         if let Some(compiled) = caches[variant].get(descriptor.shader_key, lease) {
             return Ok(compiled);
         }
         // The vertex stream and blend state select a pipeline. They do not
         // change the WGSL module or binding layouts within one shader product.
-        let family = if full_target {
-            8..9
-        } else if masked {
-            4..8
-        } else {
-            0..4
-        };
+        let family = if masked { 4..8 } else { 0..4 };
         let existing_shader = caches[family]
             .iter()
             .find_map(|cache| cache.peek(descriptor.shader_key))
@@ -107,7 +96,7 @@ impl Cache {
         let (shader, pipeline) = pipeline::validated(gpu, || {
             let shader = match existing_shader {
                 Some(shader) => shader,
-                None => shader_program(gpu, descriptor, bytes, masked, full_target, at)?,
+                None => shader_program(gpu, descriptor, bytes, masked, at)?,
             };
             let pipeline = pipeline::pipeline_with_layout(
                 &gpu.device,
@@ -141,18 +130,14 @@ fn shader_program(
     descriptor: &reel_ui::resources::EffectShaderDescriptor,
     bytes: &[u8],
     masked: bool,
-    full_target: bool,
     at: RecordLocation,
 ) -> Result<Arc<Shader>, GpuError> {
-    let bytes = if full_target {
-        descriptor.full_target_code(bytes)
-    } else {
-        descriptor.code(bytes, masked)
-    }
-    .ok_or(GpuError::InvalidRecord {
-        at,
-        record: "missing effect variant",
-    })?;
+    let bytes = descriptor
+        .code(bytes, masked)
+        .ok_or(GpuError::InvalidRecord {
+            at,
+            record: "missing effect variant",
+        })?;
     let source = std::str::from_utf8(bytes).map_err(|_| GpuError::InvalidRecord {
         at,
         record: "effect WGSL encoding",
@@ -235,15 +220,13 @@ impl GroupEffects for Context<'_> {
         if shader.descriptor.source_sampler {
             self.ensure_sampled(&source.pixels.expect("sampled effect source").view);
         }
-        let (padded, overwrite) =
-            pass.writes(shader.descriptor, size, output.storage_size(), scissor);
+        let padded = pass.padded(shader.descriptor);
         let compiled = self.pipelines.effects.get(
             self.gpu,
             self.quality,
             padded,
             terminal.is_some(),
             coverage.is_some(),
-            overwrite.is_some(),
             &shader,
             at,
         )?;
@@ -293,7 +276,7 @@ impl GroupEffects for Context<'_> {
         } else {
             None
         };
-        let attachment = output.attachment(self.target_writes.write(output.slot, overwrite));
+        let attachment = output.attachment(self.target_writes.take(output.slot));
         let mut pass = self.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("prepared effect"),
             color_attachments: &[Some(attachment)],
