@@ -1,8 +1,39 @@
-//! Ordered collection construction. Spreads capture before later expressions;
-//! dictionary key validation waits until every expression has been evaluated.
+//! Spreads capture at source position. Dynamic dictionary keys are checked
+//! only after all expressions have been evaluated.
 use super::*;
 
 impl FunctionBuilder<'_, '_> {
+    fn literal(&mut self, mut n: h::NodeId, key_depth: Option<usize>) -> Result<bool, Box<Error>> {
+        let hir = self.l.m.hir();
+        while let Form::Single { child } = hir.node(n).form
+            && hir.node(n).kind == H::Group
+        {
+            self.l.b.work(1)?;
+            n = child;
+        }
+        if let Some(depth) = key_depth
+            && hir.node(n).kind == H::Tuple
+        {
+            let depth = self.expression_depth(n, depth)?;
+            for child in hir.children(n) {
+                if !self.literal(child, Some(depth))? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
+        Ok(match hir.node(n).form {
+            Form::Literal { token } => {
+                matches!(token.kind, K::Number | K::Null | K::False | K::True)
+            }
+            Form::Unary { operator, value } => {
+                matches!(operator.kind, K::Plus | K::Minus)
+                    && matches!(hir.node(value).form, Form::Literal { token } if token.kind == K::Number)
+            }
+            _ => hir.node(n).kind == H::String && hir.children(n).next().is_none(),
+        })
+    }
+
     fn literal_template(
         &mut self,
         n: h::NodeId,
@@ -10,72 +41,57 @@ impl FunctionBuilder<'_, '_> {
         item: Option<bc::TypeId>,
     ) -> Result<Option<bc::DescriptorId>, Box<Error>> {
         let hir = self.l.m.hir();
-        let mut entries = Vec::new();
-        for (index, entry) in hir.children(n).enumerate() {
-            let (key, value) = if dict {
-                let Form::Field {
-                    key: h::FieldKey::Name(token),
-                    value,
-                } = hir.node(entry).form
-                else {
-                    self.l.b.release(entries);
+        let mut count = 0;
+        for field in hir.children(n) {
+            let value = if dict {
+                let Form::Field { key, value } = hir.node(field).form else {
                     return Ok(None);
                 };
-                (self.l.name(hir.name(token.name.unwrap()))?, value)
+                if let h::FieldKey::Expression(key) = key {
+                    let ty = self.l.m.facts()[key.0 as usize].ty;
+                    if !self.literal(key, None)?
+                        || !matches!(
+                            self.l.m.types()[ty.0 as usize],
+                            h::Type::Int | h::Type::String | h::Type::StringLiteral(_)
+                        )
+                    {
+                        return Ok(None);
+                    }
+                }
+                value
             } else {
-                (bc::SymbolId(0), entry)
+                field
             };
-            let mut scalar = value;
-            while let Form::Single { child } = hir.node(scalar).form
-                && hir.node(scalar).kind == H::Group
-            {
-                self.l.b.work(1)?;
-                scalar = child;
-            }
-            let literal = match hir.node(scalar).form {
-                Form::Literal { token } => {
-                    matches!(token.kind, K::Number | K::Null | K::False | K::True)
-                }
-                Form::Unary { operator, value } => {
-                    matches!(operator.kind, K::Plus | K::Minus)
-                        && matches!(hir.node(value).form, Form::Literal {token} if token.kind == K::Number)
-                }
-                _ => hir.node(scalar).kind == H::String && hir.children(scalar).next().is_none(),
-            };
-            if !literal {
-                self.l.b.release(entries);
+            if !self.literal(value, None)? {
                 return Ok(None);
             }
-            self.l.b.push(&mut entries, (key, index, scalar))?;
+            count += 1;
         }
-        if entries.is_empty() {
+        if count == 0 {
             return Ok(None);
         }
         let mut keys = Vec::new();
-        if dict {
-            // Keep the first insertion position and last value for repeated keys.
-            self.l
-                .b
-                .work(2 * entries.len() as u64 * (1 + entries.len().ilog2() as u64))?;
-            entries.sort_unstable_by_key(|&(key, position, _)| (key, position));
-            entries.dedup_by(|next, first| {
-                if first.0 != next.0 {
-                    return false;
-                }
-                first.2 = next.2;
-                true
-            });
-            entries.sort_unstable_by_key(|entry| entry.1);
-            self.l.b.reserve(&mut keys, entries.len())?;
-            keys.extend(entries.iter().map(|entry| entry.0));
-        }
         let mut values = Vec::new();
-        self.l.b.reserve(&mut values, entries.len())?;
-        for &(_, _, node) in &entries {
-            let value = self.l.literal_constant(node)?.expect("scalar literal");
+        if dict {
+            self.l.b.reserve(&mut keys, count)?;
+        }
+        self.l.b.reserve(&mut values, count)?;
+        for field in hir.children(n) {
+            let value = if let Form::Field { key, value } = hir.node(field).form {
+                let key = match key {
+                    h::FieldKey::Name(t) => {
+                        bc::Const::Utf8(self.l.b.string(hir.name(t.name.unwrap()))?.into())
+                    }
+                    h::FieldKey::Expression(k) => self.l.literal_constant(k)?.unwrap(),
+                };
+                keys.push(self.constant_id(key)?);
+                value
+            } else {
+                field
+            };
+            let value = self.l.literal_constant(value)?.unwrap();
             values.push(self.constant_id(value)?);
         }
-        self.l.b.release(entries);
         self.descriptor(bc::Descriptor::Literal { keys, values, item })
             .map(Some)
     }
@@ -130,14 +146,32 @@ impl FunctionBuilder<'_, '_> {
         }
         let count = self.l.m.hir().children(n).count();
         self.l.b.work(count as u64)?;
-        let spread = self
-            .l
-            .m
-            .hir()
-            .children(n)
-            .any(|field| self.l.m.hir().node(field).kind == H::Spread);
+        let hir = self.l.m.hir();
+        let mut spread = false;
+        let mut stream = count > 16;
+        for field in hir.children(n) {
+            match hir.node(field).form {
+                Form::Spread { .. } => spread = true,
+                Form::Field {
+                    key: h::FieldKey::Expression(k),
+                    ..
+                } if stream => {
+                    stream = self.literal(k, Some(depth))?;
+                }
+                _ => {}
+            }
+        }
         self.l.b.span = self.span(n);
-        let len = count
+        // A fresh temporary keeps the destination readable by later expressions.
+        let builder = if stream {
+            let out = self.temp()?;
+            let empty = self.descriptor(bc::Descriptor::Dict(Vec::new()))?;
+            self.op(bc::Opcode::MakeDict, out.operand(), empty.0, 0, n)?;
+            Some(out)
+        } else {
+            None
+        };
+        let len = (if stream { 1 } else { count })
             .checked_mul(2)
             .and_then(|n| u32::try_from(n).ok())
             .ok_or_else(|| {
@@ -148,35 +182,44 @@ impl FunctionBuilder<'_, '_> {
         let window = self.registers.get(len, &mut self.l.b)?;
         let mut pairs = Vec::new();
         let mut sources = Vec::new();
-        if spread {
-            self.l.b.reserve(&mut sources, count)?;
-        } else {
-            self.l.b.reserve(&mut pairs, count)?;
+        if !stream {
+            if spread {
+                self.l.b.reserve(&mut sources, count)?;
+            } else {
+                self.l.b.reserve(&mut pairs, count)?;
+            }
         }
         self.l.b.work(count as u64)?;
         for (offset, field) in self.l.m.hir().children(n).enumerate() {
-            let key_slot = bc::Reg(window.start.0 + offset as u8 * 2);
+            let key_slot = if stream {
+                window.start
+            } else {
+                bc::Reg(window.start.0 + offset as u8 * 2)
+            };
             let value_slot = bc::Reg(key_slot.0 + 1);
             if let Form::Spread { value } = self.l.m.hir().node(field).form {
-                let Some(source) = self.value(value, depth)? else {
+                if !self.value_into(value, depth, value_slot)? {
                     self.l.b.release(sources);
-                    self.l.b.release(pairs);
                     self.registers.release(window);
+                    if let Some(out) = builder {
+                        self.release(out);
+                    }
                     return Ok(None);
-                };
-                let empty = self.descriptor(bc::Descriptor::Dict(Vec::new()))?;
-                self.op(bc::Opcode::MakeDict, key_slot.operand(), empty.0, 0, field)?;
+                }
+                if !stream {
+                    let empty = self.descriptor(bc::Descriptor::Dict(Vec::new()))?;
+                    self.op(bc::Opcode::MakeDict, key_slot.operand(), empty.0, 0, field)?;
+                    self.l
+                        .b
+                        .push(&mut sources, bc::DictSource::Spread(key_slot))?;
+                }
                 self.op(
                     bc::Opcode::DictSpread,
-                    key_slot.operand(),
-                    source.operand(),
+                    builder.unwrap_or(key_slot).operand(),
+                    value_slot.operand(),
                     0,
                     field,
                 )?;
-                self.release(source);
-                self.l
-                    .b
-                    .push(&mut sources, bc::DictSource::Spread(key_slot))?;
                 continue;
             }
             let Form::Field { key, value } = self.l.m.hir().node(field).form else {
@@ -198,9 +241,20 @@ impl FunctionBuilder<'_, '_> {
                 self.l.b.release(sources);
                 self.l.b.release(pairs);
                 self.registers.release(window);
+                if let Some(out) = builder {
+                    self.release(out);
+                }
                 return Ok(None);
             };
-            if spread {
+            if let Some(out) = builder {
+                self.op(
+                    bc::Opcode::IndexSet,
+                    out.operand(),
+                    key_slot.operand(),
+                    value_slot.operand(),
+                    field,
+                )?;
+            } else if spread {
                 self.l
                     .b
                     .push(&mut sources, bc::DictSource::Pair([key_slot, value_slot]))?;
@@ -208,8 +262,10 @@ impl FunctionBuilder<'_, '_> {
                 self.l.b.push(&mut pairs, [key_slot, value_slot])?;
             }
         }
-        // No key validation/IndexSet is emitted here. Construction (including
-        // hash errors) starts only after every key and value has been evaluated.
+        if let Some(out) = builder {
+            self.registers.release(window);
+            return Ok(Some(out));
+        }
         self.l.b.span = self.span(n);
         let descriptor = if spread {
             self.descriptor(bc::Descriptor::DictSources(sources))?

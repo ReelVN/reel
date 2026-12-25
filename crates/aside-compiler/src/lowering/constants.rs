@@ -109,9 +109,9 @@ pub(super) fn intern(package: &mut bc::BytecodePackage, b: &mut Budget) -> Resul
             }
         }
         for descriptor in &mut function.descriptors {
-            if let bc::Descriptor::Literal { values, .. } = descriptor {
-                b.work(values.len() as u64)?;
-                for id in values {
+            if let bc::Descriptor::Literal { keys, values, .. } = descriptor {
+                b.work((keys.len() + values.len()) as u64)?;
+                for id in keys.iter_mut().chain(values) {
                     *id = remap[id.index()];
                 }
             }

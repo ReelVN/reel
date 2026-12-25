@@ -173,6 +173,52 @@ fn bytes_annotations_check_real_values_and_survive_bytecode() {
 }
 
 #[test]
+fn large_dictionaries_keep_key_types_spread_order_and_bounded_registers() {
+    use std::fmt::Write;
+    let mut source =
+        String::from("fn inc(n) { n+1 } fn edit(d) { d[5] = 100; 1 } fn main() { let names = {");
+    for n in 0..500 {
+        write!(source, r#"["k{n}"]:{n},"#).unwrap();
+    }
+    source.push_str(
+        r#"}; let mixed = {[1]:4, ["1"]:5, [1]:6, [9223372036854775807]:7};
+        let extra = {[5]:-1,[99]:-2}; let numbers = {"#,
+    );
+    for n in 0..200 {
+        if n == 50 {
+            source.push_str("...extra, [500]:edit(extra),");
+        }
+        write!(source, "[{n}]:{n},").unwrap();
+    }
+    source.push_str("}; let coords = {");
+    for n in 0..140 {
+        write!(source, "[({n},0)]:{n},").unwrap();
+    }
+    source.push_str("}; let methods = {");
+    for n in 0..300 {
+        write!(source, "fn{n}:inc,").unwrap();
+    }
+    source.push_str(
+        r#"}; if numbers[5] != -1 || numbers[99] != 99 || mixed.len() != 3 { throw 9; }
+        if coords[(139,0)] != 139 || extra[5] != 100 || numbers.keys()[50] != 99 { throw 11; }
+        methods.fn299(names.k499) + mixed[1] + mixed["1"] + mixed[9223372036854775807] }"#,
+    );
+    with_source_vm(&source, |vm, entry, tiny| {
+        let f = &vm.program().package().functions[entry.index()];
+        assert!(f.register_count <= 32);
+        assert!(
+            f.descriptors
+                .iter()
+                .any(|d| matches!(d, bc::Descriptor::Literal { keys, .. } if keys.len() == 500))
+        );
+        let task = vm
+            .start(entry, &[], RootOwner(1), bc::Context::Ordinary)
+            .unwrap();
+        assert_eq!(finish(vm, task, tiny).as_int(), Some(518));
+    });
+}
+
+#[test]
 fn dict_remove_preserves_order_results_and_key_contracts_with_gc() {
     let source = r#"fn main() {
         let item={n:42};

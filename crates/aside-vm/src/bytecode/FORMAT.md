@@ -24,7 +24,7 @@ Record layouts follow `model.rs`:
 | `FunctionKind` | `0 Plain`, `1 Async` (reserved), `2 Generator`, `3 Native(u32 NativeId)` |
 | `Context` | `0 Ordinary`, `1 NoWait`, `2 Derived`, `3 Init` |
 | `CaptureKind` | `0 Value`, `1 Cell` |
-| `Descriptor` | `0 Global`, `1 Closure`, `2 Call`, `3 Sequence`, `4 Dict`, `5 Class`, `6 Super`, `7 Property`, `8 Pattern`, `9 Spawn`, `10 DictSources`, `11 NumericProperty`, `12 Literal(keys,values,item)` |
+| `Descriptor` | `0 Global`, `1 Closure`, `2 Call`, `3 Sequence`, `4 Dict`, `5 Class`, `6 Super`, `7 Property`, `8 Pattern`, `9 Spawn`, `10 DictSources`, `11 NumericProperty`, `12 Literal(Vec<ConstId> keys, Vec<ConstId> values, item)` |
 | `BindingInitialization` | `0 Explicit`, `1 Parameter(u32)` |
 | `ParameterDefault` | `0 Constant(u32 ConstId)`, `1 Inline` (inside `Option`) |
 | `DictSources` entry | `0 Pair([Reg; 2])`, `1 Spread(Reg)` |
@@ -143,7 +143,7 @@ Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b
 | 006a | SuperRef | d (captures current method's receiver and lexical base) | next | yes | - |
 | 006b | ChildrenSpread | x,y | next (capture composable children and skip null) | yes | - |
 | 006c | PatternField | k,x,d | next (read own key `k` of dictionary `x`, write presence to `k` and field/null to `d`; `d = k` checks presence) | yes | - |
-| 006d | MakeConstTable | d,q:Literal | fresh dict from ordered unique symbols and scalar pool values | yes | - |
+| 006d | MakeConstTable | d,q:Literal | fresh dict from string or integer pool keys and scalar pool values | yes | - |
 | 006e | MakeConstArray | d,q:Literal | fresh array from scalar pool values with an optional element type | yes | - |
 | 0070 | Throw | x | throw/unwind | yes | - |
 | 0071 | Rethrow | — | throw (catch only) | yes | - |
@@ -165,7 +165,7 @@ Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b
 - **Unwind cursor**: Consumes each entered `RegionId` and steps strictly up the original PC's ancestors; `EndFinally` requires its matching active record.
 - **Await**: An unsigned nonzero `top` gives the first unused register. Reset the unused tail to null before suspending, including slots left by earlier iterations. Zero keeps the full window. Dispatches Host objects through a unary native adapter, sharing the scheduling and generation-checked cancellation protocol with pending waits.
 
-- `MakeConstTable` and `MakeConstArray` read a flat vector of scalar pool entries incrementally. The table stores one unique symbol per value. The array omits keys. Each execution owns its mutable container. Dictionary entries keep source order and normal overwrite semantics.
+- `MakeConstTable` and `MakeConstArray` read a flat vector of scalar pool entries incrementally. The table stores a constant ID for each string or integer key in source order. The key format requires B02 revision 3. The array omits keys. Each execution owns its mutable container. Dictionary entries keep source order and normal overwrite semantics.
 ## Literals and collection capture
 
 - **Text pools**: Release builds externalize UTF-8 constants via `Text{offset, len}`. `VerifiedProgram::bind_text_pool` verifies the descriptor digest, UTF-8, and character boundaries, sharing one immutable `Arc<Vec<u8>>` across sessions under each VM's allocation ledger.

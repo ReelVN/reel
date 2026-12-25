@@ -297,10 +297,17 @@ pub(super) fn validate_descriptor(
                     ErrorKind::Encoding,
                     "dictionary template lengths or type",
                 )?;
-                for &key in keys {
-                    symbol(p, key)?;
+                b.work(keys.len() as u64)?;
+                for key in keys {
+                    check(
+                        matches!(
+                            get(&p.constants, key.0, "literal key")?,
+                            Const::Int(_) | Const::Utf8(_) | Const::Text { .. }
+                        ),
+                        ErrorKind::Encoding,
+                        "dictionary template requires string or integer keys",
+                    )?;
                 }
-                unique_slice(keys, |key| key.0, b, "duplicate literal field")?;
             }
             if let Some(id) = item {
                 ty(p, *id)?;

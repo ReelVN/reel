@@ -19,7 +19,7 @@ Aside is a dynamic embedded scripting language implemented in safe Rust (`#![for
 - **Type names** use lower case. Multiword names include `text_buffer` and `byte_buffer`. Use `future` for an asynchronous result, `binding` for an observable reference and `dict` for a dictionary.
 - **Collections**:
   - `array` (`array<T>`): mutable O(1) indexed sequence with slice, search, `map`, `filter`, and stable `sort`. Array literals evaluate and append each element from left to right. A failed element check stops evaluation before the next element.
-  - `dict`: mutable insertion-ordered hash map (`d.name` accesses `d["name"]`; own keys precede built-in methods). Hashable keys: scalars, strings, bytes, and hashable tuples.
+  - `dict`: mutable insertion-ordered hash map (`d.name` accesses `d["name"]`; own keys precede built-in methods). Scalars, strings, bytes and hashable tuples can be keys. Integer `1` and string `"1"` are distinct keys. A later assignment or spread replaces the value at the first insertion position. Large literal-key dictionaries can be built incrementally within the same register limit.
   - `tuple`: immutable value-compared sequence (`()`, `(a,)`, `(a, b)`).
 - **Equality**: Scalars and tuples compare by value (`0 == -0.0 == 0.0`, `NaN != NaN`); mutable objects, instances, and closures compare by identity.
 - **Optional types**: Gradual annotations (`any`, primitives, unions `T | null`, string-literal unions, tuples, records `{x: int, opt?: string}`, `fn(...) -> R`, `enum`, classes, and registered host types) with branch narrowing on `is` and `== null`.

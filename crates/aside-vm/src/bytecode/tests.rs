@@ -526,7 +526,7 @@ fn gallery(op: Opcode) -> BytecodePackage {
     if matches!(op, Opcode::MakeConstTable | Opcode::MakeConstArray) {
         f.descriptors.push(Descriptor::Literal {
             keys: if op == Opcode::MakeConstTable {
-                vec![SymbolId(4)]
+                vec![ConstId(2)]
             } else {
                 vec![]
             },

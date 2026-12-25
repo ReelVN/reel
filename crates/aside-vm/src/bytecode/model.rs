@@ -54,7 +54,7 @@ impl Reg {
     }
 }
 
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 pub const LANGUAGE_VERSION: u32 = 1;
 pub const HOST_ABI_VERSION: u32 = 1;
 
@@ -494,9 +494,9 @@ pub enum Descriptor {
     Sequence(RegWindow, Option<TypeId>),
     Dict(Vec<[Reg; 2]>),
     DictSources(Vec<DictSource>),
-    /// A fresh collection built from scalar constants. Tables have one symbol per value.
+    /// A fresh collection built from scalar constants. Tables use string or integer keys in source order.
     Literal {
-        keys: Vec<SymbolId>,
+        keys: Vec<ConstId>,
         values: Vec<ConstId>,
         item: Option<TypeId>,
     },

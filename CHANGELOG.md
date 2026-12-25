@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Large dictionaries with literal keys no longer reserve two registers per entry. Integer and string keys keep their types in constant tables. Rebuild bytecode and re-export game packages for B02 revision 3.
+
 - Story jumps now wait for the requested audio position and queued segments before switching music. Rust hosts can check a held voice with `AudioActivityService::prepared`. Pausing or changing speed during a stream read wakes the next eligible decoder.
 - A clipped group at the end of a frame no longer crops the whole crossfade. WGPU includes the aligned readback buffer when selecting screenshot quality under a tight target budget.
 - The compiler and `package-size` now include the shared program header in retained memory. VM admission charges it once.

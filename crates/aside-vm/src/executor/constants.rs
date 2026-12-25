@@ -31,10 +31,14 @@ pub(super) enum ConstantLoad {
 
 impl ConstantLoad {
     pub(super) fn allocation_bytes(self, heap: &Heap) -> u64 {
+        heap.object_allocation_bytes(self.objects())
+    }
+
+    fn objects(self) -> usize {
         match self {
             Self::Ready(_) => 0,
-            Self::BigInt(_) | Self::Bytes(..) => heap.object_allocation_bytes(1),
-            Self::Tuple(_) => heap.object_allocation_bytes(2),
+            Self::BigInt(_) | Self::Bytes(..) => 1,
+            Self::Tuple(_) => 2,
         }
     }
 }
@@ -260,29 +264,36 @@ impl Vm {
             return Ok(true);
         };
         let load = self.plan_constant(id);
-        let key = keys.get(index as usize).copied();
-        let (work, growth) = if let Some(key) = key {
-            let len = package.symbols[key.index()].len() as u64;
-            (
-                len + 3,
-                self.heap.append_growth(builder, 2)? + self.heap.object_allocation_bytes(1) + len,
-            )
+        let key_id = keys.get(index as usize);
+        let key = key_id.map(|&k| self.plan_constant(k));
+        let (work, growth) = if let Some(id) = key_id {
+            let len = match &package.constants[id.index()] {
+                Const::Utf8(s) => s.len() as u64,
+                Const::Text { len, .. } => u64::from(*len),
+                _ => 0,
+            };
+            (len + 3, self.heap.append_growth(builder, 2)?)
         } else {
             (
                 2 + self.heap.array_item_work(builder)?,
                 self.heap.append_growth(builder, 1)?,
             )
         };
-        if !meter.take(0, work, growth + load.allocation_bytes(&self.heap)) {
+        let objects = load.objects() + key.map_or(0, ConstantLoad::objects);
+        if !meter.take(0, work, growth + self.heap.object_allocation_bytes(objects)) {
             return Ok(false);
         }
         let result = self.materialize_constant(load).and_then(|value| {
             let value = value.expect("verified scalar");
             if let Some(key) = key {
                 let key = self
+                    .materialize_constant(key)?
+                    .expect("verified scalar key");
+                let pos = self
                     .heap
-                    .alloc_string(&self.program.package().symbols[key.index()])?;
-                self.heap.dict_store(builder, index, key, value)
+                    .dict_index_candidate(builder, key, 0)?
+                    .expect("verified key type");
+                self.heap.dict_store(builder, pos, key, value)
             } else {
                 self.heap.array_push(builder, value)
             }
