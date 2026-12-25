@@ -359,7 +359,6 @@ mod tests {
                 package: "ux0:/game/game.asb".into(),
                 saves: "ux0:/game/saves".into(),
                 output: "ux0:/results/run".into(),
-                vm_timing: false,
                 source_atlas: None,
                 frame: None,
             },

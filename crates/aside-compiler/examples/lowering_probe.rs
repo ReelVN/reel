@@ -189,8 +189,7 @@ fn main() {
     let emit_verify_us = time.elapsed().as_micros();
     let allocation = region.change();
     let retained = allocation.bytes_allocated - allocation.bytes_deallocated;
-    // There is no seed package in this workload; the ledger must exactly match
-    // newly retained Vec/String allocations. Verifier scratch has been dropped.
+    // No seed is borrowed here. All retained storage belongs to the output.
     assert_eq!(
         result.stats.capacity_bytes, retained,
         "lowering capacity ledger differs from real retained allocation"

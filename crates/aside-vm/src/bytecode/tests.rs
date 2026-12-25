@@ -825,17 +825,13 @@ fn decoder_capacity_accounting_matches_actual_allocator_residency() {
             program = Some(VerifiedProgram::decode(&bytes, limits()).unwrap());
         });
         let program = program.unwrap();
-        let expected = program.stats().owned_capacity_bytes - std::mem::size_of::<RuntimePackage>()
-            + program.shared_header_bytes();
+        let expected = program.stats().owned_capacity_bytes;
         assert_eq!(
             retained.bytes_current as usize, expected,
             "compact retained capacity {name}"
         );
         assert!(
-            retained.bytes_max as usize
-                <= raw_owned
-                    + program.stats().validation_scratch_peak
-                    + program.shared_header_bytes(),
+            retained.bytes_max as usize <= expected + program.stats().validation_scratch_peak,
             "compact allocation peak {name}"
         );
     }
@@ -1122,14 +1118,10 @@ fn verified_native_cache_capacity_matches_actual_retained_allocation() {
     let stats = program.stats();
     assert_eq!(
         allocation.bytes_current as usize,
-        stats.owned_capacity_bytes - std::mem::size_of::<BytecodePackage>()
-            + program.shared_header_bytes()
+        stats.owned_capacity_bytes
     );
     assert!(
-        allocation.bytes_max as usize
-            <= stats.owned_capacity_bytes - std::mem::size_of::<BytecodePackage>()
-                + program.shared_header_bytes()
-                + stats.validation_scratch_peak
+        allocation.bytes_max as usize <= stats.owned_capacity_bytes + stats.validation_scratch_peak
     );
     let allocation = allocation_counter::measure(|| {
         let shared = program.clone();

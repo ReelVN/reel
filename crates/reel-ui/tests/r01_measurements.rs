@@ -57,7 +57,6 @@ fn simultaneous_frames_and_recycled_command_storage() {
             RecordWidget::new(workload(count, payload)),
             Affine::IDENTITY,
         );
-        let pool = pool();
         let mut previous = None;
         let mut recycled = None;
         let mut export_ns = Vec::with_capacity(20);
@@ -87,7 +86,8 @@ fn simultaneous_frames_and_recycled_command_storage() {
             if let Some(prior) = previous.replace(frame) {
                 let ptr = prior.commands().headers().as_ptr();
                 assert_ne!(storage, ptr);
-                paired_bytes = paired_bytes.max(pool.usage().bytes);
+                paired_bytes = paired_bytes
+                    .max(prior.storage_bytes() + previous.as_ref().unwrap().storage_bytes());
                 bridge.recycle(prior);
                 recycled = Some(ptr);
             }
@@ -97,6 +97,7 @@ fn simultaneous_frames_and_recycled_command_storage() {
         let headers = frame.commands().len();
         let old_bytes = headers * size_of::<FrameCommand>();
         assert!(capacity < old_bytes);
+        assert_eq!(paired_bytes, 2 * frame.storage_bytes());
         export_ns.sort_unstable();
         println!(
             "draws={count} path={payload} ops={headers} header_bytes={} command_capacity={capacity} frame_bytes={} pair_bytes={paired_bytes} peak_live_delta={live_peak} samples=20 export_ns_p50={} export_ns_p95={} allocations={allocations} reallocations={reallocations} allocated_bytes={allocated}",

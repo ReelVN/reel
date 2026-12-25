@@ -23,7 +23,6 @@ pub(super) struct Capture {
 impl Capture {
     pub(super) fn from_environment(options: &mut PlayerOptions) -> Result<Option<Self>, Error> {
         let Some(path) = std::env::var_os("REEL_PERFORMANCE_CONFIG") else {
-            crate::performance::set_vm_profiling_enabled(false)?;
             return Ok(None);
         };
         let request = Request::read(Path::new(&path))?;
@@ -109,7 +108,6 @@ mod tests {
             package: "game.asb".into(),
             saves: "measurement-saves".into(),
             output: output.clone(),
-            vm_timing: false,
             source_atlas: None,
             frame: Some(crate::performance::capture::FrameCaptureOptions {
                 label: "scene".into(),

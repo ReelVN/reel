@@ -83,8 +83,6 @@ impl Plan {
     }
 }
 
-// One growable ticket owns all temporary vectors and GroupPlan stack capacity.
-// GroupPlan's reserve callback reports each allocation increment.
 fn plan_drawing(frame: &RenderFrame, outer: Affine, size: [u32; 2]) -> Option<Row> {
     let drawing = frame.drawing();
     let commands = drawing.commands();

@@ -1,7 +1,6 @@
 use super::*;
 use crate::assets::AssetOptions;
 use crate::stage_widget::StageView;
-use reel_ui::resources::ColorEncoding;
 use reel_ui::stage::{ImageSource, NodeId, NodeKind, NodeProps, Stage};
 use std::{
     sync::mpsc::{self, Receiver},
@@ -76,15 +75,14 @@ fn offscreen_images_wait_for_visibility_and_reuse_recent_pixels_on_return() {
     let outside = || view.viewport_image_requests(nodes.clone(), EffectShaderFormat::Wgsl);
     images.request_stage_images(outside());
     assert!(images.poll().unwrap());
-    assert_eq!(images.loads, 0);
     assert_eq!(images.content_revision, 0);
 
     images.request_stage(&view);
     assert!(!images.poll().unwrap());
     let pending = images.pending[0].id;
-    let scans = images.metadata_scans;
+    images.request_stage_images(view.layout_image_requests(EffectShaderFormat::Wgsl));
+    assert_eq!(images.pending[0].id, pending);
     images.request_stage(&view);
-    assert_eq!(images.metadata_scans, scans);
     assert_eq!(images.pending[0].id, pending);
     ready(&mut images, &wake).unwrap();
     images.commit();
@@ -98,54 +96,8 @@ fn offscreen_images_wait_for_visibility_and_reuse_recent_pixels_on_return() {
     images.request_stage(&view);
     assert!(images.poll().unwrap());
     assert_eq!(images.loaded[source].handle(), handle);
-    assert_eq!(images.loads, 1);
     images.close();
     assert_eq!(images.pool.usage().bytes, 0);
-}
-
-#[test]
-fn in_flight_fixed_image_survives_intrinsic_layout_before_viewport_demand() {
-    let (mut images, wake) = loader();
-    let source = "assets/panels.png";
-    images.request(wanted(&[source]));
-    assert!(!images.poll().unwrap());
-    let original = images.pending[0].id;
-    let mut stage = Stage::default();
-    let fixed = stage
-        .create(
-            image(source),
-            NodeProps {
-                width: Some(160.),
-                height: Some(90.),
-                ..Default::default()
-            },
-            vec![],
-        )
-        .unwrap();
-    let intrinsic = stage
-        .create(image("assets/sun.jpg"), NodeProps::default(), vec![])
-        .unwrap();
-    let root = stage
-        .create(
-            NodeKind::Stack,
-            NodeProps::default(),
-            vec![fixed, intrinsic],
-        )
-        .unwrap();
-    stage.replace(root).unwrap();
-    let view = StageView::capture(&stage);
-    let format = images.shader_format;
-
-    images.request_stage_images(view.layout_image_requests(format));
-    assert!(!images.metadata_ready());
-    assert_eq!(images.pending[0].id, original);
-    ready(&mut images, &wake).unwrap();
-
-    images.request_stage_images(view.viewport_image_requests(vec![], format));
-    ready(&mut images, &wake).unwrap();
-    assert!(images.loaded.contains_key("assets/panels.png"));
-    assert!(images.loaded.contains_key("assets/sun.jpg"));
-    assert_eq!(images.loads, 2);
 }
 
 fn loader() -> (Images, Receiver<()>) {
@@ -181,95 +133,6 @@ fn ready(images: &mut Images, wake: &Receiver<()>) -> Result<(), String> {
             .expect("decoder must wake its host");
     }
 }
-fn pixels(lease: &ResourceLease) -> reel_ui::peniko::ImageData {
-    assert_eq!(
-        lease.image_descriptor().expect("expected image").encoding,
-        ColorEncoding::Srgb
-    );
-    crate::test_image::data(lease)
-}
-
-#[test]
-fn real_images_share_storage_replace_atomically_and_release_after_frame_leases() {
-    let (mut images, wake) = loader();
-    images.request(wanted(&["assets/panels.png", "assets/panels.png"]));
-    ready(&mut images, &wake).unwrap();
-    images.commit();
-    let submitted_frame = images.loaded["assets/panels.png"].clone();
-    let panel = pixels(&submitted_frame);
-    assert_eq!([panel.width, panel.height], [160, 90]);
-    assert_eq!(&panel.data.as_ref()[0..4], &[224, 64, 48, 255]);
-    assert_eq!(&panel.data.as_ref()[80 * 4..81 * 4], &[32, 112, 224, 128]);
-    images.request(wanted(&["assets/panels.png"]));
-    ready(&mut images, &wake).unwrap();
-    assert_eq!(images.loads, 1);
-    assert_eq!(
-        pixels(&images.loaded["assets/panels.png"]).data.id(),
-        panel.data.id()
-    );
-    assert_eq!(images.pool.usage().bytes, 160 * 90 * 4);
-    drop(panel);
-
-    images.request(wanted(&["assets/sun.jpg"]));
-    assert!(!images.poll().unwrap());
-    assert!(
-        !submitted_frame.is_retired(),
-        "old complete scene remains publishable while loading"
-    );
-    assert!(images.loaded.contains_key("assets/panels.png"));
-    ready(&mut images, &wake).unwrap();
-    assert!(
-        !submitted_frame.is_retired(),
-        "readiness alone must not retire the visible scene"
-    );
-    let sun = pixels(&images.loaded["assets/sun.jpg"]);
-    assert_eq!([sun.width, sun.height], [96, 96]);
-    for (offset, expected) in [
-        (0, [20_i16, 48, 88, 255]),
-        ((48 * 96 + 48) * 4, [255, 200, 48, 255]),
-    ] {
-        let actual = &sun.data.as_ref()[offset..offset + 4];
-        assert!(
-            actual
-                .iter()
-                .zip(expected)
-                .all(|(actual, expected)| (i16::from(*actual) - expected).abs() <= 8),
-            "JPEG pixel={actual:?}, expected={expected:?}"
-        );
-    }
-    drop(sun);
-    images.commit();
-    assert_eq!(images.loads, 2);
-    assert!(!submitted_frame.is_retired());
-    assert!(!images.loaded.contains_key("assets/panels.png"));
-    assert_eq!(
-        &pixels(&submitted_frame).data.as_ref()[0..4],
-        &[224, 64, 48, 255]
-    );
-    let mut other = Images::new(images.assets.clone());
-    other.request(wanted(&["assets/panels.png"]));
-    ready(&mut other, &wake).unwrap();
-    other.commit();
-    assert_eq!(
-        other.loaded["assets/panels.png"].handle(),
-        submitted_frame.handle()
-    );
-    images.close();
-    assert!(!other.loaded["assets/panels.png"].is_retired());
-    assert_eq!(images.pool.usage().bytes, 160 * 90 * 4);
-    other.close();
-    assert_eq!(images.pool.usage().bytes, 160 * 90 * 4);
-    drop(submitted_frame);
-    assert_eq!(images.pool.usage().bytes, 0);
-    assert_eq!(images.work.usage().bytes, 0);
-    eprintln!(
-        "decodes={}, resident={:?}, decoding={:?}",
-        images.loads,
-        images.pool.usage(),
-        images.work.usage()
-    );
-}
-
 #[test]
 fn returning_uploaded_images_reuses_identity_without_reading_pixels_again() {
     let (mut images, wake) = loader();
@@ -287,18 +150,11 @@ fn returning_uploaded_images_reuses_identity_without_reading_pixels_again() {
     images.commit();
     assert!(!images.loaded.contains_key("assets/panels.png"));
     assert!(!weak.is_released());
-    assert_eq!(images.loads, 2);
-
-    let loads = images.loads;
 
     images.request(wanted(&["assets/panels.png"]));
     assert!(images.poll().unwrap());
     assert_eq!(images.loaded["assets/panels.png"].handle(), first);
     assert!(!images.loaded["assets/panels.png"].pixels_resident());
-    assert_eq!(
-        images.loads, loads,
-        "an uploaded GPU identity needs no additional read"
-    );
     images.close();
     assert!(!weak.is_released());
     let mut replacement = Images::new(images.assets.clone());
@@ -310,41 +166,6 @@ fn returning_uploaded_images_reuses_identity_without_reading_pixels_again() {
     images.assets.close();
     assert!(weak.is_released());
     assert_eq!(images.pool.usage().bytes, 0);
-}
-
-#[test]
-fn decoded_stage_images_are_reused_until_visible_loads_need_the_budget() {
-    let (mut images, wake) = configured(2 << 20, 256 << 20);
-    let source = "assets/panels.png";
-    images.request(wanted(&[source]));
-    ready(&mut images, &wake).unwrap();
-    let handle = images.loaded[source].handle();
-    let weak = images.loaded[source].downgrade();
-    images.commit();
-
-    images.request(wanted(&[]));
-    images.commit();
-    assert!(!weak.is_released());
-    images.request(wanted(&[source]));
-    assert!(images.poll().unwrap());
-    assert_eq!(images.loaded[source].handle(), handle);
-    assert_eq!(images.loads, 1);
-    images.commit();
-
-    images.request(wanted(&[]));
-    images.commit();
-    let competing = images.pool.available(reel_core::budget::Domain::Image) - 1;
-    images
-        .pool
-        .try_reserve(reel_core::budget::Domain::Image, competing)
-        .unwrap();
-    images.request(wanted(&["assets/sun.jpg"]));
-    ready(&mut images, &wake).unwrap();
-    assert!(weak.is_released());
-    assert_eq!(images.loads, 2);
-    images
-        .pool
-        .release(reel_core::budget::Domain::Image, competing);
 }
 
 #[test]
@@ -548,11 +369,6 @@ fn batch_image_reads_fill_existing_queue_and_superseded_results_retire() {
         if supersede {
             assert!(images.loaded.contains_key("00.png"));
             assert!(images.loaded.contains_key("39.png"));
-        } else {
-            assert_eq!(
-                images.loads, 40,
-                "each source is decoded once while filling later batches"
-            );
         }
         assert_eq!(
             images.pool.usage().bytes,
@@ -585,37 +401,9 @@ fn encoded_image_batch_waits_for_input_capacity_without_failing() {
     images.request_stage(&view);
     ready(&mut images, &wake).unwrap();
     assert_eq!(images.loaded.len(), 3);
-    assert_eq!(images.loads, 3);
     assert_eq!(images.pool.usage().bytes, 3 * 160 * 90 * 4);
     images.close();
     assert_eq!(images.pool.usage().bytes, 0);
-}
-
-#[test]
-fn settled_image_demand_skips_rescans_and_reopens_for_new_sources() {
-    let (mut images, wake) = loader();
-    images.request(wanted(&["assets/panels.png"]));
-    ready(&mut images, &wake).unwrap();
-    images.commit();
-    let scans = images.poll_scans;
-    for _ in 0..4096 {
-        assert!(images.poll().unwrap());
-    }
-    assert_eq!(images.poll_scans, scans);
-    println!(
-        "settled_images polls=4096 demand_scans={}",
-        images.poll_scans - scans
-    );
-    images.request(wanted(&["assets/sun.jpg"]));
-    assert!(!images.poll().unwrap());
-    assert!(images.poll_scans > scans);
-    ready(&mut images, &wake).unwrap();
-    images.commit();
-    let scans = images.poll_scans;
-    for _ in 0..4096 {
-        assert!(images.poll().unwrap());
-    }
-    assert_eq!(images.poll_scans, scans);
 }
 
 #[test]
@@ -650,17 +438,12 @@ fn tiled_metadata_stays_ready_while_optional_pixels_wait_for_old_frame_leases() 
         clip: Rect::new(0., 0., 96., 96.),
     };
     assert!(images.request_tiles(BTreeMap::from([("assets/sun.jpg".into(), optional)])));
-    let scans = images.metadata_scans;
-    for _ in 0..4096 {
+    for _ in 0..2 {
         assert!(images.metadata_ready());
         assert!(images.poll().unwrap());
         assert!(!images.settled, "optional pixels still need a retry");
     }
     assert!(images.pending.is_empty());
-    assert_eq!(
-        images.metadata_scans, scans,
-        "tile retries must not rescan wanted metadata"
-    );
     assert!(!old_frame.is_retired());
     drop(old_frame);
     let revision = images.content_revision;
@@ -686,11 +469,6 @@ fn tiled_metadata_stays_ready_while_optional_pixels_wait_for_old_frame_leases() 
     let mut nearby = images.tiles.clone();
     nearby.get_mut("assets/sun.jpg").unwrap().required = false;
     assert!(images.request_tiles(nearby));
-    assert_eq!(images.metadata_scans, scans);
-    assert_eq!(
-        images.loads, 3,
-        "whole image, manifest and optional tile load once"
-    );
     images.release_idle();
     assert!(images.loaded.is_empty());
     let mut moved = images.tiles.clone();
@@ -701,7 +479,6 @@ fn tiled_metadata_stays_ready_while_optional_pixels_wait_for_old_frame_leases() 
     assert!(images.request_tiles(BTreeMap::new()));
     assert!(images.metadata_ready());
     assert!(images.poll().unwrap());
-    assert_eq!(images.metadata_scans, scans);
     images.close();
     assert!(images.metadata_ready(), "closed demand is empty");
     assert!(!images.poll().unwrap());

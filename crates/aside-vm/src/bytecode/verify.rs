@@ -8,7 +8,7 @@ mod descriptors;
 pub struct PackageStats {
     /// The measured wire size, before recompression when decoded from bytes.
     pub encoded_bytes: usize,
-    /// Includes inline package data and all retained package/derived capacities.
+    /// Bytes retained by the package, including the shared owner after verification.
     pub owned_capacity_bytes: usize,
     /// Retained verifier-derived metadata, already included in owned_capacity_bytes.
     pub derived_capacity_bytes: usize,
@@ -16,6 +16,7 @@ pub struct PackageStats {
     pub records: u64,
     pub declared_registers: u64,
     pub validation_work: u64,
+    /// Upper bound on transient bytes above the final retained size.
     pub validation_scratch_peak: usize,
 }
 /// Admission cost for an explicit clone into the compiler's ordinal-PC model.
@@ -101,9 +102,6 @@ struct DerivedLayouts {
     native_calls: native_calls::NativeCallPlans,
 }
 impl VerifiedProgram {
-    pub(crate) fn shared_header_bytes(&self) -> usize {
-        std::mem::size_of::<VerifiedData>() + 2 * std::mem::size_of::<usize>()
-    }
     /// Imports resolve to their original cell; access costs are independent of
     /// the number of source modules or the length of a reexport chain.
     pub fn global_binding(
@@ -234,6 +232,7 @@ impl VerifiedProgram {
     pub fn execution_capacity_bytes(&self) -> usize {
         self.stats().owned_capacity_bytes
     }
+    /// Measure the retained program, including any bound text pool.
     pub fn stats(&self) -> PackageStats {
         let mut stats = self.0.stats;
         if let Some(pool) = &self.1 {
@@ -275,8 +274,7 @@ impl VerifiedProgram {
             ErrorKind::Encoding,
             "text pool identity does not match bytecode",
         )?;
-        let unbound_capacity =
-            self.execution_capacity_bytes() - self.1.as_ref().map_or(0, TextPool::capacity_bytes);
+        let unbound_capacity = self.0.stats.owned_capacity_bytes;
         self.0.limits.allocation(
             unbound_capacity.checked_add(pool.capacity_bytes()),
             "package/text pool allocation",
@@ -508,11 +506,21 @@ pub fn verify(package: impl VerifiablePackage, limits: Limits) -> Result<Verifie
 }
 fn publish(
     package: RuntimePackage,
-    stats: PackageStats,
+    mut stats: PackageStats,
     layouts: DerivedLayouts,
     limits: Limits,
     canonical_encoded_size: bool,
 ) -> Result<VerifiedProgram, Error> {
+    // The wire measurement counted an inline RuntimePackage. Publishing
+    // moves that package into the shared allocation, alongside its layouts
+    // and the strong/weak reference counts.
+    let extra = size_of::<VerifiedData>() + 2 * size_of::<usize>() - size_of::<RuntimePackage>();
+    stats.owned_capacity_bytes = limits.allocation(
+        stats.owned_capacity_bytes.checked_add(extra),
+        "shared program storage",
+    )?;
+    stats.derived_capacity_bytes += extra;
+    stats.validation_scratch_peak = stats.validation_scratch_peak.saturating_sub(extra);
     Ok(VerifiedProgram(
         std::sync::Arc::new(VerifiedData {
             package,
@@ -643,15 +651,21 @@ fn compact_package(
         sources: p.sources,
     };
     stats.instruction_bytes = instruction_bytes;
-    let measured = super::codec::measure(&package, limits)?;
+    // The layouts stay live during the final source-size measurement.
+    let measured = super::codec::measure(
+        &package,
+        Limits {
+            max_allocation_bytes: limits.max_allocation_bytes - stats.derived_capacity_bytes,
+            ..limits
+        },
+    )?;
     stats.encoded_bytes = measured.0;
     stats.owned_capacity_bytes = measured.1 + stats.derived_capacity_bytes;
     stats.records = measured.2;
     stats.validation_work = budget.work;
-    stats.validation_scratch_peak = stats
-        .validation_scratch_peak
-        .max((original_capacity + budget.peak).saturating_sub(stats.owned_capacity_bytes))
-        .max(original_peak.saturating_sub(stats.owned_capacity_bytes))
+    stats.validation_scratch_peak = original_peak
+        .max(original_capacity + budget.peak)
+        .saturating_sub(stats.owned_capacity_bytes)
         .max(if package.sources.is_empty() {
             0
         } else {

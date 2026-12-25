@@ -1,4 +1,14 @@
-use super::{BTreeMap, Frame, Value, counter_statistics, json};
+use super::{BTreeMap, Frame, Value, json};
+
+fn counter_statistics(mut values: Vec<u64>) -> Value {
+    values.sort_unstable();
+    if values.is_empty() {
+        return json!({"samples":0});
+    }
+    let [p50, p95, p99] = super::percentiles(&values);
+    json!({"samples":values.len(), "total":values.iter().sum::<u64>(),
+        "p50":p50,"p95":p95,"p99":p99,"max":values.last()})
+}
 
 pub(super) fn summarize(rows: &[&Frame]) -> Value {
     let observed: Vec<_> = rows

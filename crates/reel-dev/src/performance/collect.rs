@@ -148,7 +148,6 @@ mod tests {
             package: "ux0:/game/game.asb".into(),
             saves: "ux0:/game/saves".into(),
             output: "ux0:/results/run".into(),
-            vm_timing: false,
             source_atlas: None,
             frame: None,
         };
@@ -163,7 +162,7 @@ mod tests {
         let mut status =
             serde_json::json!({"schema":1,"state":"complete","request":manifest.request});
         validate_status(&status, &manifest).unwrap();
-        status["request"]["vm_timing"] = true.into();
+        status["request"]["package"] = "other.asb".into();
         assert!(validate_status(&status, &manifest).is_err());
         status["request"] = serde_json::Value::Null;
         assert!(validate_status(&status, &manifest).is_err());
@@ -176,7 +175,6 @@ mod tests {
             package: "game.asb".into(),
             saves: "saves".into(),
             output: "reports".into(),
-            vm_timing: false,
             source_atlas: None,
             frame: None,
         };

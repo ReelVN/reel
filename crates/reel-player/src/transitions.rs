@@ -410,7 +410,6 @@ mod tests {
         assert_eq!(transitions.resources().len(), 1);
         let drawn = transitions.resources()[0].clone();
         assert!(!transitions.request_masks([&mask].into_iter(), &assets));
-        assert_eq!(transitions.masks.as_ref().unwrap().images.loads, 1);
         assert!(transitions.request_masks(std::iter::empty(), &assets));
         assert!(transitions.ready() && transitions.resources().is_empty());
         assert!(!drawn.is_retired());

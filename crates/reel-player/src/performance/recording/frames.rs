@@ -275,13 +275,11 @@ impl Frames {
         writeln!(out, "[reel-frame-report] begin")?;
         writeln!(
             out,
-            "frame_metadata\tversion=1\tcapacity={}\trecent_capacity={CAPACITY}\tslow_capacity={SLOW_CAPACITY}\tslow_selection=active_us\tdropped={}\tdiscarded_segment_loops={}\tpending_loops={}\ttiming=submission_intervals_and_nested_wall_time\tvm_execution_counts={}\tvm_profiling={}\tthread_profiling={}\tthread_vm_stride=127\tvm_counter_interval=presentation_submission\tvm_invalid_reasons=0:valid,1:first_or_segment,2:no_vm,3:identity_changed,4:counter_reset\tupdate_kind=projection_published\tclock_update_counts=false",
+            "frame_metadata\tversion=1\tcapacity={}\trecent_capacity={CAPACITY}\tslow_capacity={SLOW_CAPACITY}\tslow_selection=active_us\tdropped={}\tdiscarded_segment_loops={}\tpending_loops={}\ttiming=submission_intervals_and_nested_wall_time\tthread_profiling={}\tthread_vm_stride=127\tupdate_kind=projection_published\tclock_update_counts=false",
             CAPACITY + SLOW_CAPACITY,
             self.dropped,
             self.discarded_loops,
             self.pending.loops,
-            false,
-            false,
             cfg!(feature = "thread-profiling")
         )?;
         for (id, label) in &self.labels {
@@ -593,6 +591,4 @@ mod tests {
         assert_eq!((frame.loop_begin, frame.loop_end), (3, 4));
         assert_eq!((frame.update_begin, frame.update_end), (6, 6));
     }
-
-
 }

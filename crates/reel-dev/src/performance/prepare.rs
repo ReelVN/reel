@@ -107,7 +107,6 @@ pub(super) fn game(options: Prepare) -> Result<()> {
         package,
         saves,
         output,
-        vm_timing: options.vm_timing,
         source_atlas: options.source_atlas.map(|v| v == "on"),
         frame: options.frame.map(|label| FrameCaptureOptions {
             label,

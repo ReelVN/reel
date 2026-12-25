@@ -15,8 +15,6 @@ pub mod performance;
 pub mod platform;
 pub mod player;
 pub mod presentation;
-#[cfg(feature = "profiling")]
-pub use performance::set_vm_profiling_enabled;
 #[cfg(test)]
 mod test_image;
 

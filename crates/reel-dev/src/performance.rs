@@ -64,8 +64,6 @@ struct Prepare {
     /// Label emulator measurements separately from hardware measurements.
     #[arg(long, value_parser = ["host", "vita", "emulator"])]
     environment: Option<String>,
-    #[arg(long)]
-    vm_timing: bool,
     /// Exact game title at which to retain an accepted frame (Vita).
     #[arg(long)]
     frame: Option<String>,

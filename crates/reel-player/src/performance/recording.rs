@@ -4,7 +4,10 @@ use reel_core::profile::{GeometryUploads, NAMES, Sample};
 use std::{
     collections::VecDeque,
     io::{self, Write},
-    sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     time::Instant,
 };
 
@@ -22,149 +25,26 @@ mod frames;
 mod timeline;
 #[cfg(any(target_os = "vita", test))]
 pub(crate) use device::DeviceSample;
-static VM_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static GPU_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-const VM_NAMES: [&str; 24] = [
-    "fn",
-    "pc",
-    "main",
-    "derived_task",
-    "derived_pending",
-    "stage_ready",
-    "feedback",
-    "native_entries",
-    "native_resumes",
-    "slices",
-    "last_instructions",
-    "last_work",
-    "gc_phase",
-    "collections",
-    "gc_units",
-    "pending_bytes",
-    "file",
-    "source",
-    "instructions",
-    "work",
-    "derived_starts",
-    "derived_outputs",
-    "script_binding_hits",
-    "script_binding_misses",
-];
-const ABSENT: u64 = u64::MAX;
-static VM_REQUESTED: AtomicBool = AtomicBool::new(true);
-static VM_SEQUENCE: AtomicU32 = AtomicU32::new(0);
-static VM_SESSION: AtomicU32 = AtomicU32::new(0);
-static VM_EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-static VM_AT_MS: AtomicU64 = AtomicU64::new(0);
-static VM_SAMPLE: [AtomicU64; VM_NAMES.len()] = [const { AtomicU64::new(ABSENT) }; VM_NAMES.len()];
-
-/// The live thread requests one snapshot per second. The event loop otherwise
-/// reads only the memory ledger and this flag, without walking VM task frames.
-fn publish_vm(story: Option<&Game>, _timing: bool) {
-    if !VM_REQUESTED.swap(false, Ordering::Relaxed) {
-        return;
-    }
-    let sample = vm_sample(story);
-    VM_SEQUENCE.fetch_add(1, Ordering::AcqRel);
-    for (slot, value) in VM_SAMPLE.iter().zip(sample) {
-        slot.store(value, Ordering::Relaxed);
-    }
-    let at_ms = VM_EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64;
-    VM_AT_MS.store(at_ms, Ordering::Relaxed);
-    VM_SEQUENCE.fetch_add(1, Ordering::Release);
-}
-
-fn vm_sample(story: Option<&Game>) -> [u64; VM_NAMES.len()] {
-    let Some(story) = story else {
-        return [ABSENT; VM_NAMES.len()];
-    };
-    let adapter = &story.session;
-    let vm = adapter.vm();
-    let task = vm.task_id();
-    let location = task.and_then(|task| vm.task_location(task).ok().flatten());
-    let derived_task =
-        task.is_some_and(|task| vm.reactive_task_output(task).ok().flatten().is_some());
-    let stats = vm.stats();
-    [
-        location.map_or(ABSENT, |location| u64::from(location.code.function.0)),
-        location.map_or(ABSENT, |location| u64::from(location.pc.0)),
-        u64::from(task.is_some() && task == adapter.task()),
-        u64::from(derived_task),
-        u64::from(vm.heap().derived_pending()),
-        u64::from(adapter.stage_ready()),
-        u64::from(adapter.virtual_feedback_boundary()),
-        stats.native_entries,
-        stats.native_resumes,
-        stats.slices,
-        u64::from(stats.usage.instructions),
-        stats.usage.work,
-        match vm.heap().phase() {
-            aside_vm::GcPhase::Idle => 0,
-            aside_vm::GcPhase::Mark => 1,
-            aside_vm::GcPhase::Weak => 2,
-            aside_vm::GcPhase::Sweep => 3,
-        },
-        stats.heap.collections,
-        stats.heap.gc_units,
-        stats.heap.pending_bytes,
-        location
-            .and_then(|location| location.source)
-            .map_or(ABSENT, |source| u64::from(source.file.0)),
-        location
-            .and_then(|location| location.source)
-            .map_or(ABSENT, |source| u64::from(source.start)),
-        stats.cumulative_instructions,
-        stats.cumulative_work,
-        stats.derived_starts,
-        stats.derived_outputs,
-        stats.script_binding_hits,
-        stats.script_binding_misses,
-    ]
-}
-
-fn append_vm(line: &mut String) {
-    use std::fmt::Write as _;
-    let sequence = VM_SEQUENCE.load(Ordering::Acquire);
-    if !sequence.is_multiple_of(2) {
-        return;
-    }
-    let sample: [u64; VM_NAMES.len()] =
-        std::array::from_fn(|i| VM_SAMPLE[i].load(Ordering::Relaxed));
-    let at_ms = VM_AT_MS.load(Ordering::Relaxed);
-    std::sync::atomic::fence(Ordering::Acquire);
-    if sequence != VM_SEQUENCE.load(Ordering::Acquire) {
-        return;
-    }
-    let _ = write!(
-        line,
-        " vm_sample={} vm_session={} vm_at_ms={at_ms} vm_age_ms={} vm_counter_window=main_thread_snapshot phase_window=live_thread_period vm_state=",
-        sequence / 2,
-        VM_SESSION.load(Ordering::Relaxed),
-        (VM_EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64).saturating_sub(at_ms)
-    );
-    for (name, value) in VM_NAMES.into_iter().zip(sample) {
-        if value != ABSENT {
-            let _ = write!(line, "{name}:{value},");
-        }
-    }
-}
+static VM_BYTES: AtomicU64 = AtomicU64::new(0);
+static GPU_BYTES: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) struct Live {
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    stop: mpsc::SyncSender<()>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 impl Live {
     pub(crate) fn start() -> io::Result<Self> {
         drop(crate::media::take_profile_report());
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let stopped = stop.clone();
+        let (stop, stopped) = mpsc::sync_channel(1);
         // Unoptimized snapshot/formatting calls retain larger temporary frames.
         let stack_bytes = if cfg!(debug_assertions) {
             256 << 10
         } else {
             64 << 10
         };
-        let thread = std::thread::Builder::new().name("reel-probe".into()).stack_size(stack_bytes)
+        let thread = std::thread::Builder::new()
+            .name("reel-probe".into())
+            .stack_size(stack_bytes)
             .spawn(move || {
                 use std::fmt::Write as _;
                 let start = Instant::now();
@@ -172,22 +52,15 @@ impl Live {
                 let mut geometry = GeometryUploads::snapshot();
                 let mut line = String::with_capacity(8192);
                 let mut effect_rows = Vec::with_capacity(reel_render::profiling::EFFECT_CAPACITY);
-                let mut next_live = Instant::now() + std::time::Duration::from_secs(1);
-                let interval = std::time::Duration::from_millis(1000);
-                eprintln!("[reel-probe] live sampling started; elapsed us and completed calls; nested phases overlap; VM counters cumulative, last_* latest slice; gc_phase idle=0 mark=1 weak=2 sweep=3; fn/pc identify the last selected task; vm_sample advances on main-thread snapshots; frame report pairs VM counters with submission timing");
-                while !stopped.load(Ordering::Relaxed) {
-                    let deadline = Instant::now() + interval;
-                    while !stopped.load(Ordering::Relaxed) {
-                        let remaining = deadline.saturating_duration_since(Instant::now());
-                        if remaining.is_zero() { break; }
-                        std::thread::sleep(remaining);
-                    }
-                    if stopped.load(Ordering::Relaxed) { break; }
+                let interval = std::time::Duration::from_secs(1);
+                eprintln!("[reel-probe] live sampling started, nested phase times overlap");
+                while let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(interval) {
                     if let Some(report) = crate::media::take_profile_report() {
-                        let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), report.as_bytes());
+                        let _ = std::io::Write::write_all(
+                            &mut std::io::stderr().lock(),
+                            report.as_bytes(),
+                        );
                     }
-                    if Instant::now() >= next_live {
-                    next_live = Instant::now() + std::time::Duration::from_secs(1);
                     let current = Sample::snapshot();
                     let delta = current.delta(previous);
                     previous = current;
@@ -195,10 +68,17 @@ impl Live {
                     let uploads = current_geometry.delta(geometry);
                     geometry = current_geometry;
                     line.clear();
-                    let _ = write!(line, "[reel-probe] t_ms={} vm={} gpu={} active=", start.elapsed().as_millis(),
-                        VM_BYTES.load(Ordering::Relaxed), GPU_BYTES.load(Ordering::Relaxed));
+                    let _ = write!(
+                        line,
+                        "[reel-probe] t_ms={} vm={} gpu={} active=",
+                        start.elapsed().as_millis(),
+                        VM_BYTES.load(Ordering::Relaxed),
+                        GPU_BYTES.load(Ordering::Relaxed)
+                    );
                     for (i, elapsed) in Sample::active().iter().enumerate() {
-                        if let Some(elapsed) = elapsed { let _ = write!(line, "{}:{}ms,", NAMES[i], elapsed / 1000); }
+                        if let Some(elapsed) = elapsed {
+                            let _ = write!(line, "{}:{}ms,", NAMES[i], elapsed / 1000);
+                        }
                     }
                     line.push_str(" work=");
                     for (i, name) in NAMES.iter().enumerate() {
@@ -207,14 +87,11 @@ impl Live {
                         }
                     }
                     let _ = write!(line, " geometry_upload={}/{}", uploads.bytes, uploads.calls);
-                    append_vm(&mut line);
                     eprintln!("{line}");
                     if device::append_live(&mut line) {
                         eprintln!("{line}");
                     }
                     effects::print(&mut effect_rows, &mut line, start.elapsed().as_millis());
-                    }
-                    VM_REQUESTED.store(true, Ordering::Relaxed);
                 }
                 effects::print(&mut effect_rows, &mut line, start.elapsed().as_millis());
             })?;
@@ -226,7 +103,7 @@ impl Live {
 }
 impl Drop for Live {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        let _ = self.stop.send(());
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -288,8 +165,6 @@ pub(crate) struct Recording {
 }
 impl Recording {
     pub(crate) fn new() -> Self {
-        VM_SESSION.fetch_add(1, Ordering::Relaxed);
-        VM_REQUESTED.store(true, Ordering::Relaxed);
         let startup = Row {
             phases: Sample::take(),
             ..Default::default()
@@ -401,14 +276,6 @@ impl Recording {
         });
         VM_BYTES.store(vm, Ordering::Relaxed);
         GPU_BYTES.store(gpu, Ordering::Relaxed);
-        #[cfg(feature = "performance")]
-        let timing = self
-            .active
-            .as_ref()
-            .is_none_or(|active| active.request.vm_timing);
-        #[cfg(not(feature = "performance"))]
-        let timing = true;
-        publish_vm(story, timing);
         let elapsed = self.started.elapsed().as_micros() as u64;
         let active = started.elapsed().as_micros() as u64;
         let phases = Sample::take();

@@ -231,8 +231,6 @@ pub(super) struct Results {
     owned_remaining: usize,
     owned_dirty: bool,
     owner_revision: u64,
-    #[cfg(test)]
-    pub(super) owned_inspections: usize,
 }
 impl Results {
     pub(super) fn request_presentation(&mut self) -> Result<u64, AdapterError> {
@@ -630,10 +628,6 @@ impl Results {
             self.owner_revision = owner_revision;
         }
         for _ in 0..self.owned_remaining.min(64) {
-            #[cfg(test)]
-            {
-                self.owned_inspections += 1;
-            }
             let root = self.owned[0];
             let heap = vm.heap_mut();
             let weak = heap.root_value(root)?;

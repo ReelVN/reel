@@ -454,8 +454,6 @@ pub(super) struct Narrative {
     reading: Value,
     auto_condition: Value,
     reading_values: [Value; 7],
-    #[cfg(test)]
-    pub(super) reading_publishes: usize,
     history: Option<history::History>,
 }
 
@@ -567,8 +565,6 @@ impl Narrative {
             reading,
             auto_condition,
             reading_values: [Value::NULL; 7],
-            #[cfg(test)]
-            reading_publishes: 0,
             history: None,
         })
     }
@@ -606,10 +602,6 @@ impl Narrative {
         if !previous.same_bits(value) {
             publish(heap, self.reading, field as u32, value)?;
             *previous = value;
-            #[cfg(test)]
-            {
-                self.reading_publishes += 1;
-            }
         }
         Ok(())
     }

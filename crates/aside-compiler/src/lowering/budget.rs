@@ -32,13 +32,10 @@ impl Budget {
         metadata_bytes: usize,
     ) -> Result<bc::VerifiedProgram, Box<Error>> {
         let package_limit = limits.max_allocation_bytes;
-        // The verifier counts the inline package. Lowering counts only its heap
-        // allocations, and must also leave room for the retained source metadata.
         let available = self
             .limits
             .max_capacity_bytes
-            .saturating_sub(metadata_bytes)
-            .saturating_add(size_of::<bc::BytecodePackage>());
+            .saturating_sub(metadata_bytes);
         limits.max_allocation_bytes = available.min(package_limit);
         bc::verify(package, limits).map_err(|cause| {
             let kind = if cause.allocation_limit_exceeded && available < package_limit {
@@ -60,8 +57,7 @@ impl Budget {
     ) -> Result<Stats, Box<Error>> {
         let stats = program.stats();
         // Scratch overlaps the verifier's derived metadata, then goes away.
-        let retained =
-            stats.owned_capacity_bytes - size_of::<bc::BytecodePackage>() + metadata_bytes;
+        let retained = stats.owned_capacity_bytes + metadata_bytes;
         let peak = retained + stats.validation_scratch_peak;
         self.capacity(peak.saturating_sub(self.stats.capacity_bytes))?;
         self.stats.capacity_bytes = retained;

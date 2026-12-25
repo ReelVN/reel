@@ -65,7 +65,7 @@ impl Buffer {
     }
 }
 
-/// Owns all staging charged to one submission, including its in-flight mappings.
+/// Keeps staging buffers alive until the submission completes.
 pub(super) struct Batch {
     pub buffers: Vec<Buffer>,
 }

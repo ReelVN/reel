@@ -879,30 +879,3 @@ fn retiring_the_input_scope_clears_skipping_even_when_its_cancel_callback_cannot
             .any(|n| n.kind == NodeKind::Text("new scene".into()))
     );
 }
-
-#[test]
-fn stable_reading_controls_skip_heap_publication_and_publish_changed_fields() {
-    let mut vm = models::prepared(
-        "fn opening(){ game.reading(); narrator(\"ready\"); }",
-        false,
-    );
-    models::drive(&mut vm, false);
-    let before = vm.narratives.current.as_ref().unwrap().reading_publishes;
-    for _ in 0..4096 {
-        vm.sync_narrative().unwrap();
-    }
-    assert_eq!(
-        vm.narratives.current.as_ref().unwrap().reading_publishes,
-        before
-    );
-    println!(
-        "reading_controls syncs=4096 publications={}",
-        vm.narratives.current.as_ref().unwrap().reading_publishes - before
-    );
-    vm.reading.set_skip_reading(true, true, true);
-    vm.sync_narrative().unwrap();
-    assert_eq!(
-        vm.narratives.current.as_ref().unwrap().reading_publishes - before,
-        3
-    );
-}

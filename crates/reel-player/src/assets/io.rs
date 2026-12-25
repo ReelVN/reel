@@ -111,8 +111,6 @@ impl Reading {
 pub struct DirectoryIo(FileIo);
 /// Indexed archives, mounted in declaration order (last matching entry wins).
 pub struct PackIo(FileIo);
-#[cfg(test)]
-type ReadObserver = std::sync::Arc<dyn Fn(IoId, usize, usize, usize) + Send + Sync>;
 struct FileIo {
     worker: Worker<(IoId, Request), IoEvent>,
     indexes: Option<Arc<pack::MountedIndexes>>,
@@ -162,22 +160,6 @@ pub enum ArchiveOverlay {
 }
 
 impl PackIo {
-    #[cfg(test)]
-    pub(super) fn observed(
-        archives: Archives,
-        temporary: &BudgetPool,
-        metadata: &BudgetPool,
-        limits: QueueLimits,
-        wake: WakeSignal,
-        observer: ReadObserver,
-    ) -> Result<Self, IoError> {
-        Ok(Self(FileIo::build(
-            Files::Pack(pack::Files::open(archives, None, temporary, metadata)?),
-            limits,
-            wake,
-            Some(observer),
-        )))
-    }
     /// Transfer already opened volumes and the optional directory overlay to the worker.
     /// Compressed entries share one fixed workspace charged to `temporary` until
     /// the IO worker exits. Raw-only mounts allocate no decoding workspace.
@@ -311,20 +293,6 @@ impl<'a> ReadFile<'a> {
 }
 impl FileIo {
     fn new(files: Files, limits: QueueLimits, wake: WakeSignal) -> Self {
-        Self::build(
-            files,
-            limits,
-            wake,
-            #[cfg(test)]
-            None,
-        )
-    }
-    fn build(
-        files: Files,
-        limits: QueueLimits,
-        wake: WakeSignal,
-        #[cfg(test)] observer: Option<ReadObserver>,
-    ) -> Self {
         let (indexes, cursor_bytes) = match &files {
             Files::Pack(files) => (
                 files.immutable_indexes(),
@@ -360,19 +328,6 @@ impl FileIo {
                         Request::Read(mut reading) => {
                             let mut files = files.lock().unwrap();
                             let result = reading.step(&mut files, cancelled, read_ahead);
-                            #[cfg(test)]
-                            if let Some(observer) = &observer {
-                                let seeks = match &*files {
-                                    Files::Pack(files) => files.seek_calls(),
-                                    _ => 0,
-                                };
-                                observer(
-                                    id,
-                                    reading.request.output.as_slice().len(),
-                                    reading.request.output.as_slice().as_ptr() as usize,
-                                    seeks,
-                                );
-                            }
                             drop(files);
                             if matches!(result, Ok(false)) {
                                 return Step::Continue((id, Request::Read(reading)));

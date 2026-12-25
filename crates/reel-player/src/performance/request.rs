@@ -18,9 +18,6 @@ pub struct Request {
     pub saves: PathBuf,
     /// Directory receiving frames.tsv, optional frozen.tsv and status.json.
     pub output: PathBuf,
-    /// Enable sampled interpreter internals; defaults to false.
-    #[serde(default)]
-    pub vm_timing: bool,
     /// Optional diagnostic override; omission preserves the renderer's policy.
     #[serde(default)]
     pub source_atlas: Option<bool>,
@@ -143,7 +140,6 @@ mod tests {
         let text = r#"{"version":1,"package":"game.asb","saves":"saves","output":"results"}"#;
         let request: Request = serde_json::from_str(text).unwrap();
         request.validate().unwrap();
-        assert!(!request.vm_timing);
         assert_eq!(request.source_atlas, None);
         assert!(request.frame.is_none());
         for bad in [

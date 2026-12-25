@@ -1021,10 +1021,6 @@ fn mixed_prepared_background_keeps_particle_sprite_and_rejects_tiled_sprite() {
     );
     let widget = SceneWidget::new(root, &mut BTreeMap::new());
     assert!(widget.image.is_none());
-    assert_eq!(
-        images.loads, 1,
-        "metadata path reuses the one decoded sprite"
-    );
 
     let original_kind = stage.node(background).unwrap().kind.clone();
     let original_props = stage.node(background).unwrap().props.clone();
@@ -1115,10 +1111,6 @@ fn mixed_prepared_background_keeps_particle_sprite_and_rejects_tiled_sprite() {
     assert!(
         error.contains("whole PNG, JPEG or .reel-texture sprite"),
         "{error}"
-    );
-    assert_eq!(
-        images.loads, 1,
-        "known unsupported manifests are rejected before tile IO"
     );
 }
 

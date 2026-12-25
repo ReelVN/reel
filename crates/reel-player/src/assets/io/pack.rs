@@ -104,10 +104,6 @@ pub(super) struct Location {
 }
 
 impl Files {
-    #[cfg(test)]
-    pub(super) fn seek_calls(&self) -> usize {
-        self.files.iter().map(File::seek_calls).sum()
-    }
     pub(super) fn open(
         archives: Archives,
         overlay: Option<directory::Files>,

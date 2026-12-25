@@ -21,7 +21,6 @@ impl Output {
             package: "game.asb".into(),
             saves: "saves".into(),
             output: self.0.clone(),
-            vm_timing: false,
             source_atlas: None,
             frame: None,
         }

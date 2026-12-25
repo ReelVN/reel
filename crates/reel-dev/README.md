@@ -9,9 +9,7 @@ Repository checks write logs under `target/reel-artifacts/`. Commands that take 
 | `check` | Run the Aside compiler test suite |
 | `deps` | Verify shared UI types and platform dependency boundaries |
 | `audio-regression [--release]` | Run audio-library regression checks |
-| `audio-probe` | Measure PCM allocation and background release costs |
-| `compiler-probe PROBE [MODE]` | Measure `frontend`, `semantic` or `lowering` work and allocations on Unix with GNU time |
-| `measure BUILD_JSON TARGET [TEST_ARGS]` | Measure `contracts` or `r01_measurements` from Cargo JSON with GNU time |
+| `audio-probe` | Check callback allocations, frees, latency and off-thread reclamation |
 | `debug PROJECT OUTPUT` | Run project source and record a manually reproduced capture |
 | `perf --help` | Build, measure, and verify games via the distribution player |
 | `frame-cost SCOPE INPUT OUTPUT [LIMITS_JSON]` | Compute per-segment submission intervals and phase percentiles from a profiling log |
@@ -21,23 +19,18 @@ Repository checks write logs under `target/reel-artifacts/`. Commands that take 
 
 For `frame-cost` and `render-cost`, set `SCOPE` to `host`, `vita` or `emulator`. Submission intervals measure the time between submissions. GPU service time and display cadence require separate measurements.
 
-Build the selected compiler probe before running it.
+Run compiler allocation and frame storage measurements from the repository root. The compiler example lowers 1,000 functions. The UI test measures simultaneous frames and reuse of command storage.
 
 ```sh
-cargo build --locked -p aside-compiler --release --example lowering_probe
-cargo run --locked -p reel-dev -- compiler-probe lowering
+cargo run --locked --offline --release -p aside-compiler --example lowering_probe -- 1000 plain
+cargo test --locked --offline --release -p reel-ui --test r01_measurements -- --nocapture --test-threads=1
 ```
 
 ## Package and save inspection
 
 ### `save-inspect`
 
-Reads committed saves via `DirectorySaves::list/read` and prints JSON to stdout (file size, metadata, decode time, host object/value counts, native resource kinds, and continuation frames with up to 32 bindings per frame).
-
-- `--slot ID`: inspect a single slot.
-- `--max-snapshot-bytes N`: defaults to `16777216`.
-- `--native-kind KIND` (repeatable, e.g. `reel.activity.clock`): include scalar fields, short strings (up to 256 UTF-8 bytes), object references, and incoming dict/`State` references (up to 32 per resource).
-- Unexposed internal fields (`SavedReading` controls, wait tickets) report `unavailable`; invalid records exit nonzero.
+Pass `--saves DIRECTORY` to read committed story slots and print JSON. Each decoded slot reports its game, chapter, story version, pending site, file size and read time. Inspection does not execute the story. Use `--slot ID` to inspect a single slot. The default `--max-slot-bytes` limit is 16,777,216 bytes.
 
 ### `package-size`
 
@@ -59,7 +52,6 @@ cargo run --locked -p reel-dev -- perf run target/reel-artifacts/host-run
 ```
 
 - Exit workloads via `game.exit()` or close the window normally.
-- Pass `--vm-timing` to sample VM execution time (integer VM work counts are always recorded).
 - `summary.json` records wall time, submission counts (including idle time), and interval percentiles across playback segments.
 
 ## Verify a release
@@ -88,7 +80,7 @@ cargo run --locked -p reel-dev -- perf verify path/to/run --policy path/to/relea
 ```
 
 - `environment` is `host`, `vita`, or `emulator`, matching `perf prepare`.
-- Scene timing evaluates complete submission intervals after the first presentation in each scene; optional `max_vm_bytes` and `max_gpu_bytes` check observed memory ledgers.
+- Scene timing evaluates complete submission intervals after the first presentation in each scene; optional `max_vm_bytes` and `max_gpu_bytes` check observed memory usage.
 - Missing scenes/intervals or failed exports produce `verification.json` with the failed stage and exit nonzero.
 
 ### Vita & Vita3K runs
@@ -121,7 +113,7 @@ Pass `--frame "Exact game title" --accepted-frame 3 --repetitions 3` to `perf pr
 cargo run --locked -p reel-dev -- debug path/to/project path/to/capture
 ```
 
-Reproduce the issue in the window and close it, then inspect `player.log`, `reports/status.json`, and `reports/summary.json`. Pass `--vm-timing` for interpreter timing or `--save-directory` to load a specific save.
+Reproduce the issue in the window and close it, then inspect `player.log`, `reports/status.json`, and `reports/summary.json`. Pass `--save-directory` to load a specific save.
 
 Build the hardware checks separately from the host tools with the same VitaSDK and shader compiler used for the player.
 

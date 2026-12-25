@@ -33,14 +33,14 @@ The high-level compiler helpers derive native links from the verified seed. Host
 ### Editor integration and named types
 
 - Parameters preserve registered names, literal defaults, and optional source type refinements (including read/write property types and constant-argument result refinements).
-- `NamedType` registers nominal types (name, version, base types, callable/awaitable contracts) shared across analysis, bytecode lowering, and snapshot restoration fingerprints.
+- `NamedType` registers nominal types (name, version, base types, callable/awaitable contracts) shared by analysis, bytecode lowering and runtime registration.
 - Assemble extra globals in a local vector before publishing the API. For example, start with `let mut globals = aside_std::prelude().to_vec();`, append the extension's symbols and assign `api.globals = globals.into();`. Subsequent analysis shares that array.
 - After building the declarations, call `Api::environment()` once. Use `environment.resolver(&aliases)` for project analysis and share its globals through `AnalysisOptions.hosts`. The environment indexes the complete visible members supplied by each `NamedType`. `ModuleResolver::has_closed_members` enables missing-member diagnostics on these types. Runtime registration and bytecode verification remain separate.
-- `NamedType::registration()` derives a shared per-type method table (`HostTypeSupport::methods`) from bound member declarations. Property reads check own host fields first, then the shared method table; reading a method yields a GC/snapshot-traced `BoundNative`.
+- `NamedType::registration()` derives a shared per-type method table (`HostTypeSupport::methods`) from bound member declarations. Property reads check own host fields first, then the shared method table; reading a method yields a GC-traced `BoundNative`.
 
 ### Argument access in handlers
 
-`Vm::host_provided_arguments` and `with_host_provided_arguments` borrow only explicitly supplied arguments in source order with their resolved parameter indices (omitting defaults and bound receivers, keeping explicit `null`), which native frames retain across continuations, GC, and snapshots.
+`Vm::host_provided_arguments` and `with_host_provided_arguments` borrow only explicitly supplied arguments in source order with their resolved parameter indices (omitting defaults and bound receivers, keeping explicit `null`), which native frames retain across continuations and garbage collection.
 
 Run the complete host integration example in [extension tests](../crates/aside-host/tests/extension/main.rs):
 
@@ -100,7 +100,7 @@ Read array elements via `Heap::sequence_len` and `Heap::sequence_get`. A `#[asid
 - `Vm::bind_native(receiver, function)` creates an immutable callable bound to `receiver` as its required first parameter (resolved once from the admitted program's `FunctionId`). Supplying the receiver again at a call site raises a duplicate-argument error.
 - `Vm::bind_callable(object, function)` makes an existing host object with properties directly callable via the same bound-method path.
 
-Both paths run inside `NativeFrame`, preserving declared effects, wait permissions, GC roots, and snapshots. Reel exposes node methods (`add`, `remove`, `clear`) this way.
+Both paths run inside `NativeFrame`, preserving declared effects, wait permissions, and GC roots. Reel exposes node methods (`add`, `remove`, `clear`) this way.
 
 ## Describe host properties
 
@@ -121,7 +121,7 @@ enum Field {
 Declaration order defines `Field::index()` and `Field::PROPERTIES`. Defaults: `name` is lowercase variant name (use explicit `name` for multi-word names), `ty` is `Any`, and `default` is `null`.
 - `Property::parameter()` exposes each field as a node constructor parameter.
 - `Field::validate` checks an individual field; `validate = fn_name` supplies a custom `fn(&Heap, Value) -> Result<(), HeapError>`.
-- `Field::validate_host` plugs into `HostPropertyValidator::new("sample.gauge", 1, Field::validate_host)`, passed to `Heap::alloc_host` (and `registry.register_validator(&VALIDATOR)` for snapshots) to enforce cross-field invariants before updates publish. Readonly writes are rejected prior to validation.
+- `Field::validate_host` plugs into `HostPropertyValidator::new(Field::validate_host)`, passed to `Heap::alloc_host` to enforce cross-field invariants before updates publish. Readonly writes are rejected prior to validation.
 - `PropertySchema::documentation(index)` reads each variant's English `///` comment for editor hover.
 
 ### Observable properties

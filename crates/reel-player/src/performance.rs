@@ -7,17 +7,6 @@ pub mod frame_archive;
 #[cfg(any(target_os = "vita", feature = "window", test))]
 pub(crate) mod recording;
 
-/// Select sampled VM timing for subsequent slices on the calling thread.
-/// Disabled timing issues no observer clocks or timing-counter writes. The
-/// supplied VM budget clock and execution semantics retain their ordinary path.
-pub fn set_vm_profiling_enabled(enabled: bool) -> Result<bool, &'static str> {
-    if enabled {
-        Err("vm-timing=on is no longer supported")
-    } else {
-        Ok(false)
-    }
-}
-
 #[cfg(feature = "performance")]
 mod request;
 #[cfg(feature = "performance")]

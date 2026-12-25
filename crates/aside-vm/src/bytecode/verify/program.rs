@@ -406,13 +406,16 @@ pub(super) fn validate_program(
             records,
             declared_registers: registers,
             validation_work: b.work,
-            validation_scratch_peak: b.peak.max(if p.sources.is_empty() {
-                0
-            } else if source_extent.is_some() {
-                super::super::compression::INFLATE_WORKSPACE_BYTES
-            } else {
-                super::super::compression::COMPRESSION_SCRATCH
-            }),
+            validation_scratch_peak: b
+                .peak
+                .max(if p.sources.is_empty() {
+                    0
+                } else if source_extent.is_some() {
+                    super::super::compression::INFLATE_WORKSPACE_BYTES
+                } else {
+                    super::super::compression::COMPRESSION_SCRATCH
+                })
+                .saturating_sub(derived_capacity_bytes),
         },
         DerivedLayouts {
             constant_slots: slots,

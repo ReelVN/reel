@@ -12,7 +12,7 @@ Reel is a cross-platform engine for visual novels and 2D narrative games. Author
 
 - Compose custom dialogue, UI, animation, and effects on a single stage tree.
 - Support vertical text, ruby annotations, and inline translations.
-- Save story state at named checkpoints and rebuild UI on load.
+- Save chapter progress and choices, then rebuild the scene with the current UI on load.
 - Develop on Windows, macOS, or Linux. Export to desktop, PS Vita, Android, and WebGPU browsers.
 
 ## Start a project

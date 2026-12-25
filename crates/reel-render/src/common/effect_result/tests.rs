@@ -1,5 +1,16 @@
 use super::*;
 
+fn resident_outputs<T>(cache: &Cache<T>) -> usize {
+    cache
+        .0
+        .lock()
+        .unwrap()
+        .entries
+        .iter()
+        .filter(|entry| entry.output.is_some())
+        .count()
+}
+
 #[test]
 fn early_lookup_requires_complete_ordered_image_sources() {
     use crate::test_support::r01_fixture;
@@ -484,7 +495,7 @@ fn changing_parameters_keep_bounded_observations_until_dependencies_stabilize() 
             second.observe()
         };
         cache.publish(second);
-        assert_eq!(cache.test_stats().0, if frame == 0 { 2 } else { 0 });
+        assert_eq!(resident_outputs(&cache), if frame == 0 { 2 } else { 0 });
         assert_eq!(cache.0.lock().unwrap().entries.len(), 2);
         assert_eq!(
             cache.lookup_content(&probe(&first_effect, grid(), scene.clone())),
@@ -553,7 +564,7 @@ fn changed_dependencies_wait_for_submission_then_restore_retention_without_relea
     for _ in 0..32 {
         cache.submitted();
     }
-    assert_eq!(cache.test_stats().0, 0);
+    assert_eq!(resident_outputs(&cache), 0);
 }
 
 #[test]
@@ -574,8 +585,8 @@ fn cold_results_reclaim_incrementally_without_invalidating_a_flight_owner() {
     for _ in 0..31 {
         cache.submitted();
     }
-    assert_eq!(cache.test_stats().0, 1);
+    assert_eq!(resident_outputs(&cache), 1);
     cache.submitted();
-    assert_eq!(cache.test_stats().0, 0);
+    assert_eq!(resident_outputs(&cache), 0);
     assert_eq!(Arc::strong_count(&flight), 1);
 }

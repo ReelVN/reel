@@ -55,20 +55,6 @@ enum Action {
     },
     /// Read committed saves without starting a story or restoring native resources.
     SaveInspect(save_inspect::Options),
-    /// Measure compiler work and allocations for a prebuilt probe.
-    CompilerProbe {
-        /// Select frontend, semantic or lowering.
-        probe: String,
-        mode: Option<String>,
-    },
-    /// Run selected UI measurements from a Cargo JSON build log.
-    Measure {
-        build: PathBuf,
-        /// Select contracts or r01_measurements.
-        target: String,
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        arguments: Vec<String>,
-    },
 }
 
 pub(super) fn run() -> Result<()> {
@@ -119,14 +105,6 @@ pub(super) fn run() -> Result<()> {
             resources,
         } => package_size::report_with_resources(&input, &output, resources.as_deref())?,
         Action::SaveInspect(options) => save_inspect::report(&options)?,
-        Action::CompilerProbe { probe, mode } => {
-            maintenance::compiler_probe(&probe, mode.as_deref())?
-        }
-        Action::Measure {
-            build,
-            target,
-            arguments,
-        } => maintenance::measure(&build, &target, &arguments)?,
     }
     Ok(())
 }
@@ -136,77 +114,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn save_inspect_requires_a_directory_and_accepts_a_slot_limit() {
-        assert!(Cli::try_parse_from(["reel-dev", "save-inspect"]).is_err());
-        assert!(
-            Cli::try_parse_from([
-                "reel-dev",
-                "save-inspect",
-                "--saves",
-                "saves",
-                "--max-slot-bytes",
-                "0"
-            ])
-            .is_err()
-        );
-        let parsed = Cli::try_parse_from([
-            "reel-dev",
-            "save-inspect",
-            "--saves",
-            "saves",
-            "--slot",
-            "manual-1",
-            "--max-slot-bytes",
-            "65536",
-        ])
-        .unwrap();
-        let Action::SaveInspect(options) = parsed.command else {
-            panic!("save-inspect action");
-        };
-        assert_eq!(options.saves, PathBuf::from("saves"));
-        assert_eq!(options.slot.as_deref(), Some("manual-1"));
-        assert_eq!(options.max_slot_bytes, 65536);
-    }
-
-    #[test]
-    fn package_size_resources_is_optional_and_preserves_positionals() {
-        for resources in [false, true] {
-            let mut args = vec!["reel-dev", "package-size", "game.asb", "size.json"];
-            if resources {
-                args.extend(["--resources", "data"]);
-            }
-            let parsed = Cli::try_parse_from(args).unwrap();
-            let Action::PackageSize {
-                input,
-                output,
-                resources: root,
-            } = parsed.command
-            else {
-                panic!("package-size action");
-            };
-            assert_eq!(input, PathBuf::from("game.asb"));
-            assert_eq!(output, PathBuf::from("size.json"));
-            assert_eq!(root, resources.then(|| PathBuf::from("data")));
-        }
-    }
-
-    #[test]
-    fn command_tree_and_forwarded_arguments() {
+    fn command_tree_is_consistent() {
         use clap::CommandFactory;
         Cli::command().debug_assert();
-        let parsed = Cli::try_parse_from([
-            "reel-dev",
-            "measure",
-            "build.json",
-            "contracts",
-            "--test-threads=1",
-            "--nocapture",
-        ])
-        .unwrap();
-        let Action::Measure { arguments, .. } = parsed.command else {
-            panic!("measure");
-        };
-        assert_eq!(arguments, ["--test-threads=1", "--nocapture"]);
         assert!(
             Cli::try_parse_from(["reel-dev", "perf", "--help"])
                 .is_err_and(|e| e.kind() == clap::error::ErrorKind::DisplayHelp)

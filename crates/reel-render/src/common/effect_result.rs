@@ -451,8 +451,6 @@ struct State<T> {
     next: usize,
     submitted: u64,
     cursor: usize,
-    #[cfg(test)]
-    hits: [usize; 2],
 }
 impl<T> Default for State<T> {
     fn default() -> Self {
@@ -461,8 +459,6 @@ impl<T> Default for State<T> {
             next: 1,
             submitted: 0,
             cursor: 0,
-            #[cfg(test)]
-            hits: [0; 2],
         }
     }
 }
@@ -599,24 +595,7 @@ impl<T: Clone> Cache<T> {
             diagnostics::record(std::slice::from_ref(entry), probe);
             return None;
         };
-        let hit = (entry.token, output.clone());
-        #[cfg(test)]
-        {
-            state.hits[anchor.0 as usize] += 1;
-        }
-        Some(hit)
-    }
-    #[cfg(test)]
-    pub(crate) fn test_stats(&self) -> (usize, [usize; 2]) {
-        let state = self.0.lock().unwrap();
-        (
-            state
-                .entries
-                .iter()
-                .filter(|entry| entry.output.is_some())
-                .count(),
-            state.hits,
-        )
+        Some((entry.token, output.clone()))
     }
     /// Preparation is private to a candidate. It cannot be observed by another
     /// candidate until the renderer successfully submits the producing work.

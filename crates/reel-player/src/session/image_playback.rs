@@ -18,7 +18,6 @@ fn delayed_image_replacement_rejects_a_preload_receipt_after_loading() {
     drive(&mut driver);
     settle(&mut driver, &mut bridge, root, &wake);
     let first = frame(&mut driver, &mut bridge, root, 1);
-    assert_eq!(driver.images.loads, 1);
     assert!(driver.dialogue_needs_time());
     driver.advance_dialogue(0, 10.).unwrap();
 
@@ -48,7 +47,6 @@ fn delayed_image_replacement_rejects_a_preload_receipt_after_loading() {
     );
     settle(&mut driver, &mut bridge, root, &wake);
     assert!(!driver.images_pending());
-    assert_eq!(driver.images.loads, 2);
     assert!(driver.images.is_required("assets/sun.jpg"));
     assert_eq!(image_pixel_ids(&first), old_pixels);
 

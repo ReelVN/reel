@@ -21,9 +21,6 @@ pub struct DebugOptions {
     /// Use an existing save directory, or use a fresh directory in this capture.
     #[arg(long)]
     save_directory: Option<PathBuf>,
-    /// Include sampled Aside interpreter timing.
-    #[arg(long)]
-    vm_timing: bool,
 }
 
 /// Run source and write a reviewable record when the window closes.
@@ -63,7 +60,6 @@ pub fn debug(options: DebugOptions) -> Result<()> {
             package: project.join("build/dev/game.asb"),
             saves,
             output: directory.join("reports"),
-            vm_timing: options.vm_timing,
             source_atlas: None,
             frame: None,
         },

@@ -1,4 +1,4 @@
-//! Borrow a complete ordered image source; save its charged records on admission.
+//! Borrow ordered inputs during lookup and retain them only on admission.
 use super::*;
 use crate::common::{scissor::Scissor, scopes};
 

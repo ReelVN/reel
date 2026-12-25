@@ -142,8 +142,7 @@ enum Phase {
 }
 
 impl Phase {
-    /// A worker owns each active ticket until collection. Terminal results
-    /// belong to their consumers and need no submission work either.
+    /// Active work belongs to a worker until collection. Consumers own terminal results.
     fn needs_submission(&self) -> bool {
         matches!(
             self,
@@ -622,8 +621,7 @@ impl Assets {
         load.phase = Phase::Describe(plan.indexed.clone());
         self.enqueue(load)
     }
-    /// Return only the demand still missing from the output pool. An admitted
-    /// decode already owns its output ticket even while the worker is running.
+    /// A running decoder already owns its output buffer. Report the remaining demand.
     pub(crate) fn unreserved_tile_bytes(&self, id: LoadId, plan: &TilePlan) -> u64 {
         let service = self.0.borrow();
         let Some(load) = service.loads.get(&id) else {

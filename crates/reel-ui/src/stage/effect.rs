@@ -571,8 +571,7 @@ impl EffectProgram {
                 .eq(other.parameters.iter().map(|p| p.ty))
     }
 
-    /// Owned structural capacity, for the caller's shared program budget ticket.
-    /// Each shared program is charged once, independently of its consumer count.
+    /// Structural capacity including the shared owner and its parameter names.
     pub fn storage_bytes(&self) -> usize {
         size_of::<Self>()
             + 2 * size_of::<usize>()

@@ -300,7 +300,6 @@ fn prepared_tiles_match_contiguous_image_through_rotated_camera() {
             "the compared viewport contains the patterned image"
         );
         let resident = renderer.usage();
-        let loads = tiled.images.loads;
         let warm = prepare_frame(&mut renderer, &tiled_frame);
         assert_eq!(
             renderer.usage().resources,
@@ -313,7 +312,6 @@ fn prepared_tiles_match_contiguous_image_through_rotated_camera() {
             resident.targets,
             "warm frame reuses its attachments"
         );
-        assert_eq!(tiled.images.loads, loads);
         let direct_frame = frame(&direct, &mut direct_bridge, index as u64 + 1);
         let expected = read_pixels(&mut oracle_renderer, &direct_frame);
         for y in 4..416 {
@@ -336,8 +334,7 @@ fn prepared_tiles_match_contiguous_image_through_rotated_camera() {
             "working set follows viewport, not full world"
         );
         eprintln!(
-            "camera view={index} decoded_requests={} tiles={} cpu_resident={} cpu_peak={} gpu_tiled_resident={} gpu_upload_peak={} max_pixel_error={max_error}",
-            tiled.images.loads,
+            "camera view={index} tiles={} cpu_resident={} cpu_peak={} gpu_tiled_resident={} gpu_upload_peak={} max_pixel_error={max_error}",
             tiled.images.loaded.len(),
             tiled.images.pool.usage().bytes,
             tiled.images.pool.usage().peak_bytes,

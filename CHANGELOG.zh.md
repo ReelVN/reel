@@ -4,6 +4,9 @@
 
 ## 未发布
 
+- 编译器和 `package-size` 现在把共享程序头计入常驻内存，VM 加载时只计一次。
+- 编译器和 UI 测量改用 Cargo 直接运行，删除 `reel-dev compiler-probe` 和 `reel-dev measure` 包装命令。具体命令见[仓库工具](crates/reel-dev/README.md)。
+- 性能采集保留帧提交间隔、实测阶段耗时和内存采样。删除 `--vm-timing`、Rust 性能开关、请求字段 `vm_timing` 和过时的解释器报表。旧采集请求需用 `reel-dev` 重新生成。
 - Rust 宿主现在为 `ReadRequest` 提供已分配的 `OwnedBytes` 目标缓冲。`BudgetPool` 通过 `try_reserve(domain, bytes)` 与 `release(domain, bytes)` 管理物理存储，报告当前字节数和同时占用峰值。
 - `DecodedSound::new` 接管 `Vec<Frame>` 并接收共享预算池。`AudioActivityService::new` 接收槽位数。`VideoLimits::budget` 覆盖解码工作区、画面和 PCM。视频解码器提供共享的 YUV 存储，并通过 `AudioFrames::new` 返回 PCM。
 - `GpuLimits::resource_bytes` 限制常驻纹理，`target_bytes` 限制渲染目标和截图读回空间。每轮上传量由 `image_upload_bytes_per_prepare` 控制。移除 `transient_bytes` 和 `Usage::transient` 字段。`PixelDemand::new(resources)` 对空列表返回 `None`。

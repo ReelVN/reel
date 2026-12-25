@@ -18,21 +18,13 @@ pub(crate) type File = Positioned<PlatformFile>;
 pub(crate) struct Positioned<R> {
     inner: R,
     position: Option<u64>,
-    #[cfg(test)]
-    native_seeks: usize,
 }
 impl<R> Positioned<R> {
     fn new(inner: R) -> Self {
         Self {
             inner,
             position: Some(0),
-            #[cfg(test)]
-            native_seeks: 0,
         }
-    }
-    #[cfg(test)]
-    pub(super) fn seek_calls(&self) -> usize {
-        self.native_seeks
     }
 }
 impl Positioned<PlatformFile> {
@@ -66,10 +58,6 @@ impl<R: Seek> Seek for Positioned<R> {
         {
             return Ok(position);
         }
-        #[cfg(test)]
-        {
-            self.native_seeks += 1;
-        }
         match self.inner.seek(from) {
             Ok(position) => {
                 self.position = Some(position);
@@ -87,6 +75,7 @@ impl<R: Seek> Seek for Positioned<R> {
 mod tests {
     use super::*;
     struct Fallible {
+        seeks: usize,
         cursor: io::Cursor<Vec<u8>>,
         fail_read: bool,
         fail_seek: bool,
@@ -103,6 +92,7 @@ mod tests {
     }
     impl Seek for Fallible {
         fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+            self.seeks += 1;
             if self.fail_seek {
                 self.fail_seek = false;
                 self.cursor.set_position(9);
@@ -115,6 +105,7 @@ mod tests {
     fn unique_position_tracks_interleaving_short_reads_and_failures() {
         let mut file = Positioned::new(Fallible {
             cursor: io::Cursor::new((0..16).collect()),
+            seeks: 0,
             fail_read: false,
             fail_seek: false,
         });
@@ -123,26 +114,26 @@ mod tests {
         file.read_exact(&mut bytes).unwrap();
         assert_eq!(bytes, [0, 1, 2, 3]);
         file.seek(SeekFrom::Start(4)).unwrap();
-        assert_eq!(file.seek_calls(), 0);
+        assert_eq!(file.inner.seeks, 0);
         file.seek(SeekFrom::Start(12)).unwrap();
         file.read_exact(&mut bytes).unwrap();
         file.seek(SeekFrom::Start(4)).unwrap();
         file.read_exact(&mut bytes).unwrap();
         assert_eq!(bytes, [4, 5, 6, 7]);
-        assert_eq!(file.seek_calls(), 2);
+        assert_eq!(file.inner.seeks, 2);
         file.inner.fail_read = true;
         assert!(file.read(&mut bytes).is_err());
         file.seek(SeekFrom::Start(8)).unwrap();
-        assert_eq!(file.seek_calls(), 3);
+        assert_eq!(file.inner.seeks, 3);
         file.inner.fail_seek = true;
         assert!(file.seek(SeekFrom::Start(10)).is_err());
         file.seek(SeekFrom::Start(8)).unwrap();
-        assert_eq!(file.seek_calls(), 5);
+        assert_eq!(file.inner.seeks, 5);
         file.seek(SeekFrom::End(-2)).unwrap();
         assert_eq!(file.read(&mut bytes).unwrap(), 2);
         assert_eq!(&bytes[..2], &[14, 15]);
         file.seek(SeekFrom::Start(16)).unwrap();
         assert_eq!(file.read(&mut bytes).unwrap(), 0);
-        assert_eq!(file.seek_calls(), 6);
+        assert_eq!(file.inner.seeks, 6);
     }
 }

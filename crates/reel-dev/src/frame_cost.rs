@@ -5,8 +5,6 @@ use serde_json::{Value, json};
 use std::{borrow::Cow, collections::BTreeMap, fs, path::Path};
 #[path = "frame_cost/desktop.rs"]
 mod desktop;
-#[path = "frame_cost/vm_steps.rs"]
-mod vm_steps;
 #[path = "frame_cost/wall.rs"]
 mod wall;
 
@@ -179,154 +177,6 @@ fn statistics(mut values: Vec<u64>, limit: Option<u64>) -> Value {
     json!({"samples":values.len(),"p50_us":p50,"p95_us":p95,"p99_us":p99,"max_us":values.last(),"limit_us":limit,"over_limit":limit.map(|limit|values.iter().filter(|&&value|value>limit).count())})
 }
 
-fn opcode_accounting_valid(values: &BTreeMap<String, u64>) -> bool {
-    let mut opcodes = values
-        .iter()
-        .filter(|(name, _)| name.starts_with("vm_opcode_") && name.ends_with("_count"))
-        .peekable();
-    opcodes.peek().is_some()
-        && opcodes.try_fold(0u64, |sum, (_, count)| sum.checked_add(*count))
-            == values.get("vm_instructions_count").copied()
-}
-
-fn counter_statistics(mut values: Vec<u64>) -> Value {
-    values.sort_unstable();
-    if values.is_empty() {
-        return json!({"samples":0});
-    }
-    let [p50, p95, p99] = percentiles(&values);
-    json!({"samples":values.len(), "total":values.iter().sum::<u64>(),
-        "p50":p50,"p95":p95,"p99":p99,"max":values.last()})
-}
-
-fn quantities(rows: &[&Frame], columns: &BTreeMap<String, u64>) -> Value {
-    let mut counted = 0;
-    let valid: Vec<_> = rows
-        .iter()
-        .copied()
-        .filter(|row| {
-            if row.values.get("vm_counts_valid") != Some(&1) {
-                return false;
-            }
-            counted += 1;
-            opcode_accounting_valid(&row.values)
-        })
-        .collect();
-    let mut metrics = BTreeMap::new();
-    for name in columns.keys().filter(|name| {
-        name.starts_with("vm_")
-            && name.ends_with("_count")
-            && !name.starts_with("vm_driver_")
-            && !name.starts_with("vm_step_")
-    }) {
-        metrics.insert(
-            name,
-            counter_statistics(valid.iter().map(|row| row.values[name]).collect()),
-        );
-    }
-    json!({"valid_intervals":valid.len(),"opcode_accounting_errors":counted-valid.len(),
-        "scope":"VM work and host frame-slot access; count-enabled diagnostics, not exclusive VmSlice time",
-        "metrics":metrics})
-}
-
-fn vm_profile(rows: &[&Frame], columns: &BTreeMap<String, u64>) -> Value {
-    if !columns.contains_key("vm_profile_valid") {
-        return Value::Null;
-    }
-    let observed: Vec<_> = rows
-        .iter()
-        .copied()
-        .filter(|row| row.values.get("vm_profile_valid") == Some(&1))
-        .filter(|row| {
-            row.values
-                .get("vm_driver_samples_count")
-                .is_some_and(|n| *n > 0)
-        })
-        .collect();
-    let closed = |row: &&Frame| {
-        let v = &row.values;
-        let get = |name: &str| v.get(&format!("vm_driver_{name}_ns")).copied();
-        let [
-            Some(wall),
-            Some(entry),
-            Some(run),
-            Some(exit),
-            Some(scalar),
-            Some(script),
-            Some(native),
-            Some(other),
-            Some(clock),
-            Some(calibration),
-        ] = [
-            "wall",
-            "entry",
-            "run",
-            "exit",
-            "scalar",
-            "script",
-            "native",
-            "loop",
-            "budget_clock",
-            "calibration",
-        ]
-        .map(get)
-        else {
-            return false;
-        };
-        entry.checked_add(run).and_then(|n| n.checked_add(exit)) == Some(wall)
-            && scalar
-                .checked_add(script)
-                .and_then(|n| n.checked_add(native))
-                .and_then(|n| n.checked_add(other))
-                == Some(run)
-            && clock <= run
-            && calibration <= entry
-            && vm_steps::gaps_closed(v).unwrap_or(true)
-            && vm_steps::parts_closed(v).unwrap_or(true)
-    };
-    let valid: Vec<_> = observed.iter().copied().filter(closed).collect();
-    let totals: BTreeMap<_, u64> = columns
-        .keys()
-        .filter(|name| name.starts_with("vm_driver_") || name.starts_with("vm_step_"))
-        .map(|name| (name.clone(), valid.iter().map(|row| row.values[name]).sum()))
-        .collect();
-    let fraction = |part: &str, whole: &str| {
-        let whole = totals
-            .get(&format!("vm_driver_{whole}_ns"))
-            .copied()
-            .unwrap_or(0);
-        (whole != 0).then(|| {
-            totals
-                .get(&format!("vm_driver_{part}_ns"))
-                .copied()
-                .unwrap_or(0) as f64
-                / whole as f64
-        })
-    };
-    let observer_clock_queries = totals
-        .get("vm_driver_observer_clock_queries_count")
-        .copied()
-        .unwrap_or(0)
-        + totals
-            .iter()
-            .filter(|(name, _)| {
-                name.starts_with("vm_step_") && name.ends_with("_clock_queries_count")
-            })
-            .map(|(_, count)| count)
-            .sum::<u64>();
-    json!({"valid_intervals":valid.len(),"unobserved_intervals":rows.len()-observed.len(),"ledger_errors":observed.len()-valid.len(),
-        "measurement":"sampled whole-slice wall-time ledger; observer overhead included, not thread CPU time",
-        "calibration":"raw empty clock-pair time is included in entry; no subtraction",
-        "legacy_steps":"inclusive event samples; fetch/cost/execute overlap scalar/script; durations cannot be added",
-        "step_observations":vm_steps::summarize(&observed),
-        "loop_gaps":vm_steps::gaps(&observed),
-        "lifecycle":vm_steps::lifecycle(&observed),
-        "observer_clock_queries_count":observer_clock_queries,
-        "totals":totals,
-        "wall_fractions":{"entry":fraction("entry","wall"),"run":fraction("run","wall"),"exit":fraction("exit","wall")},
-        "run_fractions":{"scalar":fraction("scalar","run"),"script":fraction("script","run"),"native":fraction("native","run"),"loop":fraction("loop","run")}})
-}
-
 fn thread_runtime(rows: &[&Frame], columns: &BTreeMap<String, u64>) -> Value {
     if !columns.contains_key("thread_profile_valid") {
         return Value::Null;
@@ -421,7 +271,7 @@ fn summarize(trace: &Trace, scope: &str, limits: &BTreeMap<String, u64>) -> Resu
                 boundary_work.insert(key,statistics(boundary.iter().filter(|row|!matches!(key.as_str(),"schedule_non_vm_us"|"session_unattributed_us") || row.values.get("phase_hierarchy_errors").copied().unwrap_or(0)==0).map(|row|row.values[key]).collect(),None));
             }
         }
-        json!({"segment":segment,"label":label,"retained_frames":rows.len(),"retained_slow_frames":slow.len(),"historical_slow_samples":slow.iter().map(|row| &row.values).collect::<Vec<_>>(),"eligible_intervals":eligible.len(),"sample_size":if eligible.len()>=120 {"at_least_120"}else{"short_descriptive_sample"},"partial_or_multi_present":boundary.len(),"submission_interval_totals":{"span_us":interval_span_us,"present_calls":interval_presents},"observed_submission_fps":(interval_span_us != 0).then(|| 1_000_000. * interval_presents as f64 / interval_span_us as f64),"phase_hierarchy_errors":eligible.iter().map(|row|row.values.get("phase_hierarchy_errors").copied().unwrap_or(0)).sum::<u64>(),"metrics":metrics,"boundary_work_metrics":boundary_work,"quantities":quantities(&eligible,columns),"vm_profile":vm_profile(&eligible,columns),"vm_execution":vm_steps::execution(&eligible),"thread_runtime":thread_runtime(&eligible,columns),"exclusive_wall":wall::summarize(&eligible),"native_submission":wall::native(&eligible)})
+        json!({"segment":segment,"label":label,"retained_frames":rows.len(),"retained_slow_frames":slow.len(),"historical_slow_samples":slow.iter().map(|row| &row.values).collect::<Vec<_>>(),"eligible_intervals":eligible.len(),"sample_size":if eligible.len()>=120 {"at_least_120"}else{"short_descriptive_sample"},"partial_or_multi_present":boundary.len(),"submission_interval_totals":{"span_us":interval_span_us,"present_calls":interval_presents},"observed_submission_fps":(interval_span_us != 0).then(|| 1_000_000. * interval_presents as f64 / interval_span_us as f64),"phase_hierarchy_errors":eligible.iter().map(|row|row.values.get("phase_hierarchy_errors").copied().unwrap_or(0)).sum::<u64>(),"metrics":metrics,"boundary_work_metrics":boundary_work,"thread_runtime":thread_runtime(&eligible,columns),"exclusive_wall":wall::summarize(&eligible),"native_submission":wall::native(&eligible)})
     }).collect();
     Ok(
         json!({"schema":1,"declared_environment":scope,"measurement":"present_submission_intervals_and_nested_wall_time","gpu_service_time":"unmeasured","display_cadence":"unmeasured","trace_metadata":trace.metadata,"limits_kind":"optional_workload_engineering_targets","groups":groups}),
@@ -606,76 +456,5 @@ mod tests {
             .collect::<String>();
         assert_eq!(parse(&trimmed).unwrap().rows.len(), 3);
         assert_eq!(statistics(vec![1, 2, 3, 100], None)["p99_us"], 100);
-    }
-
-    #[test]
-    fn quantities_exclude_missing_snapshots_partial_frames_and_bad_opcode_sums() {
-        let trace = "[reel-frame-report] begin\nframe_metadata\tversion=1\nframe_segment\t1\tanimation\nframe_columns\tsegment\tpartial\tpresent_calls\tspan_us\tactive_us\tvm_counts_valid\tvm_instructions_count\tvm_opcode_Clear_count\nframe_sample\t1\t1\t1\t0\t100\t1\t100\t100\nframe_sample\t1\t0\t1\t200\t100\t0\t0\t0\nframe_sample\t1\t0\t1\t200\t100\t1\t7\t7\nframe_sample\t1\t0\t1\t200\t100\t1\t8\t7\n[reel-frame-report] end\n";
-        let report = summarize(&parse(trace).unwrap(), "host", &BTreeMap::new()).unwrap();
-        let counts = &report["groups"][0]["quantities"];
-        assert_eq!(counts["valid_intervals"], 1);
-        assert_eq!(counts["opcode_accounting_errors"], 1);
-        assert_eq!(counts["metrics"]["vm_instructions_count"]["total"], 7);
-        assert_eq!(counts["metrics"]["vm_instructions_count"]["p50"], 7);
-        assert!(
-            counts["metrics"]["vm_instructions_count"]
-                .get("p50_us")
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn sampled_driver_ledger_rejects_invalid_nesting_and_keeps_raw_observer_cost() {
-        let values = BTreeMap::from([
-            ("vm_profile_valid".into(), 1),
-            ("vm_driver_wall_ns".into(), 100),
-            ("vm_driver_entry_ns".into(), 10),
-            ("vm_driver_run_ns".into(), 80),
-            ("vm_driver_exit_ns".into(), 10),
-            ("vm_driver_scalar_ns".into(), 20),
-            ("vm_driver_script_ns".into(), 30),
-            ("vm_driver_native_ns".into(), 10),
-            ("vm_driver_loop_ns".into(), 20),
-            ("vm_driver_budget_clock_ns".into(), 5),
-            ("vm_driver_calibration_ns".into(), 3),
-            ("vm_driver_samples_count".into(), 2),
-            ("vm_step_script_sample_wall_ns".into(), 999),
-        ]);
-        let valid = Frame {
-            segment: 1,
-            values: values.clone(),
-        };
-        let mut bad = Frame {
-            segment: 1,
-            values: values.clone(),
-        };
-        bad.values.insert("vm_driver_budget_clock_ns".into(), 81);
-        let mut missing = Frame {
-            segment: 1,
-            values: values.clone(),
-        };
-        missing.values.remove("vm_driver_exit_ns");
-        let mut wrong_sum = Frame {
-            segment: 1,
-            values: values.clone(),
-        };
-        wrong_sum.values.insert("vm_driver_run_ns".into(), 81);
-        let report = vm_profile(&[&valid, &bad, &missing, &wrong_sum], &values);
-        assert_eq!(report["valid_intervals"], 1);
-        assert_eq!(report["ledger_errors"], 3);
-        assert_eq!(report["totals"]["vm_driver_wall_ns"], 100);
-        assert_eq!(report["totals"]["vm_driver_calibration_ns"], 3);
-        assert_eq!(report["totals"]["vm_step_script_sample_wall_ns"], 999);
-        assert_eq!(report["run_fractions"]["script"], 0.375);
-        let mut off = Frame {
-            segment: valid.segment,
-            values: valid.values.clone(),
-        };
-        off.values.insert("vm_driver_samples_count".into(), 0);
-        let off = vm_profile(&[&off], &values);
-        assert_eq!(off["unobserved_intervals"], 1);
-        assert_eq!(off["valid_intervals"], 0);
-        assert_eq!(off["ledger_errors"], 0);
-        assert!(vm_profile(&[], &BTreeMap::new()).is_null());
     }
 }

@@ -37,11 +37,6 @@ impl File {
     pub(crate) fn metadata(&self) -> io::Result<std::fs::Metadata> {
         self.inner.metadata()
     }
-
-    #[cfg(all(test, target_os = "android"))]
-    pub(super) fn seek_calls(&self) -> usize {
-        0
-    }
 }
 
 impl Read for File {

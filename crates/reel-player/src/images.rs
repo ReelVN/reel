@@ -54,16 +54,6 @@ pub(crate) struct Images {
     /// Wanted metadata survives tile demand, displayed-lease retirement and
     /// commits. Only demand changes and completed source loads update readiness.
     metadata_ready: bool,
-    #[cfg(test)]
-    poll_scans: usize,
-    #[cfg(test)]
-    metadata_scans: usize,
-    #[cfg(test)]
-    pub(crate) loads: u64,
-    #[cfg(test)]
-    pub(crate) stage_requests: u64,
-    #[cfg(test)]
-    pub(crate) tile_requests: u64,
 }
 impl Images {
     pub fn new(assets: Assets) -> Self {
@@ -92,16 +82,6 @@ impl Images {
             settled: false,
             optional_paused: false,
             metadata_ready: true,
-            #[cfg(test)]
-            poll_scans: 0,
-            #[cfg(test)]
-            metadata_scans: 0,
-            #[cfg(test)]
-            loads: 0,
-            #[cfg(test)]
-            stage_requests: 0,
-            #[cfg(test)]
-            tile_requests: 0,
         }
     }
     pub fn set_waker(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
@@ -136,10 +116,6 @@ impl Images {
     /// Return true when settled whole-image demand and diagnostics are unchanged.
     /// The caller may retain its resolved leases; tiled viewport work stays live.
     pub(crate) fn request_stage_images(&mut self, requests: ImageRequests) -> bool {
-        #[cfg(test)]
-        {
-            self.stage_requests += 1;
-        }
         if self.closed {
             return false;
         }
@@ -286,10 +262,6 @@ impl Images {
         if self.settled {
             return Ok(true);
         }
-        #[cfg(test)]
-        {
-            self.poll_scans += 1;
-        }
         let mut index = 0;
         let mut metadata_completed = false;
         while index < self.pending.len() {
@@ -329,10 +301,6 @@ impl Images {
         let sources = if self.metadata_ready {
             Vec::new()
         } else {
-            #[cfg(test)]
-            {
-                self.metadata_scans += 1;
-            }
             self.wanted
                 .keys()
                 .filter(|source| {
@@ -425,10 +393,6 @@ impl Images {
         match request {
             Ok(id) => {
                 self.pending.push(Pending { source, id });
-                #[cfg(test)]
-                {
-                    self.loads += 1;
-                }
             }
             Err(error) if error.code == RejectCode::Busy => {}
             Err(error) if required => return Err(self.fail(&source, &error.message)),
@@ -455,10 +419,6 @@ impl Images {
         self.metadata_ready
     }
     fn update_metadata_ready(&mut self) {
-        #[cfg(test)]
-        {
-            self.metadata_scans += 1;
-        }
         self.metadata_ready = self
             .wanted
             .keys()
@@ -497,10 +457,6 @@ impl Images {
         format!("{origin}: {kind} {source:?}: {error}")
     }
     pub(crate) fn request_tiles(&mut self, tiles: BTreeMap<String, TileDemand>) -> bool {
-        #[cfg(test)]
-        {
-            self.tile_requests += 1;
-        }
         let changed = self.tiles != tiles;
         if changed {
             self.settled = false;
@@ -579,7 +535,7 @@ impl Images {
         if sources.is_empty() {
             return Ok(!required);
         }
-        // Only pending reads without an output ticket still need headroom.
+        // Only pending reads without an output buffer still need headroom.
         let unreserved = self
             .pending
             .iter()

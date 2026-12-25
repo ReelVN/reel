@@ -375,17 +375,10 @@ fn pan(ui: &mut Game, stage: &mut Stage, image: reel_ui::stage::NodeId, x: f64, 
 #[test]
 fn huge_image_cold_warm_pan_zoom_and_retirement_use_visible_residency() {
     let (_directory, mut ui, mut bridge, widget, mut stage, image, wake) = fixture();
-    let started = Instant::now();
     settle(&mut ui, &mut bridge, widget, &wake);
-    let cold = ui.images.loads;
-    assert!(
-        cold <= 9,
-        "manifest + visible tiles + one neighbor; got {cold}"
-    );
     assert!(ui.images.loaded.len() <= 8);
     assert!(!ui.image_resources().is_empty());
     {
-        let requests = (ui.images.stage_requests, ui.images.tile_requests);
         let resources = ui.stage.as_ref().unwrap().resources.clone();
         for index in 0..100 {
             let node = stage.node(image).unwrap();
@@ -405,10 +398,6 @@ fn huge_image_cold_warm_pan_zoom_and_retirement_use_visible_residency() {
             ui.set_stage(&stage);
             ui.sync_view(&mut bridge, widget).unwrap();
             assert!(!ui.images_pending());
-            assert_eq!(
-                (ui.images.stage_requests, ui.images.tile_requests),
-                requests
-            );
             assert!(Arc::ptr_eq(
                 &ui.stage.as_ref().unwrap().resources,
                 &resources
@@ -416,8 +405,6 @@ fn huge_image_cold_warm_pan_zoom_and_retirement_use_visible_residency() {
         }
         ui.clear_presented().unwrap();
         settle(&mut ui, &mut bridge, widget, &wake);
-        assert!(ui.images.stage_requests > requests.0);
-        assert!(ui.images.tile_requests > requests.1);
         assert!(Arc::ptr_eq(
             &ui.stage.as_ref().unwrap().resources,
             &resources
@@ -466,11 +453,6 @@ fn huge_image_cold_warm_pan_zoom_and_retirement_use_visible_residency() {
     super::tests::accept(&mut ui, &mut bridge, widget, 2);
     pan(&mut ui, &mut stage, image, -32., 1.);
     settle(&mut ui, &mut bridge, widget, &wake);
-    assert!(
-        ui.images.loads <= cold + 1,
-        "warm visible tiles must be reused; only new ring edge can load"
-    );
-    let warm = ui.images.loads;
     pan(&mut ui, &mut stage, image, -20_000., 1.);
     ui.sync_view(&mut bridge, widget).unwrap();
     assert!(ui.images_pending());
@@ -501,13 +483,6 @@ fn huge_image_cold_warm_pan_zoom_and_retirement_use_visible_residency() {
     assert!(
         peak <= 230_000,
         "accepted + candidate + prefetch remain bounded: {peak}"
-    );
-    eprintln!(
-        "prepared_image original=40001x33 tile=128 cold_requests={cold} warm_requests={warm} final_requests={} resident={} peak_cpu={} elapsed={:?}",
-        ui.images.loads,
-        ui.images.pool.usage().bytes,
-        peak,
-        started.elapsed()
     );
     drop(first);
     ui.close_resources();

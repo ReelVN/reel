@@ -4,6 +4,9 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- The compiler and `package-size` now include the shared program header in retained memory. VM admission charges it once.
+- Run the compiler and UI measurements directly through Cargo. The `reel-dev compiler-probe` and `reel-dev measure` wrappers have been removed. [Repository tools](crates/reel-dev/README.md) lists the commands.
+- Performance captures retain frame intervals, measured phase times and memory samples. The `--vm-timing` flag, Rust profiling switch, request field `vm_timing` and obsolete interpreter reports have been removed. Regenerate capture requests with `reel-dev`.
 - Rust hosts now pass an allocated `OwnedBytes` destination to `ReadRequest`. `BudgetPool` uses `try_reserve(domain, bytes)` and `release(domain, bytes)` for physical storage. The usage report tracks live bytes and their simultaneous peak.
 - `DecodedSound::new` takes ownership of a `Vec<Frame>` and accepts a shared pool. `AudioActivityService::new` takes a slot count. `VideoLimits::budget` covers decoder storage, frames and PCM. Video decoders supply shared YUV storage and return PCM through `AudioFrames::new`.
 - `GpuLimits::resource_bytes` bounds resident textures and `target_bytes` bounds render targets and capture storage. Upload work is limited by `image_upload_bytes_per_prepare`. The `transient_bytes` and `Usage::transient` fields are removed. `PixelDemand::new(resources)` returns `None` for an empty list.
