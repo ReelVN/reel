@@ -15,7 +15,6 @@ pub(crate) mod glyph_plan;
 pub(crate) mod glyph_upload;
 pub(crate) mod gradient;
 pub(crate) mod image_plan;
-pub(crate) mod mask;
 pub(crate) mod mesh;
 pub(crate) mod replay;
 pub(crate) mod resources;

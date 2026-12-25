@@ -648,17 +648,16 @@ fn composed_masks_transform_sample_animate_and_retire() {
                 &renderer.gpu,
                 quality,
                 &program,
-                [0.; 5],
                 crate::gpu::mask::Pass::SourceOver,
             )
             .unwrap();
         if let Some(weak) = &pipeline_identity {
             assert!(Arc::ptr_eq(
-                &compiled.pipeline,
+                &compiled,
                 &std::sync::Weak::upgrade(weak).unwrap()
             ));
         } else {
-            pipeline_identity = Some(Arc::downgrade(&compiled.pipeline));
+            pipeline_identity = Some(Arc::downgrade(&compiled));
         }
         assert_eq!(pipelines.masks.len(), 1);
         let pixels = renderer.readback(prepared).unwrap();
@@ -699,13 +698,12 @@ fn composed_masks_transform_sample_animate_and_retire() {
             &renderer.gpu,
             quality,
             &equivalent,
-            [0.; 5],
             crate::gpu::mask::Pass::SourceOver,
         )
         .unwrap();
     assert!(
         Arc::ptr_eq(
-            &compiled.pipeline,
+            &compiled,
             &pipeline_identity.as_ref().unwrap().upgrade().unwrap()
         ),
         "changing image paths preserves a shared structure pipeline"
@@ -731,7 +729,7 @@ fn composed_masks_transform_sample_animate_and_retire() {
 }
 
 #[test]
-fn mask_expression_math_edges_and_budget_admission() {
+fn mask_expression_math_edges_and_program_retirement() {
     use reel_ui::{
         core::PaintImageMask,
         stage::{MaskOp, MaskProgram},
@@ -775,36 +773,4 @@ fn mask_expression_math_edges_and_budget_admission() {
     }
     pipelines.masks.prune();
     assert_eq!(pipelines.masks.len(), 0);
-    let too_many = renderer
-        .gpu
-        .device
-        .limits()
-        .max_sampled_textures_per_shader_stage as usize;
-    let program = MaskProgram::new(
-        vec![c(0.5)],
-        (0..too_many).map(|i| format!("image{i}").into()).collect(),
-    )
-    .unwrap();
-    assert!(matches!(
-        pipelines
-            .masks
-            .get(
-                &renderer.gpu,
-                quality,
-                &program,
-                [0.; 5], crate::gpu::mask::Pass::SourceOver),
-        Err(GpuError::Budget {
-            domain: "mask texture bindings",
-            category: None,
-            requested,
-            available,
-        }) if requested == too_many as u64 + 3 && available == too_many as u64
-    ));
-    assert_eq!(pipelines.masks.len(), 0);
-    // Admission rejection leaves the renderer usable for the previously accepted content.
-    let plain = frame(scene(Color::WHITE), [400, 300]);
-    let pixels = renderer
-        .readback(renderer.prepare(&plain).unwrap())
-        .unwrap();
-    assert!(pixels[0].iter().all(|v| (*v - 1.).abs() < 0.006));
 }

@@ -339,9 +339,13 @@ impl ChildOutput for Context<'_> {
             && invert == 0.
             && matches!(operation, CompositeOperation::SourceOver)
             && let Some((definition, transform)) = image_mask
-            && self.composite_sample_mask(target, source, definition, transform, composite.alpha)?
         {
-            return Ok(());
+            return self.draw_mask(
+                target,
+                definition,
+                transform,
+                Some((source, composite.alpha)),
+            );
         }
         let expression = if let Some((definition, transform)) = image_mask {
             Some(self.mask_expression(definition, transform)?)

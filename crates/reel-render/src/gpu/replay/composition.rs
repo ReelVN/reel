@@ -149,7 +149,6 @@ impl ChildOutput for Context<'_> {
                 self.gpu,
                 self.quality,
                 &definition.program,
-                definition.parameters,
                 super::super::mask::Pass::group(blend),
             )?;
             let images = definition
@@ -170,7 +169,7 @@ impl ChildOutput for Context<'_> {
                 params,
                 definition,
                 uv,
-                &self.pipelines.samplers,
+                &self.pipelines.samplers[0],
             )?;
         } else {
             self.pipelines.composite(
@@ -234,7 +233,6 @@ impl ChildOutput for Context<'_> {
             self.gpu,
             self.quality,
             &definition.program,
-            definition.parameters,
             super::super::mask::Pass::Transition,
         )?;
         self.ensure_sampled(old);
@@ -266,7 +264,7 @@ impl ChildOutput for Context<'_> {
             },
             definition,
             uv,
-            &self.pipelines.samplers,
+            &self.pipelines.samplers[0],
         )?;
         Ok(())
     }

@@ -57,7 +57,6 @@ pub struct Backend {
     images: Images,
     glyphs: draw::GlyphCache,
     effects: effect::Cache,
-    masks: crate::common::mask::split::Cache,
     targets: TargetPool,
     retained: crate::common::retained::Cache<resources::Target, u8>,
     feedback: crate::common::feedback::Cache<resources::Target>,
@@ -105,7 +104,6 @@ impl Backend {
             images: Default::default(),
             glyphs: Default::default(),
             effects: Default::default(),
-            masks: Default::default(),
             targets: Default::default(),
             retained: Default::default(),
             feedback: Default::default(),
@@ -186,7 +184,6 @@ impl Backend {
         self.check_native()?;
         self.glyphs = draw::GlyphCache::default();
         self.check_native()?;
-        self.masks = Default::default();
         self.feedback.clear();
         self.check_native()?;
         self.targets = TargetPool::default();
@@ -276,7 +273,6 @@ impl Backend {
         retry: Option<CacheRetry>,
     ) -> Result<replay::Prepared, GpuError> {
         self.check_native()?;
-        self.masks.prune();
         self.feedback.prune();
         if self.drain_failed {
             return Err(GpuError::NativeDeviceLost(
@@ -344,7 +340,7 @@ impl Backend {
                     record: "mask graph exceeds the device interpreter capacity",
                 });
             }
-            if mask.definition.images.len() > 4 || caps.max_texture_units < 4 {
+            if mask.definition.images.len() > 4 || caps.max_texture_units < 5 {
                 return Err(GpuError::Unsupported {
                     at: mask.at,
                     record: "mask exceeds device texture-unit capacity",
@@ -435,7 +431,6 @@ impl Backend {
                 images: &mut self.images,
                 glyphs: &mut self.glyphs,
                 effects: &mut self.effects,
-                masks: &mut self.masks,
                 targets,
                 geometry: &mut self.geometry,
                 retained: &self.retained,

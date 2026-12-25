@@ -55,106 +55,16 @@ pub fn sources_at(root: &std::path::Path) -> Vec<Shader> {
             },
         );
     }
-    let mask_shader = |name| {
-        format!(
-            "float trim_weight(float2 at,float2 size){{float2 edge=round(saturate(min(at,1.0-at)*size+0.5)*256.0)/256.0;return edge.x*edge.y;}}\n{}",
-            read(name)
-        )
-    };
-    let mask = mask_shader("mask");
-    add("mask", false, &mask, "");
-    for capacity in [8, 16] {
+    let mask = read("mask");
+    for capacity in [8, 16, 32] {
+        let nodes = format!("#define REEL_MASK_NODES {capacity}");
+        add(&format!("mask_{capacity}"), false, &mask, &nodes);
         add(
-            &format!("mask_{capacity}"),
+            &format!("mask_{capacity}_composite"),
             false,
             &mask,
-            &format!("#define REEL_MASK_NODES {capacity}"),
+            &format!("{nodes}\n#define REEL_MASK_COMPOSITE"),
         );
-    }
-    for capacity in [16, 32] {
-        add(
-            &format!("mask_{capacity}_compact"),
-            false,
-            &mask,
-            &format!("#define REEL_MASK_NODES {capacity}\n#define REEL_MASK_SLOTS 8"),
-        );
-    }
-    let split = mask_shader("mask_split");
-    for (name, fetches, math, alpha) in [
-        ("mask_split_1", 1, 8, false),
-        ("mask_split_2", 2, 16, false),
-        ("mask_split_2_alpha", 2, 16, true),
-    ] {
-        add(
-            name,
-            false,
-            &split,
-            &format!(
-                "#define REEL_MASK_FETCHES {fetches}\n#define REEL_MASK_MATH {math}\n{}",
-                if alpha {
-                    "#define REEL_MASK_ALPHA_ONLY"
-                } else {
-                    ""
-                }
-            ),
-        );
-    }
-    let paired = mask_shader("mask_paired");
-    for (channels, defines) in [
-        ("aa", ""),
-        ("ag", "#define REEL_MASK_SECOND_GRAY"),
-        ("ga", "#define REEL_MASK_FIRST_GRAY"),
-        (
-            "gg",
-            "#define REEL_MASK_FIRST_GRAY\n#define REEL_MASK_SECOND_GRAY",
-        ),
-    ] {
-        for composite in [false, true] {
-            add(
-                &format!(
-                    "mask_paired_{channels}{}",
-                    if composite { "_composite" } else { "" }
-                ),
-                false,
-                &paired,
-                &format!(
-                    "{defines}\n{}",
-                    if composite {
-                        "#define REEL_MASK_COMPOSITE\n#define REEL_UNCLIPPED"
-                    } else {
-                        ""
-                    }
-                ),
-            );
-        }
-    }
-    let sample = mask_shader("mask_sample");
-    for composite in [false, true] {
-        for threshold in [false, true] {
-            let name = if threshold {
-                "mask_threshold"
-            } else {
-                "mask_sample_chain"
-            };
-            add(
-                &format!("{name}{}", if composite { "_composite" } else { "" }),
-                false,
-                &sample,
-                &format!(
-                    "{}\n{}",
-                    if composite {
-                        "#define REEL_MASK_COMPOSITE\n#define REEL_UNCLIPPED"
-                    } else {
-                        ""
-                    },
-                    if threshold {
-                        "#define REEL_MASK_THRESHOLD"
-                    } else {
-                        ""
-                    }
-                ),
-            );
-        }
     }
     add(
         "vertex_bounded",

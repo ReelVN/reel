@@ -15,9 +15,6 @@ pub(crate) struct Required<'a> {
 
 pub(crate) struct Mask<'a> {
     pub(crate) definition: &'a FrameImageMask,
-    /// Transitions replace the destination. Groups use their declared blend.
-    #[cfg(feature = "wgpu")]
-    pub(crate) group_blend: Option<reel_ui::frame::BlendMode>,
     pub(crate) at: RecordLocation,
 }
 
@@ -76,8 +73,6 @@ pub(crate) fn collect<'a>(
                 // Progress zero still requires both images before the target is accepted.
                 plan.masks.push(Mask {
                     definition: mask,
-                    #[cfg(feature = "wgpu")]
-                    group_blend: None,
                     at,
                 });
                 for &handle in &mask.images {
@@ -147,8 +142,6 @@ pub(crate) fn collect<'a>(
                         if let Some(mask) = &group.image_mask {
                             plan.masks.push(Mask {
                                 definition: mask,
-                                #[cfg(feature = "wgpu")]
-                                group_blend: Some(group.composite.blend),
                                 at,
                             });
                             &mask.images

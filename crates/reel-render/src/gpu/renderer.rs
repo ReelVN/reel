@@ -553,25 +553,6 @@ impl Renderer {
         } else {
             None
         };
-        for mask in plan.masks {
-            let pass = match mask.group_blend {
-                Some(blend) => {
-                    let code = super::replay::blend_code(blend).ok_or(GpuError::Unsupported {
-                        at: mask.at,
-                        record: "group blend mode",
-                    })?;
-                    super::mask::Pass::group(code)
-                }
-                None => super::mask::Pass::Transition,
-            };
-            pipelines.masks.get(
-                &self.gpu,
-                quality,
-                &mask.definition.program,
-                mask.definition.parameters,
-                pass,
-            )?;
-        }
         let mut ctx = Context {
             capture,
             gpu: &self.gpu,
