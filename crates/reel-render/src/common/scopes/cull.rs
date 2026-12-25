@@ -17,12 +17,13 @@ pub(crate) fn invisible_group(
     boundaries: bool,
 ) -> Option<usize> {
     let bounds = Scissor::group_bounds(group, transform, size, boundaries)?;
-    if !scissor.intersect(bounds).empty() {
+    if group.feedback.is_some() || !scissor.intersect(bounds).empty() {
         return None;
     }
     let mut depth = 1;
     for (index, command) in body.iter().enumerate() {
         match command.op {
+            FrameOp::PushGroup(child) if child.feedback.is_some() => return None,
             FrameOp::PushGroup(_) => depth += 1,
             FrameOp::PopGroup => {
                 depth -= 1;

@@ -15,9 +15,15 @@ pub(super) struct Compiled {
     shader: Arc<Shader>,
 }
 struct Shader {
+    bindings: super::bindings::Bindings,
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
     module: wgpu::ShaderModule,
+}
+impl Drop for Shader {
+    fn drop(&mut self) {
+        self.bindings.retire_layout(&self.layout);
+    }
 }
 impl Cache {
     pub(super) fn prune(&self) {
@@ -177,6 +183,7 @@ fn shader_program(
         });
     let module = pipeline::shader_module(&gpu.device, source);
     Ok(Arc::new(Shader {
+        bindings: gpu.bindings.clone(),
         layout,
         pipeline_layout,
         module,

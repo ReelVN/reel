@@ -72,6 +72,7 @@ fn frames_with_chain(
     coverage: bool,
     plain: bool,
     depth: usize,
+    feedback: Option<&Arc<()>>,
 ) -> Vec<RenderFrame> {
     let mut program = program(color);
     if external {
@@ -205,6 +206,13 @@ fn frames_with_chain(
         } else {
             widget.effect = Some(paint);
         }
+        widget.feedback = feedback.map(|lifetime| reel_ui::frame::FrameFeedback {
+            lifetime: Arc::downgrade(lifetime),
+            generation: 1,
+            tick: index + 1,
+            alpha: 1.,
+            bounds: Rect::new(0., 0., 100., 80.),
+        });
         if depth > 1 {
             widget.opacity = 1.;
             for _ in 1..depth {
@@ -280,6 +288,9 @@ fn frames_with_chain(
         );
         frames.push(frame);
     }
+    if feedback.is_some() {
+        return frames;
+    }
     // Retained pictures keep shader leases and resolved values after producer retirement.
     let mut retain = RetainBuild::new(&frames[1], None).unwrap();
     while !retain.step(step_budget()).unwrap().complete {}
@@ -326,13 +337,13 @@ fn prepared_effect_frame_retains_bounds_values_and_shader() {
         (false, true, false),
         (false, true, true),
     ] {
-        frames_with_chain(color, external, coverage, false, 1);
+        frames_with_chain(color, external, coverage, false, 1, None);
     }
 }
 
 #[cfg(feature = "gpu-tests")]
 fn retained_effect_transition_frames() -> Vec<RenderFrame> {
-    let old = frames_with_chain(false, false, false, true, 8).remove(0);
+    let old = frames_with_chain(false, false, false, true, 8, None).remove(0);
     let mut retain = RetainBuild::new(&old, None).unwrap();
     let mut budget = step_budget();
     loop {
@@ -604,6 +615,7 @@ fn wgpu_prepared_effects_submit_scalar_and_empty_source_color() {
     use reel_render::gpu::{DeviceGeneration, Gpu, GpuLimits, Renderer};
     for (color, external, coverage, plain, depth) in [
         (false, false, false, false, 1),
+        (true, false, false, false, 2),
         (true, false, false, false, 1),
         (false, true, false, false, 1),
         (false, true, true, false, 1),
@@ -633,7 +645,9 @@ fn wgpu_prepared_effects_submit_scalar_and_empty_source_color() {
         ))
         .unwrap();
         let mut renderer = Renderer::new(gpu);
-        let frames = frames_with_chain(color, external, coverage, plain, depth);
+        let lifetime = Arc::new(());
+        let feedback = (color && depth > 1).then_some(&lifetime);
+        let frames = frames_with_chain(color, external, coverage, plain, depth, feedback);
         let mut resident = None;
         for frame in &frames {
             let prepared = renderer.prepare(frame).unwrap();
@@ -646,6 +660,22 @@ fn wgpu_prepared_effects_submit_scalar_and_empty_source_color() {
                 .poll(wgpu::PollType::wait_indefinitely())
                 .unwrap();
             renderer.poll().unwrap();
+            if feedback.is_some() {
+                let inner = frame
+                    .commands()
+                    .iter()
+                    .find_map(|cmd| match cmd.op {
+                        FrameOp::PushGroup(g) if g.feedback.is_some() => {
+                            frame.drawing().feedback_snapshot(g.owner)
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
+                assert!(
+                    inner.was_submitted(),
+                    "source-free parent must publish child feedback"
+                );
+            }
             let bytes = renderer.usage().resources;
             if let Some(previous) = resident {
                 assert_eq!(

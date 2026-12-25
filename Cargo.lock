@@ -3375,6 +3375,7 @@ dependencies = [
  "guillotiere",
  "half",
  "hashbrown 0.17.2",
+ "lru",
  "lyon_tessellation",
  "pollster",
  "postcard",

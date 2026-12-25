@@ -94,9 +94,6 @@ impl Drop for Pages {
         }
         let mut idle = self.idle.lock().unwrap();
         for mut page in self.used.drain(..) {
-            if idle.len() == 64 {
-                break;
-            }
             if page.staging.ready() {
                 page.data.clear();
                 idle.push(page);
@@ -152,6 +149,9 @@ impl Batch<'_> {
         if let Some(i) = idle.iter().rposition(|page| page.data.capacity() >= len) {
             return Ok(idle.swap_remove(i));
         }
+        // If every idle page is too small, grow one slot. The pool follows
+        // simultaneous demand instead of retaining one page per size ever seen.
+        idle.pop();
         drop(idle);
         let capacity = len
             .max(64 << 10)

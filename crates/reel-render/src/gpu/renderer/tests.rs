@@ -332,28 +332,30 @@ fn image_restore_fixture(
 #[cfg(feature = "gpu-tests")]
 fn alternating_frame_quality_reuses_targets_and_preserves_pixels() {
     let plain = frame(white_scene());
-    let mut nested = white_scene();
-    nested.push_group(Group {
-        composite: Composite {
-            alpha: 0.5,
+    let nested_frame = || {
+        let mut nested = white_scene();
+        nested.push_group(Group {
+            composite: Composite {
+                alpha: 0.5,
+                ..Default::default()
+            },
             ..Default::default()
-        },
-        ..Default::default()
-    });
-    fill(&mut nested, Color::WHITE);
-    nested.push_group(Group {
-        composite: Composite {
-            alpha: 0.5,
+        });
+        fill(&mut nested, Color::WHITE);
+        nested.push_group(Group {
+            composite: Composite {
+                alpha: 0.5,
+                ..Default::default()
+            },
             ..Default::default()
-        },
-        ..Default::default()
-    });
-    fill(&mut nested, Color::WHITE);
-    fill(&mut nested, Color::WHITE);
-    nested.pop_group();
-    fill(&mut nested, Color::WHITE);
-    nested.pop_group();
-    let nested = frame(nested);
+        });
+        fill(&mut nested, Color::WHITE);
+        fill(&mut nested, Color::WHITE);
+        nested.pop_group();
+        fill(&mut nested, Color::WHITE);
+        nested.pop_group();
+        frame(nested)
+    };
     let mut renderer = renderer(crate::gpu::GpuLimits {
         target_bytes: 2 * 64 * 48 * 40,
         ..Default::default()
@@ -363,6 +365,7 @@ fn alternating_frame_quality_reuses_targets_and_preserves_pixels() {
         Default::default();
     for iteration in 0..12 {
         let index = iteration % 2;
+        let nested = nested_frame();
         let prepared = renderer
             .prepare(if index == 0 { &plain } else { &nested })
             .unwrap();

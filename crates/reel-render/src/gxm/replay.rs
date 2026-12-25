@@ -9,7 +9,6 @@ use reel_ui::{
     imaging::{Composite, MaskMode},
     kurbo::Affine,
 };
-pub(super) const EFFECT_QUALITY: [u32; 2] = [0, 1];
 
 #[derive(Clone, Copy)]
 pub(super) enum CompositeOperation {

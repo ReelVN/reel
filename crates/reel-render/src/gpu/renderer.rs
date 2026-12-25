@@ -299,10 +299,6 @@ impl Renderer {
         self.images
             .cancel(crate::common::resources::FrameRequest::Window(frame));
         self.retained.inputs.cancel(&frame.key());
-        let mut ceiling = self.retained.ceiling.lock().unwrap();
-        if ceiling.as_ref().is_some_and(|(key, _)| *key == frame.key()) {
-            *ceiling = None;
-        }
     }
     /// Abandon unfinished screenshot uploads without affecting the window
     /// or any device work that has already been submitted.
@@ -360,17 +356,18 @@ impl Renderer {
             return Err(GpuError::Preparing);
         }
         let mut quality = self.gpu.quality(size)?;
+        let workload = super::retained::Workload {
+            size,
+            commands: frame.commands().len(),
+            masks: frame.masks().len(),
+            transitions: frame.drawing().transitions().len(),
+        };
         if !capture
             && second.is_none()
-            && let Some((_, limit)) = self
-                .retained
-                .ceiling
-                .lock()
-                .unwrap()
-                .as_ref()
-                .filter(|(key, _)| *key == frame.key())
+            && let Some((previous, limit)) = *self.retained.ceiling.lock().unwrap()
+            && previous == workload
         {
-            quality = *limit;
+            quality = limit;
         }
         let mut retry_images = false;
         loop {
@@ -413,7 +410,7 @@ impl Renderer {
                     if !capture {
                         self.retained.inputs.clear();
                         if second.is_none() {
-                            *self.retained.ceiling.lock().unwrap() = Some((frame.key(), quality));
+                            *self.retained.ceiling.lock().unwrap() = Some((workload, quality));
                         }
                     }
                 }
@@ -642,18 +639,11 @@ impl Renderer {
                 quality,
                 frame.key(),
             )?;
-            let allocation = ctx.target_allocations.slots[output.slot].clone();
-            let storage = output.storage_size();
-            self.retained.inputs.stage(
+            Some((
                 token,
-                super::retained::TransitionOutput {
-                    read: super::retained::TransitionRead::new(allocation),
-                    target: output.clone(),
-                },
-                super::targets::target_bytes(storage, quality)?,
                 excluded,
-            );
-            Some(token)
+                super::targets::target_bytes(output.storage_size(), quality)?,
+            ))
         } else {
             None
         };
@@ -677,8 +667,18 @@ impl Renderer {
             generation: self.gpu.generation,
             owner,
         };
-        if let Some(token) = retained {
+        if let Some((token, excluded, bytes)) = retained {
             let flight = self.submit_flight(prepared, false)?;
+            let read = super::retained::TransitionRead::new(flight.targets[output.slot].clone());
+            self.retained.inputs.stage(
+                token,
+                super::retained::TransitionOutput {
+                    read,
+                    target: output,
+                },
+                bytes,
+                excluded,
+            );
             self.targets.publish(&flight.targets);
             self.retained
                 .pending

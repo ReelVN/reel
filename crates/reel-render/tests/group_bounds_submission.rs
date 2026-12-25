@@ -335,7 +335,7 @@ fn measure(case: &str, frame: RenderFrame, target_bytes: u64, present: bool) {
         }
     }
     eprint!(
-        "wgpu case={case} budget={target_bytes} targets={} peak_gpu={peak} frames={WARM_FRAMES}",
+        "wgpu case={case} budget={target_bytes} targets={} sampled_target_texture_bytes={peak} frames={WARM_FRAMES}",
         renderer.usage().targets
     );
     for (name, mut values) in [

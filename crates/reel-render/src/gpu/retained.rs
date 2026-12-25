@@ -1,6 +1,5 @@
 //! Native owners of asynchronous retained-result preparation.
 use super::{Quality, renderer::Inflight, target_cache::Allocation};
-use reel_ui::bridge::CandidateKey;
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone)]
@@ -38,10 +37,18 @@ pub(super) struct Pending {
     pub notify_ready: bool,
     pub flight: Inflight,
 }
+/// A starting tier for consecutive recordings. Actual target requests enforce the budget.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Workload {
+    pub size: [u32; 2],
+    pub commands: usize,
+    pub masks: usize,
+    pub transitions: usize,
+}
 #[derive(Default)]
 pub(super) struct Cache {
     pub inputs: crate::common::retained::Cache<TransitionOutput, Quality>,
     pub pending: Mutex<Vec<Pending>>,
-    pub ceiling: Mutex<Option<(CandidateKey, Quality)>>,
+    pub ceiling: Mutex<Option<(Workload, Quality)>>,
     pub epoch: Mutex<Option<reel_core::identity::SurfaceEpoch>>,
 }

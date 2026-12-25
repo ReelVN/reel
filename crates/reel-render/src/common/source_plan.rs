@@ -29,8 +29,43 @@ impl Plan {
             return Ok(plan);
         }
         for frame in frames {
-            for entry in Candidates::new(frame.drawing()) {
-                plan.entries.push(entry?);
+            let drawing = frame.drawing();
+            if !drawing.transitions().is_empty() || !drawing.capture_exclusions().is_empty() {
+                continue;
+            }
+            let commands = drawing.commands();
+            let mut next = 0;
+            while let Some(command) = commands.get(next) {
+                let push = next;
+                next += 1;
+                let skip = match command.op {
+                    FrameOp::PushClip(_) => false,
+                    FrameOp::PushGroup(group) if !ordinary(group) => false,
+                    FrameOp::PushGroup(group) => {
+                        let Some(effect) = &group.effect else {
+                            continue;
+                        };
+                        let shader = effect_plan::shader(drawing, effect, command.origin.at)?;
+                        if shader.descriptor.output != EffectType::Vec4
+                            || shader.descriptor.source_sampler
+                        {
+                            continue;
+                        }
+                        true
+                    }
+                    _ => continue,
+                };
+                let Some((end, feedback)) = scope_end(commands, push) else {
+                    break;
+                };
+                next = end;
+                if skip && !feedback {
+                    plan.entries.push(Entry {
+                        drawing: drawing as *const _ as usize,
+                        push,
+                        end,
+                    });
+                }
             }
         }
         plan.entries
@@ -60,74 +95,6 @@ impl Plan {
     }
 }
 
-/// Count and publish the same outermost balanced ranges without scratch storage.
-/// Enclosing coverage can delay a child's effect across its own stores, so the
-/// iterator preserves those consumers and never visits their internal candidates.
-struct Candidates<'a> {
-    drawing: &'a FrameDrawing,
-    next: usize,
-}
-impl<'a> Candidates<'a> {
-    fn new(drawing: &'a FrameDrawing) -> Self {
-        Self {
-            drawing,
-            next: if drawing.transitions().is_empty() && drawing.capture_exclusions().is_empty() {
-                0
-            } else {
-                drawing.commands().len()
-            },
-        }
-    }
-}
-impl Iterator for Candidates<'_> {
-    type Item = Result<Entry, GpuError>;
-    fn next(&mut self) -> Option<Self::Item> {
-        let commands = self.drawing.commands();
-        while let Some(command) = commands.get(self.next) {
-            let push = self.next;
-            self.next += 1;
-            if matches!(command.op, FrameOp::PushClip(_)) {
-                self.next = scope_end(commands, push).unwrap_or(commands.len());
-                continue;
-            }
-            let FrameOp::PushGroup(group) = &command.op else {
-                continue;
-            };
-            if !ordinary(group) {
-                self.next = scope_end(commands, push).unwrap_or(commands.len());
-                continue;
-            }
-            match replaces_source(self.drawing, group, command.origin.at) {
-                Err(error) => return Some(Err(error)),
-                Ok(false) => continue,
-                Ok(true) => {}
-            }
-            if let Some(end) = scope_end(commands, push) {
-                self.next = end;
-                return Some(Ok(Entry {
-                    drawing: self.drawing as *const _ as usize,
-                    push,
-                    end,
-                }));
-            }
-        }
-        None
-    }
-}
-fn replaces_source(
-    drawing: &FrameDrawing,
-    group: &FrameGroup,
-    at: RecordLocation,
-) -> Result<bool, GpuError> {
-    if !ordinary(group) {
-        return Ok(false);
-    }
-    let Some(effect) = &group.effect else {
-        return Ok(false);
-    };
-    let shader = effect_plan::shader(drawing, effect, at)?;
-    Ok(shader.descriptor.output == EffectType::Vec4 && !shader.descriptor.source_sampler)
-}
 fn ordinary(group: &FrameGroup) -> bool {
     if group.feedback.is_some() {
         return false;
@@ -140,16 +107,22 @@ fn ordinary(group: &FrameGroup) -> bool {
         || group.composite.blend != Default::default()
         || group.invert != 0.)
 }
-fn scope_end(commands: reel_ui::frame::Commands<'_>, push: usize) -> Option<usize> {
+/// Feedback publishes history even when an ancestor never samples this subtree.
+fn scope_end(commands: reel_ui::frame::Commands<'_>, push: usize) -> Option<(usize, bool)> {
+    let mut feedback = false;
     let mut depth = 1;
     for (index, command) in commands.iter().enumerate().skip(push + 1) {
         match command.op {
-            FrameOp::PushGroup(_) | FrameOp::PushClip(_) => depth += 1,
+            FrameOp::PushGroup(group) => {
+                feedback |= group.feedback.is_some();
+                depth += 1;
+            }
+            FrameOp::PushClip(_) => depth += 1,
             FrameOp::PopGroup | FrameOp::PopClip => depth -= 1,
             _ => {}
         }
         if depth == 0 {
-            return Some(index + 1);
+            return Some((index + 1, feedback));
         }
     }
     None

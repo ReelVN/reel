@@ -1,4 +1,4 @@
-//! Queue-owned feedback pixels, independent of reusable color-effect outputs.
+//! Queue-owned feedback pixels survive across accepted frames.
 use super::*;
 
 impl Context<'_> {

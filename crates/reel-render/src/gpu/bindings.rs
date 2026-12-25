@@ -1,6 +1,6 @@
 //! Sampled inputs are independent of a frame's uniform page. Resource owners
 //! evict the combinations using their views before returning a budget charge.
-use hashbrown::HashMap;
+use lru::LruCache;
 use smallvec::SmallVec;
 use std::sync::{Arc, Mutex};
 use wgpu::{BindGroup, BindGroupLayout, Sampler, TextureView};
@@ -40,8 +40,16 @@ impl Textures {
     }
 }
 
-#[derive(Default, Clone)]
-pub(super) struct Bindings(Arc<Mutex<HashMap<Textures, BindGroup>>>);
+#[derive(Clone)]
+pub(super) struct Bindings(Arc<Mutex<LruCache<Textures, BindGroup>>>);
+
+impl Default for Bindings {
+    fn default() -> Self {
+        Self(Arc::new(Mutex::new(LruCache::new(
+            std::num::NonZeroUsize::new(2048).unwrap(),
+        ))))
+    }
+}
 impl Bindings {
     pub fn get(&self, device: &wgpu::Device, key: Textures) -> BindGroup {
         let mut cache = self.0.lock().unwrap();
@@ -66,14 +74,20 @@ impl Bindings {
                 entries: &entries,
             })
         };
-        cache.insert(key, group.clone());
+        cache.put(key, group.clone());
         group
     }
 
     pub fn clear(&self) {
-        *self.0.lock().unwrap() = HashMap::new();
+        self.0.lock().unwrap().clear();
     }
 
+    pub fn retire_layout(&self, layout: &BindGroupLayout) {
+        self.0
+            .lock()
+            .unwrap()
+            .retain(|key, _| key.layout != *layout);
+    }
     pub fn retire(&self, view: &TextureView) {
         self.0.lock().unwrap().retain(|key, _| {
             !key.inputs
