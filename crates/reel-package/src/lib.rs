@@ -1,4 +1,4 @@
-//! ASB 1.0 containers for linked source graphs and embedded distribution metadata.
+//! ASB 2.0 containers for linked source graphs and embedded distribution metadata.
 pub mod archive;
 mod codec;
 mod effects;
@@ -13,14 +13,6 @@ pub use codec::{
     HEADER_LEN, INDEX_ENTRY_LEN, MAGIC, VERSION, decode, decode_reader, encode, read_distribution,
 };
 pub use metadata::*;
-
-/// Build products accompanying the immutable bytecode in an ASB.
-pub struct Products<'a> {
-    /// Bound effect definitions for this bytecode.
-    pub effects: &'a EffectProducts,
-    /// Current logical continuation metadata.
-    pub resume: &'a aside_vm::resume::ResumeTable,
-}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -101,16 +93,16 @@ pub struct CodePackage {
     metadata: Metadata,
     distribution: Option<distribution::Distribution>,
     effects: EffectProducts,
-    resume: aside_vm::resume::VerifiedResumeTable,
+    program: bc::VerifiedProgram,
 }
 impl CodePackage {
     /// Bind the external immutable text storage before runtime admission.
     pub fn bind_text_pool(mut self, pool: bc::TextPool) -> Result<Self, Error> {
-        self.resume = self.resume.bind_text_pool(pool)?;
+        self.program = self.program.bind_text_pool(pool)?;
         Ok(self)
     }
     pub fn program(&self) -> &bc::VerifiedProgram {
-        self.resume.program()
+        &self.program
     }
     pub fn metadata(&self) -> &Metadata {
         &self.metadata
@@ -122,25 +114,9 @@ impl CodePackage {
     pub fn effects(&self) -> &EffectProducts {
         &self.effects
     }
-    /// Current continuation metadata, already verified against this code.
-    pub fn resume(&self) -> &aside_vm::resume::VerifiedResumeTable {
-        &self.resume
-    }
-    /// Transfer code, metadata, effects and continuations together to engine admission.
-    pub fn into_parts(
-        self,
-    ) -> (
-        bc::VerifiedProgram,
-        Metadata,
-        EffectProducts,
-        aside_vm::resume::VerifiedResumeTable,
-    ) {
-        (
-            self.resume.program().clone(),
-            self.metadata,
-            self.effects,
-            self.resume,
-        )
+    /// Transfer verified code, metadata and effects to engine admission.
+    pub fn into_parts(self) -> (bc::VerifiedProgram, Metadata, EffectProducts) {
+        (self.program, self.metadata, self.effects)
     }
 }
 pub fn digest(bytes: &[u8]) -> String {

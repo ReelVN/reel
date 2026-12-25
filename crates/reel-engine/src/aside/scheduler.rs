@@ -122,11 +122,47 @@ pub(super) struct Scheduler {
     cursor: usize,
     blocked_revision: Option<u64>,
     checked_lifetimes: Option<(LifetimeRevisions, u64)>,
-    #[cfg(test)]
-    pub(super) lifetime_checks: u64,
+}
+
+pub(super) fn retire_task(vm: &mut Vm, task: TaskId) -> Result<(), AdapterError> {
+    vm.cancel_task(task)?;
+    let mut slice = TaskSlice::new(task);
+    while !slice.cleanup(
+        vm,
+        SessionBudget::RetryMinimum(SliceBudget::default()),
+        || 0,
+        "unexpected retirement result",
+    )? {}
+    Ok(())
 }
 
 impl Scheduler {
+    pub(super) fn retire(
+        &mut self,
+        vm: &mut Vm,
+        session: &mut Session,
+    ) -> Result<(), AdapterError> {
+        for callback in self.callbacks.drain(..) {
+            retire_task(vm, callback.execution.slice.id)?;
+            vm.heap_mut().release_owner_step(
+                RootOwner(callback.owner.owner_id().0),
+                &mut 0,
+                u32::MAX,
+            );
+            if callback.cancelling() {
+                session.confirm_owner_task_cleanup(callback.owner)?;
+            } else {
+                session.revoke_owner(callback.owner)?;
+            }
+        }
+        if let Some(derived) = self.derived.take() {
+            retire_task(vm, derived.id)?;
+        }
+        if let Some(main) = self.main.take() {
+            retire_task(vm, main.execution.slice.id)?;
+        }
+        Ok(())
+    }
     // A failed native response must leave this session schedulable and the
     // same ticket available to retry. Only an accepted answer stops the VM.
     pub(super) fn request_command(
@@ -184,6 +220,7 @@ impl Scheduler {
         vm: &mut Vm,
         session: &mut Session,
         owner: OwnerHandle,
+        story: &mut story::StoryRunner,
     ) -> Result<(), AdapterError> {
         let Some(main) = &mut self.main else {
             return Ok(());
@@ -205,6 +242,13 @@ impl Scheduler {
         };
         // Complete publishes into the native frame before independent roots go.
         vm.complete(pending.wait, VmCompletion::Ready(value))?;
+        if let story_wait::PendingInteractionKind::Input {
+            claimed: Some(completion),
+            ..
+        } = &pending.kind
+        {
+            story.completed(vm.heap(), session, completion.outcome())?;
+        }
         main.interaction.take().unwrap().release(vm.heap_mut())
     }
 
@@ -270,13 +314,6 @@ impl Scheduler {
 
     pub(super) fn main_wait(&self) -> Option<WaitId> {
         self.main.as_ref().and_then(|main| main.execution.wait)
-    }
-
-    pub(super) fn reconnect_main_wait(&mut self, vm: &Vm, ticket: HostTicket) {
-        let main = self.main.as_mut().expect("restored point belongs to main");
-        debug_assert_eq!(main.execution.slice.id, ticket.task);
-        let wait = ticket.wait_id();
-        main.execution.wait = vm.wait_is_pending(wait).then_some(wait);
     }
 
     pub(super) fn start_callback(
@@ -402,11 +439,6 @@ impl Scheduler {
     }
 }
 
-enum MainEntry {
-    Function(FunctionId),
-    Root(Option<Value>),
-}
-
 impl SessionVm {
     /// The work requested shutdown; the embedding host owns cleanup and its window.
     pub fn exit_requested(&self) -> bool {
@@ -437,40 +469,14 @@ impl SessionVm {
 
     /// Start the selected entry without arguments.
     pub fn start(&mut self, session: &Session, entry: FunctionId) -> Result<TaskId, AdapterError> {
-        self.start_main(session, MainEntry::Function(entry))
-    }
-
-    /// Start the current declared Root. A loaded State follows the same argument
-    /// binding and type checks as a normal script call.
-    pub fn start_root(
-        &mut self,
-        session: &Session,
-        saved: Option<Value>,
-    ) -> Result<TaskId, AdapterError> {
-        self.start_main(session, MainEntry::Root(saved))
-    }
-
-    fn start_main(&mut self, session: &Session, entry: MainEntry) -> Result<TaskId, AdapterError> {
         self.live(session)?;
         if self.scheduler.main_occupied() {
             return Err(AdapterError::Input("main task already occupied"));
         }
-        let (function, state) = match entry {
-            MainEntry::Function(function) => (function, None),
-            MainEntry::Root(state) => {
-                let root = self
-                    .resume
-                    .table()
-                    .root
-                    .as_ref()
-                    .ok_or(AdapterError::Input("story has no declared Root"))?;
-                (root.function, state)
-            }
-        };
         let task = self.vm.start(
-            function,
-            state.as_slice(),
-            self.root_owner,
+            entry,
+            &[],
+            RootOwner(self.owner.owner_id().0),
             Context::Ordinary,
         )?;
         self.scheduler.set_main(Some(task));
@@ -520,7 +526,7 @@ impl SessionVm {
 
     pub(super) fn task_owner(&self, session: &Session, task: TaskId) -> Option<RootOwner> {
         if self.task() == Some(task) || self.scheduler.derived() == Some(task) {
-            return Some(self.root_owner);
+            return Some(RootOwner(self.owner.owner_id().0));
         }
         self.scheduler
             .callback(task)
@@ -638,10 +644,6 @@ impl SessionVm {
             return Ok(());
         }
         for index in 0..self.scheduler.callbacks.len() {
-            #[cfg(test)]
-            {
-                self.scheduler.lifetime_checks += 1;
-            }
             let callback = &self.scheduler.callbacks[index];
             if !callback.lifetime_live(self.vm.heap(), &self.stage)
                 || !session.is_owner_live(callback.owner)
@@ -678,12 +680,13 @@ impl SessionVm {
             self.sync_auto_condition(session)?;
             self.sync_narrative(session)?;
         }
+        self.story.settle(self.vm.heap_mut())?;
         self.scheduler
-            .deliver_completion(&mut self.vm, session, self.owner)?;
+            .deliver_completion(&mut self.vm, session, self.owner, &mut self.story)?;
         self.maintain_scopes(session)?;
         self.maintain_transitions(session)?;
         self.maintain_callbacks(session)?;
-        self.activities.maintain(&mut self.vm)?;
+        self.activities.maintain(&mut self.vm, &mut self.story)?;
         self.maintain_particles(64)?;
         if self.particles.needs_work(self.stage.retirement_revision) {
             return Ok(SessionStep::Progress);
@@ -740,7 +743,7 @@ impl SessionVm {
         let outcome = match (outcome, callback) {
             (Ok(outcome), _) => outcome,
             (Err(VmError::Idle), Some(index)) if self.scheduler.callbacks[index].cancelling() => {
-                self.media.finish_batch(task, false);
+                self.media.finish_batch(task, false, self.jumping());
                 self.scheduler.cursor += 1;
                 self.retire_callback(session, index)?;
                 self.scheduler.batch_open = false;
@@ -772,6 +775,12 @@ impl SessionVm {
                 delivery,
                 matches!(outcome, RunOutcome::Fault(_)),
             )?
+        {
+            return Ok(SessionStep::Progress);
+        }
+        if callback.is_none()
+            && let RunOutcome::Returned(delivery) | RunOutcome::Fault(delivery) = outcome
+            && self.return_chapter(delivery)?
         {
             return Ok(SessionStep::Progress);
         }
@@ -811,7 +820,7 @@ impl SessionVm {
         task: TaskId,
         commit: bool,
     ) -> Result<(), AdapterError> {
-        self.media.finish_batch(task, commit);
+        self.media.finish_batch(task, commit, self.jumping());
         self.scheduler.batch_open = false;
         self.sync_narrative(session)?;
         self.activities.after_script();
@@ -882,7 +891,9 @@ impl SessionVm {
             && self.scheduler.derived.is_none()
             && let Some(output) = self.vm.heap_mut().next_derived()?
         {
-            let task = self.vm.start_derived(output, self.root_owner)?;
+            let task = self
+                .vm
+                .start_derived(output, RootOwner(self.owner.owner_id().0))?;
             self.scheduler.derived = Some(TaskSlice::new(task));
         }
         if let Some(task) = &mut self.scheduler.derived {
@@ -923,7 +934,7 @@ impl SessionVm {
         for index in 0..self.scheduler.callbacks.len() {
             self.cancel_callback(session, index)?;
         }
-        self.flow.clear(self.vm.heap_mut())?;
+        self.close_chapter(session)?;
         if let Some(task) = self.task() {
             self.cancel_task_regions(session, task)?;
         }

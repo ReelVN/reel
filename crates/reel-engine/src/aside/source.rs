@@ -162,8 +162,6 @@ pub fn node_property_documentation()
 /// Verified bytecode, entry points and products shared by source and ASB playback.
 pub struct CompiledStory {
     pub program: bc::VerifiedProgram,
-    /// Stable continuation metadata verified against this compilation.
-    pub resume: aside_vm::resume::VerifiedResumeTable,
     /// Run the real emitted module initializer before the selected story entry.
     pub initializer: bc::FunctionId,
     pub entry: bc::FunctionId,
@@ -329,7 +327,6 @@ fn host_declarations() -> Api {
     super::saves::describe(&mut api);
     super::game::describe(&mut api);
     super::scopes::describe(&mut api);
-    super::checkpoint::describe(&mut api);
     super::activity::describe(&mut api);
     super::media::describe(&mut api);
     super::rich_text::describe(&mut api);
@@ -422,6 +419,10 @@ pub fn api_for_target(target: &str) -> Api {
     prelude.push(build.symbol.clone());
     api.namespaces.push(build);
     for (module, documentation) in [
+        (
+            "reel::story",
+            "Play chapters, record outcomes and control saving and rollback.",
+        ),
         (
             "reel::assets",
             "Read immutable data through the same packaged or loose resource namespace as images and media.",

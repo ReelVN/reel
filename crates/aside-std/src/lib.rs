@@ -8,15 +8,11 @@
 
 mod core;
 mod curve;
-pub use curve::{
-    allocate_curve_resource, connect_curve_resource, curve_key, curve_key_count,
-    curve_resource_fields, sample_curve, validate_curve_resource_step,
-};
+pub use curve::{curve_key, curve_key_count, sample_curve};
 mod math;
 mod number;
 mod random;
 pub use random::{allocate_random_resource, random_resource_state};
-mod resume;
 mod source;
 mod time;
 
@@ -147,7 +143,11 @@ impl StandardLibrary {
         let Some(handler) = self.handlers.get(ticket.native.index()).copied().flatten() else {
             return Ok(None);
         };
-        handler.dispatch(vm, ticket, work).map(Some)
+        let (used, response) = handler.invoke(vm, ticket, work)?;
+        if let Some(response) = response {
+            vm.respond(ticket, response)?;
+        }
+        Ok(Some(used))
     }
 }
 
@@ -177,14 +177,21 @@ impl StandardNative {
 
     /// Invoke only for the matching ticket in the program that supplied this
     /// registration. Invalid script input becomes a catchable fault at the
-    /// native call site. Return the work consumed by this dispatch.
-    pub fn dispatch(self, vm: &mut Vm, ticket: HostTicket, work: u32) -> Result<u32, Error> {
+    /// native call site. Deliver the terminal response once. None means a
+    /// continuation has already consumed this slice's ticket.
+    pub fn invoke(
+        self,
+        vm: &mut Vm,
+        ticket: HostTicket,
+        work: u32,
+    ) -> Result<(u32, Option<HostResponse<'static>>), Error> {
         let mut budget = NativeWork {
             available: work,
             used: 1,
         };
-        let Err(error) = (self.0)(&mut budget, vm, ticket) else {
-            return Ok(budget.used);
+        let error = match (self.0)(&mut budget, vm, ticket) {
+            Ok(value) => return Ok((budget.used, value.map(HostResponse::Ready))),
+            Err(error) => error,
         };
         let (kind, message) = match error {
             NativeError::ConcurrentModification(message) => {
@@ -198,15 +205,14 @@ impl StandardNative {
             NativeError::Host(error) => return Err(error),
         };
         let value = vm.heap_mut().alloc_string(message)?;
-        vm.respond(
-            ticket,
-            HostResponse::Error(NewFault {
+        Ok((
+            1,
+            Some(HostResponse::Error(NewFault {
                 value,
                 code: FaultCode::core(kind),
                 cause: None,
-            }),
-        )?;
-        Ok(1)
+            })),
+        ))
     }
 }
 

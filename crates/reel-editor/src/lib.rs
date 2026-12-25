@@ -27,7 +27,6 @@ fn analyze_source(module: aside_compiler::editor::EditorModule<'_>) -> aside_lsp
     features
         .diagnostics
         .extend(reel_engine::aside::source::audio_diagnostics(module));
-    features.diagnostics.extend(module.resume_diagnostic());
     features
 }
 

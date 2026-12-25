@@ -1,7 +1,7 @@
 //! Native operation dispatch and source diagnostics.
 mod routes;
 
-pub(super) use self::routes::{Bindings, Kind, ReadingWait, Route, resolve};
+pub(super) use self::routes::{Bindings, Kind, Route, resolve};
 use super::*;
 
 impl SessionVm {
@@ -18,6 +18,9 @@ impl SessionVm {
         let work = budget.with_minimum(1);
         let argument_count = self.check_ticket(session, ticket)?.len() as u32;
         let binding = self.natives.binding(ticket);
+        if self.gate_story_call(ticket, binding)? {
+            return Ok(NativeDispatch::Ready { work: 1 });
+        }
         let mut call = self.scheduler.native_call(&mut self.vm, ticket);
         let (kind, symbol) = match binding.invoke {
             Route::Native(kind) => (kind, binding.contract.symbol.as_str()),
@@ -27,19 +30,29 @@ impl SessionVm {
                 });
             }
             _ if work == 0 => return Ok(NativeDispatch::need_work(1)),
-            Route::Stage(invoke) => {
-                call.deliver(|vm, ticket| invoke(&mut self.stage, vm, ticket))?;
-                return Ok(NativeDispatch::Ready { work: 1 });
-            }
-            Route::Standard(handler) => {
-                let work = call.deliver(|vm, ticket| handler.dispatch(vm, ticket, work))?;
+            Route::Stage(_) | Route::Standard(_) => {
+                let (work, response) = match binding.invoke {
+                    Route::Stage(invoke) => (
+                        1,
+                        invoke(&mut self.stage, call.vm, ticket)?.map(HostResponse::Ready),
+                    ),
+                    Route::Standard(handler) => handler.invoke(call.vm, ticket, work)?,
+                    _ => unreachable!(),
+                };
+                if let Some(response) = response {
+                    self.respond(ticket, response)?;
+                } else {
+                    call.deliver(|_, _| Ok::<_, VmError>(()))?;
+                }
                 return Ok(NativeDispatch::Ready { work });
             }
         };
         use Kind::*;
         match kind {
             // These handlers determine admission from their own continuation.
-            RunFlow => return self.dispatch_run_flow(session, ticket, budget),
+            StoryPlay | StoryRecord | StorySite | AllowSave | AllowRollback => {
+                return self.dispatch_story(session, ticket, kind);
+            }
             Pages(command) => return self.dispatch_pages(session, ticket, command, budget),
             SaveAvailability => return self.dispatch_save_availability(ticket, budget),
             List => return self.dispatch_list(ticket, budget),
@@ -258,7 +271,8 @@ impl SessionVm {
             }
             ClockNext => {
                 Self::check_wait_context(ticket)?;
-                call.deliver(|vm, ticket| self.activities.next_tick(vm, ticket))?;
+                let response = self.activities.next_tick(&self.vm, ticket)?;
+                self.respond(ticket, response)?;
             }
             Character => self.character(ticket)?,
             CharacterLine => self.character_line(ticket)?,
@@ -321,6 +335,7 @@ impl SessionVm {
                         ticket.task,
                         target,
                         command,
+                        self.story.jump_in_progress(),
                     )?;
                 }
             }

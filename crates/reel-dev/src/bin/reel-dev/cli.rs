@@ -144,7 +144,7 @@ mod tests {
                 "save-inspect",
                 "--saves",
                 "saves",
-                "--max-snapshot-bytes",
+                "--max-slot-bytes",
                 "0"
             ])
             .is_err()
@@ -156,11 +156,7 @@ mod tests {
             "saves",
             "--slot",
             "manual-1",
-            "--native-kind",
-            "reel.activity.clock",
-            "--native-kind",
-            "reel.activity.running",
-            "--max-snapshot-bytes",
+            "--max-slot-bytes",
             "65536",
         ])
         .unwrap();
@@ -169,11 +165,7 @@ mod tests {
         };
         assert_eq!(options.saves, PathBuf::from("saves"));
         assert_eq!(options.slot.as_deref(), Some("manual-1"));
-        assert_eq!(
-            options.native_kind,
-            ["reel.activity.clock", "reel.activity.running"]
-        );
-        assert_eq!(options.max_snapshot_bytes, 65536);
+        assert_eq!(options.max_slot_bytes, 65536);
     }
 
     #[test]

@@ -2,101 +2,6 @@
 use super::*;
 
 impl FunctionBuilder<'_, '_> {
-    pub(super) fn resume_nominal_guard(
-        &mut self,
-        value: bc::Reg,
-        typed: h::NodeId,
-        source: h::NodeId,
-    ) -> Result<(), Box<Error>> {
-        let summary = self.l.m.source_types().value(typed).cloned();
-        if let Some(summary) = summary
-            && let Some(ty) = self.resume_hint_type(&summary.ty)?
-        {
-            self.op(bc::Opcode::CheckType, value.operand(), ty.0, 0, source)?;
-            return Ok(());
-        }
-        let ty = self.l.m.facts()[typed.0 as usize].ty;
-        let nominal = match &self.l.m.types()[ty.0 as usize] {
-            h::Type::Named(_) | h::Type::Instance(_) => true,
-            h::Type::Union(types) => {
-                self.l.b.work(types.len() as u64)?;
-                types.iter().all(|id| {
-                    matches!(
-                        self.l.m.types()[id.0 as usize],
-                        h::Type::Named(_) | h::Type::Instance(_) | h::Type::Null
-                    )
-                })
-            }
-            _ => false,
-        };
-        if nominal {
-            let ty = self.l.ty(ty, 0)?;
-            self.op(bc::Opcode::CheckType, value.operand(), ty.0, 0, source)?;
-        }
-        Ok(())
-    }
-    fn resume_hint_type(
-        &mut self,
-        hint: &crate::semantic::TypeHint,
-    ) -> Result<Option<bc::TypeId>, Box<Error>> {
-        use crate::semantic::TypeHint;
-        match hint {
-            TypeHint::Named(name) if name == "class" => {
-                self.l.builtin(bc::BuiltinType::Class).map(Some)
-            }
-            TypeHint::Named(canonical) => {
-                self.l.b.work(self.l.m.types().len() as u64)?;
-                if let Some(index) = self.l.m.types().iter().position(
-                    |ty| matches!(ty,h::Type::Named(name) if self.l.m.hir().name(*name)==canonical),
-                ) {
-                    return self.l.ty(h::TypeId(index as u32), 0).map(Some);
-                }
-                let Some((module, name)) = canonical.rsplit_once("::") else {
-                    return Ok(None);
-                };
-                self.l.b.work(self.l.package.types.len() as u64)?;
-                Ok(self.l.package.types.iter().position(|ty|matches!(ty,bc::TypeDef::Named{module:owner,name:field,..}
-                    if self.l.package.symbols[self.l.package.modules[owner.index()].path.index()]==module && self.l.package.symbols[field.index()]==name)).map(|index|bc::TypeId(index as u32)))
-            }
-            TypeHint::Union(types) if types.iter().any(|ty| matches!(ty, TypeHint::Named(_))) => {
-                self.l.b.work(types.len() as u64)?;
-                if !types
-                    .iter()
-                    .all(|ty| matches!(ty, TypeHint::Named(_) | TypeHint::Null))
-                {
-                    return Ok(None);
-                }
-                let mut members = Vec::new();
-                for hint in types {
-                    let ty = if matches!(hint, TypeHint::Null) {
-                        Some(self.l.builtin(bc::BuiltinType::Null)?)
-                    } else {
-                        self.resume_hint_type(hint)?
-                    };
-                    let Some(ty) = ty else {
-                        self.l.b.release(members);
-                        return Ok(None);
-                    };
-                    self.l.b.push(&mut members, ty)?;
-                }
-                self.l.b.work(self.l.package.types.len() as u64)?;
-                if let Some(index) =
-                    self.l.package.types.iter().position(
-                        |ty| matches!(ty,bc::TypeDef::Union(current) if *current==members),
-                    )
-                {
-                    self.l.b.release(members);
-                    return Ok(Some(bc::TypeId(index as u32)));
-                }
-                let ty = bc::TypeId(self.l.package.types.len() as u32);
-                self.l
-                    .b
-                    .push(&mut self.l.package.types, bc::TypeDef::Union(members))?;
-                Ok(Some(ty))
-            }
-            _ => Ok(None),
-        }
-    }
     fn call_contract(&mut self, node: h::NodeId) -> Result<Option<bc::TypeId>, Box<Error>> {
         let Form::Call { callee, .. } = self.l.m.hir().node(node).form else {
             return Ok(None);
@@ -179,12 +84,6 @@ impl FunctionBuilder<'_, '_> {
         depth: usize,
         demand: Demand,
     ) -> Result<Option<bc::Reg>, Box<Error>> {
-        if self.l.resume_calls[n.0 as usize]
-            && let bc::CallTarget::Register(value) = target
-            && let Form::Call { callee, .. } = self.l.m.hir().node(n).form
-        {
-            self.resume_nominal_guard(value, callee, n)?;
-        }
         if let Some(expansion) = self.expansion(n)? {
             return self.expanded_call(n, expansion, target, depth, demand);
         }

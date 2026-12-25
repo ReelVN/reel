@@ -22,7 +22,6 @@ use std::{
 pub fn decode_story(bytes: &[u8]) -> Result<CompiledStory, reel_package::Error> {
     story_from_package(reel_package::decode(
         bytes,
-        reel_engine::aside::source::types(),
         reel_package::Limits::default(),
     )?)
 }
@@ -32,7 +31,7 @@ pub fn decode_story(bytes: &[u8]) -> Result<CompiledStory, reel_package::Error> 
 pub fn story_from_package(
     package: reel_package::CodePackage,
 ) -> Result<CompiledStory, reel_package::Error> {
-    let (program, metadata, products, resume) = package.into_parts();
+    let (program, metadata, products) = package.into_parts();
     let bindings = products
         .bindings
         .into_iter()
@@ -63,7 +62,6 @@ pub fn story_from_package(
     })?;
     Ok(CompiledStory {
         program,
-        resume,
         initializer: bc::FunctionId(metadata.initializer.function_id),
         entry: bc::FunctionId(entry.function_id),
         catalogs: Default::default(),
@@ -249,11 +247,7 @@ pub(crate) fn load_from(
     project_resources: Option<&Path>,
     mut open: impl FnMut(&Path) -> io::Result<File>,
 ) -> io::Result<LoadedDistribution> {
-    let mut package = reel_package::decode_reader(
-        &mut open(path)?,
-        reel_engine::aside::source::types(),
-        Default::default(),
-    )?;
+    let mut package = reel_package::decode_reader(&mut open(path)?, Default::default())?;
     let manifest = package
         .distribution()
         .cloned()

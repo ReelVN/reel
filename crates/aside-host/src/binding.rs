@@ -36,8 +36,9 @@ pub struct CallContext<'a, H> {
     pub ticket: HostTicket,
 }
 
-/// Entry point called by a host with an active native ticket.
-pub type NativeHandler<H, E> = fn(&mut H, &mut Vm, HostTicket) -> Result<(), E>;
+/// Compute the native result. A resumable handler that has already responded
+/// with a continuation returns `None` instead of a terminal value.
+pub type NativeHandler<H, E> = fn(&mut H, &mut Vm, HostTicket) -> Result<Option<Value>, E>;
 
 /// How an embedding host handles the operation in a replayable segment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -215,11 +216,14 @@ impl IntoValue for &str {
     }
 }
 
-/// Complete through the real native ticket; no script reentry occurs here.
-pub fn respond<T: IntoValue>(vm: &mut Vm, ticket: HostTicket, value: T) -> Result<(), Error> {
-    let value = value.into_value(vm.heap_mut())?;
-    vm.respond(ticket, HostResponse::Ready(value))?;
-    Ok(())
+impl<H, E: From<VmError>> NativeBinding<NativeHandler<H, E>> {
+    /// Evaluate the binding and deliver its result on the same ticket.
+    pub fn dispatch(&self, host: &mut H, vm: &mut Vm, ticket: HostTicket) -> Result<(), E> {
+        if let Some(value) = (self.invoke)(host, vm, ticket)? {
+            vm.respond(ticket, HostResponse::Ready(value))?;
+        }
+        Ok(())
+    }
 }
 
 pub trait IntoConstant {

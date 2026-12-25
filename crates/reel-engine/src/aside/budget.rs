@@ -68,8 +68,7 @@ enum Capacity {
     RetryRequested,
 }
 
-// A minimum belongs to a single interrupted VM operation, either an
-// ordinary task slice or a checkpoint frame under construction.
+// A minimum belongs to the interrupted VM operation.
 #[derive(Default)]
 pub(super) struct SliceMinimum {
     work: u64,

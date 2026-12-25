@@ -16,7 +16,6 @@ mod interaction;
 pub(in crate::aside) mod interaction_appearance;
 pub(super) mod overrides;
 pub(super) mod popup;
-pub(super) mod resources;
 pub(super) mod scroll;
 pub(super) mod scrollbar;
 pub(super) mod shape;
@@ -280,8 +279,7 @@ pub(super) enum NodeProperty {
     /// color effect and inversion, before opacity, masks and blending. Finite 0..1;
     /// zero disables feedback and releases its transient one-output history.
     /// Native sampling is 60 Hz; repeated draws and captures do not advance it.
-    /// Logical saves retain this property, but not pixels: restoration starts
-    /// with the freshly drawn current subtree. History has no input or hit targets.
+    /// Pixel history is transient. Replayed subtrees start with a fresh frame.
     /// Captures reject an included feedback group while its current output or
     /// history can contain excluded pixels. Exclude the whole group or place
     /// screenshot-excluded UI outside this subtree.
@@ -289,7 +287,6 @@ pub(super) enum NodeProperty {
     FeedbackAlpha,
     /// Freeze this node's feedback clock while retaining its history. Resume by
     /// assigning false. This does not pause child activities or change input.
-    /// Pixel history remains transient across logical save restoration.
     #[aside(name = "feedback_paused", ty = Bool, default = false)]
     FeedbackPaused,
 }
@@ -299,7 +296,6 @@ struct NodeFields {
     bindings: smallvec::SmallVec<[u32; 4]>,
 }
 
-// Private VM payload shared by newly created and restored stage nodes.
 pub(super) mod node_payload {
     pub const LEN: usize = 6;
     pub const ID: u32 = 0;
@@ -309,8 +305,7 @@ pub(super) mod node_payload {
     pub const VIEW_OR_INPUT: u32 = 3;
     // Selection revision on editable text, emission sequence on particles.
     pub const COUNTER: u32 = 4;
-    // Pending connections during restore. Once cleared, this holds live overrides and offsets.
-    pub const RESTORE_OR_OVERRIDES: u32 = 5;
+    pub const OVERRIDES: u32 = 5;
 }
 
 pub(super) struct StageBinding {
@@ -332,7 +327,6 @@ pub(super) struct StageBinding {
     pub retirement_revision: u64,
     pub(super) virtual_scrolls: super::lists::virtualized::ScrollOwners,
     handles: BTreeMap<NodeId, NodeBinding>,
-    restoring_resources: resources::Restoring,
     pub(in crate::aside) page_stacks: std::collections::BTreeSet<NodeId>,
     root: Option<RootToken>,
     // Schema names are immutable and shared by live nodes. Weak handles let
@@ -413,6 +407,54 @@ use projection::NodeSource;
 pub(super) use projection::ProjectionOrigin;
 
 impl StageBinding {
+    fn initialize_node_properties(
+        &mut self,
+        heap: &mut Heap,
+        value: Value,
+        fields: Value,
+        shape: shape::Shape,
+        offset: u32,
+        enabled: bool,
+    ) -> Result<(), AdapterError> {
+        for (i, &name) in interaction::Field::NAMES.iter().enumerate() {
+            let key = self.property_key(heap, name)?;
+            let state = i == interaction::Field::Disabled.index() && !enabled;
+            heap.dict_store(fields, offset + i as u32, key, Value::bool(state))?;
+        }
+        heap.observe_host_properties(value, offset, interaction::Field::NAMES.len() as u32)?;
+        if matches!(shape, shape::Shape::TextInput | shape::Shape::TextArea) {
+            for (i, name) in text_input::METRICS.into_iter().enumerate() {
+                let key = self.property_key(heap, name)?;
+                heap.dict_store(
+                    fields,
+                    text_input::metrics() + i as u32,
+                    key,
+                    if i < 2 {
+                        Value::int(0)
+                    } else {
+                        Value::bool(false)
+                    },
+                )?;
+            }
+            heap.observe_host_properties(
+                value,
+                text_input::metrics(),
+                text_input::METRICS.len() as u32,
+            )?;
+        }
+        if shape == shape::Shape::Scroll {
+            self.initialize_scroll_metrics(
+                heap,
+                value,
+                fields,
+                offset + interaction::Field::NAMES.len() as u32,
+            )?;
+        }
+        for field in shape.writable_fields() {
+            heap.require_writable_property(PropertyId { host: value, field })?;
+        }
+        Ok(())
+    }
     pub(in crate::aside) fn discard_unmounted(
         &mut self,
         heap: &mut Heap,
@@ -476,7 +518,6 @@ impl StageBinding {
             retirement_revision: 0,
             virtual_scrolls: Default::default(),
             handles: BTreeMap::new(),
-            restoring_resources: Default::default(),
             page_stacks: Default::default(),
             root: None,
             property_keys: Default::default(),
@@ -768,7 +809,13 @@ impl StageBinding {
         for &child in &children {
             heap.array_push(references, self.value(heap, child)?)?;
         }
-        let (id, value) = self.allocate_node_shell(heap, fields, references, shape)?;
+        let id = self.scene.next_identity()?;
+        let mut payload = [Value::NULL; node_payload::LEN];
+        payload[node_payload::ID as usize] = Value::int(id.0 as i64);
+        payload[node_payload::CHILDREN as usize] = references;
+        payload[node_payload::COUNTER as usize] = Value::int(0);
+        let value = heap.alloc_composable_host(fields, &payload, Some(shape.validator()))?;
+        set_host_type(heap, value, shape.type_name())?;
         self.initialize_node_properties(
             heap,
             value,
@@ -836,7 +883,7 @@ impl StageBinding {
     pub(super) fn set_video_frame(
         &mut self,
         id: NodeId,
-        frame: reel_ui::resources::ResourceLease,
+        image: reel_ui::stage::ImageSource,
     ) -> Result<(), AdapterError> {
         let node = self
             .scene
@@ -844,7 +891,7 @@ impl StageBinding {
             .ok_or(AdapterError::Input("video node retired"))?;
         let mut kind = node.kind.clone();
         if let NodeKind::Image { source, .. } = &mut kind {
-            *source = reel_ui::stage::ImageSource::resource(frame);
+            *source = image;
         }
         let props = node.props.clone();
         self.scene.update(id, kind, props)?;
@@ -869,7 +916,7 @@ impl StageBinding {
         Ok(())
     }
 
-    pub fn revoke(&mut self, heap: &mut Heap) -> Result<(), AdapterError> {
+    pub(super) fn retire_nodes(&mut self, heap: &mut Heap) -> Result<(), AdapterError> {
         if let Some(root) = self.root {
             heap.release_root(root)?;
             self.root = None;
@@ -884,8 +931,10 @@ impl StageBinding {
                 entry.remove();
             }
         }
-        // No mounted nodes survive. Drop all per-scene storage together instead
-        // of rebuilding scroll-owner lists as each individual node leaves.
+        Ok(())
+    }
+
+    pub(super) fn fresh(&self, heap: &Heap) -> Result<Self, AdapterError> {
         let mut empty = Self::empty(
             heap,
             self.projection_pool.clone(),
@@ -893,6 +942,12 @@ impl StageBinding {
         )?;
         empty.retirement_revision = self.retirement_revision;
         empty.editing_limits = self.editing_limits;
+        Ok(empty)
+    }
+
+    pub fn revoke(&mut self, heap: &mut Heap) -> Result<(), AdapterError> {
+        self.retire_nodes(heap)?;
+        let mut empty = self.fresh(heap)?;
         self.effect_projection.clear_instances();
         empty.effect_projection = std::mem::take(&mut self.effect_projection);
         *self = empty;

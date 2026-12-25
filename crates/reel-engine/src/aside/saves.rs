@@ -1,12 +1,9 @@
-//! Session requests; the host owns storage and commits restored candidates.
-mod history;
+//! Slot and persistent data requests handled by the player's storage service.
 use super::budget::transfer_bytes;
 use super::queue::ChargedQueue;
 use super::{AdapterError, CallReader, HostTicket, SessionVm, observable, results, text};
 use super::{NativeBudget, NativeDispatch, data};
 use aside_vm::{Heap, HeapReservation, RootKind, RootOwner, RootToken, Value, ValueTag, executor::Vm};
-pub use history::HistoryJump;
-pub(super) use history::HistoryWindow;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -105,7 +102,7 @@ pub enum SaveOperation {
     Load {
         slot: String,
     },
-    /// Restore an in-memory dialogue checkpoint.
+    /// Replay a chapter to a retained dialogue group.
     Jump {
         group: u64,
     },
@@ -180,6 +177,10 @@ pub(super) struct Saves {
 }
 
 impl Saves {
+    pub(super) fn discard_pending(&mut self) {
+        self.pending = Default::default();
+        self.restores = Default::default();
+    }
     pub(super) fn active(&self) -> bool {
         !self.pending.is_empty() || !self.restores.is_empty()
     }
@@ -372,11 +373,7 @@ impl SessionVm {
             let enabled = arg
                 .as_bool()
                 .ok_or(AdapterError::Input("history tracking requires a bool"))?;
-            if enabled {
-                self.history.get_or_insert_default();
-            } else {
-                self.history = None;
-            }
+            self.story.track_history(enabled);
             Value::NULL
         } else {
             let group = arg
@@ -388,10 +385,7 @@ impl SessionVm {
                 return Ok(NativeDispatch::Ready { work: 1 });
             }
             Value::bool(
-                self.history
-                    .as_ref()
-                    .and_then(|window| window.record(group))
-                    .is_some()
+                self.story.can_jump(group)
                     && session.view().history.find_interaction(group).is_some(),
             )
         };
@@ -403,22 +397,9 @@ impl SessionVm {
         ticket: HostTicket,
         budget: NativeBudget,
     ) -> Result<NativeDispatch, AdapterError> {
-        let active = self.flow_boundary().and_then(|(task, boundary)| {
-            let bound = self.vm.resume_wait_bound(&self.resume, task).ok()?;
-            Some((task, boundary, u32::try_from(bound.work).ok()?))
-        });
-        let work = active.map_or(1, |(_, _, work)| work);
-        if budget.with_minimum(work) < work {
-            return Ok(NativeDispatch::BudgetYield {
-                work: 0,
-                required_work: work,
-            });
-        }
-        let available = active.is_some_and(|(task, boundary, _)| {
-            self.vm.can_capture_resume(&self.resume, task, boundary)
-        });
-        self.respond_ready(ticket, Value::bool(available))?;
-        Ok(NativeDispatch::Ready { work })
+        budget.run_atomic(1, || {
+            self.respond_ready(ticket, Value::bool(self.story.can_save()))
+        })
     }
 
     pub(super) fn dispatch_save(
@@ -528,6 +509,43 @@ impl SessionVm {
         Ok(NativeDispatch::Ready { work: used })
     }
 
+    fn new_operation(&mut self) -> Result<Value, AdapterError> {
+        let object = self.results.create_operation(&mut self.vm)?;
+        let heap = self.vm.heap_mut();
+        let fields = heap.host_fields(object)?;
+        let status = heap.alloc_string("pending")?;
+        for (i, (key, value)) in [("status", status), ("error", Value::NULL)]
+            .into_iter()
+            .enumerate()
+        {
+            let key = heap.alloc_string(key)?;
+            heap.dict_store(fields, i as u32, key, value)?;
+        }
+        heap.observe_host_properties(object, 0, 2)?;
+        Ok(object)
+    }
+
+    pub(super) fn completed_operation(
+        &mut self,
+        outcome: Result<Value, Value>,
+    ) -> Result<Value, AdapterError> {
+        let object = self.new_operation()?;
+        let heap = self.vm.heap_mut();
+        let (status, error, result) = match outcome {
+            Ok(value) => (
+                "succeeded",
+                Value::NULL,
+                results::TaskResult::Returned(value),
+            ),
+            Err(error) => ("failed", error, results::TaskResult::Rejected(error)),
+        };
+        let status = heap.alloc_string(status)?;
+        observable::publish(heap, object, 0, status)?;
+        observable::publish(heap, object, 1, error)?;
+        results::finish_task(heap, object, result)?;
+        Ok(object)
+    }
+
     fn enqueue_save(
         &mut self,
         ticket: HostTicket,
@@ -541,18 +559,9 @@ impl SessionVm {
             .checked_add(1)
             .ok_or(AdapterError::Input("save request identity exhausted"))?;
         saves.pending.reserve_one(self.vm.heap())?;
-        let object = self.results.create_operation(&mut self.vm)?;
+        let object = self.new_operation()?;
+        let saves = &mut self.requests.saves;
         let heap = self.vm.heap_mut();
-        let fields = heap.host_fields(object)?;
-        let status = heap.alloc_string("pending")?;
-        for (i, (key, value)) in [("status", status), ("error", Value::NULL)]
-            .into_iter()
-            .enumerate()
-        {
-            let key = heap.alloc_string(key)?;
-            heap.dict_store(fields, i as u32, key, value)?;
-        }
-        heap.observe_host_properties(object, 0, 2)?;
         let root = heap.add_root(self.root_owner, RootKind::Host, object)?;
         let fallback = match fallback {
             Some(value) => match heap.add_root(self.root_owner, RootKind::Host, value) {

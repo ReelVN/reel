@@ -17,7 +17,7 @@ Reel lets creators build visual novels, custom UI, live shader effects, meta-VN 
 | --- | --- | --- |
 | **Language & VM** | `aside-syntax`, `aside-compiler`, `aside-vm`, `aside-host`, `aside-host-macros`, `aside-std`, `aside-lsp` | Lossless syntax trees, compilation, embedded bytecode VM, host ABI, stdlib, and LSP. Completely independent of windowing, GPU, and media. |
 | **Core & packaging** | `reel-core`, `reel-package`, `reel-storage` | Shared identities, resource budgets, asset readers, ASB/RTP/RPK formats, and atomic storage. |
-| **Engine** | `reel-engine` | Sessions, stage and UI scripting, dialogue history, activities, scopes, reactive bindings, and checkpoint capture and restoration. |
+| **Engine** | `reel-engine` | Sessions, stage and UI scripting, dialogue history, activities, scopes, reactive bindings, and chapter replay. |
 | **UI, text & render** | `reel-ui`, `reel-text`, `reel-render` | Stage tree, Taffy layout, widgets, Parley/HarfRust text shaping and editing, WGPU (desktop/Android/Web) and GXM (PS Vita) rendering. |
 | **Audio & media** | `reel-audio`, `reel-media` | Real-time lock-free audio mixing (Kira-based), CPAL / Vita `AudioOut`, software and Vita hardware (`AvPlayer` NV12) video decoding. |
 | **Player & tooling** | `reel-player`, `reel-cli`, `reel-editor`, `reel-web`, `reel-android`, `reel-dev` | Platform adapters, main loop, resource loading, packaging/export CLI, WebGPU & Android entry points, and benchmark/validation tools. |
@@ -60,8 +60,9 @@ Reel lets creators build visual novels, custom UI, live shader effects, meta-VN 
 
 ## 7. Story saves, history jump, and rollback
 
-The current checkpoint format and the planned replay model have different restoration contracts.
+**V2 cutover contract.** A plain script can run without story services. `story.play` consumes its ticket and parks the caller before starting an ordinary chapter function with a deep copy of the entry data. The caller's stack stays out of saves. Replayable code may change its own state, with writes through mutable globals and external captures rejected at the boundary.
 
-- **Current saves.** `REELCHK2` records story data and resume information. `CheckpointLoad` initializes a candidate session and restores against the current script. The `std.random` v2 resource encodes its position as eight little-endian bytes with no graph edges. Earlier random descriptors and incompatible script changes can prevent restoration.
-- **V2 target.** `StoryRunner` will replay a chapter from its entry data and recorded decisions in the same session. It will skip transient effects while seeking and reconcile stage and audio at commit. `story.record` and this replay model are planned interfaces.
+- **Story saves.** Each slot contains game, format, story and chapter identities, entry data, ordered completed events, a pending interaction, reading presentation, bounded history and a thumbnail. Events identify the site, occurrence, kind and stable key or guard and carry either a value or an error. Changing text, translation, display order or purely visual effects preserves compatibility. A calculation change requires a new story version. An unsupported version or a missing, extra or mismatched event rejects the jump and keeps the live scene.
+- **Effects.** The host replays deterministic operations on draft state, consumes recorded outcomes once, suppresses transient effects and rejects forbidden calls. `story.record` runs gameplay in a temporary scope and records its serializable result. Authors control saving and rollback. History is bounded by both count and retained bytes. Only an accepted new choice truncates the abandoned future.
+- **Handoff.** One session can prepare one jump at a time. Keep the previous scene and audio alive until the bridge accepts the matching target frame on the current surface. Preserve a continuing music source only when the resource revision, slot, playback interval, loop, queue and time policy agree. On a single-decoder device, accepting the prepared video cover commits the jump. A later decoder failure leaves the cover visible and reports a playback error.
 - **Persistent data.** `persistent` storage is independent of individual story slots and survives rollback.

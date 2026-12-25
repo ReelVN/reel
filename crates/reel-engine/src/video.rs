@@ -33,12 +33,8 @@ pub struct VideoPlaybackState {
     pub result: Option<MediaResult>,
 }
 impl VideoPlaybackState {
-    /// Transfer the final request without cloning the source or retaining a decoder.
+    /// Report the terminal position when the decoder retires.
     pub fn into_completion(self, result: MediaResult) -> MediaCompletion {
-        MediaCompletion {
-            result,
-            position: self.position,
-            video: Some(Box::new(self.request)),
-        }
+        MediaCompletion::new(result, self.position)
     }
 }

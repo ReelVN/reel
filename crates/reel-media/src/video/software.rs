@@ -388,14 +388,6 @@ impl MovieDecoder {
         }
         self.info.duration = Some(self.info.duration.unwrap_or(seconds).min(seconds));
     }
-    /// Decode only the picture covering a saved transport position. No AAC
-    /// packets or output stream are needed for a stopped/completed poster.
-    pub fn prepare_poster(&mut self, seconds: f64) -> Result<(), String> {
-        self.audio = None;
-        self.info.audio_sample_rate = None;
-        let position = seconds.min((self.cursor.end - 1. / self.cursor.scale).max(0.));
-        self.seek(position)
-    }
     /// Decode an available requested track using its independent sample cursor.
     pub fn poll_packet(
         &mut self,
@@ -651,9 +643,6 @@ impl VideoDecoder for MovieDecoder {
     }
     fn set_end(&mut self, seconds: f64) {
         MovieDecoder::set_end(self, seconds);
-    }
-    fn prepare_poster(&mut self, seconds: f64) -> Result<(), String> {
-        MovieDecoder::prepare_poster(self, seconds)
     }
     fn poll_packet(&mut self, demand: DecodeDemand) -> Result<Poll<Option<DecodedPacket>>, String> {
         MovieDecoder::poll_packet(self, demand)

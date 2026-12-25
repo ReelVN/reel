@@ -79,25 +79,6 @@ impl FunctionBuilder<'_, '_> {
         {
             return self.enum_value(n, callee, arguments, depth);
         }
-        if kind == H::Call
-            && matches!(
-                self.l.m.facts()[n.0 as usize].intrinsic,
-                Some(
-                    crate::semantic::Intrinsic::ResumeFlow
-                        | crate::semantic::Intrinsic::ResumePoint
-                        | crate::semantic::Intrinsic::ResumeState
-                        | crate::semantic::Intrinsic::ResumeRoot
-                )
-            )
-        {
-            if demand != Demand::Discard {
-                return Err(self.l.b.error(
-                    ErrorKind::Unsupported,
-                    "resume declarations must be standalone statements",
-                ));
-            }
-            return Ok(None);
-        }
         if matches!(kind, H::Name | H::Member)
             && let Some(value) = self.l.external_constant(n)?
         {
@@ -479,9 +460,6 @@ impl FunctionBuilder<'_, '_> {
             return Ok(None);
         };
         let top = if opcode == bc::Opcode::Await {
-            if self.l.resume_calls[n.0 as usize] {
-                self.resume_nominal_guard(input, value, n)?;
-            }
             self.prepare_await(n)?;
             self.registers.high
         } else {

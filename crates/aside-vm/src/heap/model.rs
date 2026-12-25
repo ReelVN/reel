@@ -125,23 +125,27 @@ impl Heap {
         }
     }
 
-    pub(super) fn reset_model_properties(&mut self, value: Value) -> Result<(), HeapError> {
+    pub(super) fn reset_model_properties(
+        &mut self,
+        value: Value,
+        fields: u32,
+    ) -> Result<(), HeapError> {
         let key = self.key(value)?;
         let extras = self.metadata_mut(key)?;
         extras.property_generation = extras
             .property_generation
             .checked_add(1)
             .ok_or(HeapError::IdentityExhausted)?;
-        extras.observable_fields = 0;
-        extras.observable_writable = 0;
+        extras.observable_fields = fields;
+        extras.observable_writable = fields;
         extras.model_metadata = Value::NULL;
         self.changes.invalidate();
         Ok(())
     }
 
-    /// A fresh copy is observed only as it is finalized; no author reference can
-    /// see the incomplete copy. Existing shared objects are adopted on assignment.
-    pub(crate) fn observe_model_object(&mut self, value: Value) -> Result<(), HeapError> {
+    /// Make a newly constructed container observable before publishing it to script.
+    /// Call once per object in the completed graph, before it has any observers.
+    pub fn observe_model_object(&mut self, value: Value) -> Result<(), HeapError> {
         let key = self.key(value)?;
         let object = self.object(key)?;
         let counts = match &object.payload {

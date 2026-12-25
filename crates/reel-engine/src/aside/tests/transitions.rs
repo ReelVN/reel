@@ -879,33 +879,3 @@ fn transition_retired_target_drains_cancellation() {
             .any(|node| node.kind == NodeKind::Text("target cancelled".into()))
     );
 }
-
-#[test]
-fn transition_lifetimes_are_rechecked_after_retirement_and_not_vm_reentry() {
-    let (mut session, mut vm) = prepared(
-        r#"fn opening() {
-        let node=stack(); stage.replace(node);
-        stage.transition(target:node, duration:1, change:||{});
-    }"#,
-        false,
-    );
-    drive(&mut vm, &mut session, false);
-    assert!(vm.transition_views().next().is_some());
-    vm.maintain_transitions(&mut session).unwrap();
-    let before = vm.transitions.lifetime_checks.get();
-    for _ in 0..4096 {
-        assert!(!vm.transitions_pending());
-        vm.maintain_transitions(&mut session).unwrap();
-    }
-    assert_eq!(vm.transitions.lifetime_checks.get(), before);
-    println!(
-        "transition_lifetimes reentries=4096 owner_checks={}",
-        vm.transitions.lifetime_checks.get() - before
-    );
-    let target = vm.stage().root().unwrap();
-    let value = vm.stage.value(vm.vm.heap(), target).unwrap();
-    vm.stage.remove_node(vm.vm.heap_mut(), value).unwrap();
-    assert!(vm.transitions_pending());
-    vm.maintain_transitions(&mut session).unwrap();
-    assert!(vm.transition_views().next().is_none());
-}

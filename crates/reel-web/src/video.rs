@@ -7,7 +7,7 @@ use reel_core::{
     identity::{AssetKey, ContentVersion, ResourceVersion},
 };
 use reel_engine::{
-    media::{MediaCommand, MediaCompletion, MediaId, MediaPlayback, MediaResult},
+    media::{MediaCommand, MediaCompletion, MediaId, MediaResult},
     video::VideoPlaybackState,
 };
 use reel_ui::{
@@ -166,8 +166,6 @@ impl Drop for Decoder {
 }
 
 struct Movie {
-    // A restored terminal activity keeps its result while decoding its final
-    // picture. Only a retired decoder makes the result available to the VM.
     state: VideoPlaybackState,
     decoder: Option<Decoder>,
     frame: Option<ResourceLease>,
@@ -243,17 +241,10 @@ impl Movie {
         if request.start_position >= end {
             return Err("video start must precede its end".into());
         }
-        let poster = self.state.result.is_some();
         if decoder.seek_pending {
             // Coalesce all seeks issued during a single script turn. Keep the
             // requested cursor observable while the browser resolves keyframes.
-            let target = if poster {
-                self.state
-                    .position
-                    .min(end.saturating_sub(Duration::from_micros(1)))
-            } else {
-                self.state.position.min(end)
-            };
+            let target = self.state.position.min(end);
             decoder.seek_pending = false;
             if element.current_time() != target.as_secs_f64() {
                 Reflect::set(element, &"currentTime".into(), &target.as_secs_f64().into())
@@ -269,11 +260,11 @@ impl Movie {
                 .map_err(|_| "invalid video position")?;
         }
         let finished = element.ended() || self.state.position >= end;
-        if !poster && finished && request.looping {
+        if finished && request.looping {
             return self.seek(request.start_position);
         }
         if element.ready_state() >= HtmlMediaElement::HAVE_CURRENT_DATA
-            && (poster || !finished || end == duration)
+            && (!finished || end == duration)
         {
             // requestVideoFrameCallback reports presented time. Decoder counters
             // can already include pictures that have not reached the screen.
@@ -287,17 +278,13 @@ impl Movie {
                 self.frame = Some(reader.read(element, &request.source, budget)?);
             }
             decoder.last_frame = Some(stamp);
-            if poster {
-                self.decoder = None;
-                return Ok(());
-            }
         }
-        if !poster && finished {
+        if finished {
             self.state.position = end;
             self.finish(MediaResult::Completed);
             return Ok(());
         }
-        decoder.play(!suspended && !self.state.paused && !poster)
+        decoder.play(!suspended && !self.state.paused)
     }
 }
 
@@ -316,7 +303,7 @@ impl Videos {
         }
     }
 
-    pub(super) fn restore(
+    pub(super) fn open(
         &mut self,
         id: MediaId,
         state: VideoPlaybackState,
@@ -371,11 +358,8 @@ impl Videos {
         self.movies.contains_key(&id)
     }
 
-    pub(super) fn snapshot(&self, id: MediaId) -> Result<MediaPlayback, String> {
-        let movie = self.movies.get(&id).ok_or("missing Web video")?;
-        let mut state = movie.state.clone();
-        state.position = movie.position();
-        Ok(MediaPlayback::Video(state))
+    pub(super) fn source(&self, id: MediaId) -> Option<&str> {
+        Some(&self.movies.get(&id)?.state.request.source)
     }
 
     pub(super) fn position(&self, id: MediaId) -> Option<Duration> {

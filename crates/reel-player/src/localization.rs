@@ -308,6 +308,7 @@ mod tests {
             reel_engine::aside::source::compile_story(script, "source_languages", 1, "main")
                 .unwrap();
         let initializer = story.initializer;
+        let entry = story.entry;
         let catalogs = story.catalogs.clone();
         let effects = story.effects.clone();
         let driver = AsideSessionUi::from_compiled(
@@ -337,9 +338,7 @@ mod tests {
         }
         assert_eq!(runtime.driver().ui().session().identity().epoch, Epoch(2));
         let next = runtime.driver();
-        let products = next
-            .adapter()
-            .story_for_entry(initializer, next.entry_function());
+        let products = next.adapter().story_for_entry(initializer, entry);
         assert!(Arc::ptr_eq(&catalogs, &products.catalogs));
         assert!(Arc::ptr_eq(&effects, &products.effects));
     }

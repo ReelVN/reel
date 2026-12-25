@@ -79,21 +79,20 @@ impl MediaBackend for Backend {
         if !self.entries.is_empty() {
             return Err("the single video slot is still in use".into());
         }
-        self.restore_video(VideoPlaybackState {
+        let state = VideoPlaybackState {
             position: request.start_position,
             request,
             paused,
             result: None,
-        })
-    }
-    fn restore_video(&mut self, state: VideoPlaybackState) -> Result<MediaId, String> {
+        };
         self.next += 1;
         let id = MediaId(self.next);
         self.entries.insert(id, Entry { state, frame: true });
         Ok(id)
     }
-    fn snapshot(&self, id: MediaId) -> Result<MediaPlayback, String> {
-        Ok(MediaPlayback::Video(self.entries[&id].state.clone()))
+    fn playhead(&self, id: MediaId) -> Option<(&str, Duration, u64)> {
+        let state = &self.entries.get(&id)?.state;
+        Some((&state.request.source, state.position, 0))
     }
     fn position(&self, id: MediaId) -> Option<Duration> {
         self.entries.get(&id).map(|e| e.state.position)

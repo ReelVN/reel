@@ -31,7 +31,7 @@ where
         }
         if let Some(story) = self.session.story_mut() {
             story
-                .driver_mut_interrupting_capture()?
+                .host_driver()
                 .adapter_mut()
                 .set_window_info(self.window_state.clone());
         }
@@ -46,7 +46,7 @@ where
         };
         if let Some(story) = self.session.story_mut()
             && story
-                .driver_mut_interrupting_capture()?
+                .host_driver()
                 .adapter_mut()
                 .complete_window_request(id, result.map(WindowReply::Configured))?
         {

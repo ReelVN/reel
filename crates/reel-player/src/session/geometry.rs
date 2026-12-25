@@ -20,13 +20,6 @@ pub struct RecordedProjection {
     pub(crate) frame_transitions: Vec<reel_ui::frame::FrameTransition>,
 }
 impl RecordedProjection {
-    pub(crate) fn completed_dialogue(&self) -> Option<reel_engine::InteractionId> {
-        self.stamp
-            .dialogue_complete
-            .then_some(self.stamp.interaction)
-            .flatten()
-    }
-
     pub fn key(&self) -> CandidateKey {
         self.key.clone()
     }

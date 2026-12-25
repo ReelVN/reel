@@ -16,8 +16,7 @@ pub(super) fn readonly(
 }
 
 /// Create an independent random stream. Supplying an integer seed makes its
-/// sequence repeatable. Omitting the seed chooses a new sequence. A story
-/// checkpoint preserves the stream's current position and shared identity.
+/// sequence repeatable. Omitting the seed chooses a new sequence.
 ///
 /// ```aside
 /// fn main() {

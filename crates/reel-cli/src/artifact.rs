@@ -95,11 +95,10 @@ pub struct Artifact {
 }
 
 /// A verified program and its sidecar data, ready to assemble with a distribution manifest.
-pub struct PreparedCode<'a> {
+pub struct PreparedCode {
     bytecode: bc::EncodedProgram,
     metadata: rp::Metadata,
     package_effects: rp::EffectProducts,
-    resume: &'a aside_vm::resume::ResumeTable,
     pub profile: BuildProfile,
     pub text_pool: Option<bc::TextPool>,
     pub catalogs: std::sync::Arc<reel_engine::aside::source::CatalogProducts>,
@@ -246,20 +245,20 @@ pub fn build_with_profile(
 }
 
 /// Prepare a standalone ASB with embedded original text.
-pub fn prepare_build<'a>(
-    checked: &'a Checked,
+pub fn prepare_build(
+    checked: &Checked,
     entry: Option<&str>,
     profile: BuildProfile,
-) -> Result<PreparedCode<'a>, Failure> {
+) -> Result<PreparedCode, Failure> {
     prepare_code(checked, entry, profile, false)
 }
 
 /// Prepare code for export, externalizing original text in the release profile.
-pub fn build_export<'a>(
-    checked: &'a Checked,
+pub fn build_export(
+    checked: &Checked,
     entry: &str,
     profile: BuildProfile,
-) -> Result<PreparedCode<'a>, Failure> {
+) -> Result<PreparedCode, Failure> {
     prepare_code(
         checked,
         Some(entry),
@@ -268,12 +267,12 @@ pub fn build_export<'a>(
     )
 }
 
-fn prepare_code<'a>(
-    checked: &'a Checked,
+fn prepare_code(
+    checked: &Checked,
     entry: Option<&str>,
     profile: BuildProfile,
     external_text: bool,
-) -> Result<PreparedCode<'a>, Failure> {
+) -> Result<PreparedCode, Failure> {
     let compiled = &checked.compilation;
     let p = compiled.program.package();
     let fail = |detail| {
@@ -328,7 +327,6 @@ fn prepare_code<'a>(
         bytecode,
         metadata,
         package_effects,
-        resume: compiled.resume.table(),
         profile,
         text_pool,
         catalogs: checked.catalogs.clone(),
@@ -336,7 +334,7 @@ fn prepare_code<'a>(
     })
 }
 
-impl PreparedCode<'_> {
+impl PreparedCode {
     /// Serialize the ASB with its final external resource locations.
     pub fn encode(
         &self,
@@ -346,11 +344,7 @@ impl PreparedCode<'_> {
             &self.bytecode,
             &self.metadata,
             manifest,
-            rp::Products {
-                effects: &self.package_effects,
-                resume: self.resume,
-            },
-            reel_engine::aside::source::types(),
+            &self.package_effects,
             rp::Limits::default(),
         )
     }

@@ -1,7 +1,7 @@
 //! Web Audio buses and track transport. The browser owns decoding and buffering.
 use js_sys::{Function, Reflect};
 use reel_engine::{
-    audio::{AudioGroup, AudioPlayback, AudioQueueItem, AudioRequest},
+    audio::{AudioGroup, AudioQueueItem, AudioRequest},
     media::{MediaCommand, MediaCompletion, MediaResult},
 };
 use std::{collections::VecDeque, time::Duration};
@@ -192,6 +192,7 @@ pub(super) struct Track {
     request: AudioRequest,
     phase: Phase,
     queue: VecDeque<AudioQueueItem>,
+    pub(super) item: u64,
     volume: GainNode,
     // Script volume, transport fades and voice ducking have independent schedules.
     fade: GainNode,
@@ -237,6 +238,7 @@ impl Track {
             request,
             phase: Phase::Live(stream),
             queue: VecDeque::new(),
+            item: 0,
             volume,
             fade,
             duck,
@@ -248,6 +250,38 @@ impl Track {
         })
     }
 
+    pub(super) fn select_segment(
+        &mut self,
+        item: u64,
+        source: &str,
+        mixer: &Mixer,
+        get: &Function,
+        play: &Function,
+    ) -> bool {
+        let Some(index) = item
+            .checked_sub(self.item + 1)
+            .and_then(|i| usize::try_from(i).ok())
+        else {
+            return false;
+        };
+        if !self.queue.get(index).is_some_and(|s| s.source == source) {
+            return false;
+        }
+        let next = self.queue.drain(..=index).next_back().unwrap();
+        Self::select(&mut self.request, next);
+        self.item = item;
+        self.phase = match Stream::new(mixer, get, play, &self.request, &self.volume) {
+            Ok(stream) => Phase::Live(stream),
+            Err(error) => Phase::Done(MediaResult::Failed(error)),
+        };
+        true
+    }
+    fn select(request: &mut AudioRequest, next: AudioQueueItem) {
+        request.source = next.source;
+        request.start_position = next.start_position;
+        request.end_position = next.end_position;
+        request.loop_region = next.loop_region;
+    }
     pub(super) fn queue(&mut self, item: AudioQueueItem) -> Result<(), String> {
         let (Phase::Live(stream), None) = (&self.phase, self.fade_out) else {
             return Err("Audio track has ended".into());
@@ -262,20 +296,19 @@ impl Track {
         Ok(())
     }
 
-    pub(super) fn snapshot(&self) -> AudioPlayback {
-        let mut request = self.request.clone();
-        request.start_position = self.position();
-        AudioPlayback {
-            request,
-            queue: self.queue.iter().cloned().collect(),
-            paused: self.paused,
-            result: match &self.phase {
-                Phase::Done(result) => Some(result.clone()),
-                Phase::Live(_) => None,
-            },
+    pub(super) fn prepared(&self) -> Result<bool, String> {
+        let Phase::Live(stream) = &self.phase else {
+            return Err("audio stopped during preparation".into());
+        };
+        if let Some(error) = element_error(&stream.element) {
+            return Err(error);
         }
+        Ok(stream.element.ready_state() >= HtmlMediaElement::HAVE_CURRENT_DATA)
     }
 
+    pub(super) fn source(&self) -> &str {
+        &self.request.source
+    }
     pub(super) fn completion(&self) -> Option<MediaCompletion> {
         let Phase::Done(result) = &self.phase else {
             return None;
@@ -485,10 +518,8 @@ impl Track {
                 });
                 return Ok(());
             };
-            self.request.source = next.source;
-            self.request.start_position = next.start_position;
-            self.request.end_position = next.end_position;
-            self.request.loop_region = next.loop_region;
+            Self::select(&mut self.request, next);
+            self.item += 1;
             *stream = Stream::new(mixer, get, play, &self.request, &self.volume)?;
         }
 

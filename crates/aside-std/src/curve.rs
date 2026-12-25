@@ -7,11 +7,6 @@ use aside_host::aside_vm::{
     executor::{Continuation, FaultRetention, HostResponse, HostTicket, NativeInput, Vm},
 };
 use aside_host::{CallContext, NativeBinding, NativeContract, NativeParameter, native};
-mod resources;
-pub use resources::{
-    allocate_curve_resource, connect_curve_resource, curve_resource_fields,
-    validate_curve_resource_step,
-};
 
 const TAG: i64 = 0x4355525645;
 // A key fits the VM's inline payload: time, value, mode, a/b/c, left/right.
@@ -58,8 +53,9 @@ pub(super) fn binding() -> NativeBinding<aside_host::NativeHandler<NativeWork, N
             required_capabilities: vec![],
         },
         invoke: |budget, vm, ticket| {
-            budget.used = construct(vm, ticket, budget.available)?;
-            Ok(())
+            let (used, result) = construct(vm, ticket, budget.available)?;
+            budget.used = used;
+            Ok(result)
         },
         source_signature: |contract| {
             let mut signature = contract.external().signature.expect("curve signature");
@@ -143,7 +139,11 @@ fn number(heap: &Heap, keys: Value, index: u32) -> Result<f64, HeapError> {
     Ok(heap.sequence_get(keys, index)?.as_float().unwrap())
 }
 
-fn construct(vm: &mut Vm, ticket: HostTicket, work: u32) -> Result<u32, NativeError> {
+fn construct(
+    vm: &mut Vm,
+    ticket: HostTicket,
+    work: u32,
+) -> Result<(u32, Option<Value>), NativeError> {
     // The source stays rooted by the native arguments; only numeric output and
     // the version/cursor cross construction slices.
     let source = vm.host_arguments(ticket)?[0];
@@ -263,7 +263,7 @@ fn construct(vm: &mut Vm, ticket: HostTicket, work: u32) -> Result<u32, NativeEr
         )?;
         let ty = vm.heap().host_type(crate::source::CURVE)?;
         vm.heap_mut().set_host_type(curve, ty)?;
-        vm.respond(ticket, HostResponse::Ready(curve))?;
+        Ok((used, Some(curve)))
     } else {
         vm.respond(
             ticket,
@@ -279,8 +279,8 @@ fn construct(vm: &mut Vm, ticket: HostTicket, work: u32) -> Result<u32, NativeEr
                 faults: FaultRetention::Preserve,
             }),
         )?;
+        Ok((used, None))
     }
-    Ok(used)
 }
 
 /// Sample this curve at `time`. Endpoints clamp; inner segments use the left

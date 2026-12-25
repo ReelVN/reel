@@ -1,11 +1,11 @@
 use super::*;
-use reel_engine::{Epoch, aside::saves::HistoryJump};
+use reel_engine::Epoch;
 
 impl StoryRuntime {
     pub(super) fn start_session(&mut self, entry: StoryFunction, now_ns: u64) -> Result<(), Error> {
         // A worker may still be committing an old save. Drain it before request
         // IDs can be reused by the replacement VM. Never queue retiring VMs.
-        if self.retiring.is_some() || self.pending_save().is_some() {
+        if self.retiring.is_some() || self.storage_busy() {
             return Ok(());
         }
         let mut next = self.build_replacement(entry)?;
@@ -13,22 +13,7 @@ impl StoryRuntime {
         if self.clock.suspended() {
             next.suspend_media();
         }
-        self.adopt_session(next, None, now_ns)
-    }
-
-    pub(super) fn adopt_restore(
-        &mut self,
-        restore: Restore,
-        jump: Option<HistoryJump>,
-        now_ns: u64,
-    ) -> Result<(), Error> {
-        // Restore prepared the candidate with its output suspended. Keep it
-        // gated until the outgoing VM has released playback and the swap commits.
-        self.adopt_session(restore.into_driver(), jump, now_ns)?;
-        if !self.clock.suspended() {
-            self.driver.resume_media();
-        }
-        Ok(())
+        self.adopt_session(next, now_ns)
     }
 
     pub(super) fn build_replacement(
@@ -48,29 +33,11 @@ impl StoryRuntime {
         Ok(Box::new(next))
     }
 
-    /// A failed candidate occupies the same single retirement slot as the
-    /// outgoing generation of a successful replacement. Keep ownership even
-    /// if revocation itself fails, so the next maintenance turn can retry.
-    pub(super) fn retire_candidate(&mut self, candidate: Box<AsideSessionUi>) -> Result<(), Error> {
-        assert!(self.retiring.is_none());
-        self.retiring.insert(candidate).cancel()
-    }
-
-    fn adopt_session(
-        &mut self,
-        mut next: Box<AsideSessionUi>,
-        jump: Option<HistoryJump>,
-        now_ns: u64,
-    ) -> Result<(), Error> {
+    fn adopt_session(&mut self, mut next: Box<AsideSessionUi>, now_ns: u64) -> Result<(), Error> {
         debug_assert!(self.retiring.is_none());
-        // Cancellation is the last fallible step. Only transfer history and
-        // install the replacement after the outgoing VM has been revoked.
         if let Err(error) = self.driver.cancel() {
-            self.retire_candidate(next)?;
+            self.retiring.insert(next).cancel()?;
             return Err(error);
-        }
-        if let Some(jump) = jump {
-            next.adopt_history_jump(&mut self.driver, jump);
         }
         next.ui_mut().adopt_presentation();
         let logical_ns = (next.adapter().logical_time() * 1_000_000_000.) as u64;

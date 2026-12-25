@@ -18,6 +18,7 @@ use reel_ui::{
     frame::*,
     resources::{ColorEncoding, ResourceSnapshot},
 };
+mod jump;
 mod preparation;
 mod redraw;
 

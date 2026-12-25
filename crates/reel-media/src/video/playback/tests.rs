@@ -1,7 +1,5 @@
 use super::*;
-use crate::video::{
-    AudioFrames, DecodeDemand, DecodedPacket, VideoDecoder, Yuv420Layout, YuvColor,
-};
+use crate::video::{AudioFrames, DecodeDemand, DecodedPacket, VideoDecoder, Yuv420Layout, YuvColor};
 use reel_core::budget::{BudgetCategory, QueueLimits};
 use std::{io::Cursor, task::Poll, time::Instant};
 
@@ -50,11 +48,6 @@ impl VideoDecoder for Interleaved {
     }
     fn set_end(&mut self, _: f64) {}
     fn seek(&mut self, _: f64) -> Result<(), String> {
-        Ok(())
-    }
-    fn prepare_poster(&mut self, _: f64) -> Result<(), String> {
-        self.info.audio_sample_rate = None;
-        self.audio_sent = true;
         Ok(())
     }
     fn poll_packet(&mut self, demand: DecodeDemand) -> Result<Poll<Option<DecodedPacket>>, String> {
@@ -148,7 +141,7 @@ fn interleaved(factory: InterleavedFactory, options: VideoOptions) -> (VideoPlay
 }
 
 #[test]
-fn picture_slots_and_the_last_displayed_frame_have_independent_lifetimes() {
+fn video_and_pcm_capacity_failures_release_the_picture_queue() {
     let slot = size_of::<VideoFrameLease>() as u64;
     let budget = BudgetPool::new(
         BudgetCategory::CpuOutput,
@@ -157,14 +150,13 @@ fn picture_slots_and_the_last_displayed_frame_have_independent_lifetimes() {
             max_bytes: slot + 6,
         },
     );
-    let start = |queued_video_frames, poster| {
+    let start = |queued_video_frames| {
         VideoPlayback::start_with_decoder(
             Box::new(Cursor::new(Vec::<u8>::new())),
             || {},
             VideoOptions {
                 queued_video_frames,
                 queued_audio_frames: usize::MAX,
-                poster,
                 ..Default::default()
             },
             budget.clone(),
@@ -176,24 +168,14 @@ fn picture_slots_and_the_last_displayed_frame_have_independent_lifetimes() {
             }),
         )
     };
-    assert!(start(usize::MAX, true).is_err());
-    assert!(start(3, true).is_err());
+    assert!(start(usize::MAX).is_err());
+    assert!(start(3).is_err());
     assert_eq!(budget.usage().bytes, 0);
 
-    let mut failed = start(1, false).unwrap();
+    let mut failed = start(1).unwrap();
     wait(|| failed.worker_finished());
     assert!(matches!(failed.terminal(), Some(VideoTerminal::Failed(_))));
     drop(failed);
-    assert_eq!(budget.usage().bytes, 0);
-
-    // A poster has no audio track. Its PCM limit never needs an allocation.
-    let mut movie = start(1, true).unwrap();
-    wait(|| movie.worker_finished());
-    let picture = movie.take_frame().unwrap();
-    assert_eq!(budget.usage().bytes, slot + 6);
-    drop(movie);
-    assert_eq!(budget.usage().bytes, 6);
-    drop(picture);
     assert_eq!(budget.usage().bytes, 0);
 }
 

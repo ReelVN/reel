@@ -154,11 +154,6 @@ pub(super) enum Command {
     Await,
 }
 
-pub(super) enum AwaitContext {
-    Ordinary,
-    RestoreRoot,
-}
-
 // The VM tag is stable. The local cache only needs a dense index. Derive both
 // directions of the mapping from the same declaration, without tag arithmetic.
 macro_rules! result_types {
@@ -851,18 +846,14 @@ impl SessionVm {
                 self.respond_ready(ticket, result)
             }
             Command::CancelTask => self.cancel_task_result(session, ticket),
-            Command::Await => self.await_result(ticket, AwaitContext::Ordinary),
+            Command::Await => self.await_result(ticket),
             Command::Resolve => self.settle_completion(ticket, State::Resolved),
             Command::Reject => self.settle_completion(ticket, State::Rejected),
             Command::Cancel => self.settle_completion(ticket, State::Cancelled),
         }
     }
 
-    pub(super) fn await_result(
-        &mut self,
-        ticket: HostTicket,
-        context: AwaitContext,
-    ) -> Result<(), AdapterError> {
+    pub(super) fn await_result(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
         Self::check_wait_context(ticket)?;
         let object = self.vm.host_arguments(ticket)?[0];
         if let Some(result) = response(self.vm.heap_mut(), object)? {
@@ -872,26 +863,6 @@ impl SessionVm {
                 _ => unreachable!(),
             };
             return self.respond(ticket, result);
-        }
-
-        if let AwaitContext::RestoreRoot = context {
-            // Only the main task must reach run_flow before any frame can be accepted.
-            // Other waiters can still use a shared presentation after the switch.
-            let error =
-                match kind(self.vm.heap(), object)? {
-                    Kind::Presentation => Some(self.vm.heap_mut().alloc_string(
-                        "cannot await presentation before run_flow during restore",
-                    )?),
-                    Kind::Capture => self.reject_bootstrap_capture(object)?,
-                    Kind::Window => self.reject_bootstrap_focus(object)?,
-                    _ => None,
-                };
-            if let Some(error) = error {
-                return self.respond(
-                    ticket,
-                    HostResponse::Error(aside_vm::NewFault::thrown(error)),
-                );
-            }
         }
 
         self.results.waits.reserve_one(self.vm.heap())?;

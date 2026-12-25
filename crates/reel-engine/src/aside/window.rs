@@ -56,6 +56,9 @@ pub(super) struct Window {
 }
 
 impl Window {
+    pub(super) fn discard_pending(&mut self) {
+        self.pending = None;
+    }
     pub(super) fn clear(&mut self) {
         *self = Self::default();
     }
@@ -350,27 +353,6 @@ impl SessionVm {
         });
         self.respond_ready(ticket, result)
     }
-    pub(super) fn reject_bootstrap_focus(
-        &mut self,
-        object: Value,
-    ) -> Result<Option<Value>, AdapterError> {
-        let Some(pending) = &self.window.pending else {
-            return Ok(None);
-        };
-        if pending.claimed
-            || pending.presentation.is_none()
-            || !self.vm.heap().root_value(pending.root)?.same_bits(object)
-        {
-            return Ok(None);
-        }
-        let error = self.reject_result(
-            object,
-            "cannot await a focus change before run_flow during restore",
-        )?;
-        self.release_window_result(object)?;
-        Ok(Some(error))
-    }
-
     /// Claim ready work. Focus also requires current accepted host geometry,
     /// which may have been invalidated by a resize after its script barrier.
     pub fn take_window_request(

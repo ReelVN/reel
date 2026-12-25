@@ -1,7 +1,6 @@
 use super::*;
 use crate::{InputOutcome, InteractionView};
 use StoryFormat::{Asb, Source, StrippedAsb};
-mod logical;
 
 #[derive(Clone, Copy, Debug)]
 enum StoryFormat {

@@ -246,7 +246,7 @@ pub struct ResourceBlocked {
     /// Charges for the blocked step itself are excluded.
     pub progressed: bool,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[repr(u32)]
 pub enum FaultKind {
     Thrown = 0,

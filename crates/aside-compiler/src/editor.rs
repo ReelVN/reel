@@ -7,7 +7,6 @@ pub use crate::semantic::link::{
     ProjectReport as EditorProjectAnalysis, recover_project as analyze_project,
 };
 use crate::{
-    Diagnostic,
     hir::*,
     semantic::{SourceTypes, SymbolReference},
 };
@@ -97,19 +96,6 @@ impl<'a> EditorModule<'a> {
     /// Apply compile-time branch conditions without lowering the module.
     pub fn selected_branches(self) -> Option<crate::lowering::BranchSelection> {
         crate::lowering::select_branches(self.0, Default::default()).ok()
-    }
-    /// Check source-level logical continuation markers using the compiler's
-    /// placement and literal-key validation.
-    pub fn resume_diagnostic(self) -> Option<Diagnostic> {
-        let error = crate::lowering::check_resume_source(self.0).err()?;
-        Some(Diagnostic {
-            code: crate::DiagnosticCode::InvalidCall,
-            severity: crate::Severity::Error,
-            range: error.span,
-            message: error.detail,
-            related: Vec::new(),
-            fix: None,
-        })
     }
 }
 

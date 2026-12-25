@@ -3,15 +3,6 @@ use super::tests::driver::reveal_and_advance;
 use super::*;
 use reel_engine::{Epoch, Session, SessionId, aside::VmLimits};
 
-#[test]
-fn runtime_control_footprint() {
-    use reel_engine::aside::checkpoint::{CapturedCheckpoint, CheckpointError};
-
-    // Moving a scheduler or a completed checkpoint must not copy the VM buffers.
-    assert!(size_of::<StoryRuntime>() < 4096);
-    assert!(size_of::<Result<CapturedCheckpoint, CheckpointError>>() < 512);
-}
-
 fn runtime(code: &str) -> StoryRuntime {
     StoryRuntime::new(
         AsideSessionUi::from_source(

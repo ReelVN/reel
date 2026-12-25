@@ -225,7 +225,6 @@ pub fn compile_story_for_target(
         .ok_or(SourceError::Entry)?;
     let story = CompiledStory {
         program: compiled.program,
-        resume: compiled.resume,
         initializer: compiled.entry,
         entry,
         catalogs,

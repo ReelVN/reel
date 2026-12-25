@@ -3,11 +3,17 @@ use super::*;
 use crate::video::{AudioFrames, DecodeDemand, DecodedPacket, VideoDecoder};
 use reel_core::budget::{BudgetCategory, QueueLimits};
 use std::{io::Cursor, sync::atomic::AtomicUsize, task::Poll, time::Instant};
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
+enum Stream {
+    Picture,
+    Audio,
+    Empty,
+}
+#[derive(Clone, Debug)]
 struct Factory {
     release: Arc<AtomicBool>,
     calls: Arc<AtomicUsize>,
-    empty: bool,
+    stream: Stream,
 }
 struct Decoder {
     budget: BudgetPool,
@@ -25,18 +31,14 @@ impl VideoDecoderFactory for Factory {
     ) -> Result<Box<dyn VideoDecoder>, String> {
         Ok(Box::new(Decoder {
             budget,
-            factory: Factory {
-                release: self.release.clone(),
-                calls: self.calls.clone(),
-                empty: self.empty,
-            },
+            factory: self.clone(),
             info: VideoInfo {
                 width: 2,
                 height: 2,
                 duration: Some(2.),
-                audio_sample_rate: Some(4),
+                audio_sample_rate: (!matches!(self.stream, Stream::Picture)).then_some(4),
             },
-            sent: false,
+            sent: matches!(self.stream, Stream::Picture),
             video: false,
         }))
     }
@@ -52,11 +54,6 @@ impl VideoDecoder for Decoder {
     fn seek(&mut self, _: f64) -> Result<(), String> {
         Ok(())
     }
-    fn prepare_poster(&mut self, _: f64) -> Result<(), String> {
-        self.info.audio_sample_rate = None;
-        self.sent = true;
-        Ok(())
-    }
     fn poll_packet(&mut self, demand: DecodeDemand) -> Result<Poll<Option<DecodedPacket>>, String> {
         self.factory.calls.fetch_add(1, Ordering::AcqRel);
         if self.info.audio_sample_rate.is_none() {
@@ -66,7 +63,7 @@ impl VideoDecoder for Decoder {
         if !self.factory.release.load(Ordering::Acquire) {
             return Ok(Poll::Pending);
         }
-        if self.factory.empty {
+        if matches!(self.factory.stream, Stream::Empty) {
             self.sent = true;
             return Ok(Poll::Ready(None));
         }
@@ -108,7 +105,7 @@ fn wait(mut ready: impl FnMut() -> bool) {
     }
 }
 #[test]
-fn cancelling_a_poster_rejects_a_late_picture_and_interrupts_the_source_once() {
+fn cancellation_discards_an_in_flight_picture_and_interrupts_the_source_once() {
     let release = Arc::new(AtomicBool::new(false));
     let calls = Arc::new(AtomicUsize::new(0));
     let cancelled = Arc::new(AtomicUsize::new(0));
@@ -118,10 +115,7 @@ fn cancelling_a_poster_rejects_a_late_picture_and_interrupts_the_source_once() {
         move || {
             source.fetch_add(1, Ordering::AcqRel);
         },
-        VideoOptions {
-            poster: true,
-            ..Default::default()
-        },
+        VideoOptions::default(),
         BudgetPool::new(
             BudgetCategory::CpuOutput,
             QueueLimits {
@@ -133,7 +127,7 @@ fn cancelling_a_poster_rejects_a_late_picture_and_interrupts_the_source_once() {
         Arc::new(Factory {
             release: release.clone(),
             calls: calls.clone(),
-            empty: false,
+            stream: Stream::Picture,
         }),
     )
     .unwrap();
@@ -171,7 +165,7 @@ fn metadata_does_not_admit_empty_ring_and_first_pcm_wakes_control_then_paused_wo
         Arc::new(Factory {
             release: release.clone(),
             calls: calls.clone(),
-            empty: false,
+            stream: Stream::Audio,
         }),
     )
     .unwrap();
@@ -219,7 +213,7 @@ fn empty_declared_audio_track_can_be_admitted_and_drained() {
         Arc::new(Factory {
             release: Arc::new(AtomicBool::new(true)),
             calls: Arc::new(AtomicUsize::new(0)),
-            empty: true,
+            stream: Stream::Empty,
         }),
     )
     .unwrap();
@@ -258,7 +252,7 @@ fn full_unadmitted_audio_window_waits_for_its_control_side_admission() {
         Arc::new(Factory {
             release: Arc::new(AtomicBool::new(true)),
             calls: calls.clone(),
-            empty: false,
+            stream: Stream::Audio,
         }),
     )
     .unwrap();

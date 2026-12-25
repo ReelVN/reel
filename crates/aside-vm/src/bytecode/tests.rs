@@ -23,25 +23,6 @@ fn rewrite_execution_words(bytes: &[u8], edit: impl FnOnce(&mut [u32])) -> Vec<u
 
 type Fixture = (&'static str, fn() -> BytecodePackage);
 
-#[test]
-fn decoded_identity_matches_the_canonical_encoding_without_allocating() {
-    let mut package = fixtures::helper_native();
-    let function = &mut package.functions[0];
-    function.code = vec![Instruction::new(Opcode::LoadConst, 0, 1, 0); 4096];
-    function
-        .code
-        .push(Instruction::new(Opcode::Return, 0, 0, 0));
-    function.source_map.clear();
-    let bytes = encode(&package, limits()).unwrap();
-    let expected = super::codec::identity(&package, limits()).unwrap();
-    let mut identity = None;
-    let allocation = allocation_counter::measure(|| {
-        identity = Some(super::codec::decoded_identity(&bytes, limits()).unwrap());
-    });
-    assert_eq!(identity, Some(expected));
-    assert_eq!(allocation.count_total, 0);
-}
-
 const FIXTURES: &[Fixture] = &[
     ("initialized-null-cell", fixtures::initialized_null_cell),
     ("uninitialized-cell-read", fixtures::uninitialized_cell_read),
@@ -132,11 +113,6 @@ fn shared_fixtures_roundtrip_source_and_disassembly() {
         assert_eq!(encode(&decoded, limits()).unwrap(), bytes);
         let original = verify(p, limits()).unwrap();
         let loaded = VerifiedProgram::decode(&bytes, limits()).unwrap();
-        assert_eq!(
-            original.program_identity(),
-            loaded.program_identity(),
-            "canonical code identity {name}"
-        );
         let mut a = String::new();
         let mut b = String::new();
         disassemble(&original, &mut a).unwrap();

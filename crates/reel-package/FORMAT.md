@@ -1,6 +1,6 @@
-# Reel ASB v1
+# Reel ASB v2
 
-ASB packages verified Aside bytecode, source metadata, and optional distribution configuration (format version `1.0`). Model and validation implementations live in [src/lib.rs](src/lib.rs), [distribution.rs](src/distribution.rs), and [codec.rs](src/codec.rs).
+ASB packages verified Aside bytecode, source metadata, and optional distribution configuration (format version `2.0`). Model and validation implementations live in [src/lib.rs](src/lib.rs), [distribution.rs](src/distribution.rs), and [codec.rs](src/codec.rs).
 
 ## Container layout
 
@@ -14,9 +14,8 @@ All integers are little-endian.
 | 2 | UTF-8 JSON code metadata, schema 1 | Required |
 | 3 | UTF-8 JSON `Distribution` | Exported projects |
 | 4 | Effect definitions and linked function bindings | Projects using compiled effects |
-| 5 | UTF-8 JSON logical continuation and State table, version 1 | Projects declaring `State`, `Root`, or `flow` |
 
-Kinds 1–5 set `flags=1` when present. Readers reject unknown required sections and unknown flag bits. Section kinds are unique and occupy disjoint ranges outside the header and index. Full decoding verifies all payload digests, then ignores unknown optional sections (`flags=0`). The seekable distribution reader validates the header, index, and `Distribution` only.
+Kinds 1–4 set `flags=1` when present. Readers reject unknown required sections and unknown flag bits. Section kinds are unique and occupy disjoint ranges outside the header and index. Full decoding verifies all payload digests, then ignores unknown optional sections (`flags=0`). The seekable distribution reader validates the header, index, and `Distribution` only.
 
 `Distribution` holds optional `text`, ordered `resources`, `catalogs` (mapping canonical language tags to text-archive entries; requires `text` when nonempty), optional `loose` (`Project` or `Directory(path)`), and optional positive `vita_script_memory_mib`. Paths resolve relative to the ASB directory.
 
@@ -37,14 +36,6 @@ Each binding names a function in the specified bytecode module and a zero-based 
 - Kind `1` identifies a mask template by a nonempty key. The function identifies its source owner.
 
 The engine validates mask keys and the typed `EffectProgram` before runtime admission.
-
-## Logical continuations and State (Section 5)
-
-Stores `aside_vm::resume::ResumeTable`, mapping stable flow, site, `State`, and `Root` keys to current numeric function IDs, execution word PCs, and result slots:
-- **Points**: `[key, prepare, call, after_call, result, layout]`
-- **Returns**: `[key, callee, call, after_call, result, layout]` (`callee` is a declared flow's current function ID)
-
-`layout` indexes the flow's `layouts` array. The VM verifies every site against the decoded program on load. An omitted section means an empty table.
 
 ## Resource and text archives (`REELPAK\0` v1)
 

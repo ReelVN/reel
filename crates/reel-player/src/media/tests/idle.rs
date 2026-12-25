@@ -266,7 +266,7 @@ fn system_suspend_preserves_a_running_fade_out_instead_of_business_stopping_it()
         player.take_result(id).is_none(),
         "system suspension must not settle the fade-out"
     );
-    assert!(!player.audio_snapshot(id).unwrap().paused);
+    assert!(!player.entries[&id].paused);
     player.resume();
     let mut result = None;
     until(|| {

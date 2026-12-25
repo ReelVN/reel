@@ -193,8 +193,8 @@ fn invalid() { let method = bind("captured"); method(receiver: "replacement"); }
             match result {
                 RunOutcome::BudgetYield(_) => {}
                 RunOutcome::HostCall(ticket) => match ticket.native.0 {
-                    0 => (decorate.invoke)(&mut (), &mut vm, ticket).unwrap(),
-                    1 => (bind.invoke)(&mut host, &mut vm, ticket).unwrap(),
+                    0 => decorate.dispatch(&mut (), &mut vm, ticket).unwrap(),
+                    1 => bind.dispatch(&mut host, &mut vm, ticket).unwrap(),
                     2 if ticket.input == NativeInput::Entry => {
                         let callback = vm.host_arguments(ticket).unwrap()[0];
                         vm.respond(

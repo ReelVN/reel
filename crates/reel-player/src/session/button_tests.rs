@@ -19,21 +19,20 @@ fn save_slot_survives_player_restart_rebuilds_callbacks_and_preserves_slot_on_wr
     use reel_core::{budget::QueueLimits, wake::WakeSignal};
     use std::sync::Arc;
     const SOURCE: &str = r#"
-        use std::resume::{state,root,flow,point};
-        class ButtonState {let mut count:int=1;}
-        state(ButtonState,"buttons");root(main,"button-story");
-        fn story(data:ButtonState){flow("buttons");point("waiting");narrator("saved input");}
-        fn main(data:ButtonState=model(ButtonState())) {
+        fn main() {
             game.configure(text_speed:0);
+            let data={stats:{count:1},cycle:null};data.cycle=data;story.play("panel",data);
+        }
+        fn panel(data) {let stats=data.stats;
             stage.replace(stack(width: 600, height: 400) {
                 button("Save", x: 0, width: 90, height: 40, on_click: |e| {
-                    data.count += 1;await saves.save("slot/一", title: "Chapter One");
+                    stats.count+=1;await saves.save("slot/一",title:"Chapter One");
                 });
-                button("Load", x: 100, width: 90, height: 40, on_click: |e| { await saves.load("slot/一"); throw "old load callback resumed"; });
-                button("Change", x: 200, width: 90, height: 40, on_click: |e| { data.count += 10; });
-                text(value: derive(|| f"count={data.count}"), y: 100);
+                button("Load", x: 100, width: 90, height: 40, on_click: |e| { try { await saves.load("slot/一"); } catch e { return; } throw "old load callback resumed"; });
+button("Change", x: 200, width: 90, height: 40, on_click: |e| { data.cycle.stats.count += 10; });
+text(value: derive(|| f"count={stats.count}"), y: 100);
             });
-            run_flow(story,data);
+            narrator("saved input");
         }
     "#;
     let folder = tempfile::tempdir().unwrap();
@@ -46,22 +45,13 @@ fn save_slot_survives_player_restart_rebuilds_callbacks_and_preserves_slot_on_wr
                 max_requests: 1,
                 max_bytes: 16 << 20,
             },
-            wake.clone(),
+            wake,
         );
         StoryRuntime::new(story_driver(SOURCE), Some(service))
-            .with_media_for_all_sessions(move || {
-                Box::new(crate::media::MediaPlayer::new(
-                    crate::assets::tests::cwd_assets(Default::default()),
-                    Default::default(),
-                    wake.clone(),
-                    |_| Err("test has no sound output".into()),
-                ))
-            })
-            .unwrap()
     };
     let wait = |runtime: &mut StoryRuntime| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while runtime.needs_tick() {
+        while runtime.needs_tick() && !runtime.driver().adapter().jump_ready() {
             assert!(
                 std::time::Instant::now() < deadline,
                 "save/load did not settle"
@@ -85,10 +75,13 @@ fn save_slot_survives_player_restart_rebuilds_callbacks_and_preserves_slot_on_wr
     };
     let has_count = |runtime: &StoryRuntime, expected: &str| {
         assert!(
-            runtime.driver().adapter().stage().nodes().any(
-                |node| matches!(&node.kind, NodeKind::Text(text) if text.as_ref() == expected)
-            ),
-            "expected {expected}"
+            runtime
+                .driver()
+                .adapter()
+                .stage()
+                .nodes()
+                .any(|node| matches!(&node.kind,NodeKind::Text(t) if t.as_ref()==expected)),
+            "missing {expected}"
         );
     };
     let mut first = create();
@@ -112,21 +105,41 @@ fn save_slot_survives_player_restart_rebuilds_callbacks_and_preserves_slot_on_wr
     activate(&mut second, &mut bridge, 240.);
     has_count(&second, "count=11");
     present(&mut second, &mut bridge, root, 2);
+    let identity = second.driver().ui().session().identity();
     activate(&mut second, &mut bridge, 140.);
+    assert!(second.driver().adapter().jump_ready());
+    let driver = second.host_driver();
+    driver.sync(&mut bridge, root).unwrap();
+    let (rejected, stamp) = driver
+        .record(&mut bridge, root, FrameId(3))
+        .unwrap()
+        .unwrap();
+    bridge.resolve(PresentationNotice::new(
+        rejected.key(),
+        SurfaceEpoch(1),
+        PresentationOutcome::Error,
+    ));
+    driver.presented(&bridge, &stamp).unwrap();
+    assert!(driver.adapter().jump_ready());
+    second
+        .fail_jump(5_000_000_000, "frame refused".into())
+        .unwrap();
+    wait(&mut second);
+    has_count(&second, "count=11");
+    present(&mut second, &mut bridge, root, 4);
+    activate(&mut second, &mut bridge, 140.);
+    present(&mut second, &mut bridge, root, 5);
+    assert!(!second.driver().adapter().jumping());
+    assert_eq!(second.driver().ui().session().identity(), identity);
     has_count(&second, "count=2");
-    present(&mut second, &mut bridge, root, 3);
     activate(&mut second, &mut bridge, 240.);
     has_count(&second, "count=12");
 
-    let checkpoint = storage.read("slot/一").unwrap();
+    let record = storage.read("slot/一").unwrap();
     let mut original = Vec::new();
-    checkpoint.write_to(&mut original).unwrap();
+    record.write_to(&mut original).unwrap();
     let too_small = DirectorySaves::new(folder.path(), 1);
-    assert!(
-        too_small
-            .write(slots[0].clone(), &checkpoint, None)
-            .is_err()
-    );
+    assert!(too_small.write(slots[0].clone(), &record, None).is_err());
     let mut after = Vec::new();
     storage
         .read("slot/一")

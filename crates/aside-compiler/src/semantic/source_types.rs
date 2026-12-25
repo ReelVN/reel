@@ -1,4 +1,4 @@
-//! Value summaries over bound HIR for editor queries and guarded resume points.
+//! Value summaries over bound HIR for the editor and module resolver.
 use super::TypeHint;
 use crate::TextRange;
 use std::sync::Arc;
@@ -51,7 +51,7 @@ pub enum SourceShape {
 }
 
 /// A shared source value summary. `ty` is a normal language type used by editor
-/// queries, exported module metadata and checked nominal resume operands.
+/// queries and exported module metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceType {
     pub ty: TypeHint,

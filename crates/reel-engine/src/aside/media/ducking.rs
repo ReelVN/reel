@@ -1,6 +1,6 @@
 use super::{
-    AdapterError, Heap, Media, MediaId, Slot, Transport, Value, ValueTag, active_audio, duration,
-    is_media, volume,
+    AdapterError, Heap, Media, MediaId, Slot, Transport, Value, active_audio, duration, is_media,
+    volume,
 };
 use aside_vm::{HeapError, ObjectKind, RootToken};
 use std::time::Duration;
@@ -12,10 +12,6 @@ pub(super) struct Duck {
     target: MediaId,
     gain: f64,
     release: Duration,
-}
-
-pub(super) fn validate_link(heap: &Heap, voice: Value, link: Value) -> Result<(), AdapterError> {
-    read_link(heap, voice, link).map(|_| ())
 }
 
 fn read_link(
@@ -88,18 +84,6 @@ impl Media {
             if target_live {
                 self.target_duck(layer.target, None, 1., layer.release)?;
             }
-        }
-        Ok(())
-    }
-
-    pub(super) fn restore_duck(
-        &mut self,
-        heap: &mut Heap,
-        voice: Value,
-    ) -> Result<(), AdapterError> {
-        let link = heap.host_payload(voice, Slot::Duck as u32)?;
-        if link.tag() != ValueTag::Null && !self.apply_duck(heap, voice, link, Duration::ZERO)? {
-            heap.set_host_payload(voice, Slot::Duck as u32, Value::NULL)?;
         }
         Ok(())
     }

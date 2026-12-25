@@ -61,10 +61,6 @@ text::word_options! {
 }
 
 impl Easing {
-    pub(super) fn valid_code(code: i64) -> bool {
-        (0..=Self::SpringOut as i64).contains(&code)
-    }
-
     pub(in crate::aside) fn read(heap: &Heap, value: Value) -> Result<Self, AdapterError> {
         text::enum_input(
             easing(heap, value),

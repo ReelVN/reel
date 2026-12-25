@@ -39,8 +39,6 @@ pub struct VideoOptions {
     /// Exclusive source endpoint, independent of looping. Hosts can queue the
     /// next segment against the same audio consumption clock.
     pub end: Option<Duration>,
-    /// Restore a terminal visual without publishing its audio track.
-    pub poster: bool,
     /// Initial transport state; decoding can prepare the first picture while paused.
     pub paused: bool,
 }
@@ -53,7 +51,6 @@ impl Default for VideoOptions {
             start: Duration::ZERO,
             rate: ContentRate::default(),
             end: None,
-            poster: false,
             paused: false,
         }
     }
@@ -269,7 +266,7 @@ impl VideoPlayback {
     ) -> Result<Self, String> {
         if options.queued_video_frames == 0
             || options.queued_audio_frames == 0
-            || (!options.poster && options.end.is_some_and(|end| end <= options.start))
+            || options.end.is_some_and(|end| end <= options.start)
         {
             return Err("video queues must be nonempty and end must follow start".into());
         }
@@ -288,7 +285,7 @@ impl VideoPlayback {
             super::budget_failure(&budget, "picture queue resize", bytes, e).message
         })?;
         if let Some(deadline) = &options.io_deadline {
-            deadline.pause(options.paused || options.poster);
+            deadline.pause(options.paused);
             deadline.rate(options.rate.into());
         }
         let position = options.start.as_secs_f64();
@@ -419,7 +416,7 @@ impl VideoPlayback {
     }
     pub fn pause(&self, paused: bool) {
         if let Some(deadline) = &self.options.io_deadline {
-            deadline.pause(paused || self.options.poster);
+            deadline.pause(paused);
         }
         self.shared
             .transport
@@ -431,10 +428,7 @@ impl VideoPlayback {
     pub fn tick(&mut self, elapsed: Duration) {
         let transport = &self.shared.transport;
         let mut state = self.shared.state.lock().unwrap();
-        if self.options.poster
-            || state.terminal.is_some()
-            || transport.paused.load(Ordering::Acquire)
-        {
+        if state.terminal.is_some() || transport.paused.load(Ordering::Acquire) {
             return;
         }
         let Some(info) = &state.info else {
@@ -480,7 +474,7 @@ impl VideoPlayback {
         while state
             .frames
             .front()
-            .is_some_and(|frame| self.options.poster || frame.frame.pts <= self.position)
+            .is_some_and(|frame| frame.frame.pts <= self.position)
         {
             if frame.is_some() {
                 reel_core::profile::count(reel_core::profile::Phase::VideoDropped);
@@ -510,10 +504,7 @@ impl VideoPlayback {
     pub fn next_frame_after(&self) -> Option<Duration> {
         let pts = self.next_frame_pts?;
         let transport = &self.shared.transport;
-        if self.options.poster
-            || transport.paused.load(Ordering::Acquire)
-            || transport.cancelled.load(Ordering::Acquire)
-        {
+        if transport.paused.load(Ordering::Acquire) || transport.cancelled.load(Ordering::Acquire) {
             return None;
         }
         let delay = (pts - self.position) / f64::from(self.options.rate);

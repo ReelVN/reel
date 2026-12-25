@@ -75,7 +75,7 @@ impl SessionVm {
             self.phase = Phase::Cancelling;
         }
         self.scheduler
-            .cancel_root_tasks(&mut self.vm, self.root_owner)?;
+            .cancel_root_tasks(&mut self.vm, aside_vm::RootOwner(self.owner.owner_id().0))?;
         self.update_retirement(session);
         Ok(())
     }

@@ -198,10 +198,6 @@ fn reexports_resolve_to_one_declaration_and_reject_cycles_at_load() {
         let alias = program.global_binding(module, global).unwrap();
         assert!(alias.imported);
         assert_eq!(alias.offset, owner.offset);
-        assert_eq!(
-            crate::resume::static_global_function(&program, module, global).unwrap(),
-            FunctionId(1)
-        );
     }
     let mut missing = p.clone();
     missing.modules[2].exports.clear();

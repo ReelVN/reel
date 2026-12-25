@@ -65,9 +65,6 @@ impl VideoDecoder for Decoder {
     fn set_end(&mut self, seconds: f64) {
         self.info.duration = Some(self.info.duration.unwrap().min(seconds));
     }
-    fn prepare_poster(&mut self, seconds: f64) -> Result<(), String> {
-        self.seek(seconds)
-    }
     fn poll_packet(&mut self, _: DecodeDemand) -> Result<Poll<Option<DecodedPacket>>, String> {
         Ok(Poll::Pending)
     }
@@ -134,7 +131,6 @@ fn replacement_waits_for_native_close_and_pending_request_keeps_controls() {
     }
     assert_eq!(gate.opens.load(Ordering::SeqCst), 1);
     assert_eq!(player.position(next), Some(Duration::from_millis(250)));
-    assert!(snapshot(&player, next).paused);
     gate.release();
     until(|| {
         player.maintain(Duration::ZERO);

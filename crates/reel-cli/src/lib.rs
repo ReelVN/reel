@@ -269,7 +269,6 @@ pub fn into_story(checked: Checked, entry: &str) -> Result<CompiledStory, Failur
     let entry = artifact::select_entry(&checked, Some(entry))?.expect("requested entry");
     Ok(CompiledStory {
         program: checked.compilation.program,
-        resume: checked.compilation.resume,
         initializer: checked.compilation.initializer,
         entry: bc::FunctionId(entry.function_id),
         catalogs: checked.catalogs,

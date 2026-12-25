@@ -12,8 +12,6 @@ use reel_ui::{
     core::{Handled, PointerEvent, WidgetId},
 };
 
-pub(crate) mod restore;
-
 type Error = Box<dyn std::error::Error>;
 
 #[derive(Debug)]
@@ -86,7 +84,6 @@ pub struct AsideSessionUi {
     vm: SessionVm,
     entry: Option<source::StoryFunction>,
     initializer: source::StoryFunction,
-    entry_function: source::StoryFunction,
     awaiting_stage: bool,
     locale: String,
     catalogs: CatalogIndex,
@@ -98,62 +95,53 @@ pub struct AsideSessionUi {
 }
 
 impl AsideSessionUi {
-    pub(crate) fn checkpoint_begin(
-        &mut self,
-    ) -> Result<
-        reel_engine::aside::checkpoint::CheckpointCapture,
-        reel_engine::aside::checkpoint::CheckpointError,
-    > {
-        self.vm.capture_checkpoint_begin(self.ui.session())
-    }
-    pub(crate) fn checkpoint_step(
-        &mut self,
-        capture: &mut reel_engine::aside::checkpoint::CheckpointCapture,
-        work: u32,
-    ) -> Result<bool, reel_engine::aside::checkpoint::CheckpointError> {
-        capture.step(
-            &mut self.vm,
-            self.ui.session(),
-            reel_engine::aside::NativeBudget::RetryMinimum(work),
-            2048,
-        )
+    /// Capture portable entry data, completed events and the pending reading.
+    pub fn story_save(&mut self) -> Result<reel_engine::aside::story::StorySave, Error> {
+        Ok(self.vm.story_save(self.ui.session())?)
     }
 
-    pub(crate) fn remember_dialogue(&mut self, receipt: &RecordedProjection) {
-        use reel_ui::util::{Duration, Instant};
-        if self.last_accepted_frame.as_ref() != Some(&receipt.key) || !self.vm.stage_ready() {
-            return;
+    pub(crate) fn begin_jump(
+        &mut self,
+        record: reel_engine::aside::story::StorySave,
+    ) -> Result<(), Error> {
+        self.vm.begin_jump(self.ui.session_mut(), record)?;
+        Ok(())
+    }
+
+    pub(crate) fn history_jump(&mut self, group: u64) -> Result<(), Error> {
+        self.vm.history_jump(self.ui.session_mut(), group)?;
+        Ok(())
+    }
+
+    pub(crate) fn abort_jump(&mut self) -> Result<(), Error> {
+        self.vm.abort_jump(self.ui.session_mut())?;
+        self.ui.invalidate_projection();
+        self.ui.set_stage(self.vm.stage());
+        self.authored_stage_revision = self.vm.stage_authored_revision();
+        Ok(())
+    }
+
+    pub(crate) fn advance_jump(
+        &mut self,
+        budget: SliceBudget,
+        now: impl FnMut() -> u64,
+    ) -> Result<(), Error> {
+        if self
+            .vm
+            .advance_jump(self.ui.session_mut(), &self.locale, budget, now)?
+        {
+            self.ui.invalidate_projection();
+            self.ui.set_stage(self.vm.stage());
+            self.authored_stage_revision = self.vm.stage_authored_revision();
         }
-        let Some(interaction) = receipt.completed_dialogue() else {
-            return;
-        };
-        let mut deadline = None;
-        self.vm
-            .remember_dialogue(self.ui.session(), interaction, || {
-                let now = Instant::now();
-                now < *deadline.get_or_insert_with(|| now + Duration::from_micros(750))
-            });
+        Ok(())
     }
-
-    pub(crate) fn adopt_history_jump(
-        &mut self,
-        previous: &mut Self,
-        jump: reel_engine::aside::saves::HistoryJump,
-    ) {
-        self.vm
-            .adopt_history_jump(self.ui.session(), &mut previous.vm, jump);
-    }
-
     pub(crate) fn adapter_mut(&mut self) -> &mut SessionVm {
         &mut self.vm
     }
 
     pub(crate) fn catalogs(&self) -> CatalogIndex {
         self.catalogs.clone()
-    }
-
-    pub(crate) fn entry_function(&self) -> source::StoryFunction {
-        self.entry_function
     }
 
     pub(crate) fn await_initial_stage(&mut self) {
@@ -193,7 +181,6 @@ impl AsideSessionUi {
             vm,
             entry: Some(entry),
             initializer,
-            entry_function: entry,
             awaiting_stage: false,
             locale: locale.into(),
             catalogs,
@@ -232,7 +219,7 @@ impl AsideSessionUi {
     }
 
     /// Install a backend for this session only. Use [`crate::story_runtime::StoryRuntime::with_media_for_all_sessions`]
-    /// to create a fresh backend automatically on a new game or checkpoint load.
+    /// to create a fresh backend on a new game. Chapter jumps keep the current device.
     pub fn with_media(
         mut self,
         backend: Box<dyn reel_engine::media::MediaBackend>,
@@ -364,7 +351,8 @@ impl AsideSessionUi {
         self.transitions.pending(&self.vm)
     }
     pub(crate) fn frame_ready(&self) -> bool {
-        !self.skip_presentation_pending()
+        (!self.vm.jumping() || self.vm.jump_ready())
+            && !self.skip_presentation_pending()
             && (self.vm.stage_ready()
                 || (self.vm.virtual_feedback_ready()
                     && self.ui.permits_virtual_feedback(self.vm.stage())))
@@ -385,7 +373,9 @@ impl AsideSessionUi {
         root: WidgetId,
         id: reel_core::identity::FrameId,
     ) -> Result<Option<(reel_ui::bridge::RecordedSource, RecordedProjection)>, Error> {
-        if self.skip_presentation_pending() {
+        if self.skip_presentation_pending()
+            || (self.vm.jumping() && (!self.vm.jump_ready() || self.ui.images_pending()))
+        {
             return Ok(None);
         }
         // sync can turn layout feedback into more reactive work. Do not record
@@ -437,27 +427,35 @@ impl AsideSessionUi {
         frame: &reel_ui::frame::RenderFrame,
         accepted_time: f64,
     ) -> Result<(), Error> {
-        if frame.key() != receipt.key || !self.ui.presented(bridge, receipt) {
+        if frame.key() != receipt.key {
             return Ok(());
         }
-        self.accept_recorded(receipt, Some(frame), accepted_time)
+        self.accept_recorded(bridge, receipt, Some(frame), accepted_time)
     }
     pub fn presented(
         &mut self,
         bridge: &PresentationBridge,
         frame: &RecordedProjection,
     ) -> Result<(), Error> {
-        if !self.ui.presented(bridge, frame) {
-            return Ok(());
-        }
-        self.accept_recorded(frame, None, self.vm.logical_time())
+        self.accept_recorded(bridge, frame, None, self.vm.logical_time())
     }
     fn accept_recorded(
         &mut self,
+        bridge: &PresentationBridge,
         frame: &RecordedProjection,
         drawing: Option<&reel_ui::frame::RenderFrame>,
         accepted_time: f64,
     ) -> Result<(), Error> {
+        if self.vm.jumping()
+            && (!self.vm.jump_ready()
+                || !frame.current
+                || frame.stamp != self.ui.projection_stamp())
+        {
+            return Ok(());
+        }
+        if !self.ui.presented(bridge, frame) {
+            return Ok(());
+        }
         let transition_drawing = if frame.needs_transition_drawing() {
             Some(drawing.ok_or("transition presentation requires the accepted compiled frame")?)
         } else {
@@ -485,6 +483,9 @@ impl AsideSessionUi {
             }
             self.vm
                 .accept_presentation(self.ui.session(), frame.stamp.presentation_request)?;
+            if self.vm.jump_ready() {
+                self.vm.commit_jump(self.ui.session_mut())?;
+            }
             self.last_accepted_frame = Some(frame.key());
         }
         let events = self.ui.take_events();
@@ -589,13 +590,6 @@ impl AsideSessionUi {
         event: reel_ui::core::TextEvent,
     ) -> Result<Handled, Error> {
         let result = self.ui.handle_text(bridge, event)?;
-        self.accept_ui_input(result)
-    }
-    pub(crate) fn finish_text(
-        &mut self,
-        dispatch: crate::session::TextDispatch,
-    ) -> Result<Handled, Error> {
-        let result = self.ui.finish_text(dispatch)?;
         self.accept_ui_input(result)
     }
     pub fn handle_access(

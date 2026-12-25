@@ -1003,6 +1003,10 @@ impl Session {
     }
 
     fn complete(&mut self, outcome: CompletionOutcome) {
+        self.finish_input(outcome, true);
+    }
+
+    fn finish_input(&mut self, outcome: CompletionOutcome, mark_read: bool) {
         let mut interaction = self
             .reading_data
             .active
@@ -1015,11 +1019,13 @@ impl Session {
             // Admission reserved the hash table; move owned IDs without allocating on input.
             if dialogue.open {
                 for id in dialogue.pending_read_ids.drain(..) {
-                    self.read_progress.ids.insert(id);
+                    if mark_read {
+                        self.read_progress.ids.insert(id);
+                    }
                 }
                 dialogue.awaiting_advance = false;
                 dialogue.revision = dialogue.revision.wrapping_add(1);
-            } else {
+            } else if mark_read {
                 for line in &mut dialogue.lines {
                     self.read_progress
                         .ids

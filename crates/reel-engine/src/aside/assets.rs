@@ -41,6 +41,11 @@ pub(super) struct AssetReads {
 
 impl Drop for AssetReads {
     fn drop(&mut self) {
+        self.cancel_pending();
+    }
+}
+impl AssetReads {
+    pub(super) fn cancel_pending(&mut self) {
         if let Some(loader) = &mut self.loader {
             for pending in self.pending.items() {
                 if let ReadState::Waiting(load) = pending.state {
@@ -48,6 +53,7 @@ impl Drop for AssetReads {
                 }
             }
         }
+        self.pending = Default::default();
     }
 }
 

@@ -50,6 +50,12 @@ pub(super) struct Captures {
     pending: ChargedQueue<Pending>,
 }
 
+impl Captures {
+    pub(super) fn discard_pending(&mut self) {
+        self.pending = Default::default();
+    }
+}
+
 impl SessionVm {
     /// Whether a capture is queued for the host to claim.
     pub fn has_capture_requests(&self) -> bool {
@@ -103,28 +109,6 @@ impl SessionVm {
             state: RequestState::Queued,
         });
         self.respond_ready(ticket, value)
-    }
-
-    pub(super) fn reject_bootstrap_capture(
-        &mut self,
-        object: Value,
-    ) -> Result<Option<Value>, AdapterError> {
-        // A claimed capture or a reply already being decoded has a producer.
-        for (index, pending) in self.requests.captures.pending.iter().enumerate().rev() {
-            if matches!(pending.state, RequestState::Queued)
-                && self.vm.heap().root_value(pending.root)?.same_bits(object)
-            {
-                let error = self.reject_result(
-                    object,
-                    "cannot await a capture before run_flow during restore",
-                )?;
-                let pending = self.requests.captures.pending.remove(index).unwrap();
-                self.vm.heap_mut().release_root(pending.root)?;
-                self.requests.captures.pending.release_if_empty();
-                return Ok(Some(error));
-            }
-        }
-        Ok(None)
     }
 
     /// Claim the oldest queued capture that still has a live owner.

@@ -1,17 +1,13 @@
 //! Event-loop scheduling for the existing Aside session driver, without native handles.
-use crate::aside_session::{AsideSessionUi, StoryProgress, StoryState, restore::Restore};
+use crate::aside_session::{AsideSessionUi, StoryProgress, StoryState};
 use reel_core::clock::MonoTime;
 use reel_engine::aside::{CollectionRetry, RunOutcome, SliceBudget, source::StoryFunction};
 use std::time::Duration;
-#[cfg(test)]
-mod checkpoints;
 mod clock;
 #[cfg(test)]
 mod clock_sampling;
 #[cfg(feature = "profiling")]
 mod profile_output;
-#[cfg(test)]
-mod save_cost;
 mod saves;
 mod start;
 #[cfg(test)]
@@ -36,10 +32,9 @@ struct ClockBatch {
 /// time and call `wake_input` after submitting input to the session driver.
 pub struct StoryRuntime {
     driver: Box<AsideSessionUi>,
-    // Failed candidates also consume a session epoch.
     last_epoch: reel_engine::Epoch,
     storage: Option<crate::saves::SaveService>,
-    save_stage: saves::SaveStage,
+    jump_request: Option<(reel_engine::aside::saves::SaveRequestId, u64)>,
     media_factory: Option<Box<dyn Fn() -> Box<dyn reel_engine::media::MediaBackend>>>,
     frame_capture_enabled: bool,
     window_control_enabled: bool,
@@ -123,13 +118,11 @@ pub(crate) enum WakeSource {
 const SHORT_POLL: Duration = Duration::from_millis(1);
 
 /// A local continuation, an externally driven wait, or a running story whose
-/// next deadline belongs to its clocks. Only deadline queries inspect the
-/// candidate VM or traverse activity deadlines.
-enum SessionTurn<'a> {
+/// next deadline belongs to its clocks.
+enum SessionTurn {
     Idle,
     Waiting,
     Local(WakeSource),
-    Restoring(&'a Restore),
     Running { host_pending: bool },
 }
 
@@ -141,7 +134,7 @@ impl StoryRuntime {
             last_epoch: driver.ui().session().identity().epoch,
             driver: Box::new(driver),
             storage,
-            save_stage: saves::SaveStage::Idle,
+            jump_request: None,
             media_factory: None,
             frame_capture_enabled: false,
             window_control_enabled: false,
@@ -167,42 +160,29 @@ impl StoryRuntime {
         }
     }
 
-    /// Install media before mounting. The first session, each new game, and
-    /// each restore candidate receive their own backend from this factory.
+    /// Install one media backend per game. Chapter jumps share the open device.
     pub fn with_media_for_all_sessions(
         mut self,
         factory: impl Fn() -> Box<dyn reel_engine::media::MediaBackend> + 'static,
     ) -> Result<Self, Error> {
-        self.driver_mut()
-            .ok_or("cannot install media during checkpoint capture")?
-            .adapter_mut()
-            .set_media(factory())?;
+        self.driver.adapter_mut().set_media(factory())?;
         self.media_factory = Some(Box::new(factory));
         Ok(self)
     }
 
-    /// Access the current story, including while a checkpoint freezes it.
+    /// Inspect the current driver.
     pub fn driver(&self) -> &AsideSessionUi {
         &self.driver
     }
 
-    /// Whether the scheduler has frozen the story to capture a checkpoint.
-    pub fn capturing(&self) -> bool {
-        matches!(self.save_stage, saves::SaveStage::Capturing(_))
-    }
-
-    /// Borrow the driver for maintenance. Returns `None` while a checkpoint
-    /// freezes the session. Retry after capture or use
-    /// [`Self::driver_mut_interrupting_capture`] for state-changing input.
+    /// While a chapter replays, keep ordinary input and servicing parked.
     pub fn driver_mut(&mut self) -> Option<&mut AsideSessionUi> {
-        (!self.capturing()).then_some(&mut self.driver)
+        (!self.driver.adapter().jumping() || self.driver.adapter().jump_ready())
+            .then_some(&mut self.driver)
     }
 
-    /// Cancel any in-progress save capture before borrowing the driver.
-    /// Use this only when the event must reach the session immediately.
-    pub fn driver_mut_interrupting_capture(&mut self) -> Result<&mut AsideSessionUi, Error> {
-        self.interrupt_capture()?;
-        Ok(&mut self.driver)
+    pub(crate) fn host_driver(&mut self) -> &mut AsideSessionUi {
+        &mut self.driver
     }
 
     /// Accept the actual compiled frame at the host's monotonic nanosecond time.
@@ -224,20 +204,8 @@ impl StoryRuntime {
         if self.wake_ready() || wait_revision != self.driver().adapter().vm().wait_revision() {
             self.clock.request_sample();
         }
-        self.remember_dialogue(receipt);
+        self.finish_jump(accepted_host_ns);
         Ok(())
-    }
-
-    fn remember_dialogue(&mut self, receipt: &crate::session::RecordedProjection) {
-        if receipt.current
-            && self.driver.adapter().tracks_history()
-            && self.script.active()
-            && self.gc_turn.is_none()
-            && self.storage.is_some()
-            && self.pending_save().is_none()
-        {
-            self.driver.remember_dialogue(receipt);
-        }
     }
 
     /// Enable only when the host drives CaptureService against its accepted frame.
@@ -269,7 +237,6 @@ impl StoryRuntime {
 
     /// Suspend story time. Execution deadlines always remain on the unadjusted host clock.
     pub fn suspend(&mut self, now_ns: u64) -> Result<(), Error> {
-        self.interrupt_capture()?;
         self.clock.suspend(now_ns);
         if self.driver().ui().session().reading().skipping() {
             self.script.wake();
@@ -305,53 +272,42 @@ impl StoryRuntime {
         self.ready_to_step() || self.driver().cleanup_pending()
     }
 
-    fn next_turn(&self) -> SessionTurn<'_> {
-        use saves::PendingSave;
-        let save = self.pending_save();
+    fn next_turn(&self) -> SessionTurn {
+        let storage_busy = self.storage_busy();
         let driver = self.driver();
         let retiring = self.retiring.is_some();
         if !self.script.active() {
             if retiring || (self.script == Script::Closing && driver.cleanup_pending()) {
                 return SessionTurn::Local(WakeSource::Maintenance);
             }
-            return match save {
-                // A committed write prevents both replacement and exit. Its
-                // worker signals completion, and cooperative hosts keep ticking.
-                Some(PendingSave::Storage) => SessionTurn::Waiting,
-                Some(_) => SessionTurn::Local(WakeSource::Save),
-                None if self.script == Script::Closing => SessionTurn::Idle,
-                None => SessionTurn::Local(WakeSource::Maintenance),
+            return if storage_busy {
+                SessionTurn::Waiting
+            } else if self.script == Script::Closing {
+                SessionTurn::Idle
+            } else {
+                SessionTurn::Local(WakeSource::Maintenance)
             };
-        }
-        if matches!(save, Some(PendingSave::Capturing)) {
-            return SessionTurn::Local(WakeSource::Capture);
         }
         let adapter = driver.adapter();
         if self.clock.suspended() {
             if retiring {
                 return SessionTurn::Local(WakeSource::Maintenance);
             }
-            return match save {
-                Some(PendingSave::Restoring(_)) => SessionTurn::Local(WakeSource::Save),
-                Some(_) if adapter.save_results_pending() => SessionTurn::Local(WakeSource::Save),
-                // A stage save cannot start until the story resumes.
-                Some(_) => SessionTurn::Waiting,
-                None => SessionTurn::Idle,
+            return if storage_busy {
+                SessionTurn::Waiting
+            } else {
+                SessionTurn::Idle
             };
         }
-        if let Some(PendingSave::Restoring(candidate)) = save {
-            debug_assert!(!retiring);
-            return SessionTurn::Restoring(candidate);
+        if self.jump_request.is_some() {
+            return SessionTurn::Local(WakeSource::Ready);
         }
         let ready = self.ready_to_step();
         let cleanup = driver.cleanup_pending();
-        if ready && !cleanup && save.is_none() {
+        if ready && !cleanup && !storage_busy {
             return SessionTurn::Local(WakeSource::Ready);
         }
-        let storage_busy = matches!(save, Some(PendingSave::Storage));
-        if adapter.save_results_pending()
-            || (!storage_busy && (save.is_some() || adapter.has_save_requests()))
-        {
+        if adapter.save_results_pending() || (!storage_busy && adapter.has_save_requests()) {
             return SessionTurn::Local(WakeSource::Save);
         }
         if retiring || ready || cleanup {
@@ -447,7 +403,7 @@ impl StoryRuntime {
     pub fn tick_interval(&self) -> Duration {
         match self.next_turn() {
             SessionTurn::Idle | SessionTurn::Waiting => Duration::MAX,
-            SessionTurn::Local(_) | SessionTurn::Restoring(_) => SHORT_POLL,
+            SessionTurn::Local(_) => SHORT_POLL,
             SessionTurn::Running { .. } => self
                 .frame_time_interval(FrameProduction::Ready)
                 .into_iter()
@@ -486,11 +442,6 @@ impl StoryRuntime {
         let source = match self.next_turn() {
             SessionTurn::Idle | SessionTurn::Waiting => return None,
             SessionTurn::Local(source) => Some(source),
-            SessionTurn::Restoring(candidate) => Some(if candidate.ready() {
-                WakeSource::Ready
-            } else {
-                WakeSource::Save
-            }),
             SessionTurn::Running { .. } => None,
         };
         if let Some(source) = source {
@@ -539,13 +490,11 @@ impl StoryRuntime {
     }
 
     pub fn close(&mut self) -> Result<(), Error> {
-        self.interrupt_capture()?;
+        self.jump_request = None;
         self.script = Script::Closing;
         self.gc_turn = None;
         self.clock_batch = None;
-        let candidate = self.abandon_save_stage();
-        self.driver.cancel()?;
-        candidate
+        self.driver.cancel()
     }
 
     pub fn close_complete(&self) -> bool {
@@ -589,7 +538,6 @@ impl StoryRuntime {
                 self.retiring = None;
             }
         }
-        self.clock.finish_interrupted_capture(now_ns);
         let maintenance =
             reel_core::profile::Scope::new(reel_core::profile::Phase::SessionMaintenance);
         self.reject_uninstalled_requests()?;
@@ -597,10 +545,9 @@ impl StoryRuntime {
             let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::SessionSaves);
             self.maintain_saves(now_ns, budget, &mut now)?
         };
-        if let saves::SaveTurn::Yield = save_turn {
+        if save_turn {
             return Ok(());
         }
-        debug_assert!(!self.capturing(), "a frozen story cannot advance");
         match self.script {
             Script::Starting(entry) => return self.start_session(entry, now_ns),
             // Revoke already closed the live services. cleanup_step drives
@@ -679,7 +626,7 @@ impl StoryRuntime {
     }
 
     fn reject_uninstalled_requests(&mut self) -> Result<(), Error> {
-        if !self.script.active() || self.capturing() {
+        if !self.script.active() || self.jump_request.is_some() {
             return Ok(());
         }
         if !self.frame_capture_enabled

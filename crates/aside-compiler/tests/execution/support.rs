@@ -10,7 +10,6 @@ pub(super) fn compile_source(source: &str) -> lowering::Compilation {
     lowering::compile(
         analysis.module().unwrap(),
         &lowering::Linkage::default(),
-        &[],
         lowering::Options::default(),
     )
     .unwrap()

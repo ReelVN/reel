@@ -1,35 +1,30 @@
 use super::{
-    Budget, CodePackage, EffectProducts, Error, ErrorKind, Limits, Metadata, Products,
+    Budget, CodePackage, EffectProducts, Error, ErrorKind, Limits, Metadata,
     distribution::Distribution, require,
 };
 use aside_vm::bytecode as bc;
-use aside_vm::resume::{ResumeLimits, ResumeTable, VerifiedResumeTable};
 use std::borrow::Cow;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
 pub const MAGIC: &[u8; 8] = b"REELASB\0";
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 pub const HEADER_LEN: usize = 72;
 pub const INDEX_ENTRY_LEN: usize = 56;
 const BYTECODE: u32 = 1;
 const METADATA: u32 = 2;
 const DISTRIBUTION: u32 = 3;
 const EFFECTS: u32 = 4;
-const RESUME: u32 = 5;
 const REQUIRED: u32 = 1;
 
-/// Write the header, bytecode, metadata, distribution, effects, resume table and index in order.
+/// Write the header, bytecode, metadata, distribution, effects and index.
 /// Reuses the serialization's verified program for metadata validation.
-/// Host registrations validate nominal method targets in continuation metadata.
 pub fn encode(
     encoded: &bc::EncodedProgram,
     metadata: &Metadata,
     distribution: Option<&Distribution>,
-    products: Products<'_>,
-    host_types: &[bc::HostTypeSupport],
+    effects: &EffectProducts,
     limits: Limits,
 ) -> Result<Vec<u8>, Error> {
-    let Products { effects, resume } = products;
     let bytecode = encoded.as_bytes();
     let mut budget = Budget::new(limits);
     require(
@@ -41,13 +36,6 @@ pub fn encode(
     let bytecode_hash = blake3::hash(bytecode);
     metadata.validate(encoded.program(), bytecode_hash, limits, &mut budget)?;
     effects.validate(encoded.program(), limits, &mut budget)?;
-    verify_resume(encoded.program(), resume.clone(), host_types, limits)?;
-    let resume_bytes = if resume.is_empty() {
-        Vec::new()
-    } else {
-        json_bytes(resume, limits)?
-    };
-    budget.charge(resume_bytes.len())?;
     let effect_bytes = if effects.is_empty() {
         Vec::new()
     } else {
@@ -70,7 +58,6 @@ pub fn encode(
         (METADATA, json.as_slice()),
         (DISTRIBUTION, distribution_bytes),
         (EFFECTS, effect_bytes.as_slice()),
-        (RESUME, resume_bytes.as_slice()),
     ]
     .into_iter()
     .filter(|(_, bytes)| !bytes.is_empty());
@@ -144,34 +131,25 @@ fn index_entry(out: &mut Vec<u8>, kind: u32, offset: usize, length: usize, hash:
 
 /// Bounded static validation only. Unknown optional sections are hash-checked
 /// and ignored; they cannot affect entry, linking, or host authorization.
-/// Verify one package against the host's independent nominal method declarations.
-pub fn decode(
-    input: &[u8],
-    host_types: &[bc::HostTypeSupport],
-    limits: Limits,
-) -> Result<CodePackage, Error> {
+pub fn decode(input: &[u8], limits: Limits) -> Result<CodePackage, Error> {
     let mut budget = Budget::new(limits);
     budget.charge(input.len())?;
     let index = parse_header(input, input.len(), limits)?;
     let sections = parse_index(input, &input[index.clone()], index, input.len(), limits)?;
-    decode_sections(&sections, host_types, limits, &mut budget, |section| {
+    decode_sections(&sections, limits, &mut budget, |section| {
         Ok(Cow::Borrowed(&input[section.range.clone()]))
     })
 }
 
 /// Decode a file-backed package with one encoded section resident at a time.
 /// This applies the same limits and verification as decoding a byte slice.
-pub fn decode_reader(
-    reader: &mut (impl Read + Seek),
-    host_types: &[bc::HostTypeSupport],
-    limits: Limits,
-) -> io::Result<CodePackage> {
+pub fn decode_reader(reader: &mut (impl Read + Seek), limits: Limits) -> io::Result<CodePackage> {
     let mut budget = Budget::new(limits);
     let (total, sections) = read_index(reader, limits, &mut budget)?;
     budget
         .charge(total - HEADER_LEN - sections.len() * INDEX_ENTRY_LEN)
         .map_err(io::Error::other)?;
-    decode_sections(&sections, host_types, limits, &mut budget, |section| {
+    decode_sections(&sections, limits, &mut budget, |section| {
         read_range(reader, section.range.clone())
             .map(Cow::Owned)
             .map_err(|error| Error::new(ErrorKind::Encoding, error.to_string()))
@@ -181,7 +159,6 @@ pub fn decode_reader(
 
 fn decode_sections<'a>(
     sections: &[Section],
-    host_types: &[bc::HostTypeSupport],
     limits: Limits,
     budget: &mut Budget,
     mut read: impl FnMut(&Section) -> Result<Cow<'a, [u8]>, Error>,
@@ -190,7 +167,6 @@ fn decode_sections<'a>(
     let mut metadata = None;
     let mut distribution = None;
     let mut effects = EffectProducts::default();
-    let mut resume = ResumeTable::default();
     // The index is sorted by file offset. Verified code and metadata can be
     // decoded independently and linked after all the encoded buffers are gone.
     for section in sections {
@@ -206,7 +182,6 @@ fn decode_sections<'a>(
             METADATA => metadata = Some(decode_json::<Metadata>(&bytes, limits, budget)?),
             DISTRIBUTION => distribution = Some(decode_distribution(&bytes, limits, budget)?),
             EFFECTS => effects = EffectProducts::decode(&bytes, limits, budget)?,
-            RESUME => resume = decode_json(&bytes, limits, budget)?,
             _ => (),
         }
     }
@@ -214,46 +189,12 @@ fn decode_sections<'a>(
     let metadata = metadata.expect("required metadata");
     metadata.validate(&program, digest.into(), limits, budget)?;
     effects.validate(&program, limits, budget)?;
-    let resume = verify_resume(&program, resume, host_types, limits)?;
     Ok(CodePackage {
         metadata,
         distribution,
         effects,
-        resume,
+        program,
     })
-}
-
-fn verify_resume(
-    program: &bc::VerifiedProgram,
-    table: ResumeTable,
-    host_types: &[bc::HostTypeSupport],
-    limits: Limits,
-) -> Result<VerifiedResumeTable, Error> {
-    let records = table.flows.iter().try_fold(
-        table.states.len() + usize::from(table.root.is_some()),
-        |count, flow| {
-            count
-                .checked_add(1)?
-                .checked_add(flow.layouts.len())?
-                .checked_add(flow.points.len())?
-                .checked_add(flow.returns.len())
-        },
-    );
-    require(
-        records.is_some_and(|count| count <= limits.max_metadata_records),
-        ErrorKind::Limit,
-        "resume metadata record budget exceeded",
-    )?;
-    program
-        .verify_resume(
-            table,
-            host_types,
-            ResumeLimits {
-                work: limits.max_work,
-                allocation_bytes: limits.max_metadata_bytes,
-            },
-        )
-        .map_err(|error| Error::new(ErrorKind::Metadata, error.to_string()))
 }
 
 /// Read only the embedded distribution, without decoding bytecode or reading resources.
@@ -381,7 +322,7 @@ fn parse_index(
         let flags = u32_at(entry, 4);
         require(kinds.insert(kind), Encoding, "duplicate section kind")?;
         require(flags & !REQUIRED == 0, Version, "unknown section flags")?;
-        if matches!(kind, BYTECODE | METADATA | DISTRIBUTION | EFFECTS | RESUME) {
+        if matches!(kind, BYTECODE | METADATA | DISTRIBUTION | EFFECTS) {
             require(flags == REQUIRED, Encoding, "core section must be required")?;
         } else {
             require(flags == 0, Version, "unknown required section")?;
@@ -398,7 +339,7 @@ fn parse_index(
                 Limit,
                 "B02 byte budget exceeded",
             )?;
-        } else if matches!(kind, METADATA | DISTRIBUTION | EFFECTS | RESUME) {
+        } else if matches!(kind, METADATA | DISTRIBUTION | EFFECTS) {
             require(
                 section.len() <= limits.max_metadata_bytes,
                 Limit,

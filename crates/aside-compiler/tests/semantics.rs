@@ -1142,7 +1142,6 @@ mod builtin_methods {
         let compiled = lowering::compile(
             &analysis.into_module().unwrap(),
             &lowering::Linkage::default(),
-            &[],
             lowering::Options::default(),
         )
         .unwrap();

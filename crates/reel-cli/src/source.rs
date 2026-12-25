@@ -401,7 +401,7 @@ fn compilation_report(
 fn export_report(
     json_format: bool,
     output: &Path,
-    artifact: &reel_cli::PreparedCode<'_>,
+    artifact: &reel_cli::PreparedCode,
     result: Exported,
 ) -> io::Result<()> {
     if json_format {

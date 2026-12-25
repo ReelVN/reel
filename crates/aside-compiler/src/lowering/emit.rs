@@ -206,10 +206,7 @@ pub(super) fn write(ir: &mut IrModule) -> Result<(), Box<Error>> {
     Ok(())
 }
 
-pub(super) fn emit(
-    mut ir: IrModule,
-    host_types: &[bc::HostTypeSupport],
-) -> Result<Compilation, Box<Error>> {
+pub(super) fn emit(mut ir: IrModule) -> Result<Compilation, Box<Error>> {
     write(&mut ir)?;
     super::constants::intern(&mut ir.package, &mut ir.budget)?;
     super::signatures::intern(&mut ir.package, &mut ir.budget)?;
@@ -221,11 +218,9 @@ pub(super) fn emit(
         ir.options.bytecode_limits,
         ir.metadata.capacity_bytes,
     )?;
-    let resume = super::resume::build(&program, &[&ir.metadata], host_types, b)?;
     let stats = b.verified_stats(&program, ir.metadata.capacity_bytes)?;
     Ok(Compilation {
         program,
-        resume,
         stats,
         metadata: ir.metadata,
         entry: ir.entry,

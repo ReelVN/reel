@@ -490,7 +490,7 @@ enum Application {
 /// and data-only exports keep the target's resource and script-memory policies.
 pub fn export(
     loaded: &Loaded,
-    artifact: &PreparedCode<'_>,
+    artifact: &PreparedCode,
     options: &ExportOptions,
 ) -> io::Result<(PathBuf, Exported)> {
     let runtime = options
@@ -527,7 +527,7 @@ pub fn export(
 
 fn export_files(
     loaded: &Loaded,
-    artifact: &PreparedCode<'_>,
+    artifact: &PreparedCode,
     options: &ExportOptions,
     runtime: Option<&Runtime>,
     stage: StageOptions,
@@ -604,7 +604,7 @@ fn export_files(
 
 fn export_application(
     loaded: &Loaded,
-    artifact: &PreparedCode<'_>,
+    artifact: &PreparedCode,
     options: &ExportOptions,
     application: Application,
     runtime: &Path,
@@ -674,7 +674,7 @@ struct StageOptions {
 
 fn stage_export(
     loaded: &Loaded,
-    artifact: &PreparedCode<'_>,
+    artifact: &PreparedCode,
     options: &ExportOptions,
     output: &Path,
     staging: &Path,

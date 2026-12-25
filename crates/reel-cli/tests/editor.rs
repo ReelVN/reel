@@ -1021,7 +1021,7 @@ mod editor_services {
     use serde_json::{Value, json};
     use support::Server;
 
-    const SERVICES: [&str; 10] = [
+    const SERVICES: [&str; 11] = [
         "assets",
         "audio",
         "build",
@@ -1031,87 +1031,9 @@ mod editor_services {
         "persistent",
         "saves",
         "stage",
+        "story",
         "window",
     ];
-
-    #[test]
-    fn resume_markers_show_source_errors_before_game_build() {
-        let mut server = Server::start(env!("CARGO_BIN_EXE_reel-lsp"));
-        server.request(1, "initialize", json!({"capabilities":{}}));
-        server.notify("initialized", json!({}));
-        let header = "use std::resume::{flow as scene, point as checkpoint, root as bind_root, state as bind_state};\n";
-        for (index, (body, expected)) in [
-            (
-                r#"fn main() { let value=1; scene("late"); }"#,
-                Some("flow must be the first"),
-            ),
-            (
-                r#"fn main() { checkpoint("orphan"); narrator("ok"); }"#,
-                Some("point must be a standalone"),
-            ),
-            (
-                r#"fn main() { scene("main"); checkpoint("bad"); let value=1; }"#,
-                Some("point must precede one complete call"),
-            ),
-            (
-                r#"fn main() { scene("main"); checkpoint("@private"); narrator("ok"); }"#,
-                Some("point key uses the reserved @ prefix"),
-            ),
-            (
-                r#"fn main() { bind_root(main, "game"); }"#,
-                Some("State and Root declarations must be standalone module statements"),
-            ),
-            (
-                r#"fn main() {} bind_root(main, "one"); bind_root(main, "two");"#,
-                Some("a module can declare only one Root"),
-            ),
-            (
-                r#"class Saved {} let field_keys = {}; bind_state(Saved, "game", fields: field_keys);"#,
-                Some("State fields must be a literal field-key map"),
-            ),
-            (
-                r#"fn main() { scene("main"); checkpoint("line"); narrator("ok"); }"#,
-                None,
-            ),
-            (
-                r#"fn main() {} bind_root(main, "game");"#,
-                None,
-            ),
-            (
-                r#"fn flow(key: string) {} fn main() { flow("ordinary"); }"#,
-                None,
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let uri = format!("untitled:resume-{index}.aside");
-            server.notify(
-                "textDocument/didOpen",
-                json!({"textDocument":{
-                    "uri":uri,"languageId":"aside","version":1,"text":format!("{header}{body}")
-                }}),
-            );
-            let diagnostics = server.diagnostics(&uri, 1);
-            let diagnostics = diagnostics.as_array().unwrap();
-            if let Some(expected) = expected {
-                assert!(
-                    diagnostics.iter().any(|diagnostic| {
-                        diagnostic["severity"] == 1
-                            && diagnostic["range"]["start"]["line"] == 1
-                            && diagnostic["message"]
-                                .as_str()
-                                .unwrap_or_default()
-                                .contains(expected)
-                    }),
-                    "{body}: {diagnostics:?}"
-                );
-            } else {
-                assert!(diagnostics.is_empty(), "{body}: {diagnostics:?}");
-            }
-        }
-        server.stop();
-    }
 
     #[test]
     fn native_node_options_are_available_as_editor_literal_choices() {
@@ -1314,7 +1236,7 @@ mod editor_services {
 
     #[test]
     fn global_services_and_standard_module_aliases_hover_and_navigate_in_the_real_lsp() {
-        let source = "use std::time as clock;\nfn main(){\n game.configure(title: \"Example\", width: 960, height: 540);\n stage.replace(text(\"Hello\"));\n assets.read(\"data.bin\");\n audio.play(\"sound.ogg\");\n localization.locale();\n saves.list();\n persistent.read(\"setting\");\n window.info();\n mask.gray(\"mask.png\");\n clock.now();\n build.target;\n}";
+        let source = "use std::time as clock;\nfn main(){\n game.configure(title: \"Example\", width: 960, height: 540);\n stage.replace(text(\"Hello\"));\n assets.read(\"data.bin\");\n audio.play(\"sound.ogg\");\n localization.locale();\n saves.list();\n story.allow_save(true);\n persistent.read(\"setting\");\n window.info();\n mask.gray(\"mask.png\");\n clock.now();\n build.target;\n}";
         let executable = std::env::var_os("REEL_LSP_EXECUTABLE")
             .unwrap_or_else(|| env!("CARGO_BIN_EXE_reel-lsp").into());
         let mut client = Server::start(executable);

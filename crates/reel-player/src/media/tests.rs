@@ -1,4 +1,4 @@
-use super::track::{Preparation, Segment, Startup};
+use super::track::{Preparation, Startup};
 use super::*;
 use crate::{
     aside_session::{AsideSessionUi, StoryState},
@@ -16,7 +16,7 @@ mod idle;
 mod rate;
 
 #[derive(Clone)]
-pub(super) struct Output(Rc<RefCell<Option<OfflineOutput>>>);
+pub(crate) struct Output(Rc<RefCell<Option<OfflineOutput>>>);
 impl AudioOutput for Output {
     fn capabilities(&self) -> AudioCaps {
         self.0.borrow().as_ref().unwrap().capabilities()
@@ -44,7 +44,7 @@ impl AudioOutput for Output {
     }
 }
 impl Output {
-    pub(super) fn render(&self) -> f32 {
+    pub(crate) fn render(&self) -> f32 {
         let mut pcm = [0_f32; 256];
         if let Some(output) = &mut *self.0.borrow_mut() {
             output.render(
@@ -59,7 +59,7 @@ impl Output {
         pcm.iter().map(|n| n.abs()).fold(0., f32::max)
     }
 }
-fn rig() -> (MediaPlayer, Output) {
+pub(crate) fn rig() -> (MediaPlayer, Output) {
     rig_at(
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
         MediaOptions::default(),
@@ -264,12 +264,12 @@ fn initial_batch_waits_for_commit_and_fade_keeps_only_submitted_clips() {
     };
     player.queue_audio(id, late.clone()).unwrap();
     player.maintain(Duration::ZERO);
-    assert_eq!(player.audio_snapshot(id).unwrap().queue.len(), 2);
+    assert_eq!(player.entries[&id].queue.len(), 2);
     player
         .command(id, MediaCommand::FadeOut(Duration::from_millis(650)))
         .unwrap();
     assert!(player.queue_audio(id, late).is_err());
-    assert_eq!(player.audio_snapshot(id).unwrap().queue.len(), 1);
+    assert_eq!(player.entries[&id].queue.len(), 1);
     until(|| {
         control.lock().unwrap().complete_next_read();
         for _ in 0..8 {
@@ -279,10 +279,7 @@ fn initial_batch_waits_for_commit_and_fade_keeps_only_submitted_clips() {
         matches!(player.entries[&id].phase, Phase::Done(_))
     });
     assert!(player.started(id).unwrap());
-    assert_eq!(
-        player.audio_snapshot(id).unwrap().request.source,
-        "slow.wav"
-    );
+    assert_eq!(player.playhead(id).unwrap().0, "slow.wav");
     assert_eq!(player.take_result(id).unwrap().result, MediaResult::Stopped);
     player.close();
     until(|| player.poll_cleanup().unwrap());
@@ -318,21 +315,7 @@ fn stopping_held_audio_preserves_unstarted_result() {
 }
 
 #[test]
-fn queue_preserves_current_item_remaining_order_pause_and_content_restore() {
-    queue_restore(MediaOptions::default());
-}
-
-#[test]
-fn streaming_queue_preserves_current_item_remaining_order_pause_and_content_restore() {
-    queue_restore(MediaOptions {
-        static_pcm_threshold_bytes: 0,
-        stream_window_frames: 256,
-        ..Default::default()
-    });
-}
-
-#[test]
-fn long_audio_streams_seeks_restores_and_retires_with_bounded_pcm() {
+fn long_audio_streams_seeks_and_retires_with_bounded_pcm() {
     use std::io::Write;
 
     let fixture = tempfile::tempdir().unwrap();
@@ -395,36 +378,10 @@ fn long_audio_streams_seeks_restores_and_retires_with_bounded_pcm() {
     first.command(id, MediaCommand::Pause).unwrap();
     output.render();
     first.maintain(Duration::ZERO);
-    let saved = first.audio_snapshot(id).unwrap();
-    let position = saved.request.start_position;
     first.close();
     until(|| first.poll_cleanup().unwrap());
     assert_eq!(first.pcm_usage().bytes, 0);
     let first_peak = first.pcm_usage().peak_bytes;
-    let (mut restored, restored_output) = rig_at(root.clone(), options.clone());
-    let second = restored.play_audio(saved.request, true).unwrap();
-    restored.commit_audio(second);
-    until(|| {
-        restored.maintain(Duration::ZERO);
-        matches!(
-            restored.entries[&second].phase,
-            Phase::Preparing(Preparation::Ready(_))
-        )
-    });
-    assert_eq!(restored.position(second), Some(position));
-    assert_eq!(restored_output.render(), 0.);
-    restored.command(second, MediaCommand::Resume).unwrap();
-    until(|| {
-        restored.maintain(Duration::ZERO);
-        restored_output.render();
-        restored
-            .position(second)
-            .is_some_and(|p| p > position + Duration::from_millis(20))
-    });
-    restored.command(second, MediaCommand::Stop).unwrap();
-    restored.close();
-    until(|| restored.poll_cleanup().unwrap());
-    assert_eq!(restored.pcm_usage().bytes, 0);
     let (mut looping, loop_output) = rig_at(root, options);
     let mut loop_request = request(true);
     loop_request.source = source;
@@ -453,132 +410,66 @@ fn long_audio_streams_seeks_restores_and_retires_with_bounded_pcm() {
     until(|| looping.poll_cleanup().unwrap());
     assert_eq!(looping.pcm_usage().bytes, 0);
     assert!(first_peak <= 2 << 20);
-    assert!(restored.pcm_usage().peak_bytes <= 2 << 20);
 }
 
-fn queue_restore(options: MediaOptions) {
-    let ms = Duration::from_millis;
-    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
-    let (mut player, output) = rig_at(root.clone(), options.clone());
-    let mut intro = request(false);
-    intro.group = AudioGroup::Voice;
-    intro.start_position = ms(200);
-    intro.end_position = Some(ms(220));
-    let id = player.play_audio(intro, false).unwrap();
+#[test]
+fn music_continuation_requires_the_same_content_and_transport() {
+    let (mut player, output) = rig();
+    let mut track = request(true);
+    track.group = AudioGroup::Music;
+    let current = player.play_audio(track.clone(), false).unwrap();
+    player.commit_audio(current);
+    let target = player.play_audio(track, false).unwrap();
+    until(|| {
+        player.maintain(Duration::ZERO);
+        output.render();
+        player.started(current).unwrap() && player.audio_prepared(target).unwrap()
+    });
     player
-        .queue_audio(
-            id,
-            AudioQueueItem {
-                source: "assets/chime.wav".into(),
-                start_position: ms(20),
-                end_position: Some(ms(100)),
-                loop_region: Some(AudioLoopRegion {
-                    start: ms(40),
-                    end: Some(ms(90)),
-                }),
-            },
-        )
+        .command(target, MediaCommand::Seek(Duration::from_millis(26)))
         .unwrap();
+    assert!(player.same_music(current, target));
+    player.command(target, MediaCommand::Pause).unwrap();
+    assert!(!player.same_music(current, target));
+    player.command(target, MediaCommand::Resume).unwrap();
     player
         .queue_audio(
-            id,
+            target,
             AudioQueueItem {
                 source: "assets/chime.wav".into(),
-                start_position: ms(120),
-                end_position: Some(ms(180)),
+                start_position: Duration::ZERO,
+                end_position: None,
                 loop_region: None,
             },
         )
         .unwrap();
-    player.commit_audio(id);
-    until(|| {
-        player.maintain(Duration::ZERO);
-        player.started(id).unwrap()
-    });
-    assert!(
-        player.entries[&id]
-            .queue
-            .iter()
-            .all(|segment| segment.pending.is_none()),
-        "initial batch is prepared before first PCM"
-    );
-    assert_eq!(player.level(id), 0.);
-    until(|| {
-        output.render();
-        player.maintain(Duration::ZERO);
-        player.entries[&id].current.item == 1 && player.level(id) > 0.
-    });
-    player.command(id, MediaCommand::Pause).unwrap();
-    assert_eq!(player.level(id), 0.);
-    for _ in 0..4 {
-        output.render();
-    }
-    let saved = player.audio_snapshot(id).unwrap();
-    assert!(saved.paused);
-    assert_eq!(saved.request.group, AudioGroup::Voice);
-    assert!(saved.request.loop_region.is_some());
-    assert_eq!(saved.request.end_position, Some(ms(100)));
-    assert!((ms(20)..ms(90)).contains(&saved.request.start_position));
-    assert_eq!(saved.queue.len(), 1);
-    assert_eq!(saved.queue[0].start_position, ms(120));
-    assert_eq!(saved.queue[0].end_position, Some(ms(180)));
-    let position = saved.request.start_position;
-    let (mut restored, second_output) = rig_at(root, options);
-    let second = restored.play_audio(saved.request, false).unwrap();
-    for item in saved.queue {
-        restored.queue_audio(second, item).unwrap();
-    }
-    restored.commit_audio(second);
-    restored.command(second, MediaCommand::Pause).unwrap();
-    until(|| {
-        restored.maintain(Duration::ZERO);
-        matches!(
-            restored.entries[&second].phase,
-            Phase::Preparing(Preparation::Ready(_))
+    assert!(!player.same_music(current, target));
+    let queued = player.play_audio(request(false), false).unwrap();
+    player
+        .queue_audio(
+            queued,
+            AudioQueueItem {
+                source: "assets/chime.wav".into(),
+                start_position: Duration::ZERO,
+                end_position: None,
+                loop_region: None,
+            },
         )
-    });
-    assert_eq!(second_output.render(), 0.);
-    assert_eq!(restored.position(second), Some(position));
-    restored.command(second, MediaCommand::Resume).unwrap();
-    let mut peak = 0_f32;
+        .unwrap();
+    assert!(player.select_segment(queued, 1, "assets/chime.wav"));
+    let offset = Duration::from_millis(26);
+    player.command(queued, MediaCommand::Seek(offset)).unwrap();
+    player.commit_audio(queued);
     until(|| {
-        restored.maintain(Duration::ZERO);
-        peak = peak.max(second_output.render());
-        matches!(restored.entries[&second].phase, Phase::Done(_))
+        player.maintain(Duration::ZERO);
+        output.render();
+        player.started(queued).unwrap()
     });
-    assert!(peak > 0.1);
-    let done = restored.audio_snapshot(second).unwrap();
-    assert_eq!(restored.level(second), 0.);
-    assert!(done.queue.is_empty());
-    assert_eq!(done.request.loop_region, None);
-    assert_eq!(done.request.start_position, ms(180));
-    assert_eq!(done.request.end_position, Some(ms(180)));
-    assert_eq!(done.result, Some(MediaResult::Completed));
-    assert!(
-        restored
-            .queue_audio(
-                second,
-                AudioQueueItem {
-                    source: "assets/chime.wav".into(),
-                    start_position: Duration::ZERO,
-                    end_position: None,
-                    loop_region: None
-                }
-            )
-            .is_err()
-    );
+    let (name, cursor, index) = player.playhead(queued).unwrap();
+    assert_eq!((name, index), ("assets/chime.wav", 1));
+    assert!(cursor >= offset);
     player.close();
-    restored.close();
-    until(|| {
-        let original_done = player.poll_cleanup().unwrap();
-        let restored_done = restored.poll_cleanup().unwrap();
-        original_done && restored_done
-    });
-    assert_eq!(player.pcm_usage().bytes + restored.pcm_usage().bytes, 0);
-    assert_eq!(
-        player.descriptors.usage().bytes + restored.descriptors.usage().bytes,
-        0
-    );
+    until(|| player.poll_cleanup().unwrap());
 }
 
 #[test]
@@ -597,7 +488,6 @@ fn one_voice_accepts_a_bounded_batch_and_reuses_only_played_slots() {
     );
     let mut intro = request(false);
     intro.end_position = Some(Duration::from_millis(20));
-    let intro_bytes = intro.source.capacity();
     let id = player.play_audio(intro, false).unwrap();
     let segment = AudioQueueItem {
         source: "assets/chime.wav".into(),
@@ -605,28 +495,8 @@ fn one_voice_accepts_a_bounded_batch_and_reuses_only_played_slots() {
         end_position: None,
         loop_region: None,
     };
-    let mut first = segment.clone();
-    first.source.reserve_exact(128);
-    let first_bytes = first.source.capacity();
-    player.queue_audio(id, first).unwrap();
-
-    // During growth both queues must fit. A rejected replacement leaves the
-    // first clip and all its accounting intact.
-    let prior = player.descriptors.usage().bytes;
-    let second = segment.clone();
-    let growth = second.source.capacity() + 2 * size_of::<Segment>();
-    let pressure = player
-        .descriptors
-        .reserve(player.descriptors.available_bytes() - growth as u64 + 1)
-        .unwrap();
-    assert!(player.queue_audio(id, second).is_err());
-    drop(pressure);
-    assert_eq!(player.descriptors.usage().bytes, prior);
-    assert_eq!(player.entries[&id].queue.capacity(), 1);
-    let second = segment.clone();
-    let remaining =
-        size_of::<Entry>() + first_bytes + second.source.capacity() + 2 * size_of::<Segment>();
-    player.queue_audio(id, second).unwrap();
+    player.queue_audio(id, segment.clone()).unwrap();
+    player.queue_audio(id, segment.clone()).unwrap();
     assert!(player.play_audio(request(false), false).is_err());
     assert!(player.queue_audio(id, segment.clone()).is_err());
     player.commit_audio(id);
@@ -635,17 +505,12 @@ fn one_voice_accepts_a_bounded_batch_and_reuses_only_played_slots() {
         player.started(id).unwrap()
     });
     // Acceptance into the mixer has not consumed the pending items.
-    assert_eq!(
-        player.descriptors.usage().bytes,
-        (remaining + intro_bytes) as u64
-    );
     assert!(player.queue_audio(id, segment.clone()).is_err());
     until(|| {
         output.render();
         player.maintain(Duration::ZERO);
-        player.audio_snapshot(id).unwrap().queue.len() == 1
+        player.entries[&id].queue.len() == 1
     });
-    assert_eq!(player.descriptors.usage().bytes, remaining as u64);
     player.queue_audio(id, segment).unwrap();
     player.close();
     until(|| player.poll_cleanup().unwrap());
@@ -666,10 +531,7 @@ fn queue_capacity_rejection_keeps_original_and_missing_successor_fails_it_once()
         },
     );
     let intro = request(true);
-    let entry_bytes = size_of::<Entry>() + intro.source.capacity();
     let id = player.play_audio(intro, false).unwrap();
-    assert_eq!(player.entries[&id].queue.capacity(), 0);
-    assert_eq!(player.descriptors.usage().bytes, entry_bytes as u64);
     player.commit_audio(id);
     let missing = AudioQueueItem {
         source: "assets/missing.wav".into(),
@@ -677,29 +539,20 @@ fn queue_capacity_rejection_keeps_original_and_missing_successor_fails_it_once()
         end_position: None,
         loop_region: None,
     };
-    let queued = missing.clone();
-    let path_bytes = queued.source.capacity();
-    player.queue_audio(id, queued).unwrap();
-    let entry = &player.entries[&id];
-    assert_eq!(entry.queue.capacity(), 1);
-    assert_eq!(
-        player.descriptors.usage().bytes,
-        (entry_bytes + path_bytes + size_of::<Segment>()) as u64,
-    );
+    player.queue_audio(id, missing.clone()).unwrap();
     assert!(
         player
             .queue_audio(id, missing)
             .unwrap_err()
             .contains("capacity")
     );
-    assert_eq!(player.audio_snapshot(id).unwrap().queue.len(), 1);
+    assert_eq!(player.entries[&id].queue.len(), 1);
     until(|| {
         player.maintain(Duration::ZERO);
         output.render();
         matches!(player.entries[&id].phase, Phase::Done(_))
     });
     player.maintain(Duration::ZERO);
-    assert_eq!(player.descriptors.usage().bytes, entry_bytes as u64);
     assert!(matches!(
         player.take_result(id).unwrap().result,
         MediaResult::Failed(_)
@@ -712,51 +565,7 @@ fn queue_capacity_rejection_keeps_original_and_missing_successor_fails_it_once()
 }
 
 #[test]
-fn restored_music_starts_at_saved_content_position_before_output_resumes() {
-    let (mut first, output) = rig();
-    let mut music = request(true);
-    music.group = AudioGroup::Music;
-    let id = first.play_audio(music, false).unwrap();
-    first.commit_audio(id);
-    until(|| {
-        first.maintain(Duration::ZERO);
-        output.render();
-        first.audio_snapshot(id).unwrap().request.start_position > Duration::from_millis(15)
-    });
-    first.suspend();
-    first
-        .command(id, MediaCommand::Seek(Duration::from_millis(49)))
-        .unwrap();
-    let saved = first.audio_snapshot(id).unwrap();
-    assert_eq!(saved.request.start_position, Duration::from_millis(49));
-    assert!(saved.result.is_none());
-    let position = saved.request.start_position;
-    let (mut restored, restored_output) = rig();
-    restored.suspend();
-    let id = restored.play_audio(saved.request, false).unwrap();
-    restored.commit_audio(id);
-    until(|| {
-        restored.maintain(Duration::ZERO);
-        matches!(restored.entries[&id].phase, Phase::Attached(_))
-    });
-    assert_eq!(restored_output.render(), 0.);
-    restored.resume();
-    until(|| {
-        restored.maintain(Duration::ZERO);
-        restored_output.render();
-        restored.audio_snapshot(id).unwrap().request.start_position > position
-    });
-    first.close();
-    restored.close();
-    until(|| {
-        let original_done = first.poll_cleanup().unwrap();
-        let restored_done = restored.poll_cleanup().unwrap();
-        original_done && restored_done
-    });
-}
-
-#[test]
-fn seek_preserves_activity_pause_loop_and_immediate_snapshot_through_decode() {
+fn seeking_reuses_pcm_and_preserves_pause_and_loop() {
     let (mut player, output) = rig();
     let ms = Duration::from_millis;
     let mut music = request(true);
@@ -807,13 +616,6 @@ fn seek_preserves_activity_pause_loop_and_immediate_snapshot_through_decode() {
 
     player.command(id, MediaCommand::Pause).unwrap();
     player.command(id, MediaCommand::Seek(ms(30))).unwrap();
-    let saved = player.audio_snapshot(id).unwrap();
-    assert!(saved.paused);
-    assert_eq!(saved.request.start_position, ms(30));
-    assert_eq!(saved.request.volume, 0.5);
-    assert_eq!(saved.request.pan, -0.5);
-    assert_eq!(saved.request.loop_region.unwrap().start, ms(20));
-    assert_eq!(saved.request.end_position, Some(ms(60)));
     for _ in 0..4 {
         output.render();
     }
@@ -827,10 +629,6 @@ fn seek_preserves_activity_pause_loop_and_immediate_snapshot_through_decode() {
             .unwrap();
     }
     assert_eq!(player.position(id), Some(ms(39)));
-    assert_eq!(
-        player.audio_snapshot(id).unwrap().request.start_position,
-        ms(39)
-    );
     assert!(matches!(player.entries[&id].phase, Phase::Attached(current) if current == media));
     assert_eq!(
         player.pcm.usage().bytes,

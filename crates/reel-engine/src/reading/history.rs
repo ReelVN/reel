@@ -1,4 +1,4 @@
-//! The active transcript shares completed pages with detached checkpoints.
+//! The transcript shares immutable pages with detached story records.
 use crate::{HistoryGroup, HistoryLimits, HistoryLine, reading::HistoryMedia};
 use serde::de::{SeqAccess, Visitor};
 use serde::ser::SerializeSeq;
@@ -27,10 +27,7 @@ impl Clone for Page {
     }
 }
 
-/// Recent history groups in reading order. Sessions default to 200 lines and
-/// 1 MiB of logical storage, trimming older rows in batches according to their
-/// current policy. A newest line larger than that allowance remains readable.
-/// Checkpoints share retained pages.
+/// Recent history groups in reading order, bounded by both lines and allocated bytes.
 #[derive(Debug, Clone, Default)]
 pub struct HistoryLog {
     pages: VecDeque<Arc<Page>>,
@@ -38,9 +35,7 @@ pub struct HistoryLog {
 }
 
 impl HistoryLog {
-    /// Bound each reading timeline, retaining original identities and the newest
-    /// line even when that line alone exceeds the ordinary history allowance.
-    /// Leave space for another batch before rebuilding the observable prefix.
+    /// Trim in batches, then charge actual page allocations against the byte limit.
     pub(crate) fn enforce_limits(&mut self, limits: HistoryLimits) {
         if limits.max_lines == 0 {
             *self = Self::default();
@@ -94,6 +89,9 @@ impl HistoryLog {
             });
         }
         self.retain_from(first_group);
+        while self.retained_bytes() > limits.max_bytes {
+            self.retain_from(1);
+        }
     }
 
     /// Number of groups in the transcript.
@@ -152,9 +150,16 @@ impl HistoryLog {
         }
     }
 
-    pub(crate) fn get_mut(&mut self, index: usize) -> Option<&mut HistoryGroup> {
-        let (page, row) = self.locate(index)?;
-        Some(&mut Arc::make_mut(&mut self.pages[page]).rows[row])
+    pub(crate) fn remove_range(&mut self, range: std::ops::Range<u64>) {
+        let old = std::mem::take(self);
+        for group in old
+            .iter()
+            .filter(|g| !range.contains(&g.interaction_id.generation))
+        {
+            self.reserve_append()
+                .expect("rebuilding a smaller transcript");
+            self.push(group.clone());
+        }
     }
 
     pub(crate) fn edit(&mut self, index: usize, edit: impl FnOnce(&mut HistoryGroup)) {
@@ -234,14 +239,6 @@ impl HistoryLog {
             .map(|page| page_bytes(page))
             .sum::<usize>()
             + self.pages.capacity() * size_of::<Arc<Page>>()
-    }
-
-    pub(crate) fn share_page(&mut self, source: &Self, index: usize) -> Option<usize> {
-        let page = source.pages.get(index)?;
-        let capacity = self.pages.capacity();
-        self.len += page.rows.len();
-        self.pages.push_back(Arc::clone(page));
-        Some(page_bytes(page) + (self.pages.capacity() - capacity) * size_of::<Arc<Page>>())
     }
 
     pub(crate) fn prefix_through(&self, generation: u64) -> Option<Self> {
@@ -474,7 +471,7 @@ mod tests {
     }
 
     #[test]
-    fn byte_limit_releases_large_rows_and_retains_one_oversized_latest_line() {
+    fn byte_limit_excludes_oversize_lines_from_the_transcript() {
         let paragraph = "x".repeat(MAX_BYTES / 3);
         let mut groups = Vec::new();
         for generation in 1..=6 {
@@ -495,8 +492,6 @@ mod tests {
         restored.reserve_append().unwrap();
         restored.push(oversized);
         restored.enforce_limits(HistoryLimits::default());
-        assert_eq!(restored.len(), 1);
-        assert_eq!(restored[0].lines[0].content.fallback.len(), 2 * MAX_BYTES);
-        assert!(restored.retained_bytes() > MAX_BYTES);
+        assert!(restored.is_empty());
     }
 }

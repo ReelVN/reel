@@ -121,9 +121,9 @@ fn provided_arguments_preserve_presence_order_spreads_and_bound_receivers() {
                 RunOutcome::HostCall(ticket) => {
                     let native = &vm.program().package().natives[ticket.native.index()];
                     if vm.program().package().symbols[native.symbol.index()] == "sample::record" {
-                        (record.invoke)(&mut host, &mut vm, ticket).unwrap();
+                        record.dispatch(&mut host, &mut vm, ticket).unwrap();
                     } else {
-                        (bind.invoke)(&mut host, &mut vm, ticket).unwrap();
+                        bind.dispatch(&mut host, &mut vm, ticket).unwrap();
                     }
                 }
                 RunOutcome::Returned(id) => {

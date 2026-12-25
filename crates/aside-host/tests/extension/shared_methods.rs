@@ -192,7 +192,7 @@ fn drive(vm: &mut Vm, task: TaskId, fixture: &Fixture, tiny: bool) -> Result<Val
                 budget.allocation_bytes = usage.required_allocation;
             }
             RunOutcome::HostCall(ticket) => {
-                let result = (fixture.bindings[ticket.native.index()].invoke)(&mut (), vm, ticket);
+                let result = fixture.bindings[ticket.native.index()].dispatch(&mut (), vm, ticket);
                 if let Err(error) = result {
                     let kind = match error {
                         Error::Heap(HeapError::RetiredHost) => FaultKind::InvalidState,

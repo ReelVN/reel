@@ -12,11 +12,9 @@ mod gc;
 mod heap;
 mod host_types;
 mod payload;
-pub mod resume;
 mod budget;
 mod slots;
 mod type_checks;
-pub mod typed_data;
 mod value;
 
 pub use cell::{CellContract, CellInfo};

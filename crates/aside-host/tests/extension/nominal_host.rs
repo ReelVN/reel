@@ -140,7 +140,7 @@ fn nominal_host_annotations_execute_in_source_and_asb_without_erasing_native_con
             loop {
                 match vm.run_slice(task, SliceBudget::default(), || 0).unwrap() {
                     RunOutcome::HostCall(ticket) => {
-                        (binding.invoke)(&mut state, &mut vm, ticket).unwrap()
+                        binding.dispatch(&mut state, &mut vm, ticket).unwrap()
                     }
                     RunOutcome::BudgetYield(_) => {}
                     RunOutcome::Returned(delivery) => {
@@ -348,7 +348,7 @@ fn binding_annotations_use_the_vm_reference_kind_and_retain_permissions() {
             loop {
                 match vm.run_slice(task, SliceBudget::default(), || 0).unwrap() {
                     RunOutcome::HostCall(ticket) => {
-                        (binding.invoke)(&mut (), &mut vm, ticket).unwrap();
+                        binding.dispatch(&mut (), &mut vm, ticket).unwrap();
                     }
                     RunOutcome::BudgetYield(_) => {}
                     RunOutcome::Returned(delivery) => {

@@ -311,7 +311,7 @@ mod tests {
         );
         // A replacement session has no stage to pump image work until it loads.
         driver.await_initial_stage();
-        let (mut bridge, root) = driver.detached_presentation().unwrap();
+        let (mut bridge, root) = crate::session::tests::mount(driver.ui());
         let mut session = PlayerSession::aside(StoryRuntime::new(driver, None));
         for _ in 0..1000 {
             let story = session.story_mut().unwrap();
@@ -349,7 +349,7 @@ mod tests {
         driver.set_resource_waker(Arc::new(move || {
             let _ = send.send(());
         }));
-        let (mut bridge, root) = driver.detached_presentation().unwrap();
+        let (mut bridge, root) = crate::session::tests::mount(driver.ui());
         let mut session = PlayerSession::aside(StoryRuntime::new(driver, None));
         let clock = std::cell::Cell::new(0u64);
         let settle = |story: &mut StoryRuntime| {

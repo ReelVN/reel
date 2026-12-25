@@ -49,34 +49,6 @@ fn restart_halts_ordinary_and_derived_execution_until_host_replacement() {
 }
 
 #[test]
-fn unchanged_waits_reuse_checks_and_clock_completion_releases_every_scope() {
-    let (mut session, mut vm) = waiting_tasks(16);
-    settle_once(&mut vm, &mut session);
-    let checks = (
-        vm.scheduler.lifetime_checks,
-        vm.scopes.lifetime_checks,
-        vm.activities.wait_checks,
-    );
-    for _ in 0..128 {
-        assert!(!vm.has_runnable_tasks());
-        settle_once(&mut vm, &mut session);
-    }
-    assert_eq!(
-        checks,
-        (
-            vm.scheduler.lifetime_checks,
-            vm.scopes.lifetime_checks,
-            vm.activities.wait_checks
-        )
-    );
-    activities::advance_clock(&mut vm, &session, 1., 1);
-    drive(&mut vm, &mut session, false);
-    assert!(vm.scheduler.callbacks().is_empty());
-    assert!(vm.scopes.live.is_empty());
-    assert!(vm.activities.wait_checks > checks.2);
-}
-
-#[test]
 fn owner_revocation_cancels_a_cached_blocked_task_without_advancing_time() {
     let (mut session, mut vm) = waiting_tasks(2);
     settle_once(&mut vm, &mut session);

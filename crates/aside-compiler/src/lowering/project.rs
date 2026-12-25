@@ -63,8 +63,6 @@ pub struct ProjectModule {
 #[derive(Debug)]
 pub struct ProjectCompilation {
     pub program: bc::VerifiedProgram,
-    /// One stable continuation contract for the fully linked current project.
-    pub resume: aside_vm::resume::VerifiedResumeTable,
     pub stats: Stats,
     pub modules: Vec<ProjectModule>,
     pub initializer: bc::FunctionId,
@@ -106,7 +104,6 @@ pub fn compile_project(
     modules: Vec<h::AnalyzedModule>,
     plan: &ModulePlan,
     seed: &bc::VerifiedProgram,
-    host_types: &[bc::HostTypeSupport],
     natives: &[Vec<NativeLink<'_>>],
     expansions: &[Vec<CallExpansion>],
     options: Options,
@@ -115,7 +112,6 @@ pub fn compile_project(
         modules,
         plan,
         seed,
-        host_types,
         natives,
         expansions,
         options,
@@ -124,22 +120,16 @@ pub fn compile_project(
 }
 
 /// Run the same pipeline while reporting completed stages and modules.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "preserve the public progress interface"
-)]
 pub fn compile_project_with_progress(
     modules: Vec<h::AnalyzedModule>,
     plan: &ModulePlan,
     seed: &bc::VerifiedProgram,
-    host_types: &[bc::HostTypeSupport],
     natives: &[Vec<NativeLink<'_>>],
     expansions: &[Vec<CallExpansion>],
     options: Options,
     progress: &mut dyn FnMut(crate::Progress),
 ) -> Result<ProjectCompilation, ProjectError> {
     let mut current = None;
-    let mut resume_source = None;
     let mut index = Vec::new();
     let result = (|| -> Result<ProjectCompilation, Box<Error>> {
         progress(crate::Progress {
@@ -378,27 +368,6 @@ pub fn compile_project_with_progress(
             state
                 .budget
                 .verify(state.package, options.bytecode_limits, metadata_bytes)?;
-        let resume = super::resume::build(
-            &program,
-            &results
-                .iter()
-                .map(|module| &module.metadata)
-                .collect::<Vec<_>>(),
-            host_types,
-            &mut state.budget,
-        )
-        .inspect_err(|_| {
-            resume_source = state.budget.source.and_then(|source| {
-                results
-                    .iter()
-                    .find(|module| module.source == source)
-                    .map(|module| {
-                        let package = program.package();
-                        package.symbols[package.modules[module.module.index()].path.index()].clone()
-                    })
-            });
-        })?;
-
         progress(crate::Progress {
             stage: crate::ProgressStage::Verify,
             completed: 1,
@@ -407,7 +376,6 @@ pub fn compile_project_with_progress(
         let stats = state.budget.verified_stats(&program, metadata_bytes)?;
         Ok(ProjectCompilation {
             program,
-            resume,
             stats,
             modules: results,
             initializer,
@@ -415,12 +383,9 @@ pub fn compile_project_with_progress(
         })
     })();
     result.map_err(|error| ProjectError {
-        module: resume_source
-            .or_else(|| {
-                current
-                    .and_then(|position| index.get(position))
-                    .map(|entry| entry.path.clone())
-            })
+        module: current
+            .and_then(|position| index.get(position))
+            .map(|entry| entry.path.clone())
             .unwrap_or_else(|| "<project>".into()),
         error,
     })

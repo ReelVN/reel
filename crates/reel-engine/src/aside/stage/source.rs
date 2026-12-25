@@ -241,6 +241,7 @@ pub(in crate::aside) fn describe(api: &mut Api) {
                     ("owner", crate::aside::scopes::owner_type()),
                     ("paused", TypeHint::Bool),
                     ("rate", number()),
+                    ("cover", nullable(TypeHint::String)),
                 ],
             );
             members.push(Member::method(

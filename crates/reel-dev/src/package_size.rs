@@ -107,7 +107,7 @@ pub fn report_with_resources(input: &Path, output: &Path, resources: Option<&Pat
         "modules": modules,
         "largest_frames": largest_frames,
         "excluded": [
-            "resume/effect metadata and loader transient allocations",
+            "effect metadata and loader transient allocations",
             "VM heap, story state, history and snapshot buffers",
             "decoded images, audio, video, render targets and GPU residency"
         ]

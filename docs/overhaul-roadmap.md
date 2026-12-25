@@ -92,14 +92,14 @@
 范围为 `reel-{engine,player,media,audio,storage,package,cli,editor,web}` 和旧链涉及的 Aside crate。剧情存读档只有新入口，普通脚本可独立运行。将依赖同一切换的工作放在同一批交付，不发布双轨过渡版本。
 
 - [x] **M3-01 宿主声明**　签名、处理、文档、编辑器元数据与四类 ReplayPolicy 同源，删除 registry、source、routes 的重复清单。语言层无剧情依赖。
-- [ ] **M3-02 入口与隔离**　story.play 先消费当前宿主票据，停驻父任务再运行前台剧情，验证全程不占交付槽。仅可保存段隔离可变写入，入口数据深拷贝，禁止通过全局或捕获改写现场。不保存 main 栈。
-- [ ] **M3-03 存档与历史**　记录 game_id、format_ver、story_ver、chapter_id、entry_state、已完成 events、pending_target、reading_presentation、history_prefix、thumbnail。事件含 site_id、occurrence、kind、key_or_guard、outcome_or_err。历史按条数和实际字节双限，改选成功后才截断。
-- [ ] **M3-04 跨版本反例**　稳定站点与选项 key 支持改字、翻译、调序及增删纯表现。影响计算的更改强制升级 story_ver。版本或事件不符走作者迁移或拒绝并保留旧局，即使事件顺序未变也不能静默改分数。
-- [ ] **M3-05 等待与外写反例**　重放只消费记录的结果和错误，事件缺失、多余、错序即中止。核对选择等待中的回调、持久化只写一次、迟到完成不唤醒旧任务。独立 persistent 不回退。
-- [ ] **M3-06 小游戏反例**　story.record 在临时作用域运行，返回可序列化结果，剧情数据变化放在回调外。局中存档使用作者提供的可重入数据。验证 allow_save 和 allow_rollback。
-- [ ] **M3-07 原地跳转**　同一 Session 最多一个跳转。暂停旧剧情，保持画面和 BGM，隔离快进并准备目标资源与声位。候选和表面代匹配且桥接接受后交接。提交前失败丢草稿保旧局，回收时按物理释放还额度，不重启 VM 或音频设备。
-- [ ] **M3-08 媒体交接**　仅明确持续且资源版本、逻辑槽、区间、循环、队列和时间策略相同的 BGM 续播。Vita 换视频以接受预制封面为提交点，释放旧解码器后再启动新视频。提交后启动失败保留封面并报告播放错误。
-- [ ] **M3-09 同批删旧链**　删除精确 snapshot、resume 全链、编译器 pass、包元数据、root/state/flow/point/run_flow、CheckpointLoad、候选 Session 和逻辑对象图专测，同步移除旧工具、样例及声明。检查正常构造、阅读、历史与外写行为。
+- [x] **M3-02 入口与隔离**　story.play 先消费当前宿主票据，停驻父任务再运行前台剧情，验证全程不占交付槽。仅可保存段隔离可变写入，入口数据深拷贝，禁止通过全局或捕获改写现场。不保存 main 栈。
+- [x] **M3-03 存档与历史**　记录 game_id、format_ver、story_ver、chapter_id、entry_state、已完成 events、pending_target、reading_presentation、history_prefix、thumbnail。事件含 site_id、occurrence、kind、key_or_guard、outcome_or_err。历史按条数和实际字节双限，改选成功后才截断。
+- [x] **M3-04 跨版本反例**　稳定站点与选项 key 支持改字、翻译、调序及增删纯表现。影响计算的更改强制升级 story_ver。版本或事件不符走作者迁移或拒绝并保留旧局，即使事件顺序未变也不能静默改分数。
+- [x] **M3-05 等待与外写反例**　重放只消费记录的结果和错误，事件缺失、多余、错序即中止。核对选择等待中的回调、持久化只写一次、迟到完成不唤醒旧任务。独立 persistent 不回退。
+- [x] **M3-06 小游戏反例**　story.record 在临时作用域运行，返回可序列化结果，剧情数据变化放在回调外。局中存档使用作者提供的可重入数据。验证 allow_save 和 allow_rollback。
+- [x] **M3-07 原地跳转**　同一 Session 最多一个跳转。暂停旧剧情，保持画面和 BGM，隔离快进并准备目标资源与声位。候选和表面代匹配且桥接接受后交接。提交前失败丢草稿保旧局，回收时按物理释放还额度，不重启 VM 或音频设备。
+- [x] **M3-08 媒体交接**　仅明确持续且资源版本、逻辑槽、区间、循环、队列和时间策略相同的 BGM 续播。Vita 换视频以接受预制封面为提交点，释放旧解码器后再启动新视频。提交后启动失败保留封面并报告播放错误。
+- [x] **M3-09 同批删旧链**　删除精确 snapshot、resume 全链、编译器 pass、包元数据、root/state/flow/point/run_flow、CheckpointLoad、候选 Session 和逻辑对象图专测，同步移除旧工具、样例及声明。检查正常构造、阅读、历史与外写行为。
 - [ ] **M3-G 阶段验收**　三类反例全过，StoryRunner 总计 ≤1,200 行、≤4 态。热回退、长跳、冷读分别测请求到可提交、到桥接接受、到音频切换，报 p50/p95/p99/max、超限次数和峰值内存。热回退从请求到接受目标帧 <5 ms，不重复累加，不含下一帧 VSync 等待。核对续播和提交前失败保旧局。执行通用验收与五项汇报。
 
 ## M4 三层所有权与字段增量

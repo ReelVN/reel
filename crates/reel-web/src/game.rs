@@ -4,7 +4,7 @@ use crate::{
     remote::{RangeLoader, Resources},
 };
 use js_sys::Map;
-use reel_engine::aside::source::{CompiledStory, types};
+use reel_engine::aside::source::CompiledStory;
 use reel_package::{
     CodePackage,
     distribution::{WEB_BOOT_FILE_BYTES, WEB_MANIFEST_BYTES},
@@ -45,7 +45,7 @@ impl WebGame {
             max_file_bytes: WEB_BOOT_FILE_BYTES,
             ..Default::default()
         };
-        let package = reel_package::decode(bytes, types(), limits).map_err(js_error)?;
+        let package = reel_package::decode(bytes, limits).map_err(js_error)?;
         if !package
             .distribution()
             .is_some_and(|manifest| manifest.text.is_some() && manifest.loose.is_none())

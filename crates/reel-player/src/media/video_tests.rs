@@ -1,6 +1,6 @@
 use super::{tests::*, *};
 use reel_engine::media::ContentRate;
-use reel_engine::video::{VideoPlaybackState, VideoRequest};
+use reel_engine::video::VideoRequest;
 mod retirement;
 
 fn movie(looping: bool) -> VideoRequest {
@@ -27,16 +27,9 @@ fn rig_video() -> (MediaPlayer, Output) {
         },
     )
 }
-fn snapshot(player: &MediaPlayer, id: MediaId) -> VideoPlaybackState {
-    let MediaPlayback::Video(state) = player.snapshot(id).unwrap() else {
-        panic!("video snapshot")
-    };
-    state
-}
-
 #[test]
-fn a_reserved_voice_blocks_a_soundtrack_but_not_a_restored_poster() {
-    let (mut player, output) = rig_at(
+fn a_reserved_voice_blocks_a_soundtrack() {
+    let (mut player, _) = rig_at(
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
         MediaOptions {
             max_items: 3,
@@ -61,25 +54,12 @@ fn a_reserved_voice_blocks_a_soundtrack_but_not_a_restored_poster() {
             true
         })
     });
-    let poster = player
-        .restore_video(VideoPlaybackState {
-            request: movie(false),
-            position: Duration::from_millis(250),
-            paused: false,
-            result: Some(MediaResult::Completed),
-        })
-        .unwrap();
-    until(|| {
-        player.maintain(Duration::from_millis(1));
-        assert_eq!(output.render(), 0.);
-        player.take_video_frame(poster).is_some()
-    });
     player.close();
     until(|| player.poll_cleanup().unwrap());
 }
 
 #[test]
-fn initially_paused_video_prepares_picture_and_preserves_seek_restore_state() {
+fn paused_movie_decodes_single_picture_per_seek() {
     let (mut player, output) = rig_video();
     let id = player.play_video(movie(false), true).unwrap();
     let rate = ContentRate::try_from(2.).unwrap();
@@ -94,7 +74,6 @@ fn initially_paused_video_prepares_picture_and_preserves_seek_restore_state() {
             )
             .is_err()
     );
-    assert_eq!(snapshot(&player, id).request.rate, ContentRate::default());
     until(|| {
         player.maintain(Duration::from_secs(1));
         assert_eq!(output.render(), 0.);
@@ -119,49 +98,38 @@ fn initially_paused_video_prepares_picture_and_preserves_seek_restore_state() {
         assert_eq!(player.position(id), Some(Duration::from_millis(250)));
         player.take_video_frame(id).is_some()
     });
-    let saved = snapshot(&player, id);
-    assert!(saved.paused);
-    assert_eq!(saved.request.rate, rate);
-    let retired = player.retire(id, MediaRetirement::Cancelled).unwrap();
-    assert_eq!(retired.result, MediaResult::Cancelled);
-    assert_eq!(retired.position, saved.position);
-    assert_eq!(retired.video.as_deref(), Some(&saved.request));
+    assert_eq!(
+        player
+            .retire(id, MediaRetirement::Cancelled)
+            .unwrap()
+            .position,
+        Duration::from_millis(250)
+    );
     assert!(player.take_result(id).is_none());
-    let restored = player.restore_video(saved).unwrap();
-    until(|| {
-        player.maintain(Duration::from_secs(1));
-        assert_eq!(output.render(), 0.);
-        assert_eq!(player.position(restored), Some(Duration::from_millis(250)));
-        player.take_video_frame(restored).is_some()
-    });
-    player.command(restored, MediaCommand::Resume).unwrap();
-    assert_eq!(snapshot(&player, restored).request.rate, rate);
-    until(|| {
-        player.maintain(Duration::from_millis(1));
-        output.render() > 0.1
-    });
-    player.retire(restored, MediaRetirement::Cancelled);
     player.close();
     until(|| player.poll_cleanup().unwrap());
 }
 
 #[test]
-fn initially_paused_video_can_resume_before_decode() {
+fn covered_movie_waits_for_handoff_before_decode() {
     let (mut player, output) = rig_video();
     let id = player.play_video(movie(false), true).unwrap();
+    player.hold_video(id, true);
+    player.maintain(Duration::ZERO);
+    assert_eq!(player.decoder_generations(), 0);
+    player.hold_video(id, false);
     player.command(id, MediaCommand::Resume).unwrap();
     until(|| {
         player.maintain(Duration::from_millis(1));
         output.render() > 0.1
     });
-    assert!(!snapshot(&player, id).paused);
     player.retire(id, MediaRetirement::Cancelled);
     player.close();
     until(|| player.poll_cleanup().unwrap());
 }
 
 #[test]
-fn video_shares_output_restores_paused_transport_and_terminal_poster_without_sound() {
+fn video_seeks_keep_one_decoder_and_accepted_picture_lease() {
     let (mut player, output) = rig_video();
     let mut music = request(true);
     music.source = "tests/fixtures/assets/chime.wav".into();
@@ -211,14 +179,6 @@ fn video_shares_output_restores_paused_transport_and_terminal_poster_without_sou
             false
         }
     });
-    let saved = snapshot(&player, id);
-    assert_eq!(saved.position, Duration::from_millis(625));
-    assert!(saved.paused);
-    assert_eq!(
-        saved.request.start_position,
-        Duration::ZERO,
-        "seek must preserve loop/segment origin"
-    );
     player.retire(music_id, MediaRetirement::Cancelled);
     player.close();
     until(|| player.poll_cleanup().unwrap());
@@ -228,75 +188,6 @@ fn video_shares_output_restores_paused_transport_and_terminal_poster_without_sou
     );
     drop(frame);
     assert_eq!(player.video_usage().bytes, 0);
-
-    let (mut restored, output) = rig_video();
-    let id = restored.restore_video(saved).unwrap();
-    let mut final_frame = None;
-    until(|| {
-        restored.maintain(Duration::from_millis(2));
-        assert_eq!(
-            output.render(),
-            0.,
-            "restored paused movie cannot emit audio"
-        );
-        final_frame = restored.take_video_frame(id);
-        final_frame.is_some()
-    });
-    assert_eq!(restored.position(id), Some(Duration::from_millis(625)));
-    restored.command(id, MediaCommand::Resume).unwrap();
-    let mut audible = false;
-    let mut completed = None;
-    until(|| {
-        restored.maintain(Duration::from_millis(2));
-        audible |= output.render() > 0.01;
-        if let Some(frame) = restored.take_video_frame(id) {
-            final_frame = Some(frame);
-        }
-        let state = snapshot(&restored, id);
-        if state.result.is_some() {
-            completed = Some(state);
-            true
-        } else {
-            false
-        }
-    });
-    assert!(audible, "real AAC reaches the same mixer output");
-    let completed = completed.unwrap();
-    assert_eq!(completed.result, Some(MediaResult::Completed));
-    assert_eq!(completed.position, Duration::from_secs(1));
-    let last_version = final_frame.as_ref().unwrap().version().clone();
-    assert_eq!(
-        restored.take_result(id).unwrap().result,
-        MediaResult::Completed
-    );
-    restored.close();
-    until(|| restored.poll_cleanup().unwrap());
-    drop(final_frame);
-    assert_eq!(restored.video_usage().bytes, 0);
-
-    let (mut poster, output) = rig_video();
-    let id = poster.restore_video(completed).unwrap();
-    let mut image = None;
-    let mut result = None;
-    until(|| {
-        poster.maintain(Duration::from_millis(20));
-        assert_eq!(
-            output.render(),
-            0.,
-            "terminal restoration only decodes a picture"
-        );
-        if let Some(frame) = poster.take_video_frame(id) {
-            image = Some(frame);
-        }
-        result = poster.take_result(id);
-        result.is_some()
-    });
-    assert_eq!(image.as_ref().unwrap().version(), &last_version);
-    assert_eq!(result.unwrap().result, MediaResult::Completed);
-    poster.close();
-    until(|| poster.poll_cleanup().unwrap());
-    drop(image);
-    assert_eq!(poster.video_usage().bytes, 0);
 }
 
 #[test]
@@ -317,10 +208,6 @@ fn video_loop_keeps_segment_origin_and_cancellation_reaps_streams() {
         last = position;
         wrapped
     });
-    assert_eq!(
-        snapshot(&player, id).request.start_position,
-        Duration::from_millis(200)
-    );
     assert!(player.command(id, MediaCommand::Finish).is_err());
     player.command(id, MediaCommand::Stop).unwrap();
     assert_eq!(player.take_result(id).unwrap().result, MediaResult::Stopped);

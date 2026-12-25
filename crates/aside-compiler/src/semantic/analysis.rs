@@ -1,5 +1,5 @@
 //! Bounded analysis of parsed source and editor fragments.
-use super::{ExternalSymbol, ImportRequest, Intrinsic, ModuleInterface, ModuleResolver, TypeHint};
+use super::{ExternalSymbol, ImportRequest, ModuleInterface, ModuleResolver, TypeHint};
 use super::{bind, link, project, source_types};
 use crate::hir::{AnalysisStats, AnalyzedModule, Hir};
 use crate::{Diagnostic, Limits, Parse, ParseOptions, SourceTooLarge, parse_with_options};
@@ -244,10 +244,6 @@ pub fn recover_module(
 
 pub(super) fn needs_source_types(module: &AnalyzedModule) -> bool {
     !module.inferred_awaits.is_empty()
-        || module
-            .facts()
-            .iter()
-            .any(|facts| facts.intrinsic == Some(Intrinsic::ResumeFlow))
 }
 
 fn infer_source_types(

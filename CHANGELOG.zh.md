@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- 存档改用章节入口数据与决策记录，移除 VM 逻辑恢复与 `REELCHK2` 格式。通过 `story.play` 和 `story.record` 运行普通函数。游戏包需要重新构建。旧存档以及 `root`、`state`、`flow`、`point`、`run_flow` 声明不再支持。
+
 - 在原生处理函数旁声明宿主重放策略。Rust `NativeBinding<I>` 接收处理函数类型，导出签名、文档和策略。已有 `#[native]` 函数的默认策略为 `Pure`。
 
 - 脚本与宿主声明统一使用小写 Aside 类型名。`Bytes`、`Future`、`Set`、`Range`、`Iterator` 和 `Binding` 依次改为 `bytes`、`future`、`set`、`range`、`iterator` 和 `binding`。缓冲区用 `text_buffer` 和 `byte_buffer`。编辑器仅补全运行时支持的内置类型，去掉未实现的 `AsyncIterator` 提示。

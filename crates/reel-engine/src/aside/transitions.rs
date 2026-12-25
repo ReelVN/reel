@@ -186,8 +186,6 @@ pub(super) struct Transitions {
     skipping: Option<ReadingId>,
     finish: Option<(ReadingId, usize)>,
     checked_lifetimes: Option<LifetimeRevisions>,
-    #[cfg(test)]
-    pub(super) lifetime_checks: std::cell::Cell<usize>,
 }
 
 impl Transitions {
@@ -286,10 +284,6 @@ impl SessionVm {
     }
 
     fn transition_owner_live(&self, index: usize) -> Result<bool, AdapterError> {
-        #[cfg(test)]
-        self.transitions
-            .lifetime_checks
-            .set(self.transitions.lifetime_checks.get() + 1);
         let entry = &self.transitions.live[index];
         if entry.state.finished {
             return Ok(true);
@@ -647,6 +641,22 @@ impl SessionVm {
         contains(a, b) || contains(b, a)
     }
 
+    /// Apply the author's scene change once without capturing a blend during seeking.
+    pub(super) fn apply_change(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
+        match ticket.input {
+            NativeInput::Entry => {
+                self.call_script(ticket, self.vm.host_arguments(ticket)?[0], &[], 0, &[])
+            }
+            NativeInput::CallbackReturned => {
+                self.respond_ready(ticket, self.vm.host_resume_value(ticket)?)
+            }
+            NativeInput::CallbackFault => self.respond(
+                ticket,
+                HostResponse::ForwardFault(self.vm.host_callback_fault(ticket)?.unwrap().id),
+            ),
+            _ => Err(AdapterError::Input("transition change cancelled")),
+        }
+    }
     pub(super) fn dispatch_transition(
         &mut self,
         session: &Session,

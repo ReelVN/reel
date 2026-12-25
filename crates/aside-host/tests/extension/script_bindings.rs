@@ -10,7 +10,6 @@ fn load(source: &str) -> (Vm, bc::FunctionId) {
     let compiled = lowering::compile(
         &module,
         &lowering::Linkage::default(),
-        &[],
         lowering::Options::default(),
     )
     .unwrap();

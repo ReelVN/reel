@@ -1,6 +1,5 @@
 //! Array mutations, packed arguments, and private typed array builders.
 use super::*;
-use crate::typed_data::{DataType, Registry, SchemaError, data_type};
 
 enum ArrayWrite<'a> {
     Copy { start: u32, values: &'a [Value] },
@@ -10,13 +9,6 @@ enum ArrayWrite<'a> {
 impl Heap {
     /// Append a value after checking the element type and available heap capacity.
     pub fn array_push(&mut self, target: Value, value: Value) -> Result<(), HeapError> {
-        self.push_array_value::<true>(target, value)
-    }
-    fn push_array_value<const CHECK_CONTRACT: bool>(
-        &mut self,
-        target: Value,
-        value: Value,
-    ) -> Result<(), HeapError> {
         let key = self.key(target)?;
         let obj = self.object(key)?;
         if obj.kind != ObjectKind::Array {
@@ -26,9 +18,7 @@ impl Heap {
             unreachable!()
         };
         values.len().checked_add(1).ok_or(HeapError::OutOfBounds)?;
-        if CHECK_CONTRACT {
-            self.check_array_items(obj.payload.array_item(), std::slice::from_ref(&value))?;
-        }
+        self.check_array_items(obj.payload.array_item(), std::slice::from_ref(&value))?;
         let extra = values.growth(1);
         self.adopt_model_value_reserving(target, value, extra)?;
         self.barrier(value)?;
@@ -130,9 +120,6 @@ impl Heap {
         &mut self,
         item: crate::bytecode::TypeId,
     ) -> Result<Value, HeapError> {
-        if item.index() >= self.typed_array_base() && self.portable_item(item).is_none() {
-            return Err(HeapError::TypeMismatch);
-        }
         let array = self.alloc_array(&[])?;
         let key = self.key(array)?;
         let Payload::Values(_, ty) = &mut self.objects.get_mut(key).unwrap().payload else {
@@ -168,10 +155,7 @@ impl Heap {
             return Ok(0);
         }
         Ok(match self.array_item(array)? {
-            Some(item) => self.portable_item(item).map_or_else(
-                || self.code.as_ref().unwrap().checks.extra(item) + 1,
-                |item| item.work,
-            ),
+            Some(item) => self.code.as_ref().unwrap().checks.extra(item) + 1,
             None => 0,
         })
     }
@@ -182,72 +166,14 @@ impl Heap {
         values: &[Value],
     ) -> Result<(), HeapError> {
         if let Some(item) = item {
-            let portable = self.portable_item(item);
+            let code = self.code.as_ref().unwrap();
             for &value in values {
-                let accepted = if let Some(portable) = portable {
-                    portable.accepts(self, value)?
-                } else {
-                    let code = self.code.as_ref().unwrap();
-                    code.checks.accepts(code.package(), self, item, value)?
-                };
-                if !accepted {
+                if !code.checks.accepts(code.package(), self, item, value)? {
                     return Err(HeapError::TypeMismatch);
                 }
             }
         }
         Ok(())
-    }
-
-    /// Capture the object's element type independently of the package's numbering.
-    pub fn array_data_type(
-        &self,
-        array: Value,
-        registry: Option<&Registry>,
-    ) -> Result<Option<DataType>, SchemaError> {
-        let Some(item) = self.array_item(array)? else {
-            return Ok(None);
-        };
-        if let Some(portable) = self.portable_item(item) {
-            return Ok(Some(portable.element.clone()));
-        }
-        let code = self.code.as_ref().unwrap();
-        let ty = if let Some(registry) = registry {
-            registry.data_type(code.package(), item)?
-        } else {
-            data_type(code.package(), item)?
-        };
-        Ok(Some(ty))
-    }
-
-    /// Allocate a private graph-restore shell using the current type with this stable contract.
-    pub fn alloc_restored_array(
-        &mut self,
-        element: &DataType,
-        registry: Option<&Registry>,
-    ) -> Result<Value, SchemaError> {
-        let item = self.resolve_array_item(element, registry)?;
-        Ok(self.alloc_typed_array(item)?)
-    }
-
-    /// Fill a private graph-restore shell before referenced objects are complete.
-    /// The embedding restore must validate every element before publishing the graph.
-    pub fn push_restored_array_value(
-        &mut self,
-        array: Value,
-        value: Value,
-    ) -> Result<(), HeapError> {
-        self.push_array_value::<false>(array, value)
-    }
-
-    /// Validate one element in a completed but still private restored graph.
-    pub fn validate_restored_array_element(
-        &self,
-        array: Value,
-        index: u32,
-    ) -> Result<(), HeapError> {
-        let item = self.array_item(array)?;
-        let value = self.sequence_get(array, index)?;
-        self.check_array_items(item, std::slice::from_ref(&value))
     }
 
     /// Borrow a bounded suffix of one array storage block for the current step.

@@ -2,7 +2,11 @@
 use super::*;
 
 impl Activities {
-    pub fn next_tick(&mut self, vm: &mut Vm, ticket: HostTicket) -> Result<(), AdapterError> {
+    pub fn next_tick(
+        &mut self,
+        vm: &Vm,
+        ticket: HostTicket,
+    ) -> Result<HostResponse<'static>, AdapterError> {
         let clock = vm.host_arguments(ticket)?[0];
         tagged(vm.heap(), clock, ACTIVITY)?;
         if action::kind(
@@ -13,19 +17,17 @@ impl Activities {
             return Err(AdapterError::Input("next requires a clock"));
         }
         if terminal(state(vm.heap(), clock)?) {
-            vm.respond(ticket, HostResponse::Error(Self::tick_cancelled()))?;
-        } else {
-            let ticks = clock_ticks(vm.heap(), clock)?;
-            self.waits
-                .try_reserve(1)
-                .map_err(|_| AdapterError::Allocation)?;
-            let wait = ticket.wait_id();
-            vm.respond(ticket, HostResponse::Pending(wait))?;
-            self.waits.push((wait, clock, Some(ticks)));
-            self.deadline_cache.set(None);
-            self.waits_dirty = true;
+            return Ok(HostResponse::Error(Self::tick_cancelled()));
         }
-        Ok(())
+        let ticks = clock_ticks(vm.heap(), clock)?;
+        self.waits
+            .try_reserve(1)
+            .map_err(|_| AdapterError::Allocation)?;
+        let wait = ticket.wait_id();
+        self.waits.push((wait, clock, Some(ticks)));
+        self.deadline_cache.set(None);
+        self.waits_dirty = true;
+        Ok(HostResponse::Pending(wait))
     }
 
     fn tick_cancelled() -> aside_vm::NewFault {
@@ -116,11 +118,16 @@ impl Activities {
         root_owner: RootOwner,
         task: TaskId,
         activity: Value,
-        command: Command,
+        requested: Command,
+        seeking: bool,
     ) -> Result<(), AdapterError> {
         tagged(heap, activity, ACTIVITY)?;
         let old = state(heap, activity)?;
-        // Reject before state, claims, counters or property writes change.
+        let command = if seeking && requested == Command::Await {
+            Command::Finish
+        } else {
+            requested
+        };
         if command == Command::Finish
             && !terminal(old)
             && action::duration(heap, root_get(heap, activity, RootSlot::Description)?)?
@@ -134,18 +141,9 @@ impl Activities {
         self.native = Some(NativeWork {
             task,
             root,
-            phase: NativePhase::Control(command),
+            phase: NativePhase::Control(requested),
         });
         if !terminal(old) {
-            match command {
-                Command::Pause => {
-                    self.set_restored_control_state(heap, activity, State::Paused)?;
-                }
-                Command::Resume => {
-                    self.set_restored_control_state(heap, activity, State::Running)?;
-                }
-                _ => {}
-            }
             let scan = match command {
                 Command::Pause if old == State::Running => {
                     root_set(
@@ -366,7 +364,11 @@ impl Activities {
 
     /// A native frame roots its awaited value; a cancelled consumer never stops
     /// the shared producer. Deliver only after a complete logical-clock round.
-    pub fn maintain(&mut self, vm: &mut Vm) -> Result<bool, AdapterError> {
+    pub fn maintain(
+        &mut self,
+        vm: &mut Vm,
+        story: &mut crate::aside::story::StoryRunner,
+    ) -> Result<bool, AdapterError> {
         if self.round.is_some() {
             return Ok(false);
         }
@@ -375,10 +377,6 @@ impl Activities {
         }
         let mut woke = false;
         let mut failure = None;
-        #[cfg(test)]
-        {
-            self.wait_checks += self.waits.len() as u64;
-        }
         self.waits.retain(|&(wait, activity, tick)| {
             if failure.is_some() {
                 return true;
@@ -397,6 +395,7 @@ impl Activities {
                     } else {
                         return Ok(true);
                     };
+                    story.record_completion(vm.heap(), wait, &result)?;
                     vm.complete(wait, result)?;
                     woke = true;
                     Ok(false)
@@ -434,8 +433,7 @@ impl Activities {
                 *slot = None;
             }
         }
-        // Logical time remains observable while the host drains media. All
-        // other work, including partially restored graphs, belongs to this run.
+        // The media service still samples logical time while draining.
         *self = Self {
             time: self.time,
             ..Self::default()

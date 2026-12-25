@@ -187,7 +187,6 @@ pub(super) fn describe_controls(api: &mut aside_host::source::Api) {
 
 pub(super) mod easing;
 mod graph;
-pub(in crate::aside) mod resources;
 mod runner;
 mod service;
 use super::{
@@ -471,7 +470,6 @@ impl EventKey {
 
 #[derive(Default)]
 pub(super) struct Activities {
-    logical: resources::Restoring,
     skipping: Option<ReadingId>,
     skip_pending: Option<ReadingId>,
     head: Option<RootToken>,
@@ -497,8 +495,6 @@ pub(super) struct Activities {
     waits: Vec<(WaitId, Value, Option<i64>)>,
     waits_dirty: bool,
     checked_wait_revision: u64,
-    #[cfg(test)]
-    pub wait_checks: u64,
 }
 
 impl Activities {

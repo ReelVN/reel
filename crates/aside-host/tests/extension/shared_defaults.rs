@@ -199,8 +199,8 @@ fn literal_and_dependent_defaults_survive_asb_and_gc() {
                     budget.allocation_bytes = usage.required_allocation;
                 }
                 RunOutcome::HostCall(ticket) => match ticket.native.0 {
-                    0 => (first.invoke)(&mut (), &mut vm, ticket).unwrap(),
-                    1 => (second.invoke)(&mut (), &mut vm, ticket).unwrap(),
+                    0 => first.dispatch(&mut (), &mut vm, ticket).unwrap(),
+                    1 => second.dispatch(&mut (), &mut vm, ticket).unwrap(),
                     _ => unreachable!(),
                 },
                 RunOutcome::Returned(delivery) => {

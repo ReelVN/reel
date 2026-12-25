@@ -104,13 +104,8 @@ impl Movies {
         Some(self.entries.get(&id)?.state.position)
     }
 
-    pub(super) fn snapshot(&self, id: MediaId) -> Option<VideoPlaybackState> {
-        let movie = self.entries.get(&id)?;
-        let mut state = movie.state.clone();
-        if state.result.is_none() {
-            state.result.clone_from(&movie.poster_result);
-        }
-        Some(state)
+    pub(super) fn source(&self, id: MediaId) -> Option<&str> {
+        Some(&self.entries.get(&id)?.state.request.source)
     }
 
     pub(super) fn take_frame(&mut self, id: MediaId) -> Option<ResourceLease> {
@@ -124,6 +119,12 @@ impl Movies {
         suspended: bool,
     ) -> Option<Result<(), String>> {
         Some(self.entries.get_mut(&id)?.command(command, suspended))
+    }
+
+    pub(super) fn hold(&mut self, id: MediaId, held: bool) {
+        if let Some(movie) = self.entries.get_mut(&id) {
+            movie.held = held;
+        }
     }
 
     pub(super) fn remove(&mut self, id: MediaId) -> Option<VideoPlaybackState> {
@@ -200,12 +201,12 @@ impl Decoder {
 }
 
 struct Movie {
+    held: bool,
     state: VideoPlaybackState,
     decoder: Decoder,
     // A soundtrack keeps its reservation while a seek or loop replaces the decoder.
     has_voice: bool,
     frame: Option<ResourceLease>,
-    poster_result: Option<MediaResult>,
 }
 
 impl Movie {
@@ -216,7 +217,7 @@ impl Movie {
     }
 
     fn command(&mut self, command: MediaCommand, suspended: bool) -> Result<(), String> {
-        if self.state.result.is_some() || self.poster_result.is_some() {
+        if self.state.result.is_some() {
             return Ok(());
         }
         match command {
@@ -282,13 +283,11 @@ impl Movie {
         let Decoder::Playing { source, playback } = &mut self.decoder else {
             return Ok(());
         };
-        if self.poster_result.is_none() {
-            self.has_voice |= audio.soundtrack(
-                playback,
-                self.state.paused || suspended,
-                self.has_voice || voice_available,
-            )?;
-        }
+        self.has_voice |= audio.soundtrack(
+            playback,
+            self.state.paused || suspended,
+            self.has_voice || voice_available,
+        )?;
         playback.tick(if suspended { Duration::ZERO } else { elapsed });
         self.state.position = playback.position();
         if let Some(frame) = playback.take_frame() {
@@ -298,15 +297,12 @@ impl Movie {
             self.frame = Some(register_frame(version, frame, budget)?);
         }
         match playback.terminal() {
-            Some(VideoTerminal::Completed)
-                if self.state.request.looping && self.poster_result.is_none() =>
-            {
+            Some(VideoTerminal::Completed) if self.state.request.looping => {
                 self.decoder.retire();
                 self.state.position = self.state.request.start_position;
             }
             Some(VideoTerminal::Completed) => {
-                let result = self.poster_result.take().unwrap_or(MediaResult::Completed);
-                self.settle(result);
+                self.settle(MediaResult::Completed);
             }
             Some(VideoTerminal::Stopped) => self.settle(MediaResult::Stopped),
             Some(VideoTerminal::Cancelled) => self.settle(MediaResult::Cancelled),
@@ -349,7 +345,6 @@ impl MovieSource<'_> {
                 queued_audio_frames: self.limits.queued_audio_frames,
                 start: movie.state.position,
                 rate: request.rate,
-                poster: movie.poster_result.is_some(),
                 end: request.end_position,
                 paused: movie.state.paused || suspended,
             },
@@ -374,7 +369,7 @@ impl MediaPlayer {
                 .count()
     }
 
-    pub(super) fn admit_movie(&mut self, mut state: VideoPlaybackState) -> Result<MediaId, String> {
+    pub(super) fn admit_movie(&mut self, state: VideoPlaybackState) -> Result<MediaId, String> {
         if self.closed {
             return Err("media session closed".into());
         }
@@ -387,7 +382,7 @@ impl MediaPlayer {
         self.movies.entries.insert(
             id,
             Movie {
-                poster_result: state.result.take(),
+                held: false,
                 state,
                 decoder: Decoder::Idle,
                 has_voice: false,
@@ -411,7 +406,7 @@ impl MediaPlayer {
             decoder: self.options.video_decoder.as_ref(),
         };
         for movie in self.movies.entries.values_mut() {
-            if movie.state.result.is_some() {
+            if movie.held || movie.state.result.is_some() {
                 continue;
             }
             let had_voice = movie.has_voice;

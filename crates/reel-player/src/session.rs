@@ -191,10 +191,9 @@ pub struct UiDispatch {
     pub handled: Handled,
     pub events: Vec<reel_ui::stage::NodeEvent>,
 }
-/// Native widget routing precedes mutable access to a captured session.
+/// Result of routing a text event through native widgets.
 pub(crate) struct TextDispatch {
     pub(crate) handled: Handled,
-    pub(crate) changes_session: bool,
     focused: Option<bool>,
     pause_dialogue: bool,
 }

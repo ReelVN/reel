@@ -131,8 +131,6 @@ pub(super) enum ScopeExit {
 pub(super) struct Scopes {
     pub live: ChargedQueue<Scope>,
     checked_retirement: Option<u64>,
-    #[cfg(test)]
-    pub lifetime_checks: u64,
 }
 
 impl Scopes {
@@ -265,7 +263,6 @@ impl SessionVm {
         task: TaskId,
         after: Option<FrameId>,
     ) -> Result<(), AdapterError> {
-        self.retire_flow_region(task, after)?;
         for index in (0..self.scopes.live.len()).rev() {
             let scope = &self.scopes.live[index];
             if scope.task == task && after.is_none_or(|frame| scope.frame.0 > frame.0) {
@@ -307,10 +304,6 @@ impl SessionVm {
         let retirement = self.vm.heap().host_retirement_revision();
         let mut index = 0;
         while index < self.scopes.live.len() {
-            #[cfg(test)]
-            {
-                self.scopes.lifetime_checks += 1;
-            }
             let scope = &self.scopes.live[index];
             let object = self.vm.heap().root_value(scope.root)?;
             let owner = self.vm.heap().host_payload(object, 1)?;
@@ -379,6 +372,8 @@ impl SessionVm {
             let args = self.vm.host_arguments(ticket)?;
             let (body, requested_owner) = if show {
                 (args[1], args[0])
+            } else if symbol == "reel::story::record" {
+                (args[1], Value::NULL)
             } else {
                 (args[0], args[1])
             };
@@ -420,7 +415,7 @@ impl SessionVm {
                 .vm
                 .heap_mut()
                 .add_root(self.root_owner, RootKind::Host, object)?;
-            if symbol == "reel::reading"
+            if matches!(symbol, "reel::reading" | "reel::story::record")
                 && let Err(error) = self.begin_reading(session, ticket)
             {
                 self.vm.heap_mut().release_root(root)?;

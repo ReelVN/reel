@@ -7,7 +7,7 @@ use reel_engine::{
     Epoch, InputAction, Session, SessionId,
     aside::{self, NativeBudget, SessionVm, VmLimits},
     audio::{AudioGroup, AudioRequest},
-    media::{MediaBackend, MediaCommand, MediaCompletion, MediaId, MediaPlayback, MediaRetirement},
+    media::{MediaBackend, MediaCommand, MediaCompletion, MediaId, MediaRetirement},
 };
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 use std::{
@@ -26,9 +26,6 @@ impl MediaBackend for Host {
         Ok(MediaId(1))
     }
     fn commit_audio(&mut self, _: MediaId) {}
-    fn snapshot(&self, _: MediaId) -> Result<MediaPlayback, String> {
-        Err("not used".into())
-    }
     fn position(&self, _: MediaId) -> Option<Duration> {
         Some(Duration::from_secs_f64(self.0.get()))
     }

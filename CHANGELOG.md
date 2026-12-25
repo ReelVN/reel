@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Replace logical VM resumption and `REELCHK2` slots with chapter entry data and recorded decisions. Use ordinary functions with `story.play` and `story.record`. Rebuild game packages. Old saves and `root`, `state`, `flow`, `point` and `run_flow` declarations are unsupported.
+
 - Declare the host replay policy beside each native handler. Rust `NativeBinding<I>` takes the handler type and exports the policy with the signature and documentation. Existing `#[native]` functions default to `Pure`.
 
 - Use lowercase Aside type names in scripts and host declarations. Rename `Bytes`, `Future`, `Set`, `Range`, `Iterator` and `Binding` to `bytes`, `future`, `set`, `range`, `iterator` and `binding`. Use `text_buffer` and `byte_buffer` for buffers. Completion now lists only runtime types, dropping the unsupported `AsyncIterator` entry.

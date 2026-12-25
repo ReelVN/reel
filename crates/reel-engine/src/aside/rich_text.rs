@@ -47,7 +47,6 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
 use aside_vm::{Heap, ObjectKind, Value};
 use reel_core::text::Text;
 const TAG: i64 = super::host_tag::HostTag::RichText as i64;
-pub(in crate::aside) const RESOURCE_KIND: &str = "reel.rich_text";
 pub(in crate::aside) fn is_rich(heap: &Heap, value: Value) -> Result<bool, aside_vm::HeapError> {
     Ok(heap.host_payload_len(value)? == 3 && heap.host_payload(value, 0)?.as_int() == Some(TAG))
 }
@@ -168,64 +167,6 @@ pub(in crate::aside) fn assemble(
     Ok(value)
 }
 
-pub(in crate::aside) fn resource_field(
-    heap: &Heap,
-    value: Value,
-    index: u32,
-) -> Result<(std::borrow::Cow<'static, str>, Value), super::data::TypedDataError> {
-    let (name, payload) = match index {
-        0 => ("plain", 2),
-        1 => ("markup", 1),
-        _ => {
-            return Err(super::data::TypedDataError::Contract(
-                "invalid RichText field",
-            ));
-        }
-    };
-    Ok((name.into(), heap.host_payload(value, payload)?))
-}
-
-pub(in crate::aside) fn allocate_resource(
-    heap: &mut Heap,
-) -> Result<Value, super::data::TypedDataError> {
-    Ok(assemble(heap, Value::NULL, Value::NULL)?)
-}
-
-pub(in crate::aside) fn connect_resource(
-    heap: &mut Heap,
-    value: Value,
-    name: &str,
-    field: Value,
-) -> Result<(), super::data::TypedDataError> {
-    let (index, payload) = match name {
-        "plain" => (0, 2),
-        "markup" => (1, 1),
-        _ => {
-            return Err(super::data::TypedDataError::Contract(
-                "unknown RichText field",
-            ));
-        }
-    };
-    let fields = heap.host_fields(value)?;
-    let key = heap.dict_entry(fields, index)?.0;
-    heap.dict_store(fields, index, key, field)?;
-    heap.set_host_payload(value, payload, field)?;
-    Ok(())
-}
-
-pub(in crate::aside) fn finish_resource(
-    heap: &Heap,
-    value: Value,
-) -> Result<(), super::data::TypedDataError> {
-    for index in 1..=2 {
-        if heap.info(heap.host_payload(value, index)?)?.kind != ObjectKind::String {
-            return Err(super::data::TypedDataError::Contract(
-                "RichText requires string fields",
-            ));
-        }
-    }
-    Ok(())
-}
 pub(super) fn alloc(heap: &mut Heap, value: &Text) -> Result<Value, AdapterError> {
     if let Some(markup) = value.markup() {
         let source = heap.alloc_string(markup)?;

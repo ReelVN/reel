@@ -144,18 +144,6 @@ impl RetainedKeys {
         Ok(Self { root, entries })
     }
 
-    // Restoring a selection builds the same retention set one matched key at
-    // a time, under the checkpoint work budget.
-    pub(super) fn push(&mut self, heap: &mut Heap, key: RetainedKey) -> Result<(), AdapterError> {
-        self.entries
-            .try_reserve(1)
-            .map_err(|_| AdapterError::Allocation)?;
-        let references = heap.root_value(self.root)?;
-        heap.array_push(references, key.value)?;
-        self.entries.push(key);
-        Ok(())
-    }
-
     pub(super) fn lookup(&self, selected: &str) -> Result<Value, AdapterError> {
         self.entries
             .iter()

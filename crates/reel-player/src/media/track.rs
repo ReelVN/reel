@@ -2,7 +2,6 @@
 //! its source and deadline until the mixer cursor actually reaches it.
 use super::*;
 use reel_core::io::ReadDeadline;
-use reel_engine::audio::AudioPlayback;
 use reel_media::MediaId as Voice;
 
 pub(super) struct Entry {
@@ -46,6 +45,8 @@ pub(super) struct Clip {
     pub(super) item: u64,
     key: u64,
     request: AudioQueueItem,
+    version: Option<reel_core::identity::ContentVersion>,
+    start: Duration,
     deadline: Option<ReadDeadline>,
     storage: BudgetTicket,
 }
@@ -64,6 +65,14 @@ pub(super) struct Prepared {
 }
 
 impl Clip {
+    fn same_source(&self, other: &Self) -> bool {
+        self.version.is_some()
+            && self.version == other.version
+            && self.request.source == other.request.source
+            && self.start == other.start
+            && self.request.end_position == other.request.end_position
+            && self.request.loop_region == other.request.loop_region
+    }
     fn new(
         pool: &BudgetPool,
         key: u64,
@@ -76,6 +85,8 @@ impl Clip {
         Ok(Self {
             item,
             key,
+            version: None,
+            start: request.start_position,
             request,
             deadline: None,
             storage,
@@ -104,6 +115,7 @@ impl Clip {
         self.storage
             .resize(request.source.capacity() as u64 + prepared_bytes)
             .map_err(|error| format!("{}: {}", request.source, error.message))?;
+        self.version = Some(version.version);
         request.start_position = sound.start_position();
         *pending = Preparation::Ready(Box::new(Prepared { version, sound }));
         Ok(())
@@ -252,6 +264,37 @@ impl Entry {
             .map_or(self.current.item, |segment| segment.clip.item)
     }
 
+    pub(super) fn prepared(&self) -> Result<bool, String> {
+        match &self.phase {
+            Phase::Done(MediaResult::Failed(error)) => Err(error.clone()),
+            Phase::Done(_) => Err("audio was stopped before presentation".into()),
+            Phase::Preparing(Preparation::Ready(_)) | Phase::Attached(_) => Ok(self
+                .queue
+                .iter()
+                .all(|s| matches!(s.pending, None | Some(Preparation::Ready(_))))),
+            _ => Ok(false),
+        }
+    }
+    pub(super) fn same_music(&self, target: &Self) -> bool {
+        self.group == AudioGroup::Music
+            && target.group == self.group
+            && self.started()
+            && !matches!(self.phase, Phase::Done(_))
+            && self.paused == target.paused
+            && self.rate == target.rate
+            && self.fade_in == target.fade_in
+            && self.volume == target.volume
+            && self.pan == target.pan
+            && self.ducking == target.ducking
+            && self.current.same_source(&target.current)
+            && self.queue.len() == target.queue.len()
+            && self
+                .queue
+                .iter()
+                .zip(&target.queue)
+                .all(|(a, b)| a.clip.same_source(&b.clip))
+    }
+
     pub(super) fn commit(&mut self) {
         if self.startup == Startup::Uncommitted {
             self.startup = Startup::Waiting(self.tail());
@@ -369,46 +412,53 @@ impl Entry {
         }
     }
 
-    pub(super) fn snapshot(&self, output: &SessionOutput) -> AudioPlayback {
-        let state = self
-            .voice()
-            .and_then(|media| output.service()?.snapshot(media));
-        // The callback may have advanced since the most recent maintenance turn.
-        let item = state.as_ref().map_or(self.current.item, |state| state.item);
-        let clip = self
+    pub(super) fn select_segment(
+        &mut self,
+        item: u64,
+        source: &str,
+        worker: &mut Worker<Decode, Decoded>,
+    ) -> bool {
+        let Phase::Preparing(pending) = &mut self.phase else {
+            return false;
+        };
+        let Some(index) = self
             .queue
             .iter()
-            .find(|segment| segment.clip.item == item)
-            .map_or(&self.current, |segment| &segment.clip);
-        let request = AudioRequest {
-            source: clip.request.source.clone(),
-            loop_region: clip.request.loop_region,
-            end_position: clip.request.end_position,
-            start_position: state.as_ref().map_or(clip.request.start_position, |state| {
-                Duration::from_secs_f64(state.position_seconds)
-            }),
-            rate: state.as_ref().map_or(self.rate, |state| state.rate),
-            group: self.group,
-            volume: self.volume,
-            pan: self.pan,
-            fade_in: self.fade_in,
+            .position(|s| s.clip.item == item && s.clip.request.source == source)
+        else {
+            return false;
         };
-        AudioPlayback {
-            request,
-            queue: self
-                .queue
-                .iter()
-                .filter(|segment| segment.clip.item > item)
-                .map(|segment| segment.clip.request.clone())
-                .collect(),
-            paused: self.paused,
-            result: match &self.phase {
-                Phase::Done(result) => Some(result.clone()),
-                _ => state.and_then(|state| state.terminal).map(media_result),
-            },
+        for _ in 0..=index {
+            pending.cancel(worker, self.current.key);
+            let next = self.queue.pop_front().unwrap();
+            *pending = next.pending.expect("held segment");
+            self.current = next.clip;
         }
+        if self.queue.is_empty() {
+            self.release_queue();
+        }
+        true
     }
-
+    pub(super) fn playhead(&self, output: &SessionOutput) -> Option<(&str, Duration, u64)> {
+        let Some(voice) = self.voice() else {
+            return Some((
+                &self.current.request.source,
+                self.position(),
+                self.current.item,
+            ));
+        };
+        let cursor = output.service()?.snapshot(voice)?;
+        let clip = if cursor.item <= self.current.item {
+            &self.current
+        } else {
+            &self.queue.iter().find(|s| s.clip.item == cursor.item)?.clip
+        };
+        Some((
+            &clip.request.source,
+            Duration::from_secs_f64(cursor.position_seconds),
+            clip.item,
+        ))
+    }
     fn resolve(&mut self, event: Decoded) -> Result<(), String> {
         if event.item == self.current.item
             && let Phase::Preparing(pending) = &mut self.phase
@@ -637,6 +687,8 @@ impl Entry {
                     && let Phase::Attached(media) = self.phase
                 {
                     output.controls().fade_out(media, duration);
+                    // A fading voice must not take ownership of a new music slot.
+                    self.current.version = None;
                     // No new handoffs are accepted after a fade begins. Only
                     // the submitted prefix can still become the audible clip.
                     let submitted = self

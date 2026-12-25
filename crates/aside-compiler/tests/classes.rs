@@ -61,7 +61,6 @@ fn run(source: &str) {
     let compiled = lowering::compile(
         &module,
         &lowering::Linkage::default(),
-        &[],
         lowering::Options::default(),
     )
     .unwrap_or_else(|e| panic!("{source}\n{e:?}"));
@@ -127,7 +126,6 @@ fn cancellation_invalidates_escaped_instance_and_retained_method() {
     let compiled = lowering::compile(
         &module,
         &lowering::Linkage::default(),
-        &[],
         lowering::Options::default(),
     )
     .unwrap();
@@ -243,7 +241,6 @@ fn class_payload_charges_match_capacity_growth_and_inheritance() {
     let compiled = lowering::compile(
         &module,
         &lowering::Linkage::default(),
-        &[],
         lowering::Options::default(),
     )
     .unwrap();
@@ -346,7 +343,6 @@ fn class_initialization_and_exception_cleanup_run_once_across_slices() {
     let compiled = lowering::compile(
         &module,
         &lowering::Linkage::default(),
-        &[],
         lowering::Options::default(),
     )
     .unwrap();

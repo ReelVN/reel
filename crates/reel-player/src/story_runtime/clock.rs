@@ -20,8 +20,6 @@ pub(super) struct StoryClock {
 #[derive(Clone, Copy)]
 enum Pause {
     Running,
-    // Input can release a capture without supplying the current host time.
-    InterruptedCapture(u64),
     Suspended(u64),
 }
 
@@ -51,7 +49,7 @@ impl StoryClock {
     pub(super) fn at(&self, host_ns: u64) -> u64 {
         let host_ns = match self.pause {
             Pause::Running => host_ns,
-            Pause::InterruptedCapture(start) | Pause::Suspended(start) => start,
+            Pause::Suspended(start) => start,
         };
         self.sampled_ns.max(
             host_ns
@@ -98,7 +96,7 @@ impl StoryClock {
         // Suspension can continue a capture without a tick between the two.
         let start = match self.pause {
             Pause::Running => host_ns,
-            Pause::InterruptedCapture(start) | Pause::Suspended(start) => start,
+            Pause::Suspended(start) => start,
         };
         self.pause = Pause::Suspended(start);
     }
@@ -108,19 +106,6 @@ impl StoryClock {
         if let Pause::Suspended(start) = self.pause {
             self.account_pause(start, host_ns);
             self.pause = Pause::Running;
-        }
-    }
-
-    pub(super) fn interrupt_capture(&mut self, start_ns: u64) {
-        debug_assert!(matches!(self.pause, Pause::Running));
-        self.pause = Pause::InterruptedCapture(start_ns);
-    }
-
-    pub(super) fn finish_interrupted_capture(&mut self, host_ns: u64) {
-        if let Pause::InterruptedCapture(start) = self.pause {
-            self.account_pause(start, host_ns);
-            self.pause = Pause::Running;
-            self.request_sample();
         }
     }
 

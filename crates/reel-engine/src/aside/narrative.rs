@@ -1,9 +1,7 @@
 //! Context-owned observable narrative data, independent of its presentation.
 mod contexts;
 mod history;
-mod projection;
 pub(super) use contexts::Contexts;
-pub(in crate::aside) use projection::ReadingProjection;
 
 #[derive(Clone, Copy)]
 pub(super) enum Command {
@@ -450,7 +448,7 @@ pub(super) struct Narrative {
     dialogue: Value,
     choice: Value,
     interaction: ProjectedInteraction,
-    pub(in crate::aside) page: crate::reading::checkpoint::DisplayPage,
+    pub(in crate::aside) page: crate::reading::DisplayPage,
     roots: Value,
     root: RootToken,
     reading: Value,
@@ -998,7 +996,8 @@ impl Narrative {
 }
 
 impl SessionVm {
-    pub(crate) fn checkpoint_display(&self) -> Option<&crate::reading::checkpoint::DisplayPage> {
+    #[cfg(test)]
+    pub(crate) fn display_page(&self) -> Option<&crate::reading::DisplayPage> {
         self.narratives.current.as_ref().map(|model| &model.page)
     }
 

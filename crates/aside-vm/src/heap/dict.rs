@@ -150,7 +150,7 @@ impl Heap {
                 self.metadata_mut(prepared)?.model_metadata = old;
             } else {
                 self.disconnect_host_properties(target_value)?;
-                self.reset_model_properties(target_value)?;
+                self.reset_model_properties(target_value, self.dict_len(prepared_value)?)?;
             }
             // A tracked property may disappear without a write to its value.
             self.host_retirement_revision = self.host_retirement_revision.wrapping_add(1);

@@ -49,14 +49,11 @@ fn background_save_wakes_a_parked_story_and_persists_through_close() {
         let budget = SliceBudget::default();
         for _ in 0..1000 {
             story.tick(budget, || 0).unwrap();
-            if story.pending_save().is_some() && !story.needs_work() {
+            if story.storage_busy() && !story.needs_work() {
                 break;
             }
         }
-        assert!(matches!(
-            story.pending_save(),
-            Some(saves::PendingSave::Storage)
-        ));
+        assert!(story.storage_busy());
         assert_eq!(story.wake_deadline(MonoTime(0)), None);
         if closing {
             story.close().unwrap();

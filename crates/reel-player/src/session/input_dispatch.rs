@@ -89,9 +89,6 @@ impl SessionUi {
         }
         TextDispatch {
             handled,
-            changes_session: focused.is_some()
-                || self.inputs.borrow().is_some()
-                || !self.events.borrow().is_empty(),
             focused,
             pause_dialogue,
         }

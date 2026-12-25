@@ -120,11 +120,7 @@ fn content_addressed_catalogs_preserve_old_asbs_and_capture_source_revisions() {
         &program,
         before.package.metadata(),
         Some(&invalid),
-        reel_package::Products {
-            effects: before.package.effects(),
-            resume: before.package.resume().table(),
-        },
-        reel_engine::aside::source::types(),
+        before.package.effects(),
         Default::default(),
     )
     .unwrap();

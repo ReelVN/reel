@@ -116,7 +116,6 @@ pub fn lower(
             natives: &links,
             expansions,
         },
-        types,
         options,
     )
     .map_err(BuildError::Lowering)
@@ -177,6 +176,6 @@ pub fn lower_project_with_progress(
         .map(|module| native_links(module, &declarations))
         .collect();
     lowering::compile_project_with_progress(
-        modules, plan, &seed, types, &links, expansions, options, progress,
+        modules, plan, &seed, &links, expansions, options, progress,
     )
 }

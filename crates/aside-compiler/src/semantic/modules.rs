@@ -178,14 +178,6 @@ pub enum Intrinsic {
     Bind,
     ValueOf,
     Derive,
-    /// Declare the stable identity of an ordinary resumable function.
-    ResumeFlow,
-    /// Name the following complete waiting-operation or ordinary flow call.
-    ResumePoint,
-    /// Declare a persistent State contract for one static module class.
-    ResumeState,
-    /// Declare the current bootstrap and its persistent State input.
-    ResumeRoot,
     /// A compile-time namespace and a tagged value contract.
     EnumType,
     /// A scalar tag or a known payload constructor within an enum namespace.

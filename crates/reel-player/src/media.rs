@@ -10,10 +10,7 @@ use reel_core::{
 };
 use reel_engine::{
     audio::{AudioQueueItem, AudioRequest},
-    media::{
-        MediaBackend, MediaCommand, MediaCompletion, MediaId, MediaPlayback, MediaResult,
-        MediaRetirement,
-    },
+    media::{MediaBackend, MediaCommand, MediaCompletion, MediaId, MediaResult, MediaRetirement},
 };
 use reel_media::*;
 use std::{
@@ -312,13 +309,6 @@ impl MediaPlayer {
             false
         }
     }
-    #[cfg(test)]
-    fn audio_snapshot(&self, id: MediaId) -> Result<reel_engine::audio::AudioPlayback, String> {
-        match self.snapshot(id)? {
-            MediaPlayback::Audio(state) => Ok(state),
-            MediaPlayback::Video(_) => Err("not an audio playback".into()),
-        }
-    }
     /// Decoded audio and codec scratch still charged to this session.
     pub fn pcm_usage(&self) -> reel_core::budget::BudgetUsage {
         self.pcm.usage()
@@ -369,11 +359,8 @@ impl MediaBackend for MediaPlayer {
         })
     }
     #[cfg(feature = "video")]
-    fn restore_video(
-        &mut self,
-        state: reel_engine::video::VideoPlaybackState,
-    ) -> Result<MediaId, String> {
-        self.admit_movie(state)
+    fn hold_video(&mut self, id: MediaId, held: bool) {
+        self.movies.hold(id, held);
     }
     #[cfg(feature = "video")]
     fn take_video_frame(&mut self, id: MediaId) -> Option<reel_ui::resources::ResourceLease> {
@@ -406,16 +393,20 @@ impl MediaBackend for MediaPlayer {
             .map(Entry::started)
             .ok_or("audio startup requires a live audio transport")
     }
-    fn snapshot(&self, id: MediaId) -> Result<MediaPlayback, String> {
+    fn playhead(&self, id: MediaId) -> Option<(&str, Duration, u64)> {
         #[cfg(feature = "video")]
-        if let Some(state) = self.movies.snapshot(id) {
-            return Ok(MediaPlayback::Video(state));
+        if let Some(source) = self.movies.source(id) {
+            return Some((source, self.movies.position(id)?, 0));
         }
-        let entry = self
-            .entries
-            .get(&id)
-            .ok_or("media activity is no longer retained")?;
-        Ok(MediaPlayback::Audio(entry.snapshot(&self.audio)))
+        self.entries.get(&id)?.playhead(&self.audio)
+    }
+    fn select_segment(&mut self, id: MediaId, item: u64, source: &str) -> bool {
+        if item == 0 {
+            return self.playhead(id).is_some_and(|(s, _, _)| s == source);
+        }
+        self.entries
+            .get_mut(&id)
+            .is_some_and(|entry| entry.select_segment(item, source, &mut self.worker))
     }
     fn play_audio(&mut self, request: AudioRequest, paused: bool) -> Result<MediaId, String> {
         if self.closed {
@@ -440,6 +431,15 @@ impl MediaBackend for MediaPlayer {
         self.next = id.0;
         self.entries.insert(id, entry);
         Ok(id)
+    }
+    fn audio_prepared(&self, id: MediaId) -> Result<bool, String> {
+        self.entries
+            .get(&id)
+            .ok_or("audio preparation was cancelled")?
+            .prepared()
+    }
+    fn same_music(&self, playing: MediaId, held: MediaId) -> bool {
+        matches!((self.entries.get(&playing),self.entries.get(&held)),(Some(a),Some(b)) if a.same_music(b))
     }
     fn commit_audio(&mut self, id: MediaId) {
         if let Some(entry) = self.entries.get_mut(&id) {
@@ -644,7 +644,7 @@ impl Drop for MediaPlayer {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(feature = "video")]
 pub mod video;

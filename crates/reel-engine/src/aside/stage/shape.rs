@@ -135,12 +135,6 @@ impl Shape {
         self == Self::Video && index == appearance::ImageField::Source.index()
     }
 
-    pub(super) fn field_index(self, name: &str) -> Option<u32> {
-        self.names()
-            .position(|field| field == name)
-            .map(|i| i as u32)
-    }
-
     pub(super) fn names(self) -> impl Iterator<Item = &'static str> {
         self.fields()
             .names

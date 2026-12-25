@@ -331,11 +331,11 @@ fn execute_project_with_capture(
             }
             assert!(
                 started.elapsed() < timeout,
-                "{kind} scenario did not finish within {timeout:?}: {}; title={:?}, frame={frame}, state={:?}, capture={}, tasks={}, activities={}, presentation={:?}",
+                "{kind} scenario did not finish within {timeout:?}: {}; title={:?}, frame={frame}, state={:?}, jump={}, tasks={}, activities={}, presentation={:?}",
                 path.display(),
                 runtime.driver().adapter().game_settings().title,
                 runtime.driver().state(),
-                runtime.capturing(),
+                runtime.driver().adapter().jumping(),
                 runtime.driver().has_runnable_tasks(),
                 runtime.driver().activities_pending(),
                 runtime.driver().projection_stamp()
@@ -363,8 +363,7 @@ fn execute_project_with_capture(
                 captures.cancel_pending();
                 break;
             }
-            // The session stays frozen until checkpoint capture finishes.
-            if !runtime.capturing() && !requested_exit {
+            if !requested_exit && runtime.driver_mut().is_some() {
                 let next = runtime.driver().ui().session().identity();
                 if next != identity {
                     identity = next;
@@ -546,7 +545,7 @@ fn project_scenario_pointer_clicks_reach_modal_buttons_after_accepted_frames() {
 
 #[test]
 #[cfg(feature = "native-tests")]
-fn project_scenario_gpu_capture_restores_png_images_and_particles_at_canvas_size() {
+fn project_scenario_gpu_capture_roundtrips_png_images_and_particles_at_canvas_size() {
     let project = scenario_project();
     image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 0, 255, 255]))
         .save(project.path().join("resources/blue.png"))
@@ -555,40 +554,21 @@ fn project_scenario_gpu_capture_restores_png_images_and_particles_at_canvas_size
     std::fs::write(
         &source,
         r##"
-        use std::resume::{state,root,flow,point};
-        use reel::types::Completion;
-        class World {let mut png:bytes|null=null;}
-        state(World,"world");root(main,"game");
-        fn main(w:World=model(World())) {
+fn main() {
             game.configure(width: 960, height: 540);
             let ink = particles("blue.png", x: 480, y: 270, seed: 7);
             stage.replace(stack(width: 960, height: 540, background: "#ff0000") {
                 image("blue.png", x: 800, width: 160, height: 540);
                 ink;
             });
-            let gate=completion();
-            if await persistent.read("captured") == true {
-                spawn(||{await stage.presented();gate.resolve(null);});
-            }
-            run_flow(story,w,context:{gate:gate,ink:ink})
-        }
-        fn story(w:World,ctx) {
-            flow("capture");
-            emit(ctx.ink, burst:1, lifetime:60, size:32, velocity_y:0,
+    emit(ink, burst:1, lifetime:60, size:32, velocity_y:0,
                 spread_x:0, spread_y:0, opacity_end:1);
-            spawn(||{
-                await stage.presented();
-                w.png=await stage.capture();
-                await saves.save("captured",thumbnail:w.png);
-                await persistent.write("captured",true);
-                await saves.load("captured");
-                throw "capture restore returned to old session";
-            });
-            let gate:Completion=ctx.gate;
-            point("saved");await gate;
-            let thumbnail = await saves.thumbnail("captured");
-            if thumbnail != w.png { throw "thumbnail bytes differ after restore"; }
-            stage.replace(image(w.png, width: 960, height: 540));
+    await stage.presented();
+    let png=await stage.capture();
+    await persistent.write("capture",png);
+    let stored=await persistent.read("capture");
+    if png!=stored {throw "lost PNG";}
+    stage.replace(image(stored,width:960,height:540));
             await stage.presented();
             await stage.capture();
         }
@@ -610,13 +590,13 @@ fn project_scenario_gpu_capture_restores_png_images_and_particles_at_canvas_size
                 && captured.center[1] <= 3
                 && captured.center[2] >= 252
                 && captured.center[3] == 255,
-            "restored PNG lost its particle: {:?}",
+            "stored PNG lost its particle: {:?}",
             captured.center
         );
         assert_eq!(
             captured.right,
             [0, 0, 255, 255],
-            "restored PNG lost its source image"
+            "stored PNG lost its source image"
         );
     }
 }
@@ -627,21 +607,10 @@ fn project_scenario_copies_saved_state_without_capturing_current_state() {
     std::fs::write(
         project.path().join("src/main.aside"),
         r#"
-        use std::resume::{state,root,flow,point};
-        use reel::types::Completion;
-        class World {let mut value:int=1;}
-        state(World,"world");root(main,"game");
-        fn main(w:World=model(World())) {
-            stage.replace(stack(width: 320, height: 180));
-            let gate=completion();
-            if await persistent.read("copied") == true {
-                spawn(||{await stage.presented();gate.resolve(null);});
-            }
-            run_flow(story,w,context:gate)
-        }
-        fn copy_and_load(w:World) {
+fn main() {story.play("copies",{value:1});}
+fn copy_save(w) {
             await stage.presented();
-            let saved = saves.save("source", title: "Original checkpoint");
+            let saved = saves.save("source", title: "Original save");
             if await saved != null || saved.status != "succeeded" {
                 throw "save operation result";
             }
@@ -653,7 +622,7 @@ fn project_scenario_copies_saved_state_without_capturing_current_state() {
             if w.value != 9 { throw "copy changed the current session"; }
             let slots = await saves.list();
             if slots.len() != 2 || slots[0].id != "backup" || slots[1].id != "source"
-                || slots[0].title != "Original checkpoint"
+                || slots[0].title != "Original save"
                 || slots[0].title != slots[1].title || slots[0].saved_at != slots[1].saved_at
                 || slots[0].has_thumbnail != slots[1].has_thumbnail {
                 throw "copy metadata changed";
@@ -669,18 +638,14 @@ fn project_scenario_copies_saved_state_without_capturing_current_state() {
             try { saves.copy("", "backup"); } catch error { invalid += 1; }
             try { saves.copy("source", ""); } catch error { invalid += 1; }
             if invalid != 2 { throw "empty slot identifier was accepted"; }
-            await persistent.write("copied", true);
-            await saves.load("backup");
-            throw "load returned to the old session";
-        }
-        fn story(w:World,gate:Completion) {
-            flow("copy");
-            spawn(||copy_and_load(w));
-            point("saved");await gate;
-            if w.value != 1 || await persistent.read("copied") != true {
-                throw "copy did not retain the original saved continuation";
-            }
-        }
+    let c=game.choice();
+    c.select(c.options[0].id);
+}
+fn copies(w){
+    stage.replace(stack(width:320,height:180));
+    spawn(||copy_save(w));
+    choose([{key:"done",label:"Done"}]);
+}
     "#,
     )
     .unwrap();
@@ -688,26 +653,15 @@ fn project_scenario_copies_saved_state_without_capturing_current_state() {
 }
 
 #[test]
-fn project_scenario_executes_assertions_across_save_restore_and_new_session() {
+fn project_scenario_executes_assertions_across_save_and_new_session() {
     let project = scenario_project();
     let source = project.path().join("src/main.aside");
     std::fs::write(
         &source,
         r#"
-        use std::resume::{state,root,flow,point};
-        use reel::types::Completion;
-        class World {let marker:int=17;}
-        state(World,"world");root(main,"game");
-        fn main(w:World=model(World())) {
-            stage.replace(stack(width: 320, height: 180));
-            let gate=completion();
-            if await persistent.read("progress") == 42 {
-                spawn(||{await stage.presented();gate.resolve(null);});
-            }
-            run_flow(story,w,context:gate)
-        }
-        fn story(w:World,gate:Completion) {
-            flow("progress");
+fn main(){story.play("progress",{marker:17});}
+fn progress(w) {
+    stage.replace(stack(width:320,height:180));
             game.record("Chapter one\nAdditional detail");
             spawn(||{
                 await stage.presented();
@@ -715,10 +669,10 @@ fn project_scenario_executes_assertions_across_save_restore_and_new_session() {
                 let slots = await saves.list();
                 if slots[0].title != "Chapter one" { throw "default save title lost the transcript"; }
                 await persistent.write("progress", 42);
-                await saves.load("checkpoint");
-                throw "load returned to the old session";
-            });
-            point("saved");await gate;
+        let c=game.choice();
+        c.select(c.options[0].id);
+    });
+    choose([{key:"done",label:"Done"}]);
             if w.marker != 17 || await persistent.read("progress") != 42 {
                 throw "persistent rewind";
             }
@@ -736,89 +690,6 @@ fn project_scenario_executes_assertions_across_save_restore_and_new_session() {
     )
     .unwrap();
     execute_project(project.path(), Duration::from_secs(90));
-}
-
-#[test]
-fn project_scenario_rebuilds_transition_target_from_a_checkpoint_saved_during_playback() {
-    let project = scenario_project();
-    for (name, color) in [
-        ("old.png", [255, 0, 0, 255]),
-        ("new.png", [0, 0, 255, 255]),
-        ("mask.png", [128, 128, 128, 255]),
-    ] {
-        image::RgbaImage::from_pixel(16, 16, image::Rgba(color))
-            .save(project.path().join("resources").join(name))
-            .unwrap();
-    }
-    let source = project.path().join("src/main.aside");
-    std::fs::write(
-        &source,
-        r##"
-        use std::resume::{state,root,flow,point};
-        use reel::types::Completion;
-        class World {let mut calls:int=0;let result:dict={value:42};let mut changed:bool=false;}
-        state(World,"world");root(main,"game");
-        fn main(w:World=model(World())) {
-            game.configure(width: 320, height: 180);
-            let panel = stack(x: 30, width: 200, height: 180) {
-                image(if w.changed {"new.png"} else {"old.png"}, width: 200, height: 180);
-            };
-            stage.replace(stack(width: 320, height: 180, background: "#000000") { panel; });
-            let gate=completion();
-            if await persistent.read("transition") == true {
-                spawn(||{await stage.presented();gate.resolve(null);});
-            }
-            run_flow(story,w,context:{gate:gate,panel:panel})
-        }
-        fn story(w:World,ctx) {
-            flow("transition");
-            let panel=ctx.panel;
-            let changed = completion();
-            let work = spawn(|| {
-                stage.transition(target: panel, duration: 0.4, mask: "mask.png", change: || {
-                    w.calls += 1;
-                    w.changed = true;
-                    panel.clear();
-                    panel.add(image("new.png", width: 200, height: 180));
-                    changed.resolve(null);
-                    w.result
-                })
-            });
-            await changed;
-            await stage.presented();
-            await delay(0.03).run();
-            spawn(||{
-                await stage.presented();
-                await saves.save("transition");
-                if await work != w.result { throw "transition callback result identity changed"; }
-                if w.calls != 1 { throw "transition callback executed twice"; }
-                await persistent.write("transition",true);
-                await saves.load("transition");
-                throw "load returned to the old transition";
-            });
-            let gate:Completion=ctx.gate;
-            point("saved");await gate;
-            if w.calls != 1 || !w.changed { throw "transition change replayed on restore"; }
-            let zero = stage.transition(target: panel, duration: 0, mask: "unused.png", change: || {
-                w.calls += 1;
-                panel.x = 90;
-                w.result
-            });
-            if zero != w.result || w.calls != 2 || panel.x != 90 {
-                throw "zero-duration transition did not finish its new frame";
-            }
-            stage.transition(target: panel, duration: 0.02, change: || {
-                panel.visible = false;
-            });
-            if panel.visible { throw "transition to an empty subtree failed"; }
-            stage.transition(duration: 0.02, change: || {
-                stage.replace(stack(width: 320, height: 180, background: "#00ff00"));
-            });
-        }
-    "##,
-    )
-    .unwrap();
-    execute_project_with_capture(project.path(), Duration::from_secs(30), false, &[], false);
 }
 
 #[test]
@@ -876,119 +747,7 @@ fn project_scenario_blends_cropped_portrait_meshes_during_a_ui_transition() {
 }
 
 #[test]
-#[cfg(feature = "native-tests")]
-fn project_scenario_gpu_transition_keeps_ancestor_opacity_after_root_reconstruction() {
-    let project = scenario_project();
-    for (name, color) in [("old.png", [255, 0, 0, 255]), ("new.png", [0, 0, 255, 255])] {
-        image::RgbaImage::from_pixel(16, 16, image::Rgba(color))
-            .save(project.path().join("resources").join(name))
-            .unwrap();
-    }
-    let source = project.path().join("src/main.aside");
-    std::fs::write(
-        &source,
-        r##"
-        use std::resume::{state,root,flow,point};
-        use reel::types::Completion;
-        class World {let mut calls:int=0;let mut changed:bool=false;}
-        state(World,"world");root(main,"game");
-        fn reveal_new(panel,changed,update) {
-            stage.transition(target:panel,duration:2,change:||{
-                update();
-                panel.clear();
-                panel.add(image("new.png",width:640,height:360));
-                changed.resolve(null);
-            })
-        }
-        fn main(w:World=model(World())) {
-            game.configure(width: 960, height: 540);
-            let panel = stack(width: 640, height: 360) {
-                image("old.png", width: 640, height: 360);
-            };
-            stage.replace(stack(width: 960, height: 540, background: "#00ff00") {
-                stack(x: 160, y: 90, width: 640, height: 360, opacity: 0.5, clip: true) {
-                    panel;
-                }
-            });
-            let gate=completion();
-            if await persistent.read("middle") == true {
-                if !w.changed || w.calls!=1 {throw "lost the saved transition stage";}
-                spawn(||{
-                    await stage.presented();
-                    let changed=completion();
-                    let animation=spawn(||reveal_new(panel,changed,||{}));
-                    await changed;
-                    await stage.presented();
-                    await delay(0.25).run();
-                    await stage.capture();
-                    await animation;
-                    gate.resolve(null);
-                });
-            }
-            run_flow(story,w,context:{gate:gate,panel:panel})
-        }
-        fn story(w:World,ctx) {
-            flow("transition");
-            await stage.presented();
-            await stage.capture();
-            let panel=ctx.panel;
-            let changed = completion();
-            spawn(||reveal_new(panel,changed,||{w.calls+=1;w.changed=true;}));
-            await changed;
-            await stage.presented();
-            await delay(0.25).run();
-            await stage.capture();
-            spawn(||{
-                await stage.presented();
-                await saves.save("middle");
-                await persistent.write("middle",true);
-                await saves.load("middle");
-                throw "load returned to old transition";
-            });
-            let gate:Completion=ctx.gate;
-            point("saved");await gate;
-            if w.calls != 1 { throw "saved transition replayed the business change"; }
-            await stage.presented();
-            await stage.capture();
-        }
-    "##,
-    )
-    .unwrap();
-    let (_, stats) =
-        execute_project_with_capture(project.path(), Duration::from_secs(90), true, &[], false);
-    assert_eq!(stats.len(), 2);
-    for stats in stats {
-        assert_eq!(
-            stats.count, 4,
-            "source and ASB both capture four actual accepted frames"
-        );
-        let old = stats.centers[0];
-        let middle = stats.centers[1];
-        let restored = stats.centers[2];
-        let new = stats.centers[3];
-        assert!(old[0] >= 180 && old[1] >= 180 && old[2] <= 3, "{old:?}");
-        assert!(new[0] <= 3 && new[1] >= 180 && new[2] >= 180, "{new:?}");
-        for pixel in [middle, restored] {
-            assert!(
-                pixel[0] > 5 && pixel[2] > 5,
-                "transition lost an input: {pixel:?}"
-            );
-            assert!(
-                pixel[1].abs_diff(old[1]) <= 3,
-                "ancestor opacity was applied twice: {pixel:?}"
-            );
-            assert_eq!(pixel[3], 255);
-        }
-        assert_eq!(
-            stats.right,
-            [0, 255, 0, 255],
-            "transition changed pixels outside its ancestor clip"
-        );
-    }
-}
-
-#[test]
-fn project_scenario_mixes_audio_queue_across_save_restore_and_new_session() {
+fn project_scenario_mixes_audio_queue_across_pause_and_new_session() {
     let project = scenario_project();
     std::fs::write(
         project.path().join("resources/chime.wav"),
@@ -999,48 +758,21 @@ fn project_scenario_mixes_audio_queue_across_save_restore_and_new_session() {
     std::fs::write(
         &source,
         r#"
-        use std::resume::{state,root,flow,point};
-        use reel::types::{Completion,Playback};
-        class World {let mut sound:Playback|null=null;let mut position:float=0.0;}
-        state(World,"world");root(main,"game");
-        fn main(w:World=model(World())) {
-            stage.replace(stack(width: 320, height: 180));
-            let gate=completion();
-            if await persistent.read("queued") == true {
-                spawn(||{await stage.presented();gate.resolve(null);});
-            }
-            run_flow(story,w,context:gate)
-        }
-        fn story(w:World,gate:Completion) {
-            flow("audio");
+fn main(){stage.replace(stack(width:320,height:180));
             await stage.presented();
             let sound = audio.play("chime.wav", group: "music", volume: 0.5,
                 looping: true, loop_start: 0.02, loop_end: 0.2);
-            w.sound=sound;
             if !(await sound.at(0.03)) {throw "queue position not reached";}
             sound.pause();
             await delay(0.02).run();
             audio.queue(sound, "chime.wav", start: 0.1);
-            w.position=sound.position();
-            if w.position <= 0 { throw "audio did not consume PCM"; }
-            spawn(||{
-                await stage.presented();
-                await saves.save("audio");
-                audio.stop(sound);
-                if await sound != "Stopped" { throw "stop did not settle"; }
-                await persistent.write("queued",true);
-                await saves.load("audio");
-                throw "load returned to old audio";
-            });
-            point("saved");await gate;
-            await delay(0.02).run();
-            if sound!=w.sound || sound.position() < w.position - 0.001
-                || sound.position() > w.position + 0.001 {
-                throw "restored paused position changed";
-            }
+    let position=sound.position();
+    if position<=0 {throw "no PCM";}
+    await delay(0.02).run();
+    if sound.position()!=position {throw "paused transport moved";}
             sound.resume();
             if await sound != "Completed" || await sound != "Completed" {
-                throw "restored queue did not complete";
+                throw "resumed queue did not complete";
             }
             if sound.position() < 0.19 { throw "queue tail did not play"; }
             game.start(finish);
@@ -1077,15 +809,11 @@ fn project_scenario_loads_effects_catalogs_images_and_audio_from_release_archive
     std::fs::write(
         project.path().join("src/main.aside"),
         r#"
-        use std::resume::{state,root,flow,point};
-        use reel::types::Completion;
-        class World {let marker:int=17;}
-        state(World,"world");root(main,"game");
         fn tint(pixel, amount: float = 0.5) -> (float, float, float, float) {
             let (r, g, b, a) = pixel.sample(pixel.uv);
             (r, g, b * amount, a)
         }
-        fn main(w:World=model(World())) {
+fn main() {
             localization.set_locale("en");
             let caption = tr("原文", {en: "Prepared resources"});
             if caption != "Prepared resources" { throw "packaged translation missing"; }
@@ -1093,27 +821,9 @@ fn project_scenario_loads_effects_catalogs_images_and_audio_from_release_archive
                 image("tile.png", width: 64, height: 64);
             };
             stage.replace(page);
-            let gate=completion();
-            if await persistent.read("resources") == true {
-                spawn(||{await stage.presented(owner:page);gate.resolve(null);});
-            }
-            run_flow(story,w,context:{gate:gate,page:page})
-        }
-        fn story(w:World,ctx) {
-            flow("resources");
-            let page=ctx.page;
-            spawn(||{
-                await stage.presented(owner:page);
-                await saves.save("resources");
-                await persistent.write("resources",true);
-                await saves.load("resources");
-                throw "resource restore returned to old session";
-            });
-            let gate:Completion=ctx.gate;
-            point("saved");await gate;
-            await stage.presented(owner:page);
-            if w.marker!=17 || tr("再见", {en: "Restored resources"}) != "Restored resources" {
-                throw "restored catalog missing";
+    await stage.presented(owner:page);
+    if tr("再见",{en:"Packaged"})!="Packaged" {
+                throw "packaged catalog missing";
             }
             if await audio.play("chime.wav", owner:page) != "Completed" {
                 throw "packaged audio failed";
@@ -1132,7 +842,7 @@ fn project_scenario_loads_effects_catalogs_images_and_audio_from_release_archive
 }
 
 #[test]
-fn project_scenario_media_position_cue_restores_with_real_audio() {
+fn project_scenario_media_position_cue_with_real_audio() {
     let project = scenario_project();
     std::fs::write(
         project.path().join("resources/chime.wav"),
@@ -1143,25 +853,11 @@ fn project_scenario_media_position_cue_restores_with_real_audio() {
     std::fs::write(
         &source,
         r#"
-        use std::resume::{state,root,flow,point};
-        use reel::types::{Completion,Playback};
-        class World {let mut sound:Playback|null=null;}
-        state(World,"world");root(main,"game");
-        fn main(w:World=model(World())) {
-            let cursor=derive(||if w.sound==null{0.0}else{w.sound.position()});
+fn main(){
+    let sound=audio.play("chime.wav",paused:true);
+    let cursor=derive(||sound.position());
             let marker=stack(width:20,height:20,x:derive(||cursor.value*100));
             stage.replace(stack(width:320,height:180){marker;});
-            let gate=completion();
-            if await persistent.read("position") == true {
-                spawn(||{await stage.presented();gate.resolve(null);});
-            }
-            run_flow(story,w,context:{gate:gate,marker:marker})
-        }
-        fn story(w:World,ctx) {
-            flow("position");
-            let sound=audio.play("chime.wav",paused:true);
-            w.sound=sound;
-            let marker=ctx.marker;
             await stage.presented();
             if sound.position()!=0 || marker.x!=0 {throw "paused loading advanced";}
             let cue=sound.at(0.125);
@@ -1169,18 +865,8 @@ fn project_scenario_media_position_cue_restores_with_real_audio() {
             if sound.position()!=0.05 {throw "seek observation";}
             await stage.presented();
             if marker.x!=5 {throw "seek binding";}
-            spawn(||{
-                await stage.presented();
-                await saves.save("position");
-                await persistent.write("position",true);
-                await saves.load("position");
-                throw "old session returned";
-            });
-            let gate:Completion=ctx.gate;
-            point("saved");await gate;
-            if sound.position()!=0.05 || marker.x!=5 {throw "restored position";}
             sound.resume();
-            if !(await cue) || !(await cue) {throw "restored position wait";}
+            if !(await cue) || !(await cue) {throw "position wait";}
             if sound.position()<0.125 {throw "cue preceded observed position";}
             if await sound!="Completed" {throw "audio terminal";}
             await stage.presented();

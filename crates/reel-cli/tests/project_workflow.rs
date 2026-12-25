@@ -869,12 +869,7 @@ fn main() {
         fs::rename(root.join("project.asb"), destination.join("story.asb")).unwrap();
         fs::remove_file(root.join("src/main.aside")).unwrap();
         let bytes = fs::read(destination.join("story.asb")).unwrap();
-        let package = reel_package::decode(
-            &bytes,
-            reel_engine::aside::source::types(),
-            Default::default(),
-        )
-        .unwrap();
+        let package = reel_package::decode(&bytes, Default::default()).unwrap();
         assert_eq!(package.metadata().modules.len(), 2);
         let (result, settings) =
             execute(reel_player::distribution::story_from_package(package).unwrap());

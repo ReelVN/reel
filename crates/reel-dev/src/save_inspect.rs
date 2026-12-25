@@ -1,12 +1,12 @@
-//! Read-only logical save inspection through the player's production storage reader.
+//! Read-only inspection through the player's production slot reader.
 
 use anyhow::{Context, Result, anyhow, ensure};
 use clap::Args;
 use reel_player::saves::{DirectorySaves, SaveStorage};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::{fs, io, path::PathBuf, time::Instant};
 
-/// CLI options for read-only inspection of committed logical saves.
+/// Inspect committed story slots.
 #[derive(Debug, Args)]
 pub struct Options {
     /// Existing directory containing the player's committed .save files.
@@ -15,16 +15,12 @@ pub struct Options {
     /// Inspect only this logical slot identifier; otherwise inspect every listed slot.
     #[arg(long, value_name = "ID")]
     pub slot: Option<String>,
-    /// Include named scalar fields and graph references for this native kind.
-    #[arg(long, value_name = "KIND")]
-    pub native_kind: Vec<String>,
-    /// Production reader's maximum decompressed checkpoint and attachment size.
+    /// Maximum decompressed slot and attachment size.
     #[arg(long, default_value_t = 16 << 20, value_parser = clap::value_parser!(u64).range(1..))]
-    pub max_snapshot_bytes: u64,
+    pub max_slot_bytes: u64,
 }
 
-/// Print JSON accounting for committed checkpoint records (timings cover offline
-/// decode/validation; private Reading controls and opaque native payloads report unavailable).
+/// Print committed chapter identities, pending sites and retained sizes as JSON.
 pub fn report(options: &Options) -> Result<()> {
     ensure!(
         options.saves.is_dir(),
@@ -32,7 +28,7 @@ pub fn report(options: &Options) -> Result<()> {
         options.saves.display()
     );
     let root = fs::canonicalize(&options.saves)?;
-    let storage = DirectorySaves::new(&root, options.max_snapshot_bytes);
+    let storage = DirectorySaves::new(&root, options.max_slot_bytes);
     let started = Instant::now();
     let slots = storage.list().map_err(|error| anyhow!(error.to_string()))?;
     let list_us = started.elapsed().as_micros();
@@ -53,7 +49,7 @@ pub fn report(options: &Options) -> Result<()> {
             continue;
         }
         // Match DirectorySaves' logical-key mapping only to stat the file. All
-        // metadata, compressed data and checkpoint decoding stay in that reader.
+        // metadata, compressed data and event decoding stay in that reader.
         let file = root.join(format!("{}.save", reel_package::digest(slot.id.as_bytes())));
         let file_bytes = fs::metadata(&file)
             .with_context(|| format!("stat {}", file.display()))?
@@ -68,35 +64,15 @@ pub fn report(options: &Options) -> Result<()> {
         });
         match decoded {
             Ok(record) => {
-                let started = Instant::now();
-                let inspection = record.values().inspect(&options.native_kind)?;
-                let Value::Object(inspection) = serde_json::to_value(inspection)? else {
-                    unreachable!("graph inspection serializes as a struct");
-                };
-                row.as_object_mut().unwrap().extend(inspection);
-                row["inspection_us"] = json!(started.elapsed().as_micros());
                 row["status"] = json!("decoded");
-                row["root"] = serde_json::to_value(record.root())?;
+                row["game_id"] = json!(record.game_id);
+                row["chapter_id"] = json!(record.chapter_id);
+                row["story_ver"] = json!(record.story_ver);
+                row["format_ver"] = json!(record.format_ver);
+                row["events"] = json!(record.event_count());
+                row["pending_site"] = json!(record.pending_site());
+                row["history_groups"] = json!(record.history_len());
                 row["retained_host_bytes"] = json!(record.retained_bytes());
-                let mut frames = Vec::new();
-                for (index, frame) in record.continuation().frames.iter().enumerate() {
-                    let bindings = &record.bindings()[index];
-                    frames.push(json!({
-                        "index": index, "descriptor": frame,
-                        "binding_count": bindings.len(),
-                        "bindings": bindings.iter().take(32).collect::<Vec<_>>(),
-                        "omitted_bindings": bindings.len().saturating_sub(32)
-                    }));
-                }
-                row["continuation"] = json!({"frame_count": frames.len(), "frames": frames});
-                row["reading_controls"] = json!({
-                    "available": false,
-                    "reason": "CheckpointRecord has no public SavedReading accessor."
-                });
-                row["native_wait"] = json!({
-                    "available": false,
-                    "reason": "Logical continuation sites and native resource kinds are reported; executor wait tickets are not exposed."
-                });
             }
             Err(error) => {
                 failures += 1;
@@ -107,11 +83,11 @@ pub fn report(options: &Options) -> Result<()> {
         records.push(row);
     }
     let output = json!({
-        "schema_version": 1, "scope": "read-only-save-inspection", "saves": root,
-        "max_snapshot_bytes": options.max_snapshot_bytes, "list_us": list_us,
+        "schema_version": 2, "scope": "read-only-save-inspection", "saves": root,
+        "max_slot_bytes": options.max_slot_bytes, "list_us": list_us,
         "record_count": records.len(), "decode_failures": failures,
         "records": records, "story_executed": false,
-        "timing_scope": "read_decode_us includes production file IO, gzip and checkpoint validation; excludes restoration and inspection projection."
+        "timing_scope": "read_decode_us covers storage IO, gzip and event format validation."
     });
     serde_json::to_writer_pretty(io::stdout().lock(), &output)?;
     println!();

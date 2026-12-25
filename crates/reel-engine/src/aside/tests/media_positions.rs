@@ -5,35 +5,28 @@ use std::{
     rc::Rc,
     time::Duration,
 };
-
+struct Entry {
+    audio: Option<AudioRequest>,
+    position: Duration,
+    paused: bool,
+    result: Option<MediaResult>,
+    started: bool,
+}
 #[derive(Clone, Default)]
-pub(super) struct Host(
-    Rc<RefCell<Vec<MediaPlayback>>>,
-    Rc<RefCell<Vec<bool>>>,
-    Rc<Cell<Option<usize>>>,
-);
+pub(super) struct Host(Rc<RefCell<Vec<Entry>>>, Rc<Cell<Option<usize>>>);
 impl Host {
     pub(super) fn set(&self, index: usize, seconds: f64, result: Option<MediaResult>) {
         let mut entries = self.0.borrow_mut();
-        match &mut entries[index] {
-            MediaPlayback::Audio(entry) => {
-                entry.request.start_position = Duration::from_secs_f64(seconds);
-                entry.result = result;
-            }
-            MediaPlayback::Video(entry) => {
-                entry.position = Duration::from_secs_f64(seconds);
-                entry.result = result;
-            }
-        }
+        entries[index].position = Duration::from_secs_f64(seconds);
+        entries[index].result = result;
     }
     pub(super) fn start(&self, index: usize) {
-        self.1.borrow_mut()[index] = true;
+        self.0.borrow_mut()[index].started = true;
     }
     pub(super) fn start_on_next_maintain(&self, index: usize) {
-        self.2.set(Some(index));
+        self.1.set(Some(index));
     }
-    fn push(&self, value: MediaPlayback) -> MediaId {
-        self.1.borrow_mut().push(false);
+    fn push(&self, value: Entry) -> MediaId {
         let mut entries = self.0.borrow_mut();
         entries.push(value);
         MediaId(entries.len() as u64)
@@ -41,45 +34,38 @@ impl Host {
 }
 impl MediaBackend for Host {
     fn play_audio(&mut self, request: AudioRequest, paused: bool) -> Result<MediaId, String> {
-        Ok(self.push(MediaPlayback::Audio(AudioPlayback {
-            request,
-            queue: Vec::new(),
+        Ok(self.push(Entry {
+            position: request.start_position,
+            audio: Some(request),
             paused,
             result: None,
-        })))
+            started: false,
+        }))
     }
     fn commit_audio(&mut self, _: MediaId) {}
     fn play_video(&mut self, request: VideoRequest, paused: bool) -> Result<MediaId, String> {
-        self.restore_video(VideoPlaybackState {
+        Ok(self.push(Entry {
             position: request.start_position,
-            request,
+            audio: None,
             paused,
             result: None,
-        })
-    }
-    fn restore_video(&mut self, state: VideoPlaybackState) -> Result<MediaId, String> {
-        Ok(self.push(MediaPlayback::Video(state)))
+            started: false,
+        }))
     }
     fn started(&self, id: MediaId) -> Result<bool, &'static str> {
-        Ok(self.1.borrow()[id.0 as usize - 1])
-    }
-    fn snapshot(&self, id: MediaId) -> Result<MediaPlayback, String> {
-        Ok(self.0.borrow()[id.0 as usize - 1].clone())
+        Ok(self.0.borrow()[id.0 as usize - 1].started)
     }
     fn position(&self, id: MediaId) -> Option<Duration> {
-        Some(match &self.0.borrow()[id.0 as usize - 1] {
-            MediaPlayback::Audio(entry) => entry.request.start_position,
-            MediaPlayback::Video(entry) => entry.position,
-        })
+        Some(self.0.borrow()[id.0 as usize - 1].position)
     }
     fn command(&mut self, id: MediaId, command: MediaCommand) -> Result<(), String> {
         let mut entries = self.0.borrow_mut();
-        let (paused, position, result) = match &mut entries[id.0 as usize - 1] {
-            MediaPlayback::Audio(e) => {
-                (&mut e.paused, &mut e.request.start_position, &mut e.result)
-            }
-            MediaPlayback::Video(e) => (&mut e.paused, &mut e.position, &mut e.result),
-        };
+        let Entry {
+            paused,
+            position,
+            result,
+            ..
+        } = &mut entries[id.0 as usize - 1];
         match command {
             MediaCommand::Seek(target) => *position = target,
             MediaCommand::Pause => *paused = true,
@@ -98,20 +84,20 @@ impl MediaBackend for Host {
         Ok(())
     }
     fn maintain(&mut self, _: Duration) {
-        if let Some(index) = self.2.take()
-            && matches!(&self.0.borrow()[index], MediaPlayback::Audio(audio) if audio.result.is_none() && !audio.paused)
+        if let Some(index) = self.1.take()
+            && self
+                .0
+                .borrow()
+                .get(index)
+                .is_some_and(|e| e.audio.is_some() && e.result.is_none() && !e.paused)
         {
             self.start(index);
         }
     }
     fn take_result(&mut self, id: MediaId) -> Option<MediaCompletion> {
-        match &self.0.borrow()[id.0 as usize - 1] {
-            MediaPlayback::Audio(e) => Some(MediaCompletion::new(
-                e.result.clone()?,
-                e.request.start_position,
-            )),
-            MediaPlayback::Video(e) => Some(e.clone().into_completion(e.result.clone()?)),
-        }
+        let entries = self.0.borrow();
+        let e = &entries[id.0 as usize - 1];
+        Some(MediaCompletion::new(e.result.clone()?, e.position))
     }
     fn poll_after(&self) -> Option<Duration> {
         None
@@ -226,10 +212,7 @@ fn voice_omission_settles_before_transport_and_respects_reading_boundaries() {
     dialogue(&session, "known");
     assert!(session.reading().skipping());
     assert_eq!(host.0.borrow().len(), 3);
-    assert!(matches!(
-        &host.0.borrow()[0],
-        MediaPlayback::Audio(audio) if audio.result.is_none()
-    ));
+    assert!(host.0.borrow()[0].result.is_none());
     for next in ["unread", "protected"] {
         reveal_and_advance(&mut session);
         flush(&mut vm, &mut session, 0.);
@@ -253,10 +236,7 @@ fn voice_omission_settles_before_transport_and_respects_reading_boundaries() {
     let entries = host.0.borrow();
     let sources: Vec<_> = entries
         .iter()
-        .map(|entry| match entry {
-            MediaPlayback::Audio(audio) => audio.request.source.as_str(),
-            MediaPlayback::Video(_) => unreachable!(),
-        })
+        .map(|e| e.audio.as_ref().unwrap().source.as_str())
         .collect();
     assert_eq!(
         sources,
@@ -307,14 +287,9 @@ fn grouped_dialogue_uses_one_voice_set_and_retains_media_on_the_first_history_li
         .iter()
         .zip([("first.ogg", 0.25), ("second.ogg", 0.75)])
     {
-        let MediaPlayback::Audio(playback) = entry else {
-            panic!("expected audio playback");
-        };
-        assert_eq!(
-            (playback.request.source.as_str(), playback.request.volume),
-            expected
-        );
-        assert_eq!(playback.request.group, AudioGroup::Voice);
+        let audio = entry.audio.as_ref().unwrap();
+        assert_eq!((audio.source.as_str(), audio.volume), expected);
+        assert_eq!(audio.group, AudioGroup::Voice);
     }
     drop(entries);
     reveal_and_advance(&mut session);
@@ -381,10 +356,7 @@ fn initially_paused_media_seeks_and_resumes_shared_activity() {
         vm.set_media(Box::new(host.clone())).unwrap();
         flush(&mut vm, &mut session, 0.);
         dialogue(&session, "paused");
-        let paused = |host: &Host| match &host.0.borrow()[0] {
-            MediaPlayback::Audio(p) => p.paused,
-            MediaPlayback::Video(p) => p.paused,
-        };
+        let paused = |host: &Host| host.0.borrow()[0].paused;
         assert!(paused(&host));
         flush(&mut vm, &mut session, 20.);
         assert_eq!(host.position(MediaId(1)), Some(Duration::from_secs(2)));
@@ -558,7 +530,7 @@ fn owner_retirement_and_waiter_cancellation_preserve_shared_sound() {
     flush(&mut vm, &mut session, 0.);
     flush(&mut vm, &mut session, 0.1);
     dialogue(&session, "alive");
-    assert!(matches!(&host.0.borrow()[0],MediaPlayback::Audio(e) if e.result.is_none()));
+    assert!(host.0.borrow()[0].result.is_none());
 }
 
 #[test]

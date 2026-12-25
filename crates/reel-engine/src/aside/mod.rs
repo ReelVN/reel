@@ -15,7 +15,7 @@ mod scheduler;
 pub use budget::{CollectionRetry, NativeBudget, SessionBudget};
 use scheduler::{CallReader, CallbackTarget, NativeCall};
 pub mod capture;
-pub mod checkpoint;
+pub mod story;
 mod game;
 mod host_tag;
 mod input_hints;
@@ -136,28 +136,20 @@ pub enum SessionStep {
 /// Native tickets must belong to an admitted live task; dispatch never selects
 /// work by the VM's most recently active task.
 pub struct SessionVm {
-    // Loading and replacing a session moves its owner through several layers.
-    // Keep the VM and its inline caches off those callers' stacks.
     vm: Box<Vm>,
     natives: dispatch::Bindings,
     origins: Vec<location::Origin>,
-    resume: aside_vm::resume::VerifiedResumeTable,
-    flow: checkpoint::FlowRuntime,
+    story: story::StoryRunner,
     phase: lifecycle::Phase,
     owner: OwnerHandle,
     root_owner: RootOwner,
     scheduler: scheduler::Scheduler,
     scopes: scopes::Scopes,
     transitions: transitions::Transitions,
-    // Constructed speech handles and their VM objects, without production counters.
-    #[cfg(test)]
-    speech_costs: [usize; 2],
     stage: stage::StageBinding,
     activities: activity::Activities,
     results: results::Results,
     requests: Requests,
-    // A replacement can adopt history only after the old requests are closed.
-    history: Option<saves::HistoryWindow>,
     window: window::Window,
     particles: particles::Particles,
     media: media::Media,
@@ -213,8 +205,7 @@ impl SessionVm {
         limits: VmLimits,
     ) -> Result<Self, AdapterError> {
         story.validate()?;
-        let mut vm =
-            Self::load_program(session, story.program, story.resume, story.catalogs, limits)?;
+        let mut vm = Self::load_program(session, story.program, story.catalogs, limits)?;
         vm.stage.set_effect_products(vm.vm.heap(), story.effects)?;
         Ok(vm)
     }
@@ -227,32 +218,23 @@ impl SessionVm {
     ) -> source::CompiledStory {
         source::CompiledStory {
             program: self.vm.program().clone(),
-            resume: self.resume.clone(),
             initializer,
             entry,
             catalogs: self.translations.products(),
             effects: self.stage.effect_products.clone(),
         }
     }
-    /// Share current-code continuation metadata when starting or restoring this story.
-    pub fn resume_table(&self) -> &aside_vm::resume::VerifiedResumeTable {
-        &self.resume
-    }
-    /// Start a bare program without story continuation metadata.
+    /// Start a bare program without catalog data.
     pub fn load(
         session: &Session,
         program: VerifiedProgram,
         limits: VmLimits,
     ) -> Result<Self, AdapterError> {
-        let resume = program
-            .verify_resume(Default::default(), source::types(), Default::default())
-            .expect("the empty continuation table is valid for every verified program");
-        Self::load_program(session, program, resume, Default::default(), limits)
+        Self::load_program(session, program, Default::default(), limits)
     }
     fn load_program(
         session: &Session,
         program: VerifiedProgram,
-        resume: aside_vm::resume::VerifiedResumeTable,
         catalogs: std::sync::Arc<source::CatalogProducts>,
         limits: VmLimits,
     ) -> Result<Self, AdapterError> {
@@ -278,21 +260,17 @@ impl SessionVm {
             vm,
             natives,
             origins: Vec::new(),
-            resume,
-            flow: checkpoint::FlowRuntime::default(),
+            story: Default::default(),
             phase: lifecycle::Phase::Active,
             owner,
             root_owner: RootOwner(owner.owner_id().0),
             scheduler: scheduler::Scheduler::default(),
             scopes: scopes::Scopes::default(),
             transitions: transitions::Transitions::default(),
-            #[cfg(test)]
-            speech_costs: [0; 2],
             stage,
             activities: activity::Activities::default(),
             results: results::Results::default(),
             requests: Requests::default(),
-            history: None,
             window: window::Window::default(),
             particles: particles::Particles::default(),
             media: media::Media::default(),
@@ -451,7 +429,9 @@ impl SessionVm {
             self.activities.drain(&mut self.vm, work - particle_work)?
         };
         progress.work += particle_work;
-        progress.woke |= media_woke | self.particles.take_wake();
+        progress.woke |= media_woke
+            | self.particles.take_wake()
+            | self.activities.maintain(&mut self.vm, &mut self.story)?;
         if !self.activities.pending() {
             let transition = self.advance_transitions(work - progress.work)?;
             progress.work += transition.work;
@@ -538,6 +518,7 @@ impl SessionVm {
         ticket: HostTicket,
         response: HostResponse<'_>,
     ) -> Result<(), AdapterError> {
+        self.record_response(ticket, &response)?;
         self.native_call(ticket).respond(response)
     }
 
@@ -551,6 +532,14 @@ impl SessionVm {
         kind: FaultKind,
         details: Value,
     ) -> Result<(), AdapterError> {
+        self.record_response(
+            ticket,
+            &HostResponse::Error(aside_vm::NewFault {
+                value: details,
+                code: aside_vm::FaultCode::core(kind),
+                cause: None,
+            }),
+        )?;
         self.native_call(ticket)
             .deliver(|vm, ticket| vm.respond_language_error(ticket, kind, details))
     }

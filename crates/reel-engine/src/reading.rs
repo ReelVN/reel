@@ -1,7 +1,51 @@
 //! Session reading policy and portable read-content progress.
 use crate::{Completion, Interaction, SessionError};
 use std::{collections::HashSet, time::Duration};
-pub(crate) mod checkpoint;
+use crate::{DialogueInteraction, DialogueLine};
+/// Submitted display rows retain their original text independently of history.
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct DisplayPage {
+    pub lines: Vec<DialogueLine>,
+    pub cleared: bool,
+}
+
+impl DisplayPage {
+    pub(crate) fn clear(&mut self) {
+        self.lines.clear();
+        self.cleared = true;
+    }
+
+    pub(crate) fn show(&mut self, dialogue: &DialogueInteraction) {
+        self.lines.extend_from_slice(dialogue.lines());
+        self.cleared = false;
+    }
+
+    /// The current group is a contiguous suffix, unless it was cleared.
+    pub(crate) fn current_line_mut(
+        &mut self,
+        dialogue: &DialogueInteraction,
+        index: usize,
+    ) -> Option<&mut DialogueLine> {
+        let start = self.lines.len().checked_sub(dialogue.lines().len())?;
+        self.lines
+            .get_mut(start + index)
+            .filter(|saved| saved.id == dialogue.lines()[index].id)
+    }
+
+    /// Completion may retire the Session interaction before its final reveal
+    /// reaches the screen. Earlier groups on this page are already settled.
+    pub(crate) fn settle(&mut self, id: crate::InteractionId) -> &[DialogueLine] {
+        let mut start = self.lines.len();
+        for line in self.lines.iter_mut().rev() {
+            if line.id.interaction_id != id {
+                break;
+            }
+            line.complete_display();
+            start -= 1;
+        }
+        &self.lines[start..]
+    }
+}
 mod context;
 mod history;
 mod history_media;
@@ -15,8 +59,7 @@ pub(crate) use history_media::{HistoryMedia, PortraitValue};
 pub struct HistoryLimits {
     /// Maximum retained dialogue lines; the default is 200.
     pub max_lines: usize,
-    /// Maximum logical history storage; the default is 1 MiB. A single newest
-    /// line larger than this allowance remains readable until replaced.
+    /// Maximum retained transcript allocation, default 1 MiB. Display is independent.
     pub max_bytes: usize,
 }
 impl Default for HistoryLimits {
@@ -31,7 +74,7 @@ impl Default for HistoryLimits {
 impl crate::Session {
     /// Retain at most the final `keep_last` recorded lines, preserving original
     /// group/line IDs even when the boundary cuts a group. Zero clears all.
-    /// Display, input, read progress and previously saved snapshots are independent.
+    /// Display, input, read progress and previously saved records are independent.
     /// This explicit operation synchronously releases discarded storage.
     pub fn clear_history(&mut self, keep_last: usize) {
         if keep_last == 0 {
@@ -72,13 +115,36 @@ impl crate::Session {
     }
 
     /// Apply the current application's history policy and trim existing readings.
-    /// Checkpoints restore within this policy after current Root configuration.
     pub fn set_history_limits(&mut self, limits: HistoryLimits) {
         self.history_limits = limits;
         self.reading_data.history.enforce_limits(limits);
         for reading in &mut self.parked_readings {
             reading.data.history.enforce_limits(limits);
         }
+    }
+    pub(crate) fn import_history(
+        &mut self,
+        mut group: crate::HistoryGroup,
+    ) -> Result<u64, crate::SessionError> {
+        let generation = self
+            .next_interaction
+            .ok_or(crate::SessionError::IdentityExhausted)?;
+        let id = crate::InteractionId {
+            identity: self.identity,
+            generation,
+        };
+        group.group_id = crate::HistoryGroupId(id);
+        group.interaction_id = id;
+        for line in &mut group.lines {
+            line.id.interaction_id = id;
+        }
+        let log = &mut self.reading_data.history;
+        log.reserve_append()
+            .map_err(|_| crate::SessionError::AllocationFailed)?;
+        log.push(group);
+        log.enforce_limits(self.history_limits);
+        self.next_interaction = generation.checked_add(1);
+        Ok(generation)
     }
 }
 

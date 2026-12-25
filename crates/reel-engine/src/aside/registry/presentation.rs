@@ -462,7 +462,7 @@ pub(super) fn register_timing(contracts: &mut Vec<Binding>) {
         /// waits independently. Missed intervals are combined in the returned count.
         /// Pause retains the wait; stopping or retiring the clock cancels it.
         Kind::ClockNext,
-        LiveOnly,
+        Recorded,
         stage_wait("reel::clock::next", vec![required("clock")])
     ));
     contracts.push(declare!(

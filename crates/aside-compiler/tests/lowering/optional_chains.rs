@@ -127,7 +127,6 @@ fn trusted_native_values_calls_and_optional_chains_share_the_registry() {
                 natives: &[link],
                 expansions: &[],
             },
-            &[],
             Options::default(),
         )
         .unwrap();
@@ -195,7 +194,6 @@ fn trusted_native_values_calls_and_optional_chains_share_the_registry() {
                 }],
                 expansions: &[],
             },
-            &[],
             Options::default(),
         )
         .unwrap();
@@ -227,7 +225,6 @@ fn trusted_native_values_calls_and_optional_chains_share_the_registry() {
                 }],
                 expansions: &[],
             },
-            &[],
             Options::default(),
         )
         .unwrap();

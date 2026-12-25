@@ -4,7 +4,6 @@ mod object;
 pub(crate) use object::Object;
 use object::ObjectExtras;
 mod model;
-mod portable_array;
 pub use changes::ChangeCursor;
 mod properties;
 mod reactive;
@@ -276,7 +275,6 @@ pub(crate) struct Root {
 /// Single-threaded integer-handle graph. All publishing writes pass the barrier.
 pub struct Heap {
     pub(crate) code: Option<Rc<crate::fault::CodeLease>>,
-    portable_arrays: Vec<portable_array::PortableArrayItem>,
     has_typed_arrays: bool,
     pub(crate) id: HeapId,
     pub(crate) epoch: SessionEpoch,
@@ -354,7 +352,6 @@ impl Heap {
         usage.charge(estimate - BOOK_BYTES);
         let mut heap = Self {
             code: None,
-            portable_arrays: Vec::new(),
             has_typed_arrays: false,
             id: HeapId::fresh().ok_or(HeapError::IdentityExhausted)?,
             epoch,

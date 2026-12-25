@@ -15,26 +15,10 @@ pub enum AdapterError {
     Markup(reel_core::text::MarkupError),
     Allocation,
     Stage(reel_ui::stage::StageError),
-    State(aside_vm::typed_data::SchemaError),
-    Resume(aside_vm::resume::ResumeError),
 }
 impl From<source::InvalidStoryEntry> for AdapterError {
     fn from(error: source::InvalidStoryEntry) -> Self {
         Self::StoryEntry(error)
-    }
-}
-impl From<aside_vm::resume::ResumeError> for AdapterError {
-    fn from(error: aside_vm::resume::ResumeError) -> Self {
-        Self::Resume(error)
-    }
-}
-impl From<aside_vm::typed_data::SchemaError> for AdapterError {
-    fn from(error: aside_vm::typed_data::SchemaError) -> Self {
-        match error {
-            aside_vm::typed_data::SchemaError::Heap(error) => Self::Heap(error),
-            aside_vm::typed_data::SchemaError::Allocation => Self::Allocation,
-            error => Self::State(error),
-        }
     }
 }
 impl From<reel_ui::stage::StageError> for AdapterError {
@@ -85,8 +69,6 @@ impl std::fmt::Display for AdapterError {
             Self::Vm(error) => write!(f, "{error}"),
             Self::Declaration(error) => write!(f, "{error}"),
             Self::Asset(message) => f.write_str(message),
-            Self::State(error) => write!(f, "{error}"),
-            Self::Resume(error) => write!(f, "{error}"),
             _ => write!(f, "{self:?}"),
         }
     }
@@ -100,9 +82,7 @@ impl AdapterError {
             Self::Vm(VmError::Effect) => Some(FaultKind::Effect),
             Self::Vm(VmError::Limit) => Some(FaultKind::Resource),
             Self::InputQueue(_) => Some(FaultKind::Resource),
-            Self::Input(_) | Self::Declaration(_) | Self::Markup(_) | Self::State(_) => {
-                Some(FaultKind::Type)
-            }
+            Self::Input(_) | Self::Declaration(_) | Self::Markup(_) => Some(FaultKind::Type),
             Self::Stage(_) => Some(FaultKind::Type),
             Self::Allocation | Self::Session(SessionError::AllocationFailed) => {
                 Some(FaultKind::Resource)

@@ -464,9 +464,9 @@ fn standalone_macro_host_compiles_encodes_admits_and_calls_rust() {
         loop {
             match vm.run_slice(task, SliceBudget::default(), || 0).unwrap() {
                 RunOutcome::HostCall(ticket) => match ticket.native.0 {
-                    0 => (add.invoke)(&mut (), &mut vm, ticket).unwrap(),
+                    0 => add.dispatch(&mut (), &mut vm, ticket).unwrap(),
                     1 => {
-                        if let Err(error) = (decorate.invoke)(&mut host, &mut vm, ticket) {
+                        if let Err(error) = decorate.dispatch(&mut host, &mut vm, ticket) {
                             assert!(matches!(error, Error::Heap(HeapError::TypeMismatch)));
                             assert!(ticket.location.source.is_some());
                             vm.respond(
@@ -480,8 +480,8 @@ fn standalone_macro_host_compiles_encodes_admits_and_calls_rust() {
                             .unwrap();
                         }
                     }
-                    2 => (gauge.invoke)(&mut host, &mut vm, ticket).unwrap(),
-                    3 => (collect.invoke)(&mut (), &mut vm, ticket).unwrap(),
+                    2 => gauge.dispatch(&mut host, &mut vm, ticket).unwrap(),
+                    3 => collect.dispatch(&mut (), &mut vm, ticket).unwrap(),
                     _ => unreachable!(),
                 },
                 RunOutcome::BudgetYield(_) => {}

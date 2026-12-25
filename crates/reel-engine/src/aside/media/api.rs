@@ -56,6 +56,7 @@ pub(in crate::aside) fn describe(api: &mut aside_host::source::Api) {
             parameter.ty = match parameter.name.as_str() {
                 "activity" | "by" => playback_type.clone(),
                 "source" | "group" => TypeHint::String,
+                "continuous" => nullable(TypeHint::String),
                 "looping" | "paused" => TypeHint::Bool,
                 "end" | "loop_end" => nullable(number()),
                 "value" if function == "group_volume" => nullable(number()),

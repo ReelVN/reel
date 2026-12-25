@@ -438,7 +438,7 @@ fn native_impl(
                 signature
             }
             pub fn invoke(__aside_host: &mut {{ host }}, __aside_vm: &mut ::aside_host::aside_vm::executor::Vm,
-                __aside_ticket: ::aside_host::aside_vm::executor::HostTicket) -> Result<(), {{ error }}> {
+                __aside_ticket: ::aside_host::aside_vm::executor::HostTicket) -> Result<Option<::aside_host::aside_vm::Value>, {{ error }}> {
                 let __aside_arguments = __aside_vm.host_arguments(__aside_ticket)?;
                 if __aside_arguments.len() != {{ count }} {
                     return Err(::aside_host::Error::Arguments.into());
@@ -450,8 +450,7 @@ fn native_impl(
                     };
                 }
                 let __aside_result = super::{{ name }}(@for arg in &arguments { {{ arg }}, }) {{ unwrap }};
-                ::aside_host::respond(__aside_vm, __aside_ticket, __aside_result)?;
-                Ok(())
+                Ok(Some(::aside_host::IntoValue::into_value(__aside_result, __aside_vm.heap_mut())?))
             }
         }
     };

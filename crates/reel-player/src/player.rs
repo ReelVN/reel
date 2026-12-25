@@ -461,6 +461,10 @@ where
             return Ok(());
         }
         let before = ui.projection_stamp();
+        let jumping = self
+            .session
+            .story()
+            .is_some_and(|s| s.driver().adapter().jumping());
         let identity = ui.session().identity();
         let frame_was_ready = self.session.frame_ready();
         if advance_story {
@@ -473,7 +477,12 @@ where
             self.session.tick(budget, production, now)?;
         }
         if let Some(ui) = self.session.ui()
-            && identity != ui.session().identity()
+            && (identity != ui.session().identity()
+                || !jumping
+                    && self
+                        .session
+                        .story()
+                        .is_some_and(|s| s.driver().adapter().jumping()))
         {
             self.ui_animation.reset();
             self.pixel_recovery.cancel(&ui.assets());
@@ -494,8 +503,15 @@ where
             if self.settings_pending() {
                 return Ok(());
             }
-            self.session
-                .sync_for_frame(&mut self.presentation.bridge, self.root_id)?;
+            if let Err(error) = self
+                .session
+                .sync_for_frame(&mut self.presentation.bridge, self.root_id)
+            {
+                if !self.reject_jump(host, error.to_string())? {
+                    return Err(error);
+                }
+                return Ok(());
+            }
             if settings_changed
                 || Some(before) != self.session.projection_stamp()
                 || (!frame_was_ready && self.session.frame_ready())
@@ -772,6 +788,20 @@ where
     }
 
     /// Prepare and present ready content. Only acceptance publishes input geometry.
+    fn reject_jump(&mut self, host: &impl Host, message: String) -> Result<bool, Error> {
+        let Some(story) = self
+            .session
+            .story_mut()
+            .filter(|s| s.driver().adapter().jumping())
+        else {
+            return Ok(false);
+        };
+        story.fail_jump(host.monotonic_now().0, message)?;
+        self.presentation.cancel_preparation(&mut self.backend);
+        self.invalidate();
+        Ok(true)
+    }
+
     pub fn render(&mut self, host: &mut impl Host) -> Result<(), Error> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::PlayerRender);
         if !self.frame_inputs_ready() {
@@ -792,7 +822,12 @@ where
         } = self;
         let result = presentation.render(backend, host, |bridge, id, info| {
             build_frame(bridge, *root_id, id, info, pool, resources, session)
-        })?;
+        });
+        let result = match result {
+            Ok(result) => result,
+            Err(error) if self.reject_jump(host, error.to_string())? => return Ok(()),
+            Err(error) => return Err(error),
+        };
         if let Some((key, demand)) = result.pixels {
             self.request_pixels(None, key, demand)?;
             // Render can ask for a restore after the last tick has finished.
@@ -834,6 +869,11 @@ where
             }
         }
         if let Some(error) = result.refused {
+            if self.presentation.demand.model == crate::demand::Model::Blocked
+                && self.reject_jump(host, error.to_string())?
+            {
+                return Ok(());
+            }
             if self.first_frame_pending
                 && self.presentation.demand.model == crate::demand::Model::Blocked
             {

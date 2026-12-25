@@ -1,5 +1,4 @@
-//! Portable audio request and playback state.
-use crate::media::MediaResult;
+//! Audio playback and queued segment requests.
 pub use reel_core::audio::{AudioGroup, AudioLoopRegion, AudioRate};
 use std::time::Duration;
 
@@ -17,18 +16,10 @@ pub struct AudioRequest {
     pub start_position: Duration,
     pub end_position: Option<Duration>,
 }
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AudioQueueItem {
     pub source: String,
     pub start_position: Duration,
     pub end_position: Option<Duration>,
     pub loop_region: Option<AudioLoopRegion>,
-}
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct AudioPlayback {
-    pub request: AudioRequest,
-    /// Future items in submission order; a nonempty queue exits the current loop.
-    pub queue: Vec<AudioQueueItem>,
-    pub paused: bool,
-    pub result: Option<MediaResult>,
 }

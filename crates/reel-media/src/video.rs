@@ -139,10 +139,6 @@ pub trait VideoDecoder {
     fn set_paused(&mut self, _paused: bool) -> Result<(), String> {
         Ok(())
     }
-    /// Prepare the picture covering a saved position without admitting audio.
-    /// Native adapters may internally drain codec output. Updates info to
-    /// report no audio sample rate, so restoration creates no PCM stream.
-    fn prepare_poster(&mut self, seconds: f64) -> Result<(), String>;
     /// Poll only the requested tracks, allowing one track to advance while the
     /// other publication queue is full. Pending means the requested tracks have
     /// no packet ready; Ready(None) means all tracks have ended. The worker owns

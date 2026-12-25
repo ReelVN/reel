@@ -2,7 +2,7 @@
 use crate::worker::Worker;
 use reel_core::{budget::QueueLimits, identity::Priority, wake::WakeSignal};
 use reel_engine::aside::{
-    checkpoint::{CapturedCheckpoint, CheckpointRecord},
+    story::StorySave,
     data::DataDocument,
     saves::{SaveRequestId, SaveSlot},
 };
@@ -26,12 +26,12 @@ pub trait SaveStorage: Send + Sync + 'static {
     fn write(
         &self,
         slot: SaveSlot,
-        checkpoint: &CheckpointRecord,
+        record: &StorySave,
         thumbnail: Option<&[u8]>,
     ) -> Result<(), StorageError>;
     fn thumbnail(&self, slot: &str) -> Result<Option<Vec<u8>>, StorageError>;
-    fn read(&self, slot: &str) -> Result<CheckpointRecord, StorageError>;
-    /// Copy a committed slot to `destination`, preserving its checkpoint, title,
+    fn read(&self, slot: &str) -> Result<StorySave, StorageError>;
+    /// Copy a committed slot to `destination`, preserving its record, title,
     /// timestamp and thumbnail. Publish replacements atomically. Equal identifiers
     /// validate the source and succeed without writing; a missing source fails.
     fn copy(&self, source: &str, destination: &str) -> Result<(), StorageError>;
@@ -45,23 +45,23 @@ pub trait SaveStorage: Send + Sync + 'static {
 /// Bounded save and system record format shared by native and browser storage.
 /// The host publishes each successfully encoded record in one atomic operation.
 pub struct SaveCodec {
-    max_snapshot_bytes: u64,
+    max_slot_bytes: u64,
 }
 
 impl SaveCodec {
     /// Bound uncompressed records, metadata and attachments.
-    pub fn new(max_snapshot_bytes: u64) -> Self {
-        Self { max_snapshot_bytes }
+    pub fn new(max_slot_bytes: u64) -> Self {
+        Self { max_slot_bytes }
     }
 
     fn write_slot_header(&self, file: &mut dyn Write, id: &str, slot: &SaveSlot) -> io::Result<()> {
         let metadata = (id, &slot.title, slot.saved_at);
         let len = postcard::experimental::serialized_size(&metadata).map_err(io::Error::other)?;
-        if len as u64 > self.max_snapshot_bytes {
+        if len as u64 > self.max_slot_bytes {
             return Err(io::Error::other("slot metadata exceeds storage budget"));
         }
         let metadata = postcard::to_allocvec(&metadata).map_err(io::Error::other)?;
-        file.write_all(b"REELSLOT")?;
+        file.write_all(b"REELSAV2")?;
         file.write_all(&(len as u64).to_le_bytes())?;
         file.write_all(&metadata)
     }
@@ -71,13 +71,13 @@ impl SaveCodec {
     ) -> Result<(SaveSlot, Option<Range<u64>>), StorageError> {
         let mut magic = [0; 8];
         file.read_exact(&mut magic)?;
-        if &magic != b"REELSLOT" {
+        if &magic != b"REELSAV2" {
             return Err("unsupported slot format".into());
         }
         let mut len = [0; 8];
         file.read_exact(&mut len)?;
         let len = u64::from_le_bytes(len);
-        if len > self.max_snapshot_bytes {
+        if len > self.max_slot_bytes {
             return Err("slot metadata exceeds storage budget".into());
         }
         let mut bytes = Vec::new();
@@ -99,7 +99,7 @@ impl SaveCodec {
         Ok((slot, thumbnail))
     }
     // An optional indexed attachment follows the gzip stream. Listing only reads
-    // metadata and this fixed-size footer; loading the checkpoint never reads PNG data.
+    // metadata and this fixed-size footer; loading the record never reads PNG data.
     fn thumbnail_range(
         &self,
         file: &mut (impl Read + Seek),
@@ -113,7 +113,7 @@ impl SaveCodec {
             return Ok(None);
         }
         let len = u64::from_le_bytes(index[..8].try_into().unwrap());
-        if len > self.max_snapshot_bytes {
+        if len > self.max_slot_bytes {
             return Err("thumbnail exceeds storage budget".into());
         }
         let start = footer
@@ -125,7 +125,7 @@ impl SaveCodec {
 
     // Verify the gzip length and CRC before publishing a replacement. Forward
     // the original bytes in one pass, without materializing or re-encoding the
-    // checkpoint. The optional thumbnail and footer follow the gzip member.
+    // record. The optional thumbnail and footer follow the gzip member.
     fn copy_payload(
         &self,
         input: &mut (impl Read + Seek),
@@ -134,7 +134,7 @@ impl SaveCodec {
     ) -> io::Result<()> {
         let mut verifier = flate2::write::GzDecoder::new(LimitedWriter {
             inner: io::sink(),
-            remaining: self.max_snapshot_bytes,
+            remaining: self.max_slot_bytes,
         });
         let end = match &thumbnail {
             Some(range) => range.start,
@@ -147,7 +147,7 @@ impl SaveCodec {
         };
         let mut remaining = end
             .checked_sub(input.stream_position()?)
-            .ok_or_else(|| io::Error::other("truncated checkpoint"))?;
+            .ok_or_else(|| io::Error::other("truncated record"))?;
         let mut buffer = [0; 8192];
         while remaining > 0 {
             let len = remaining.min(buffer.len() as u64) as usize;
@@ -156,8 +156,8 @@ impl SaveCodec {
             output.write_all(&buffer[..len])?;
             remaining -= len as u64;
         }
-        if verifier.finish()?.remaining == self.max_snapshot_bytes {
-            return Err(io::Error::other("empty checkpoint"));
+        if verifier.finish()?.remaining == self.max_slot_bytes {
+            return Err(io::Error::other("empty record"));
         }
         if let Some(range) = thumbnail {
             let expected = range.end - range.start + 16;
@@ -168,12 +168,12 @@ impl SaveCodec {
         Ok(())
     }
 
-    /// Read the slot identity and attachment flag without decoding the checkpoint.
+    /// Read the slot identity and attachment flag without decoding the record.
     pub fn slot(&self, file: &mut (impl Read + Seek)) -> Result<SaveSlot, StorageError> {
         self.metadata(file).map(|(slot, _)| slot)
     }
 
-    /// Validate the existing slot and copy its payload without rebuilding the checkpoint.
+    /// Validate the existing slot and copy its payload without rebuilding the record.
     /// Equal identifiers verify the source without writing any output.
     pub fn copy(
         &self,
@@ -201,7 +201,7 @@ impl SaveCodec {
         let compressed = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
         let mut writer = LimitedWriter {
             inner: BufWriter::new(compressed),
-            remaining: self.max_snapshot_bytes,
+            remaining: self.max_slot_bytes,
         };
         data.write_to(&mut writer).map_err(io::Error::other)?;
         writer
@@ -221,42 +221,45 @@ impl SaveCodec {
         }
         let mut bytes = Vec::new();
         flate2::read::GzDecoder::new(file)
-            .take(self.max_snapshot_bytes.saturating_add(1))
+            .take(self.max_slot_bytes.saturating_add(1))
             .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > self.max_snapshot_bytes {
+        if bytes.len() as u64 > self.max_slot_bytes {
             return Err("system record exceeds storage budget".into());
         }
         let data = DataDocument::decode(&bytes)?;
-        if data.retained_bytes() > self.max_snapshot_bytes {
+        if data.retained_bytes() > self.max_slot_bytes {
             return Err("system data exceeds storage budget".into());
         }
         Ok(data)
     }
 
-    /// Encode the slot header, checkpoint and optional PNG attachment.
+    /// Encode the slot header, record and optional PNG attachment.
     pub fn write(
         &self,
         file: &mut dyn Write,
         slot: &SaveSlot,
-        checkpoint: &CheckpointRecord,
+        record: &StorySave,
         thumbnail: Option<&[u8]>,
     ) -> io::Result<()> {
         if thumbnail.is_some_and(|bytes| !bytes.starts_with(b"\x89PNG\r\n\x1a\n")) {
             return Err(io::Error::other("save thumbnail requires PNG data"));
         }
         let thumbnail = thumbnail.unwrap_or_default();
-        if thumbnail.len() as u64 > self.max_snapshot_bytes {
+        if thumbnail.len() as u64 > self.max_slot_bytes {
             return Err(io::Error::other("thumbnail exceeds storage budget"));
         }
         self.write_slot_header(file, &slot.id, slot)?;
+        if record.retained_bytes() > self.max_slot_bytes {
+            return Err(io::Error::other("story exceeds storage budget"));
+        }
         let compressed = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
         let mut writer = LimitedWriter {
             // Postcard emits small scalar writes. Batch those before compression,
             // while charging the original uncompressed byte limit.
             inner: BufWriter::new(compressed),
-            remaining: self.max_snapshot_bytes,
+            remaining: self.max_slot_bytes,
         };
-        checkpoint.write_to(&mut writer).map_err(io::Error::other)?;
+        record.write_to(&mut writer).map_err(io::Error::other)?;
         let file = writer
             .inner
             .into_inner()
@@ -289,24 +292,28 @@ impl SaveCodec {
         Ok(Some(bytes))
     }
 
-    /// Decode a checkpoint after checking its slot identity and size.
+    /// Decode a record after checking its slot identity and size.
     pub fn read(
         &self,
         file: &mut (impl Read + Seek),
         slot: &str,
-    ) -> Result<CheckpointRecord, StorageError> {
+    ) -> Result<StorySave, StorageError> {
         let (metadata, _) = self.metadata(file)?;
         if metadata.id != slot {
             return Err("slot identity mismatch".into());
         }
         let mut bytes = Vec::new();
         flate2::read::GzDecoder::new(file)
-            .take(self.max_snapshot_bytes.saturating_add(1))
+            .take(self.max_slot_bytes.saturating_add(1))
             .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > self.max_snapshot_bytes {
-            return Err("checkpoint exceeds storage budget".into());
+        if bytes.len() as u64 > self.max_slot_bytes {
+            return Err("record exceeds storage budget".into());
         }
-        CheckpointRecord::decode(&bytes)
+        let record = StorySave::decode(&bytes)?;
+        if record.retained_bytes() > self.max_slot_bytes {
+            return Err("story exceeds storage budget".into());
+        }
+        Ok(record)
     }
 }
 
@@ -316,10 +323,10 @@ pub struct DirectorySaves {
     codec: SaveCodec,
 }
 impl DirectorySaves {
-    pub fn new(root: impl Into<PathBuf>, max_snapshot_bytes: u64) -> Self {
+    pub fn new(root: impl Into<PathBuf>, max_slot_bytes: u64) -> Self {
         Self {
             root: root.into(),
-            codec: SaveCodec::new(max_snapshot_bytes),
+            codec: SaveCodec::new(max_slot_bytes),
         }
     }
     fn path(&self, slot: &str) -> PathBuf {
@@ -381,12 +388,12 @@ impl SaveStorage for DirectorySaves {
     fn write(
         &self,
         slot: SaveSlot,
-        checkpoint: &CheckpointRecord,
+        record: &StorySave,
         thumbnail: Option<&[u8]>,
     ) -> Result<(), StorageError> {
         fs::create_dir_all(&self.root)?;
         let published = reel_storage::publish(&self.path(&slot.id), true, |file| {
-            self.codec.write(file, &slot, checkpoint, thumbnail)
+            self.codec.write(file, &slot, record, thumbnail)
         })?;
         publication_warnings(published);
         Ok(())
@@ -395,7 +402,7 @@ impl SaveStorage for DirectorySaves {
         let mut file = reel_storage::open(&self.path(slot))?;
         self.codec.thumbnail(&mut file, slot)
     }
-    fn read(&self, slot: &str) -> Result<CheckpointRecord, StorageError> {
+    fn read(&self, slot: &str) -> Result<StorySave, StorageError> {
         let mut file = reel_storage::open(&self.path(slot))?;
         self.codec.read(&mut file, slot)
     }
@@ -461,7 +468,7 @@ pub enum StorageJob {
         title: String,
         thumbnail: Option<Arc<DataDocument>>,
         /// The storage job retains both the detached data and its memory charge.
-        checkpoint: CapturedCheckpoint,
+        record: StorySave,
     },
     Load(String),
     Delete(String),
@@ -473,7 +480,7 @@ pub enum StorageJob {
 }
 pub enum StorageResult {
     Saved,
-    Loaded(Box<CheckpointRecord>),
+    Loaded(Box<StorySave>),
     Deleted,
     Slots(Vec<SaveSlot>),
     Data(Option<Arc<DataDocument>>),
@@ -504,7 +511,7 @@ impl SaveService {
                             slot,
                             title,
                             thumbnail,
-                            checkpoint,
+                            record,
                         } => {
                             let saved_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
                             storage.write(
@@ -514,7 +521,7 @@ impl SaveService {
                                     saved_at,
                                     has_thumbnail: thumbnail.is_some(),
                                 },
-                                checkpoint.record(),
+                                &record,
                                 thumbnail.as_ref().and_then(|data| data.as_bytes()),
                             )?;
                             StorageResult::Saved
@@ -564,9 +571,6 @@ impl SaveService {
             wake,
         }
     }
-    pub(crate) fn max_bytes(&self) -> u64 {
-        self.max_bytes
-    }
     /// Submit a storage operation in order. Writes reserve their actual payload
     /// bytes. Operations without a known payload reserve the full byte limit.
     /// A refusal returns the original job and its reservations to the caller.
@@ -577,10 +581,8 @@ impl SaveService {
     ) -> Result<(), reel_core::result::Rejected<(SaveRequestId, StorageJob)>> {
         let retained_bytes = match &job {
             StorageJob::Save {
-                checkpoint,
-                thumbnail,
-                ..
-            } => checkpoint
+                record, thumbnail, ..
+            } => record
                 .retained_bytes()
                 .saturating_add(thumbnail.as_ref().map_or(0, |data| data.retained_bytes())),
             StorageJob::WriteData(_, data) => data.retained_bytes(),
@@ -656,14 +658,11 @@ mod tests {
     use super::*;
     use crate::aside_session::AsideSessionUi;
 
-    fn capture() -> (AsideSessionUi, CapturedCheckpoint) {
+    fn record() -> StorySave {
         let mut driver = AsideSessionUi::from_source(
             reel_engine::Session::new(reel_engine::SessionId(1), reel_engine::Epoch(1)).unwrap(),
-            r#"use std::resume::{state,root,flow,point};
-                class World {let mut score:int=7;}
-                state(World,"world");root(main,"game");
-                fn story(value:World){flow("story");point("line");narrator("checkpoint");value.score}
-                fn main(value:World=model(World())){run_flow(story,value);}"#,
+            r#"fn scene(data) { narrator("start"); return data.score; }
+               fn main() { story.play("scene", {score:7}); }"#,
             "main",
             1,
             "main",
@@ -678,63 +677,20 @@ mod tests {
             }
         }
         assert!(driver.ui().session().view().interaction.is_some());
-        let mut capture = driver.checkpoint_begin().unwrap();
-        while !driver.checkpoint_step(&mut capture, 256).unwrap() {}
-        let captured = capture.finish(driver.adapter_mut()).unwrap();
-        (driver, captured)
+        let save = driver.story_save().unwrap();
+        StorySave::decode(&encoded(&save)).unwrap()
     }
-    fn checkpoint() -> CheckpointRecord {
-        let (_, captured) = capture();
-        CheckpointRecord::decode(&encoded(captured.record())).unwrap()
-    }
-    fn encoded(checkpoint: &CheckpointRecord) -> Vec<u8> {
+    fn encoded(record: &StorySave) -> Vec<u8> {
         let mut bytes = Vec::new();
-        checkpoint.write_to(&mut bytes).unwrap();
+        record.write_to(&mut bytes).unwrap();
         bytes
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn rejected_write_keeps_its_charge_until_the_returned_job_is_dropped() {
-        let (driver, checkpoint) = capture();
-        let id = SaveRequestId {
-            session: driver.ui().session().identity(),
-            serial: 1,
-        };
-        let usage = driver.adapter().vm().heap().budget_usage();
-        drop(driver);
-        let before = usage.charged_bytes();
-        let bytes = checkpoint.retained_bytes();
-        let root = tempfile::tempdir().unwrap();
-        let mut service = SaveService::new(
-            Arc::new(DirectorySaves::new(root.path(), 64 << 20)),
-            QueueLimits {
-                max_requests: 1,
-                max_bytes: bytes - 1,
-            },
-            WakeSignal::new(|| {}),
-        );
-        let job = StorageJob::Save {
-            slot: "one".into(),
-            title: "chapter".into(),
-            thumbnail: None,
-            checkpoint,
-        };
-        let rejected = service.submit(id, job).unwrap_err();
-        assert_eq!(
-            rejected.reason.code,
-            reel_core::result::RejectCode::InvalidRequest
-        );
-        assert_eq!(usage.charged_bytes(), before);
-        std::thread::spawn(move || drop(rejected)).join().unwrap();
-        assert_eq!(usage.charged_bytes(), before - bytes);
     }
 
     #[test]
     fn oversized_slot_metadata_preserves_the_committed_save() {
-        let checkpoint = checkpoint();
-        let expected_checkpoint = encoded(&checkpoint);
-        let limit = expected_checkpoint.len().max(1024);
+        let record = record();
+        let expected_record = encoded(&record);
+        let limit = expected_record.len().max(record.retained_bytes() as usize);
         let root = tempfile::tempdir().unwrap();
         let storage = DirectorySaves::new(root.path(), limit as u64);
         let slot = SaveSlot {
@@ -743,12 +699,12 @@ mod tests {
             saved_at: 42,
             has_thumbnail: false,
         };
-        storage.write(slot.clone(), &checkpoint, None).unwrap();
+        storage.write(slot.clone(), &record, None).unwrap();
         let oversized = SaveSlot {
             title: "x".repeat(limit),
             ..slot.clone()
         };
-        let error = storage.write(oversized, &checkpoint, None).unwrap_err();
+        let error = storage.write(oversized, &record, None).unwrap_err();
         assert!(
             error
                 .to_string()
@@ -758,17 +714,14 @@ mod tests {
             storage.list().unwrap().as_slice(),
             std::slice::from_ref(&slot)
         );
-        assert_eq!(
-            encoded(&storage.read(&slot.id).unwrap()),
-            expected_checkpoint
-        );
+        assert_eq!(encoded(&storage.read(&slot.id).unwrap()), expected_record);
     }
 
     #[test]
-    fn slot_copy_preserves_checkpoint_metadata_thumbnail_and_source() {
+    fn slot_copy_preserves_record_metadata_thumbnail_and_source() {
         let root = tempfile::tempdir().unwrap();
         let storage = DirectorySaves::new(root.path(), 16 << 20);
-        let checkpoint = checkpoint();
+        let record = record();
         let png = include_bytes!("../../../tests/fixtures/assets/panels.png");
         let source = SaveSlot {
             id: "chapter/一".into(),
@@ -776,9 +729,7 @@ mod tests {
             saved_at: 42,
             has_thumbnail: true,
         };
-        storage
-            .write(source.clone(), &checkpoint, Some(png))
-            .unwrap();
+        storage.write(source.clone(), &record, Some(png)).unwrap();
         storage
             .write(
                 SaveSlot {
@@ -787,17 +738,14 @@ mod tests {
                     saved_at: 99,
                     has_thumbnail: false,
                 },
-                &checkpoint,
+                &record,
                 None,
             )
             .unwrap();
         let original = fs::read(storage.path(&source.id)).unwrap();
         storage.copy(&source.id, "backup").unwrap();
         assert_eq!(fs::read(storage.path(&source.id)).unwrap(), original);
-        assert_eq!(
-            encoded(&storage.read("backup").unwrap()),
-            encoded(&checkpoint)
-        );
+        assert_eq!(encoded(&storage.read("backup").unwrap()), encoded(&record));
         assert_eq!(
             storage.thumbnail("backup").unwrap().as_deref(),
             Some(png.as_slice())
@@ -826,7 +774,7 @@ mod tests {
         assert!(storage.copy("corrupt", "backup").is_err());
         assert_eq!(fs::read(storage.path("backup")).unwrap(), copied);
 
-        // A readable slot header alone cannot establish that the checkpoint
+        // A readable slot header alone cannot establish that the record
         // survived a truncated write. Neither copy path may report success.
         let mut damaged = original;
         damaged.truncate(damaged.len() - png.len() - 16 - 1);

@@ -51,7 +51,6 @@ pub struct VerifiedProgram(std::sync::Arc<VerifiedData>, Option<TextPool>);
 
 #[derive(Debug)]
 struct VerifiedData {
-    identity: [u8; 32],
     package: RuntimePackage,
     stats: PackageStats,
     constant_slots: program::ConstantSlots,
@@ -104,9 +103,6 @@ struct DerivedLayouts {
 impl VerifiedProgram {
     pub(crate) fn shared_header_bytes(&self) -> usize {
         std::mem::size_of::<VerifiedData>() + 2 * std::mem::size_of::<usize>()
-    }
-    pub(crate) fn program_identity(&self) -> [u8; 32] {
-        self.0.identity
     }
     /// Imports resolve to their original cell; access costs are independent of
     /// the number of source modules or the length of a reexport chain.
@@ -259,13 +255,10 @@ impl VerifiedProgram {
         }
         source_span(&f.source_map, pc)
     }
-    /// Decode and verify owned program data. Code identity reuses the validated
-    /// wire bytes; the returned program retains no borrow of the input.
+    /// Decode and verify an owned program without retaining the input.
     pub fn decode(input: &[u8], limits: Limits) -> Result<Self, Error> {
         let (package, source_extent) = super::codec::decode_with_source_extent(input, limits)?;
-        verify_runtime_with_identity(package, limits, Some(source_extent), |_| {
-            super::codec::decoded_identity(input, limits)
-        })
+        verify_runtime(package, limits, Some(source_extent))
     }
     pub fn decode_with_text_pool(
         input: &[u8],
@@ -502,13 +495,12 @@ impl VerifiablePackage for BytecodePackage {
     fn verified(self, limits: Limits) -> Result<VerifiedProgram, Error> {
         let (mut stats, mut layouts) = validate_program(&self, limits, None)?;
         let package = compact_package(self, &mut stats, &mut layouts.opcode_uses, limits)?;
-        let identity = super::codec::identity(&package, limits)?;
-        publish(package, stats, layouts, limits, identity, true)
+        publish(package, stats, layouts, limits, true)
     }
 }
 impl VerifiablePackage for RuntimePackage {
     fn verified(self, limits: Limits) -> Result<VerifiedProgram, Error> {
-        verify_runtime_with_identity(self, limits, None, |p| super::codec::identity(p, limits))
+        verify_runtime(self, limits, None)
     }
 }
 pub fn verify(package: impl VerifiablePackage, limits: Limits) -> Result<VerifiedProgram, Error> {
@@ -519,12 +511,10 @@ fn publish(
     stats: PackageStats,
     layouts: DerivedLayouts,
     limits: Limits,
-    identity: [u8; 32],
     canonical_encoded_size: bool,
 ) -> Result<VerifiedProgram, Error> {
     Ok(VerifiedProgram(
         std::sync::Arc::new(VerifiedData {
-            identity,
             package,
             stats,
             constant_slots: layouts.constant_slots,
@@ -541,23 +531,14 @@ fn publish(
         None,
     ))
 }
-fn verify_runtime_with_identity(
+fn verify_runtime(
     package: RuntimePackage,
     limits: Limits,
     source_extent: Option<usize>,
-    identity: impl FnOnce(&RuntimePackage) -> Result<[u8; 32], Error>,
 ) -> Result<VerifiedProgram, Error> {
     let (stats, layouts) = validate_program(&package, limits, source_extent)?;
-    let identity = identity(&package)?;
     let canonical_encoded_size = source_extent.is_none() || package.sources.is_empty();
-    publish(
-        package,
-        stats,
-        layouts,
-        limits,
-        identity,
-        canonical_encoded_size,
-    )
+    publish(package, stats, layouts, limits, canonical_encoded_size)
 }
 fn compact_package(
     p: BytecodePackage,

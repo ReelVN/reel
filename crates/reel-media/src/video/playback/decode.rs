@@ -1,7 +1,5 @@
 //! Per-track queue admission and worker-owned partial PCM publication.
-use super::{
-    PcmResidency, ResidentFrame, Sample, Shared, StreamSoundData, VideoOptions, VideoTerminal,
-};
+use super::{PcmResidency, ResidentFrame, Sample, Shared, StreamSoundData, VideoOptions};
 use crate::video::{AudioFrames, DecodeDemand, DecodedPacket, MediaRead, VideoDecoderFactory};
 use reel_audio::Frame;
 use reel_core::budget::BudgetPool;
@@ -74,9 +72,7 @@ pub(super) fn decode(
     } else {
         source_end
     };
-    if options.poster {
-        decoder.prepare_poster(options.start.as_secs_f64())?;
-    } else if options.start != Duration::ZERO {
+    if options.start != Duration::ZERO {
         decoder.seek(options.start.as_secs_f64())?;
     }
     let mut info = decoder.info().clone();
@@ -123,7 +119,7 @@ pub(super) fn decode(
             return Ok(());
         }
         if let Some(deadline) = &options.io_deadline {
-            if shared.transport.paused.load(Ordering::Acquire) || options.poster {
+            if shared.transport.paused.load(Ordering::Acquire) {
                 deadline.clear();
             } else {
                 let video_seconds = {
@@ -193,9 +189,6 @@ pub(super) fn decode(
             if !eof {
                 match decoder.poll_packet(demand)? {
                     Poll::Ready(None) => {
-                        if options.poster {
-                            return Err("video contains no picture at the saved position".into());
-                        }
                         eof = true;
                         continue;
                     }
@@ -234,9 +227,6 @@ pub(super) fn decode(
                 shared.available.wait(Some(Duration::from_millis(2)))?;
             }
             Poll::Ready(None) => {
-                if options.poster {
-                    return Err("video contains no picture at the saved position".into());
-                }
                 eof = true;
             }
             Poll::Ready(Some(DecodedPacket::Video(mut frame))) => {
@@ -266,14 +256,8 @@ pub(super) fn decode(
                     _ticket: storage,
                 }));
                 reel_core::profile::count(reel_core::profile::Phase::VideoQueued);
-                if options.poster {
-                    state.terminal = Some(VideoTerminal::Completed);
-                }
                 drop(state);
                 shared.wake.wake();
-                if options.poster {
-                    return Ok(());
-                }
             }
             Poll::Ready(Some(DecodedPacket::Audio(packet))) => {
                 if !demand.audio || Some(packet.sample_rate) != info.audio_sample_rate {

@@ -4,10 +4,7 @@ use crate::video::{VideoBudget, Videos};
 use js_sys::Function;
 use reel_engine::{
     audio::{AudioGroup, AudioQueueItem, AudioRequest},
-    media::{
-        MediaBackend, MediaCommand, MediaCompletion, MediaId, MediaPlayback, MediaResult,
-        MediaRetirement,
-    },
+    media::{MediaBackend, MediaCommand, MediaCompletion, MediaId, MediaResult, MediaRetirement},
     video::{VideoPlaybackState, VideoRequest},
 };
 use reel_ui::resources::ResourceLease;
@@ -89,17 +86,14 @@ impl MediaBackend for BrowserMedia {
     }
 
     fn play_video(&mut self, request: VideoRequest, paused: bool) -> Result<MediaId, String> {
-        self.restore_video(VideoPlaybackState {
+        let state = VideoPlaybackState {
             position: request.start_position,
             request,
             paused,
             result: None,
-        })
-    }
-
-    fn restore_video(&mut self, state: VideoPlaybackState) -> Result<MediaId, String> {
+        };
         let id = self.allocate_id()?;
-        self.videos.restore(
+        self.videos.open(
             id,
             state,
             self.mixer.as_ref().unwrap(),
@@ -113,6 +107,12 @@ impl MediaBackend for BrowserMedia {
         self.videos.take_video_frame(id)
     }
 
+    fn audio_prepared(&self, id: MediaId) -> Result<bool, String> {
+        self.tracks
+            .get(&id)
+            .ok_or("Missing audio track")?
+            .prepared()
+    }
     fn commit_audio(&mut self, id: MediaId) {
         if let Some(track) = self.tracks.get_mut(&id) {
             track.committed = true;
@@ -138,14 +138,32 @@ impl MediaBackend for BrowserMedia {
             .ok_or("Missing audio track")
     }
 
-    fn snapshot(&self, id: MediaId) -> Result<MediaPlayback, String> {
-        if self.videos.contains(id) {
-            return self.videos.snapshot(id);
-        }
-        let track = self.tracks.get(&id).ok_or("Missing audio track")?;
-        Ok(MediaPlayback::Audio(track.snapshot()))
+    fn playhead(&self, id: MediaId) -> Option<(&str, Duration, u64)> {
+        let source = self
+            .tracks
+            .get(&id)
+            .map(Track::source)
+            .or_else(|| self.videos.source(id))?;
+        Some((
+            source,
+            self.position(id)?,
+            self.tracks.get(&id).map_or(0, |t| t.item),
+        ))
     }
-
+    fn select_segment(&mut self, id: MediaId, item: u64, source: &str) -> bool {
+        if item == 0 {
+            return self.playhead(id).is_some_and(|(s, _, _)| s == source);
+        }
+        self.tracks.get_mut(&id).is_some_and(|t| {
+            t.select_segment(
+                item,
+                source,
+                self.mixer.as_ref().unwrap(),
+                &self.get_media_element,
+                &self.play_media,
+            )
+        })
+    }
     fn position(&self, id: MediaId) -> Option<Duration> {
         self.tracks
             .get(&id)

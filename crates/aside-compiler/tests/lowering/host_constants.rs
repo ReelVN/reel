@@ -25,7 +25,6 @@ fn compile_with(source: &str, mut resolver: HostResolver<'_>) -> lowering::Compi
     lowering::compile(
         &analysis.into_module().unwrap(),
         &Linkage::default(),
-        &[],
         Options::default(),
     )
     .unwrap()

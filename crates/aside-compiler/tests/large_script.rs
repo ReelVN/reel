@@ -27,7 +27,6 @@ fn release(chapters: usize) -> (Vec<u8>, Vec<u8>) {
     let compiled = lowering::compile(
         &m,
         &lowering::Linkage::default(),
-        &[],
         lowering::Options::default(),
     )
     .unwrap();

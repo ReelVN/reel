@@ -1,7 +1,7 @@
 //! Host-owned audio and video transport. Native devices remain in adapters.
 use crate::{
-    audio::{AudioGroup, AudioPlayback, AudioQueueItem, AudioRequest},
-    video::{VideoPlaybackState, VideoRequest},
+    audio::{AudioGroup, AudioQueueItem, AudioRequest},
+    video::VideoRequest,
 };
 pub use reel_core::audio::ContentRate;
 use reel_ui::resources::ResourceLease;
@@ -37,24 +37,12 @@ impl From<MediaRetirement> for MediaResult {
 pub struct MediaCompletion {
     pub result: MediaResult,
     pub position: Duration,
-    /// A video's final request, transferred from its transport for poster restoration.
-    /// Audio completions leave this empty.
-    pub video: Option<Box<VideoRequest>>,
 }
 impl MediaCompletion {
-    /// Finish a transport that has no picture to restore.
+    /// Finish a transport at its last observed playhead.
     pub fn new(result: MediaResult, position: Duration) -> Self {
-        Self {
-            result,
-            position,
-            video: None,
-        }
+        Self { result, position }
     }
-}
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub enum MediaPlayback {
-    Audio(AudioPlayback),
-    Video(VideoPlaybackState),
 }
 #[derive(Clone, Copy, Debug)]
 pub enum MediaCommand {
@@ -84,16 +72,25 @@ pub trait MediaBackend {
     /// Prepare a held activity; commit_audio seals its finite initial queue batch.
     fn play_audio(&mut self, request: AudioRequest, paused: bool) -> Result<MediaId, String>;
     fn commit_audio(&mut self, id: MediaId);
+    /// True when the held source and its initial queue can be handed off.
+    /// Synchronous adapters finish preparation in play_audio and queue_audio.
+    fn audio_prepared(&self, _id: MediaId) -> Result<bool, String> {
+        Ok(true)
+    }
+    /// Compare immutable resource versions, regions, queue and transport policy.
+    /// Without immutable resource identity, continue no previous music.
+    fn same_music(&self, _playing: MediaId, _held: MediaId) -> bool {
+        false
+    }
     fn queue_audio(&mut self, _id: MediaId, _item: AudioQueueItem) -> Result<(), String> {
         Err("audio queues are not installed".into())
     }
     fn play_video(&mut self, _request: VideoRequest, _paused: bool) -> Result<MediaId, String> {
         Err("video playback is not installed".into())
     }
-    fn restore_video(&mut self, state: VideoPlaybackState) -> Result<MediaId, String> {
-        let _ = state;
-        Err("video restoration is not installed".into())
-    }
+    /// Keep a covered movie dormant until the player accepts its cover frame.
+    /// Backends without exclusive decoders may prepare it while paused.
+    fn hold_video(&mut self, _id: MediaId, _held: bool) {}
     /// Whether the audio transport accepted its first sealed start command.
     /// Preparation while paused is not startup; this is not a device/PCM clock.
     /// The control thread queries this without allocating. Unsupported hosts
@@ -101,7 +98,15 @@ pub trait MediaBackend {
     fn started(&self, _id: MediaId) -> Result<bool, &'static str> {
         Err("audio startup observation is not installed")
     }
-    fn snapshot(&self, id: MediaId) -> Result<MediaPlayback, String>;
+    /// Sample the audible source, playhead and queue segment in a single read.
+    fn playhead(&self, _id: MediaId) -> Option<(&str, Duration, u64)> {
+        None
+    }
+    /// Select a matching queued clip before a held track starts. Return false on a different source.
+    fn select_segment(&mut self, id: MediaId, item: u64, source: &str) -> bool {
+        self.playhead(id)
+            .is_some_and(|(s, _, i)| i == item && s == source)
+    }
     fn position(&self, id: MediaId) -> Option<Duration>;
     /// Latest audio block's absolute peak in 0..1, after per-playback processing
     /// and before bus gain. Return zero for inactive or unsupported transports.

@@ -100,7 +100,7 @@ impl Vita {
 /// Publish the Vita installer and game data in one release directory.
 pub(super) fn export(
     loaded: &Loaded,
-    artifact: &PreparedCode<'_>,
+    artifact: &PreparedCode,
     options: &ExportOptions,
     runtime: &Runtime,
 ) -> io::Result<(PathBuf, Exported)> {

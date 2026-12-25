@@ -185,7 +185,6 @@ pub(super) fn lower_prepared<'a>(
         names,
         project,
         type_cache: Vec::new(),
-        resume_calls: Vec::new(),
         contracts: Vec::new(),
         member_only: Vec::new(),
         globals: Vec::new(),
@@ -199,7 +198,6 @@ pub(super) fn lower_prepared<'a>(
         module: module_id,
     };
     lower.type_cache = lower.b.filled(m.types().len(), None)?;
-    lower.resume_calls = super::resume::call_nodes(m, &mut lower.b)?;
     lower.contracts = lower.b.filled(symbol_count, bc::TypeId(0))?;
     lower.member_only = lower.b.filled(symbol_count, true)?;
     lower.globals = lower.b.filled(symbol_count, None)?;
@@ -496,14 +494,6 @@ pub(super) fn lower_prepared<'a>(
             dynamic_calls: f.dynamic_calls,
         }
     }));
-    let resume_source = super::resume::collect(m, &function_metadata, lower.source, &mut lower.b)?;
-    let (state_source, root_source) = super::resume::collect_declarations(
-        m,
-        lower.module,
-        &global_identities,
-        lower.project,
-        &mut lower.b,
-    )?;
     let outputs_capacity = lower.outputs.capacity() * std::mem::size_of::<Option<bc::FunctionId>>();
     lower.b.release(lower.outputs);
     let metadata_capacity = lower.b.stats.capacity_bytes - metadata_before
@@ -524,9 +514,6 @@ pub(super) fn lower_prepared<'a>(
         natives,
         symbol_count: m.symbols().len() as u32,
         source_span: m.hir().node(h::NodeId(0)).span,
-        resume_source,
-        state_source,
-        root_source,
         capacity_bytes: metadata_capacity,
     };
     Ok(IrModule {
@@ -595,7 +582,6 @@ struct Lowerer<'a> {
     names: Cow<'a, [(&'a str, bc::SymbolId)]>,
     project: Option<&'a ProjectLinks>,
     type_cache: Vec<Option<bc::TypeId>>,
-    resume_calls: Vec<bool>,
     contracts: Vec<bc::TypeId>,
     member_only: Vec<bool>,
     globals: Vec<Option<bc::GlobalId>>,
@@ -978,11 +964,9 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
         locals.sort_unstable_by_key(|&(s, ..)| s);
         captures.sort_unstable_by_key(|(s, _)| *s);
         debug_assert_eq!(def.bindings.len(), fixed as usize);
-        // Schema defaults and old checkpoint sites inspect source-level expressions.
+        // Schema defaults inspect source-level expressions.
         let preserve_expressions = owner.is_some_and(|id| {
-            let function = &l.m.functions()[id.0 as usize];
-            function.role == h::FunctionRole::FieldInitializer
-                || super::resume::flow_marker(l.m, function).is_some()
+            l.m.functions()[id.0 as usize].role == h::FunctionRole::FieldInitializer
         });
         let mut out = Self {
             l,

@@ -1,8 +1,7 @@
 use super::queue::ChargedQueue;
 use super::{AdapterError, HostTicket, SessionVm, observable, set_host_type, stage, text};
 use crate::media::{
-    ContentRate, MediaBackend, MediaCommand, MediaCompletion, MediaId, MediaPlayback, MediaResult,
-    MediaRetirement,
+    ContentRate, MediaBackend, MediaCommand, MediaCompletion, MediaId, MediaResult, MediaRetirement,
 };
 use crate::{
     Interaction, Session,
@@ -13,12 +12,12 @@ use aside_vm::executor::{Completion, HostResponse, TaskId, WaitId};
 use aside_vm::{Heap, HeapError, RootKind, RootToken, Value, ValueTag};
 use reel_ui::stage::NodeId;
 use std::time::Duration;
+mod handoff;
+pub(super) use handoff::MediaPosition;
 mod api;
 mod ducking;
-mod protocol;
 mod startup;
 pub(super) use api::describe;
-pub(in crate::aside) use protocol::{MediaCapture, MediaKind};
 
 const TAG: i64 = super::host_tag::HostTag::Media as i64;
 const CUE_TAG: i64 = super::host_tag::HostTag::MediaCue as i64;
@@ -52,31 +51,29 @@ pub(super) enum PlaybackCall {
 }
 
 enum StartRequest {
-    Audio(AudioRequest),
+    Audio(AudioRequest, Option<String>),
     Video {
         request: VideoRequest,
         target: NodeId,
+        cover: bool,
         node: Value,
     },
-}
-
-struct Poster {
-    target: NodeId,
-    request: Box<VideoRequest>,
 }
 
 enum Transport {
     Audio {
         pending_start: Option<TaskId>,
+        continuous: Option<String>,
     },
     Video {
         target: NodeId,
         has_frame: bool,
+        resume: bool,
     },
     // The backend no longer owns this ID. The next reactive sample publishes it.
     Ended {
         result: MediaResult,
-        poster: Option<Poster>,
+        poster: Option<NodeId>,
     },
 }
 
@@ -85,6 +82,8 @@ struct Live {
     root: RootToken,
     latest_position: Duration,
     transport: Transport,
+    event: usize,
+    one_shot: bool,
 }
 
 impl Live {
@@ -98,7 +97,7 @@ impl Live {
             Transport::Ended {
                 poster: Some(poster),
                 ..
-            } => Some(poster.target),
+            } => Some(*poster),
             _ => None,
         }
     }
@@ -108,7 +107,8 @@ impl Live {
             Transport::Video {
                 target,
                 has_frame: true,
-            } => completion.video.map(|request| Poster { target, request }),
+                ..
+            } => Some(target),
             _ => None,
         };
         self.latest_position = completion.position;
@@ -164,7 +164,6 @@ impl Backend {
 
 #[derive(Default)]
 pub(super) struct Media {
-    logical: protocol::Restoring,
     backend: Backend,
     live: Vec<Live>,
     owner_revision: Option<(u64, u64)>,
@@ -182,13 +181,14 @@ pub(super) struct Media {
 
 impl Media {
     // Admit the VM root and live slot before opening a backend transport.
-    // Bootstrap and normal playback differ only in how the transport is opened.
     fn start_live(
         &mut self,
         heap: &mut Heap,
         owner: aside_vm::RootOwner,
         value: Value,
         latest_position: Duration,
+        event: usize,
+        one_shot: bool,
         open: impl FnOnce(&mut Self, &mut Heap) -> Result<(MediaId, Transport), AdapterError>,
     ) -> Result<(), AdapterError> {
         self.live
@@ -216,6 +216,8 @@ impl Media {
             root,
             transport,
             latest_position,
+            event,
+            one_shot,
         });
         Ok(())
     }
@@ -226,13 +228,14 @@ impl Media {
         task: TaskId,
         request: StartRequest,
         paused: bool,
+        seeking: bool,
     ) -> Result<(MediaId, Transport), AdapterError> {
         let backend = self
             .backend
             .active_mut()
             .ok_or_else(|| AdapterError::Asset("media output is not installed".into()))?;
         match request {
-            StartRequest::Audio(request) => {
+            StartRequest::Audio(request, continuous) => {
                 let id = backend
                     .play_audio(request, paused)
                     .map_err(AdapterError::Asset)?;
@@ -240,11 +243,15 @@ impl Media {
                     id,
                     Transport::Audio {
                         pending_start: Some(task),
+                        continuous,
                     },
                 ))
             }
             StartRequest::Video {
-                request, target, ..
+                request,
+                target,
+                cover,
+                ..
             } => {
                 // A replaced movie cannot keep a poster edge to this node or
                 // consume the only transport slot while its result awaits publication.
@@ -266,13 +273,17 @@ impl Media {
                     heap.set_host_payload(value, Slot::Target as u32, Value::NULL)?;
                 }
                 let id = backend
-                    .play_video(request, paused)
+                    .play_video(request, paused || seeking)
                     .map_err(AdapterError::Asset)?;
+                if seeking && cover {
+                    backend.hold_video(id, true);
+                }
                 Ok((
                     id,
                     Transport::Video {
                         target,
-                        has_frame: false,
+                        has_frame: cover,
+                        resume: seeking && !paused,
                     },
                 ))
             }
@@ -327,9 +338,9 @@ impl Media {
         Ok(start == 0)
     }
 
-    pub(super) fn finish_batch(&mut self, task: TaskId, commit: bool) {
+    pub(super) fn finish_batch(&mut self, task: TaskId, commit: bool, seeking: bool) {
         for live in &mut self.live {
-            let Transport::Audio { pending_start } = &mut live.transport else {
+            let Transport::Audio { pending_start, .. } = &mut live.transport else {
                 continue;
             };
             if *pending_start != Some(task) {
@@ -338,7 +349,9 @@ impl Media {
             *pending_start = None;
             let backend = self.backend.active_mut().expect("live media backend");
             if commit {
-                backend.commit_audio(live.id);
+                if !seeking {
+                    backend.commit_audio(live.id);
+                }
             } else {
                 live.finish(
                     backend
@@ -623,9 +636,14 @@ impl SessionVm {
                         let object = self.vm.heap().root_value(live.root)?;
                         changed |= startup::observe(self.vm.heap_mut(), object, backend, live.id)?;
                     }
-                    Transport::Video { target, has_frame } => {
+                    Transport::Video {
+                        target, has_frame, ..
+                    } => {
                         if let Some(frame) = backend.take_video_frame(live.id) {
-                            self.stage.set_video_frame(*target, frame)?;
+                            self.stage.set_video_frame(
+                                *target,
+                                reel_ui::stage::ImageSource::resource(frame),
+                            )?;
                             *has_frame = true;
                             changed = true;
                         }
@@ -661,6 +679,8 @@ impl SessionVm {
                     self.media.waits.rotate_front();
                     continue;
                 };
+                self.story
+                    .record_completion(self.vm.heap(), wait, &result)?;
                 self.vm.complete(wait, result)?;
                 woke = true;
             }
@@ -832,6 +852,15 @@ impl SessionVm {
             let value = self.playback_value(start_position, Value::NULL, Value::NULL, stopped)?;
             return self.respond_ready(ticket, value);
         }
+        let continuous = if args[14].tag() == ValueTag::Null {
+            None
+        } else {
+            let slot = text::read_string(self.vm.heap(), args[14])?;
+            if group != AudioGroup::Music || slot.is_empty() {
+                return self.media_error(ticket, "continuous requires a nonempty music slot");
+            }
+            Some(slot)
+        };
         let request = AudioRequest {
             source: text::read_string(self.vm.heap(), args[0])?,
             loop_region,
@@ -843,7 +872,12 @@ impl SessionVm {
             start_position,
             end_position,
         };
-        self.start_media(ticket, StartRequest::Audio(request), owner, paused)
+        self.start_media(
+            ticket,
+            StartRequest::Audio(request, continuous),
+            owner,
+            paused,
+        )
     }
 
     pub(super) fn play_video(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
@@ -875,12 +909,21 @@ impl SessionVm {
             start_position,
             end_position,
         };
+        let node = args[0];
+        let cover = self.jumping() && args[8].tag() != ValueTag::Null;
+        if cover {
+            self.stage
+                .set_video_frame(target, stage::read_source(self.vm.heap(), args[8])?)?;
+        } else if cfg!(target_os = "vita") && self.jumping() {
+            return Err(AdapterError::Input("video replay needs a cover on Vita"));
+        }
         self.start_media(
             ticket,
             StartRequest::Video {
                 request,
                 target,
-                node: args[0],
+                node,
+                cover,
             },
             owner,
             paused,
@@ -1027,6 +1070,18 @@ impl SessionVm {
                 return self.respond_ready(ticket, if seek { Value::NULL } else { value });
             }
             let backend = self.media.backend.active_mut().expect("live media backend");
+            let command = if self.story.jump_in_progress()
+                && let Some(Live {
+                    transport: Transport::Video { resume, .. },
+                    ..
+                }) = self.media.live.iter_mut().find(|l| l.id == id)
+                && matches!(command, MediaCommand::Resume | MediaCommand::Pause)
+            {
+                *resume = matches!(command, MediaCommand::Resume);
+                MediaCommand::Pause
+            } else {
+                command
+            };
             if let Err(error) = backend.command(id, command) {
                 return self.media_error(ticket, &error);
             }
@@ -1148,7 +1203,11 @@ impl SessionVm {
         owner: Value,
         request: AudioRequest,
     ) -> Result<Value, AdapterError> {
-        match self.admit_media(task, StartRequest::Audio(request), owner, false) {
+        if self.story.replaying_past() {
+            let stopped = self.vm.heap_mut().alloc_string("Stopped")?;
+            return self.playback_value(Duration::ZERO, Value::NULL, Value::NULL, stopped);
+        }
+        match self.admit_media(task, StartRequest::Audio(request, None), owner, false) {
             Err(AdapterError::Asset(error)) => {
                 let message = self.vm.heap_mut().alloc_string(&error)?;
                 let value =
@@ -1197,16 +1256,20 @@ impl SessionVm {
         paused: bool,
     ) -> Result<Value, AdapterError> {
         let (start, target) = match &request {
-            StartRequest::Audio(audio) => (audio.start_position, Value::NULL),
+            StartRequest::Audio(audio, _) => (audio.start_position, Value::NULL),
             StartRequest::Video { request, node, .. } => (request.start_position, *node),
         };
         let value = self.playback_value(start, owner_value, target, Value::NULL)?;
+        let seeking = self.jumping();
+        let one_shot = matches!(&request,StartRequest::Audio(a,_) if a.group!=AudioGroup::Music && a.loop_region.is_none());
         self.media.start_live(
             self.vm.heap_mut(),
             self.root_owner,
             value,
             start,
-            |media, heap| media.open(heap, task, request, paused),
+            self.story.event_index(),
+            one_shot,
+            |media, heap| media.open(heap, task, request, paused, seeking),
         )?;
         Ok(value)
     }
@@ -1237,7 +1300,6 @@ impl Media {
         Ok(matches!(self.backend, Backend::Closed))
     }
     pub(super) fn close(&mut self) -> bool {
-        self.logical = protocol::Restoring::default();
         self.waits = Default::default();
         self.live.clear(); // Session owner scan releases the retained heap roots.
         self.ducks = Default::default();

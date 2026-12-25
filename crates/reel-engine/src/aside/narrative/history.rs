@@ -65,10 +65,6 @@ pub(super) struct LineMedia {
 }
 
 impl LineMedia {
-    pub(super) fn roots(&self) -> [Value; 3] {
-        [self.voices, self.portrait, self.notes]
-    }
-
     pub(super) fn step(
         &self,
         heap: &mut Heap,
@@ -94,14 +90,6 @@ impl LineMedia {
 }
 
 impl History {
-    pub(super) fn begin_projection(&mut self, heap: &mut Heap) -> Result<(), AdapterError> {
-        let empty = heap.alloc_array(&[])?;
-        heap.commit_collection(self.value, empty)?;
-        self.groups = 0;
-        self.first_group = None;
-        self.first_line = None;
-        Ok(())
-    }
     pub(super) fn project_group(
         &mut self,
         heap: &mut Heap,

@@ -5,7 +5,6 @@
 pub(in crate::aside) enum HostTag {
     Action = -1001,
     Activity = -1002,
-    Progress = -1003,
     Media = -1004,
     MediaCue = -1005,
     MediaStartCue = -1006,
@@ -36,7 +35,7 @@ pub(in crate::aside) enum HostTag {
 #[cfg(test)]
 mod tests {
     use super::HostTag;
-    use crate::aside::{SessionVm, VmLimits, masks, media, results, scopes, source, stage};
+    use crate::aside::{SessionVm, VmLimits, masks, results, scopes, source, stage};
     use crate::{Epoch, Session, SessionId};
     use aside_vm::Value;
 
@@ -59,7 +58,6 @@ mod tests {
         let mask = dummy_host(&mut vm, HostTag::Mask);
         let override_token = dummy_host(&mut vm, HostTag::Override);
         let texture = dummy_host(&mut vm, HostTag::EffectTexture);
-        let progress = dummy_host(&mut vm, HostTag::Progress);
 
         let heap = vm.vm.heap();
         assert!(results::kind(heap, character).is_err());
@@ -70,6 +68,5 @@ mod tests {
         assert!(masks::validate(heap, override_token).is_err());
         assert!(results::kind(heap, override_token).is_err());
         assert!(stage::interaction_appearance::validate(heap, texture).is_err());
-        assert!(!media::is_media(heap, progress));
     }
 }

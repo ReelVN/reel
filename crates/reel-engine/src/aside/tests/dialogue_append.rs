@@ -42,7 +42,7 @@ fn completed_page_keeps_the_read_status_of_an_appended_line() {
         )
         .unwrap();
     vm.sync_narrative(&session).unwrap();
-    assert!(vm.checkpoint_display().unwrap().lines[0].previously_read());
+    assert!(vm.display_page().unwrap().lines[0].previously_read());
     session
         .append_dialogue(owner, id, &" New text.".into(), "new", Default::default())
         .unwrap();
@@ -50,13 +50,13 @@ fn completed_page_keeps_the_read_status_of_an_appended_line() {
     session.wait_dialogue(owner, id).unwrap();
     advance(&mut session);
     vm.sync_narrative(&session).unwrap();
-    let saved = &vm.checkpoint_display().unwrap().lines[0];
+    let saved = &vm.display_page().unwrap().lines[0];
     assert_eq!(saved.fallback_text(), "Already read. New text.");
     assert!(!saved.previously_read());
 }
 
 #[test]
-fn dialogue_append_wait_source_asb_defaults_and_nonblocking_choreography() {
+fn dialogue_append_defaults_and_nonblocking_speech() {
     let code = r#"
     fn opening() {
         let d=game.dialogue();let history=game.history();
@@ -91,7 +91,6 @@ fn dialogue_append_wait_source_asb_defaults_and_nonblocking_choreography() {
     "#;
 
     let (mut session, mut vm) = models::prepared(code, false);
-    assert_eq!(vm.speech_costs, [0, 0]);
     models::drive(&mut vm, &mut session, true);
     let id = session.view().interaction.unwrap().id();
     assert!(matches!(session.view().interaction,
@@ -140,53 +139,7 @@ fn dialogue_append_wait_source_asb_defaults_and_nonblocking_choreography() {
 }
 
 #[test]
-fn dialogue_append_wait_keeps_direct_speech_without_handle_initialization() {
-    let (mut session, mut vm) = models::prepared(
-        r#"fn opening(){narrator("One");character("Mio")("Two");}"#,
-        false,
-    );
-    models::drive(&mut vm, &mut session, true);
-    assert_eq!(vm.speech_costs, [0, 0]);
-    advance(&mut session);
-    models::drive(&mut vm, &mut session, true);
-    assert_eq!(vm.speech_costs, [0, 0]);
-    advance(&mut session);
-    models::drive(&mut vm, &mut session, true);
-    assert_eq!(vm.speech_costs, [0, 0]);
-    vm.finish(&mut session).unwrap();
-}
-
-#[test]
-fn dialogue_append_wait_handles_allocate_only_the_host_and_own_fields_dict() {
-    let mut code = String::from(
-        r#"
-        fn opening(){
-            let mio=character("Mio");
-            for index in 0..128 {
-                let line=mio("segment",wait:false);
-                line.append(" suffix",wait:false);
-            }
-        }
-    "#,
-    );
-    for index in 0..256 {
-        code.push_str(&format!("fn unused_{index}(){{{index}}}\n"));
-    }
-
-    let (mut session, mut vm) = models::prepared(&code, false);
-    let functions = vm.vm.program().package().functions.len();
-    assert!(functions >= 256);
-    models::drive(&mut vm, &mut session, false);
-    assert_eq!(vm.speech_costs, [128, 256]);
-    println!(
-        "speech handle cost: ASB=false, functions={functions}, handles={}, VM objects={}",
-        vm.speech_costs[0], vm.speech_costs[1]
-    );
-    vm.finish(&mut session).unwrap();
-}
-
-#[test]
-fn dialogue_append_source_asb_preserves_history_prefix_and_pending_advance() {
+fn append_preserves_history_prefix_and_pending_advance() {
     let code = r#"
     fn opening() {
         let d = game.dialogue(); let history = game.history();
@@ -274,7 +227,7 @@ fn assert_clear(d, active) {
 "#;
 
 #[test]
-fn dialogue_clear_completed_adv_nvl_history_and_snapshot() {
+fn clear_retains_completed_dialogue_in_history() {
     let code = format!(
         r#"{CLEAR_ASSERTIONS}
         fn opening() {{
@@ -320,7 +273,7 @@ fn assert_no_old_body(vm: &SessionVm, body: &str) {
 }
 
 #[test]
-fn dialogue_clear_active_wait_preserves_advance_and_cleared_snapshot() {
+fn clear_during_wait_preserves_advance_and_clears_display() {
     let code = format!(
         r#"{CLEAR_ASSERTIONS}
         fn opening() {{

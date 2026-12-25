@@ -24,7 +24,7 @@ pub(super) fn api() -> &'static Api {
         };
         api.types.push(NamedType::new(
             RANDOM,
-            "An independent mutable random stream. A story checkpoint restores its current position and shared identity.",
+            "An independent mutable random stream seeded when it is created.",
             ["int", "float", "float_range", "pick"]
                 .into_iter()
                 .map(|name| {
@@ -62,7 +62,11 @@ pub(super) fn api() -> &'static Api {
         };
         let mut globals = exports(&["std::random"]);
         let mut root_exports = globals.clone();
-        globals.extend(exports(&["std::math::min", "std::math::max", "std::math::clamp"]));
+        globals.extend(exports(&[
+            "std::math::min",
+            "std::math::max",
+            "std::math::clamp",
+        ]));
         root_exports.push(api.types[0].symbol());
         api.modules.push(ModuleInterface {
             canonical_path: "std".into(),
@@ -106,7 +110,6 @@ pub(super) fn api() -> &'static Api {
             version: "1".into(),
             exports: math,
         });
-        super::resume::describe(&mut api);
         api
     })
 }

@@ -135,10 +135,7 @@ impl FunctionBuilder<'_, '_> {
                 Form::Binary {
                     operator, right, ..
                 } => self.binary_value(node, value, operator, right, depth, dest)?,
-                Form::Member { object, key, .. } => {
-                    if self.l.resume_calls[root.0 as usize] {
-                        self.resume_nominal_guard(value, object, node)?;
-                    }
+                Form::Member { key, .. } => {
                     let name = self
                         .l
                         .name(self.l.m.hir().name(key.name.expect("member name")))?;

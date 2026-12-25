@@ -20,7 +20,6 @@ pub(super) enum HostHandoff {
 
 pub(in crate::aside) enum CallReader {
     Choice(choice::ChoiceReader),
-    RestoredChoice(checkpoint::ChoiceKeys),
     Dialogue(dialogue::DialogueReader),
     Capture(data::Capture),
 }
@@ -145,7 +144,6 @@ impl HostHandoff {
         };
         match reader {
             Some(CallReader::Choice(reader)) => reader.release(heap),
-            Some(CallReader::RestoredChoice(keys)) => keys.cancel(heap),
             Some(CallReader::Dialogue(reader)) => reader.release(heap),
             Some(CallReader::Capture(_)) | None => Ok(()),
         }

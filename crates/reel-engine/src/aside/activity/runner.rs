@@ -1006,21 +1006,17 @@ impl Activities {
                 }
             }
         }
-        let woke = if self.round.is_none() {
-            if self.head.is_none()
-                && !present(self.job_head(vm.heap())?)
-                && let Some(root) = self.jobs.take()
-            {
-                vm.heap_mut().release_root(root)?;
-            }
-            self.maintain(vm)?
-        } else {
-            false
-        };
+        if self.round.is_none()
+            && self.head.is_none()
+            && !present(self.job_head(vm.heap())?)
+            && let Some(root) = self.jobs.take()
+        {
+            vm.heap_mut().release_root(root)?;
+        }
         Ok(ActivityProgress {
             work,
             pending: self.round.is_some(),
-            woke,
+            woke: false,
         })
     }
 
@@ -1042,7 +1038,6 @@ impl Activities {
     pub fn advance(&mut self, vm: &mut Vm, budget: u32) -> Result<ActivityProgress, AdapterError> {
         let seconds = self.observed_time;
         let mut work = 0;
-        let mut woke = false;
         // Maintenance has no elapsed time of its own. Finish it before sampling
         // this host clock, while a partially sampled clock round keeps its time.
         if self.round.is_some() && !self.clock_round {
@@ -1051,7 +1046,6 @@ impl Activities {
                 return Ok(progress);
             }
             work = progress.work;
-            woke = progress.woke;
         }
         if self.round.is_none() {
             // Commands and script writes explicitly start maintenance rounds.
@@ -1061,17 +1055,14 @@ impl Activities {
                 return Ok(ActivityProgress {
                     work,
                     pending: false,
-                    woke: woke | self.maintain(vm)?,
+                    woke: false,
                 });
             }
             self.begin_round(seconds);
             self.clock_round = true;
         }
-        let progress = self.drain(vm, budget - work)?;
-        Ok(ActivityProgress {
-            work: work + progress.work,
-            pending: progress.pending,
-            woke: woke | progress.woke,
-        })
+        let mut progress = self.drain(vm, budget - work)?;
+        progress.work += work;
+        Ok(progress)
     }
 }

@@ -255,22 +255,67 @@ fn build() -> Vec<Binding> {
     ));
     contracts.extend(super::pages::bindings());
     contracts.push(declare!(
-        /// Run one declared business flow with the current Root State in the main task.
-        /// The entry is an ordinary function without captures. Its callback inherits
-        /// the current Reading, Scope, owner and effects, and returns its normal result.
-        /// Declare the State class with `std::resume::state` and the bootstrap with
-        /// `std::resume::root`; the instance's registered type must match that Root.
-        /// Root State stays independently rooted until the boundary returns or retires.
-        /// Pass `context` to call entry(State, context) with current Root services.
-        /// Its direct live aliases reconnect to the current context on loading;
-        /// its fields and callbacks remain owned by the current Root definition.
-        /// A dict context explicitly names current services, such as
-        /// `{scene: scene, poem: poem, selection: completion}`. Live aliases of
-        /// its direct object members reconnect by the same string key on loading.
-        /// Build the current operations and their terminal state from State first.
-        Kind::RunFlow,
+        /// Run a named chapter with a private copy of plain data. The chapter is a
+        /// top-level function with one parameter. Bump story_ver when a calculation changes.
+        /// A game_id shared across releases identifies compatible story slots.
+        Kind::StoryPlay,
         Forbidden,
-        super::checkpoint::contract()
+        native(
+            "reel::story::play",
+            vec![
+                typed("chapter_id", BuiltinType::String),
+                required("state"),
+                optional("story_ver", Const::Int(1)),
+                nullable("game_id")
+            ],
+            Any,
+            WAIT_COMMAND
+        )
+    ));
+    contracts.push(declare!(
+        /// Run a temporary game or effect and remember its plain result or thrown value.
+        /// Change chapter data after this call. Replaying the event skips the callback.
+        Kind::StoryRecord,
+        Recorded,
+        native(
+            "reel::story::record",
+            vec![typed("key", BuiltinType::String), required("run")],
+            Any,
+            WAIT_COMMAND
+        )
+    ));
+    contracts.push(declare!(
+        /// Give the next decision or recorded operation a stable author identifier.
+        Kind::StorySite,
+        Pure,
+        native(
+            "reel::story::site",
+            vec![typed("id", BuiltinType::String)],
+            BuiltinType::Null,
+            HOST_WRITE
+        )
+    ));
+    contracts.push(declare!(
+        /// Allow or prevent saving the current chapter at its next reading boundary.
+        Kind::AllowSave,
+        Pure,
+        native(
+            "reel::story::allow_save",
+            vec![typed("enabled", BuiltinType::Bool)],
+            BuiltinType::Null,
+            HOST_WRITE
+        )
+    ));
+    contracts.push(declare!(
+        /// Allow or prevent returning to an earlier reading in the current chapter.
+        Kind::AllowRollback,
+        Pure,
+        native(
+            "reel::story::allow_rollback",
+            vec![typed("enabled", BuiltinType::Bool)],
+            BuiltinType::Null,
+            HOST_WRITE
+        )
     ));
     contracts.extend(super::stage::scrollbar::bindings());
     contracts.push(declare!(

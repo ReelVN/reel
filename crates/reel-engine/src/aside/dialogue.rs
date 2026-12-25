@@ -8,12 +8,7 @@ use crate::{DialogueInteraction, DialogueLineInput, HistoryInput, Session};
 use aside_vm::executor::{HostResponse, HostTicket, NativeInput};
 use aside_vm::{Heap, HeapError, ObjectKind, RootKind, RootOwner, RootToken, Value, ValueTag};
 pub(super) mod history_media;
-mod resources;
 mod voice;
-pub(in crate::aside) use resources::{
-    allocate_character_resource, character_resource_field, connect_character_resource,
-    finish_character_resource, is_character,
-};
 pub(super) use voice::voice_input;
 
 pub(super) fn revealed(dialogue: &DialogueInteraction) -> bool {
@@ -160,25 +155,14 @@ pub(super) enum SpeechCommand {
 const SPEECH_TAG: i64 = super::host_tag::HostTag::Speech as i64;
 const CHARACTER_TAG: i64 = super::host_tag::HostTag::Character as i64;
 
-pub(in crate::aside) const SPEECH_KIND: &str = "reel.speech";
-pub(in crate::aside) const CHARACTER_KIND: &str = "reel.character";
+fn is_character(heap: &Heap, value: Value) -> bool {
+    heap.host_payload_len(value).ok() == Some(3)
+        && heap.host_payload(value, 0).ok().and_then(Value::as_int) == Some(CHARACTER_TAG)
+}
 
 pub(in crate::aside) fn is_speech(heap: &Heap, value: Value) -> bool {
     heap.host_payload_len(value).ok() == Some(2)
         && heap.host_payload(value, 0).ok().and_then(Value::as_int) == Some(SPEECH_TAG)
-}
-
-pub(in crate::aside) fn speech_resource_field(
-    heap: &Heap,
-    value: Value,
-    index: u32,
-) -> Result<(std::borrow::Cow<'static, str>, Value), super::data::TypedDataError> {
-    if index != 0 {
-        return Err(super::data::TypedDataError::Contract(
-            "invalid Speech field",
-        ));
-    }
-    Ok(("generation".into(), heap.host_payload(value, 1)?))
 }
 
 pub(in crate::aside) fn allocate_speech(
@@ -193,33 +177,6 @@ pub(in crate::aside) fn allocate_speech(
     )?;
     set_host_type(heap, value, "reel::types::Speech")?;
     Ok(value)
-}
-
-pub(in crate::aside) fn connect_speech_resource(
-    heap: &mut Heap,
-    value: Value,
-    name: &str,
-    field: Value,
-) -> Result<(), super::data::TypedDataError> {
-    if name != "generation" {
-        return Err(super::data::TypedDataError::Contract(
-            "unknown Speech field",
-        ));
-    }
-    heap.set_host_payload(value, 1, field)?;
-    Ok(())
-}
-
-pub(in crate::aside) fn finish_speech_resource(
-    heap: &Heap,
-    value: Value,
-) -> Result<(), super::data::TypedDataError> {
-    if heap.as_int(heap.host_payload(value, 1)?).is_none() {
-        return Err(super::data::TypedDataError::Contract(
-            "Speech generation must be an integer",
-        ));
-    }
-    Ok(())
 }
 
 pub(super) static IMMUTABLE: aside_vm::HostPropertyValidator =
@@ -268,15 +225,8 @@ impl SessionVm {
         &mut self,
         id: crate::InteractionId,
     ) -> Result<Value, AdapterError> {
-        #[cfg(test)]
-        let objects = self.vm.heap().stats().live_objects;
         let generation = self.vm.heap_mut().int(id.generation() as i64)?;
         let value = allocate_speech(self.vm.heap_mut(), generation)?;
-        #[cfg(test)]
-        {
-            self.speech_costs[0] += 1;
-            self.speech_costs[1] += (self.vm.heap().stats().live_objects - objects) as usize;
-        }
         Ok(value)
     }
 
@@ -444,13 +394,16 @@ impl SessionVm {
             }
             _ => return Err(AdapterError::Input("invalid speech continuation")),
         };
-        self.respond(ticket, HostResponse::Pending(ticket.wait_id()))?;
-        if matches!(kind, PendingInteractionKind::Input { .. }) {
-            // The admission checks precede the VM wait. No scripts run between
-            // publishing it and arming the already validated interaction.
-            session.wait_dialogue(self.owner, id)?;
+        match kind {
+            PendingInteractionKind::Input { reply, .. } => {
+                self.accept_story_input(ticket, id, reply)?;
+                session.wait_dialogue(self.owner, id)?;
+            }
+            PendingInteractionKind::Reveal => {
+                self.respond(ticket, HostResponse::Pending(ticket.wait_id()))?;
+                self.install_wait(ticket, id, kind);
+            }
         }
-        self.install_wait(ticket, id, kind);
         Ok(NativeDispatch::Published {
             interaction: id,
             work: 1,
@@ -517,9 +470,20 @@ impl SessionVm {
             ));
         }
         let heap = self.vm.heap_mut();
-        let value = allocate_character_resource(heap)?;
-        connect_character_resource(heap, value, "id", id)?;
-        connect_character_resource(heap, value, "name", name)?;
+        if heap.info(name)?.kind != ObjectKind::String {
+            return Err(AdapterError::Input("character name must be a string"));
+        }
+        let fields = heap.alloc_dict()?;
+        for (index, (key, field)) in [("id", id), ("name", name)].into_iter().enumerate() {
+            let key = heap.alloc_string(key)?;
+            heap.dict_store(fields, index as u32, key, field)?;
+        }
+        let value = heap.alloc_host(
+            fields,
+            &[Value::int(CHARACTER_TAG), id, name],
+            Some(&IMMUTABLE),
+        )?;
+        set_host_type(heap, value, "reel::types::Character")?;
         self.respond_ready(ticket, value)
     }
 

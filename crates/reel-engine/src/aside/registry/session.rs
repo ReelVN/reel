@@ -24,7 +24,7 @@ pub(super) fn register_window_and_input(contracts: &mut Vec<Binding>) {
         /// Request changes to physical client dimensions, fullscreen or vsync.
         /// Null fields preserve existing settings; dimensions must be positive and finite.
         /// Unsupported capabilities and a concurrent pending window request are rejected.
-        /// A candidate preparing a saved session may read the window but its change request is rejected.
+        /// Window changes are unavailable during chapter replay.
         /// Returns an awaitable result whose value is the actual host window information,
         /// rather than a prediction of the requested settings. `owner` defaults to the current
         /// scope owner; retirement cancels the result. Host application of a claimed native
@@ -46,7 +46,7 @@ pub(super) fn register_window_and_input(contracts: &mut Vec<Binding>) {
         /// including transitions to or from null. Ordinary calls return independent values.
         /// Updates run when the host publishes a changed position.
         Kind::Window,
-        Recorded,
+        Pure,
         NativeContract {
             effects: ALLOCATE,
             ..stage_command("reel::stage::pointer", vec![])
@@ -58,7 +58,7 @@ pub(super) fn register_window_and_input(contracts: &mut Vec<Binding>) {
         /// Connections, releases and navigation repeats do not select a new source.
         /// Gamepad axes and analog buttons must exceed the 0.2 hint dead zone.
         Kind::InputHints,
-        Recorded,
+        Pure,
         NativeContract {
             effects: ALLOCATE,
             ..stage_command("reel::stage::input", vec![])
@@ -320,8 +320,7 @@ pub(super) fn register_game(contracts: &mut Vec<Binding>) {
     contracts.push(declare!(
         /// Clear displayed lines and ADV fields while retaining the current speech's
         /// wait and advance ownership. History entries are retained. Append displays
-        /// the updated speech again. A checkpoint of the current speech preserves
-        /// the cleared display state.
+        /// the updated speech again.
         Kind::Narrative(NarrativeCommand::ClearDialogue),
         Pure,
         native(
@@ -453,9 +452,8 @@ pub(super) fn register_bindings(contracts: &mut Vec<Binding>) {
         /// `history_limit` sets the maximum recent lines retained by each reading,
         /// default 200. Zero disables retained history. `history_bytes` sets its
         /// positive logical storage allowance, default 1048576 bytes (1 MiB).
-        /// Old entries release in batches. A newest line exceeding the byte
-        /// allowance remains readable until replaced. Current Root configuration
-        /// controls retention after loading a save; omitted values stay unchanged.
+        /// Old entries release in batches. The saved history uses both limits,
+        /// including the storage of retained page allocations.
         Kind::GameConfigure,
         Forbidden,
         NativeContract {
@@ -519,15 +517,13 @@ pub(super) fn register_storage(contracts: &mut Vec<Binding>) {
         }
     ));
     contracts.push(declare!(
-        /// Save the current session to a nonempty slot identifier.
+        /// Save the pending chapter interaction to a nonempty slot identifier.
         /// Omit `title` to use up to 96 characters from the first line of the most recent
         /// transcript entry. An explicit title, including an empty string, takes precedence.
         /// `thumbnail` is null or PNG bytes, commonly obtained from `stage.capture`.
         /// Returns an awaitable operation with reactive
         /// `status` and `error` fields. Awaiting yields null on success and throws on
-        /// storage failure. Loading rebuilds the current Root and reconnects the saved
-        /// business point. Host-claimed writes continue independently of the requesting
-        /// UI's node lifetime.
+        /// storage failure. A host-claimed write survives removal of the requesting UI.
         Kind::Save,
         Forbidden,
         native(
@@ -539,24 +535,23 @@ pub(super) fn register_storage(contracts: &mut Vec<Binding>) {
     ));
     contracts.push(declare!(
         /// Request restoration of a nonempty save slot and return an awaitable operation.
-        /// A successful load rebuilds the current Root with the saved State and point;
-        /// code after this request does not continue in the old session. Failure rejects
-        /// the operation and remains catchable in the requesting session.
+        /// Loading requires the active game, chapter and story version to match.
+        /// Successful replay transfers control at the saved interaction.
+        /// Failure rejects the operation in the requesting chapter.
         Kind::Save,
         Forbidden,
         native("reel::saves::load", vec![required("slot")], Any, COMMAND)
     ));
     contracts.push(declare!(
-        /// Restore the retained checkpoint for a history entry's `group_id`.
-        /// Failure rejects the operation in the current session. A successful
-        /// jump replaces the session, just as loading a save does.
+        /// Replay to a retained dialogue group. An unsuccessful jump leaves
+        /// the current input available and rejects the operation.
         Kind::HistorySave,
         Forbidden,
         native("reel::saves::jump", vec![required("group")], Any, COMMAND)
     ));
     contracts.push(declare!(
         /// Copy an existing committed slot to another nonempty slot identifier.
-        /// Preserves the saved checkpoint, title, timestamp and thumbnail and
+        /// Preserves the event log, title, timestamp and thumbnail and
         /// atomically replaces the destination. The current session keeps running.
         /// Returns a session-owned operation; awaiting yields null on success or
         /// throws on missing source or storage failure. Equal identifiers validate
@@ -601,7 +596,7 @@ pub(super) fn register_storage(contracts: &mut Vec<Binding>) {
         native("reel::saves::list", vec![], Any, COMMAND)
     ));
     contracts.push(declare!(
-        /// Report whether the main story is waiting at a verified save point.
+        /// Report whether the active chapter can save its pending input.
         /// Query when opening a save menu. The save request captures its data and
         /// reports storage and data errors through the returned operation.
         Kind::SaveAvailability,
@@ -614,7 +609,7 @@ pub(super) fn register_storage(contracts: &mut Vec<Binding>) {
         )
     ));
     contracts.push(declare!(
-        /// Report whether a history entry's `group_id` has a retained checkpoint.
+        /// Report whether a history group can be revisited.
         Kind::HistorySave,
         Forbidden,
         native(
@@ -625,10 +620,9 @@ pub(super) fn register_storage(contracts: &mut Vec<Binding>) {
         )
     ));
     contracts.push(declare!(
-        /// Retain a bounded window of recent dialogue checkpoints in this story.
-        /// Call from the story Root when the game offers history jump buttons.
+        /// Retain rollback targets for the bounded dialogue history.
         Kind::HistorySave,
-        Forbidden,
+        Pure,
         native(
             "reel::saves::track_history",
             vec![required("enabled")],
@@ -739,11 +733,13 @@ pub(super) fn register_media(contracts: &mut Vec<Binding>) {
         /// fast-forward before opening the asset. It returns an ended activity at `start`
         /// with outcome "Stopped". Omit requires the voice group. Defaults to "keep".
         /// Existing activities keep their normal transport and owner rules.
-        /// Awaiting returns "Completed" or "Stopped"; output failures and cancellation throw.
+        /// A nonempty `continuous` slot opts music into seamless chapter handoff
+        /// when source versions, queue, playback region and timing still match.
+        /// Awaiting returns "Completed" or "Stopped". Failures and cancellation throw.
         Kind::AudioPlay,
         Pure,
         NativeContract {
-            abi_version: 2,
+            abi_version: 3,
             ..audio(
                 "reel::audio::play",
                 vec![
@@ -761,6 +757,7 @@ pub(super) fn register_media(contracts: &mut Vec<Binding>) {
                     optional("paused", Const::Bool(false)),
                     optional("rate", Const::Int(1)),
                     optional("skip", Const::Utf8("keep".into())),
+                    nullable("continuous"),
                 ],
             )
         }
@@ -777,7 +774,7 @@ pub(super) fn register_media(contracts: &mut Vec<Binding>) {
         /// Supply `value` to set a finite, nonnegative target and return null.
         /// With a value, `duration` specifies a nonnegative ramp time in seconds.
         Kind::AudioGroupVolume,
-        Pure,
+        Recorded,
         NativeContract {
             abi_version: 2,
             ..audio(
@@ -822,8 +819,7 @@ pub(super) fn register_media(contracts: &mut Vec<Binding>) {
         /// Changes apply immediately, even while paused. Video requires the default
         /// `duration` of 0. For audio, positive durations interpolate linearly in
         /// active playback seconds. Pausing freezes the ramp. Queued items share
-        /// the transport rate. Saves retain the current rate and any remaining
-        /// audio ramp. Returns the activity.
+        /// the transport rate. Returns the activity.
         Kind::Playback(PlaybackCall::Rate),
         Pure,
         audio("reel::audio::rate", ramp())
@@ -845,7 +841,7 @@ pub(super) fn register_media(contracts: &mut Vec<Binding>) {
         /// Repeated awaits preserve the result. Playback and position cues propagate
         /// failure/cancellation; startup cues settle false if startup did not occur.
         Kind::Playback(PlaybackCall::Await),
-        Pure,
+        Recorded,
         NativeContract {
             effects: WAIT_COMMAND,
             ..audio("reel::audio::await", vec![required("activity")])
@@ -860,11 +856,12 @@ pub(super) fn register_media(contracts: &mut Vec<Binding>) {
         /// and nonnegative. `looping` repeats playback; `paused` prepares a paused transport.
         /// The activity updates the supplied video node. Its owner defaults to the current
         /// scope owner; owner retirement cancels playback. Awaiting returns "Completed" or
-        /// "Stopped", while failure and cancellation throw. Completion keeps the last frame.
+        /// "Stopped". An optional pre-rendered `cover` image is presented before
+        /// opening a replacement decoder on replay. A failed start keeps that image.
         Kind::VideoPlay,
         Pure,
         NativeContract {
-            abi_version: 2,
+            abi_version: 3,
             ..stage_command(
                 "reel::video::play",
                 vec![
@@ -876,6 +873,7 @@ pub(super) fn register_media(contracts: &mut Vec<Binding>) {
                     nullable("owner"),
                     optional("paused", Const::Bool(false)),
                     optional("rate", Const::Int(1)),
+                    nullable("cover"),
                 ],
             )
         }

@@ -1,6 +1,6 @@
 //! Per-game localStorage records, using the same bounded binary format as native saves.
 use reel_core::{budget::QueueLimits, wake::WakeSignal};
-use reel_engine::aside::{checkpoint::CheckpointRecord, data::DataDocument, saves::SaveSlot};
+use reel_engine::aside::{story::StorySave, data::DataDocument, saves::SaveSlot};
 use reel_player::saves::{SaveCodec, SaveService, SaveStorage, StorageError};
 use std::{io::Cursor, sync::Arc};
 use wasm_bindgen::JsValue;
@@ -80,15 +80,15 @@ impl SaveStorage for BrowserSaves {
     fn write(
         &self,
         slot: SaveSlot,
-        checkpoint: &CheckpointRecord,
+        record: &StorySave,
         thumbnail: Option<&[u8]>,
     ) -> Result<(), StorageError> {
         let mut bytes = Vec::new();
-        self.codec.write(&mut bytes, &slot, checkpoint, thumbnail)?;
+        self.codec.write(&mut bytes, &slot, record, thumbnail)?;
         publish(&self.slot_key(&slot.id), bytes)
     }
 
-    fn read(&self, slot: &str) -> Result<CheckpointRecord, StorageError> {
+    fn read(&self, slot: &str) -> Result<StorySave, StorageError> {
         self.codec.read(&mut self.slot(slot)?, slot)
     }
 

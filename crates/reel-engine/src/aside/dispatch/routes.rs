@@ -25,14 +25,6 @@ pub(in crate::aside) enum Route {
     Standard(aside_std::StandardNative),
 }
 
-/// What a restored interaction must reconnect to the current native call.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::aside) enum ReadingWait {
-    Dialogue,
-    Speech,
-    Choice,
-}
-
 impl Route {
     pub(in crate::aside) fn is_public(self) -> bool {
         !matches!(
@@ -49,33 +41,18 @@ impl Route {
         )
     }
 
-    pub(in crate::aside) fn is_run_flow(self) -> bool {
-        matches!(self, Self::Native(Kind::RunFlow))
-    }
-
-    pub(in crate::aside) fn is_result_await(self) -> bool {
-        matches!(self, Self::Native(Kind::Result(ResultCommand::Await)))
-    }
-
     pub(in crate::aside) fn is_narrator(self) -> bool {
         matches!(self, Self::Native(Kind::Narrator))
-    }
-
-    pub(in crate::aside) fn reading_wait(self) -> Option<ReadingWait> {
-        match self {
-            Self::Native(Kind::Narrator | Kind::CharacterSpeak | Kind::Say) => {
-                Some(ReadingWait::Dialogue)
-            }
-            Self::Native(Kind::Speech(SpeechCommand::Wait)) => Some(ReadingWait::Speech),
-            Self::Native(Kind::Choose) => Some(ReadingWait::Choice),
-            _ => None,
-        }
     }
 }
 
 #[derive(Clone, Copy)]
 pub(in crate::aside) enum Kind {
-    RunFlow,
+    StoryPlay,
+    StoryRecord,
+    StorySite,
+    AllowSave,
+    AllowRollback,
     ScrollbarOffset { relative: bool },
     Pages(pages::Command),
     GameStart,

@@ -16,7 +16,6 @@ trait Wire: Sized {
 }
 struct Writer {
     bytes: Option<Vec<u8>>,
-    digest: Option<blake3::Hasher>,
     len: usize,
     max: usize,
     capacity: usize,
@@ -83,9 +82,6 @@ impl Writer {
     }
     fn write(&mut self, bytes: &[u8]) -> Result<(), Error> {
         self.advance(bytes.len())?;
-        if let Some(digest) = &mut self.digest {
-            digest.update(bytes);
-        }
         if let Some(out) = &mut self.bytes {
             out.extend_from_slice(bytes);
         }
@@ -477,7 +473,7 @@ fn put_function(
     if let Some(words) = code.code.runtime_words() {
         w.capacity(words.len(), code.code.capacity_bytes())?;
         (words.len() as u32).put(w)?;
-        if w.digest.is_none() && w.bytes.is_none() {
+        if w.bytes.is_none() {
             w.advance(std::mem::size_of_val(words))?;
         } else {
             for word in words {
@@ -503,7 +499,7 @@ fn put_function(
         w.capacity(count as usize, code.code.capacity_bytes())?;
         count.put(w)?;
         let unverified = w.unverified_fixture();
-        if w.bytes.is_some() || w.digest.is_some() {
+        if w.bytes.is_some() {
             CompactCode::emit_words(raw, &pcs, unverified, |word| word.put(w))?;
         } else {
             w.advance(
@@ -898,7 +894,6 @@ fn encode_fields_impl(
         bytes
     } else {
         let mut measure = Writer {
-            digest: None,
             bytes: None,
             len: HEADER_BYTES,
             max: limits.max_bytes,
@@ -925,7 +920,6 @@ fn encode_fields_impl(
         "package/output capacity",
     )?;
     let mut w = Writer {
-        digest: None,
         bytes: Some(bytes),
         len: 0,
         max: limits.max_bytes,
@@ -970,7 +964,6 @@ pub(super) fn measure_with_source_extent(
     source_extent: Option<usize>,
 ) -> Result<(usize, usize, u64), Error> {
     let mut w = Writer {
-        digest: None,
         bytes: None,
         len: HEADER_BYTES,
         max: limits.max_bytes,
@@ -1000,58 +993,6 @@ pub(super) fn encode_unverified(
 ) -> Vec<u8> {
     encode_fields_impl(package, Limits::default(), 0, None, true)
         .expect("bounded malformed test fixture")
-}
-
-// Hash canonical fields without materializing another copy of the code package.
-pub(crate) fn identity(
-    package: &BytecodePackage<
-        impl InstructionSequence,
-        impl SourceMapSequence,
-        impl DescriptorSequence,
-    >,
-    limits: Limits,
-) -> Result<[u8; 32], Error> {
-    let mut writer = Writer {
-        bytes: None,
-        digest: Some(blake3::Hasher::new()),
-        len: 0,
-        max: limits.max_bytes,
-        capacity: 0,
-        shared_descriptor: false,
-        retained: 0,
-        #[cfg(test)]
-        unverified_fixture: false,
-        records: 0,
-        limits,
-    };
-    package.format_version.put(&mut writer)?;
-    package.language_version.put(&mut writer)?;
-    package.host_abi_version.put(&mut writer)?;
-    package.content_version.put(&mut writer)?;
-    put_package(package, &mut writer)?;
-    Ok(*writer.digest.unwrap().finalize().as_bytes())
-}
-
-/// Hash the same canonical fields after the decoder and semantic verifier have
-/// accepted the input. The magic, total length and count directory are framing;
-/// versions and every package field retain their original identity coverage.
-pub(super) fn decoded_identity(input: &[u8], limits: Limits) -> Result<[u8; 32], Error> {
-    let mut writer = Writer {
-        bytes: None,
-        digest: Some(blake3::Hasher::new()),
-        len: 0,
-        max: limits.max_bytes,
-        capacity: 0,
-        shared_descriptor: false,
-        retained: 0,
-        #[cfg(test)]
-        unverified_fixture: false,
-        records: 0,
-        limits,
-    };
-    writer.write(&input[MAGIC.len()..MAGIC.len() + 3 * size_of::<u32>() + size_of::<u64>()])?;
-    writer.write(&input[HEADER_BYTES..])?;
-    Ok(*writer.digest.unwrap().finalize().as_bytes())
 }
 
 #[cfg(test)]

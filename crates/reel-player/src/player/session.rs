@@ -17,7 +17,6 @@ pub(crate) enum PlayerSession {
     Renderer,
     Aside {
         story: Box<StoryRuntime>,
-        hover: Option<PointerEvent>,
     },
 }
 
@@ -32,7 +31,7 @@ pub(super) struct RecordedView<'a> {
 impl PlayerSession {
     pub(crate) fn story(&self) -> Option<&StoryRuntime> {
         match self {
-            Self::Aside { story, .. } => Some(story),
+            Self::Aside { story } => Some(story),
             #[cfg(feature = "diagnostics")]
             Self::Preview(_) | Self::Renderer => None,
         }
@@ -40,7 +39,7 @@ impl PlayerSession {
 
     pub(crate) fn story_mut(&mut self) -> Option<&mut StoryRuntime> {
         match self {
-            Self::Aside { story, .. } => Some(story),
+            Self::Aside { story } => Some(story),
             #[cfg(feature = "diagnostics")]
             Self::Preview(_) | Self::Renderer => None,
         }
@@ -55,6 +54,7 @@ impl PlayerSession {
         ) -> Result<bool, reel_engine::aside::AdapterError>,
     ) -> Result<(), Error> {
         if let Some(story) = self.story_mut()
+            && !story.driver().adapter().jumping()
             && let Some(driver) = story.driver_mut()
             && update(driver)?
         {
@@ -65,8 +65,11 @@ impl PlayerSession {
 
     pub(super) fn inputs_ready(&self, fonts_ready: bool) -> bool {
         match self {
-            Self::Aside { story, .. } => {
-                fonts_ready && !story.driver().ui().images_block_presentation()
+            Self::Aside { story } => {
+                fonts_ready
+                    && (!story.driver().adapter().jumping()
+                        || story.driver().adapter().jump_ready())
+                    && !story.driver().ui().images_block_presentation()
             }
             #[cfg(feature = "diagnostics")]
             Self::Preview(host) => !host.ui.images_block_presentation(),
@@ -105,21 +108,11 @@ impl PlayerSession {
             Self::Renderer => Ok(bridge.handle_pointer_event(event)?),
             #[cfg(feature = "diagnostics")]
             Self::Preview(host) => Ok(host.ui.handle_pointer(bridge, event)?.handled),
-            Self::Aside { story, hover } => {
-                // Capture owns the immutable session. Retain just the latest mouse
-                // hover rather than cancelling a save when the cursor drifts.
-                if story.capturing()
-                    && matches!(&event, PointerEvent::Move(e)
-                        if e.current.buttons.is_empty()
-                            && matches!(e.pointer.pointer_type, reel_ui::core::PointerType::Mouse))
-                {
-                    *hover = Some(event);
+            Self::Aside { story } => {
+                if story.driver().adapter().jumping() {
                     return Ok(Handled::Yes);
                 }
-                *hover = None;
-                story
-                    .driver_mut_interrupting_capture()?
-                    .handle_pointer(bridge, event)
+                story.host_driver().handle_pointer(bridge, event)
             }
         }
     }
@@ -133,28 +126,23 @@ impl PlayerSession {
             Self::Renderer => Ok(bridge.handle_text_event(event)),
             #[cfg(feature = "diagnostics")]
             Self::Preview(host) => Ok(host.ui.handle_text(bridge, event)?.handled),
-            Self::Aside { story, hover } => {
-                let dispatch = story.driver().ui().dispatch_text(bridge, event);
-                if story.capturing() && !dispatch.changes_session {
-                    return Ok(dispatch.handled);
+            Self::Aside { story } => {
+                if story.driver().adapter().jumping() {
+                    return Ok(Handled::Yes);
                 }
-                *hover = None;
-                story
-                    .driver_mut_interrupting_capture()?
-                    .finish_text(dispatch)
+                story.host_driver().handle_text(bridge, event)
             }
         }
     }
     pub(crate) fn aside(story: StoryRuntime) -> Self {
         Self::Aside {
             story: Box::new(story),
-            hover: None,
         }
     }
 
     pub(crate) fn ui(&self) -> Option<&SessionUi> {
         match self {
-            Self::Aside { story, .. } => Some(story.driver().ui()),
+            Self::Aside { story } => Some(story.driver().ui()),
             #[cfg(feature = "diagnostics")]
             Self::Preview(host) => Some(&host.ui),
             #[cfg(feature = "diagnostics")]
@@ -169,8 +157,7 @@ impl PlayerSession {
     #[cfg(feature = "window")]
     pub(crate) fn release_idle(&mut self) {
         let ui = match self {
-            Self::Aside { story, .. } => {
-                // A checkpoint freezes the driver, but not the shared asset cache.
+            Self::Aside { story } => {
                 if let Some(driver) = story.driver_mut() {
                     driver.release_idle_images();
                 }
@@ -189,7 +176,7 @@ impl PlayerSession {
 
     pub(crate) fn ui_mut(&mut self) -> Result<Option<&mut SessionUi>, Error> {
         Ok(match self {
-            Self::Aside { story, .. } => Some(story.driver_mut_interrupting_capture()?.ui_mut()),
+            Self::Aside { story } => Some(story.host_driver().ui_mut()),
             #[cfg(feature = "diagnostics")]
             Self::Preview(host) => Some(&mut host.ui),
             #[cfg(feature = "diagnostics")]
@@ -214,7 +201,7 @@ impl PlayerSession {
             Self::Renderer => Ok(()),
             #[cfg(feature = "diagnostics")]
             Self::Preview(host) => host.after_input(bridge, root),
-            Self::Aside { story, .. } => {
+            Self::Aside { story } => {
                 if let Some(driver) = story.driver_mut() {
                     driver.sync_input(bridge, root)?;
                     story.wake_input();
@@ -246,13 +233,7 @@ impl PlayerSession {
             Self::Renderer => Ok(()),
             #[cfg(feature = "diagnostics")]
             Self::Preview(host) => host.ui.sync_for_frame(bridge, root),
-            Self::Aside { story, hover } => {
-                if let Some(driver) = story.driver_mut()
-                    && let Some(event) = hover.take()
-                {
-                    driver.handle_pointer(bridge, event)?;
-                    story.wake_input();
-                }
+            Self::Aside { story } => {
                 if let Some(driver) = story.driver_mut() {
                     driver.sync_for_frame(bridge, root)?;
                     // Publishing the reveal clock can invalidate derived UI even
@@ -271,7 +252,7 @@ impl PlayerSession {
         id: reel_core::identity::FrameId,
     ) -> Result<Option<RecordedView<'_>>, Error> {
         let recording = match self {
-            Self::Aside { story, .. } => {
+            Self::Aside { story } => {
                 let driver = story.driver();
                 let Some((source, receipt)) = driver.record(bridge, root, id)? else {
                     return Ok(None);
@@ -326,7 +307,7 @@ impl PlayerSession {
             Self::Preview(host) => {
                 host.ui.presented(bridge, frame);
             }
-            Self::Aside { story, .. } => {
+            Self::Aside { story } => {
                 story.presented_frame(bridge, frame, drawing, accepted_host_ns)?;
             }
         }
@@ -334,7 +315,7 @@ impl PlayerSession {
     }
     pub(crate) fn needs_tick(&self) -> bool {
         match self {
-            Self::Aside { story, .. } => story.needs_tick(),
+            Self::Aside { story } => story.needs_tick(),
             #[cfg(feature = "diagnostics")]
             Self::Renderer => false,
             #[cfg(feature = "diagnostics")]
@@ -361,7 +342,7 @@ impl PlayerSession {
         production: crate::story_runtime::FrameProduction,
     ) -> Option<(reel_core::clock::MonoTime, crate::story_runtime::WakeSource)> {
         match self {
-            Self::Aside { story, .. } => story.frame_wake_deadline(now, production),
+            Self::Aside { story } => story.frame_wake_deadline(now, production),
             #[cfg(feature = "diagnostics")]
             Self::Renderer => None,
             #[cfg(feature = "diagnostics")]
@@ -382,7 +363,7 @@ impl PlayerSession {
         now: impl FnMut() -> u64,
     ) -> Result<(), Error> {
         match self {
-            Self::Aside { story, .. } => story.tick_for_frame(budget, production, now)?,
+            Self::Aside { story } => story.tick_for_frame(budget, production, now)?,
             #[cfg(feature = "diagnostics")]
             Self::Renderer => {}
             #[cfg(feature = "diagnostics")]
@@ -403,7 +384,7 @@ impl PlayerSession {
                 host.ui.cancel();
                 Ok(())
             }
-            Self::Aside { story, .. } => story.close(),
+            Self::Aside { story } => story.close(),
         }
     }
 
@@ -436,32 +417,7 @@ impl PlayerSession {
 mod tests {
     use super::*;
     use crate::aside_session::AsideSessionUi;
-    use crate::saves::{DirectorySaves, SaveService, SaveStorage};
     use reel_engine::{Epoch, Session, SessionId, aside::VmLimits};
-    use std::{path::Path, sync::Arc};
-
-    mod capture_input;
-
-    fn capture_session(
-        driver: AsideSessionUi,
-        directory: &Path,
-    ) -> (PlayerSession, Arc<DirectorySaves>) {
-        use reel_core::{budget::QueueLimits, wake::WakeSignal};
-
-        const MAX_BYTES: u64 = 16 << 20;
-        let storage = Arc::new(DirectorySaves::new(directory, MAX_BYTES));
-        let service = SaveService::new(
-            storage.clone(),
-            QueueLimits {
-                max_requests: 1,
-                max_bytes: MAX_BYTES,
-            },
-            WakeSignal::new(|| {}),
-        );
-        let session = PlayerSession::aside(StoryRuntime::new(driver, Some(service)));
-        (session, storage)
-    }
-
     #[test]
     fn stage_sync_preserves_idle_ui_and_timed_waits_without_dialogue() {
         use reel_core::clock::MonoTime;
@@ -484,7 +440,7 @@ mod tests {
                 VmLimits::default(),
             )
             .unwrap();
-            let (mut bridge, root) = driver.detached_presentation().unwrap();
+            let (mut bridge, root) = crate::session::tests::mount(driver.ui());
             let mut session = PlayerSession::aside(StoryRuntime::new(driver, None));
             let settle = |session: &mut PlayerSession, bridge: &mut PresentationBridge, now| {
                 for _ in 0..1000 {
@@ -589,88 +545,6 @@ mod tests {
         };
         assert_eq!(line.lines()[0].visible_text(), "A");
         assert!(!ui.dialogue_needs_time(), "resume needs a new presentation");
-    }
-
-    #[test]
-    fn mouse_hover_during_capture_preserves_save_and_coalesces_pending_motion() {
-        use reel_ui::core::{PointerInfo, PointerState, PointerType, PointerUpdate};
-
-        let driver = AsideSessionUi::from_source(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
-            r#"use std::resume::{state,root,flow,point};
-                class World{let marker:int=1;}
-                state(World,"hover-world");root(main,"hover");
-                fn story(value:World){flow("hover-story");point("waiting");choose([{key:"done",label:"Done"}]);}
-                fn main(value:World=model(World())) {
-                    let choice=game.choice();
-                    let worker=spawn(||{
-                        await when(||choice.active);
-                        await saves.save("hover");
-                        choice.select(choice.options[0].id);
-                    });
-                    run_flow(story,value);await worker;stage.replace(text("saved"));
-                }"#,
-            "hover_save",
-            1,
-            "main",
-            "en",
-            VmLimits::default(),
-        )
-        .unwrap();
-        let (mut bridge, root) = driver.detached_presentation().unwrap();
-        let folder = tempfile::tempdir().unwrap();
-        let (mut window, storage) = capture_session(driver, folder.path());
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let mut captured = false;
-        while window.needs_tick() {
-            assert!(std::time::Instant::now() < deadline, "save did not settle");
-            window
-                .tick(
-                    SliceBudget::default(),
-                    crate::story_runtime::FrameProduction::Ready,
-                    || 0,
-                )
-                .unwrap();
-            if matches!(&window, PlayerSession::Aside { story, .. } if story.capturing()) {
-                captured = true;
-                for x in [10., 20., 30.] {
-                    window
-                        .handle_pointer(
-                            &mut bridge,
-                            PointerEvent::Move(PointerUpdate {
-                                pointer: PointerInfo {
-                                    pointer_id: None,
-                                    persistent_device_id: None,
-                                    pointer_type: PointerType::Mouse,
-                                },
-                                current: PointerState {
-                                    position: (x, 10.).into(),
-                                    ..Default::default()
-                                },
-                                coalesced: vec![],
-                                predicted: vec![],
-                            }),
-                        )
-                        .unwrap();
-                    window.after_input(&mut bridge, root).unwrap();
-                }
-                assert!(
-                    matches!(&window, PlayerSession::Aside { story, hover: Some(PointerEvent::Move(e)) }
-                    if story.capturing() && e.current.position.x == 30.)
-                );
-            }
-            window.sync(&mut bridge, root).unwrap();
-            std::thread::yield_now();
-        }
-        assert!(captured);
-        assert!(
-            matches!(&window, PlayerSession::Aside { story, hover: None }
-            if story.driver().state() == crate::aside_session::StoryState::Finished)
-        );
-        assert_eq!(storage.list().unwrap().len(), 1);
-        window.close().unwrap();
-        storage.delete("hover").unwrap();
-        assert!(folder.path().read_dir().unwrap().next().is_none());
     }
 
     #[test]

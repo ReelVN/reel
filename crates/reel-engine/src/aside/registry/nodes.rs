@@ -12,8 +12,6 @@ pub(in crate::aside) struct NodeConstructor {
     documentation: &'static str,
     pub symbol: &'static str,
     pub shape: Shape,
-    // Only nodes restored without a view factory have a logical save kind.
-    saved_kind: Option<&'static str>,
     abi_version: u32,
     pub children: bool,
 }
@@ -25,27 +23,15 @@ impl NodeConstructor {
             ..self
         }
     }
-
-    const fn unsaved(self) -> Self {
-        Self {
-            saved_kind: None,
-            ..self
-        }
-    }
 }
 
-// Derive direct lookups from the same declaration as the ordered constructor
-// list. Field capture and restoration must not scan the list for every edge.
 macro_rules! constructors {
     ($($(#[doc = $line:expr])+ $name:literal => $shape:ident($ty:literal, $abi:literal) $(.$flag:ident())?,)+) => {
-        enum ConstructorIndex { $($shape,)+ }
-
         pub(in crate::aside) const NODE_CONSTRUCTORS: &[NodeConstructor] = &[
             $(NodeConstructor {
                 documentation: aside_host::doc_comments!($($line,)+),
                 symbol: concat!("reel::", $name),
                 shape: Shape::$shape,
-                saved_kind: Some(concat!("reel.", $name)),
                 abi_version: $abi,
                 children: false,
             }$(.$flag())?,)+
@@ -65,23 +51,6 @@ macro_rules! constructors {
                     // list(virtual: true) has no separate script constructor.
                     Self::VirtualList => "reel::types::VirtualListNode",
                 }
-            }
-
-            pub(in crate::aside) fn from_saved_kind(kind: &str) -> Option<Self> {
-                let index = match kind {
-                    $(concat!("reel.", $name) => ConstructorIndex::$shape,)+
-                    _ => return None,
-                };
-                let node = &NODE_CONSTRUCTORS[index as usize];
-                node.saved_kind.map(|_| node.shape)
-            }
-
-            pub(in crate::aside) fn saved_kind(self) -> Option<&'static str> {
-                let index = match self {
-                    $(Shape::$shape => ConstructorIndex::$shape,)+
-                    Shape::VirtualList => return None,
-                };
-                NODE_CONSTRUCTORS[index as usize].saved_kind
             }
         }
     };
@@ -142,7 +111,7 @@ constructors! {
     /// size_scale multiplies every living sprite's size, including its age curve,
     /// while keeping emission positions and motion unchanged. It supports binding
     /// and tween animation through the ordinary node property system.
-    "particles" => Particles("ParticlesNode", 2).unsaved(),
+    "particles" => Particles("ParticlesNode", 2),
     /// Lay out children horizontally with common gap, padding and alignment.
     "row" => Row("FlowNode", 2).with_children(),
     /// Lay out children vertically with common gap, padding and alignment.
@@ -173,7 +142,7 @@ constructors! {
     /// stage.replace(pages);
     /// }
     /// ```
-    "page_stack" => PageStack("PageStackNode", 3).unsaved(),
+    "page_stack" => PageStack("PageStackNode", 3),
     /// Create independently focusable native tabs over fixed unique `{key,label}`
     /// records. A list of `{key, label, build}` records can also feed `page_stack`.
     /// Share value with any page stack or authored view. Each bar has its
@@ -210,7 +179,7 @@ constructors! {
     /// stage.replace(column { tabs; pages; });
     /// }
     /// ```
-    "tab_bar" => TabBar("TabBarNode", 3).unsaved(),
+    "tab_bar" => TabBar("TabBarNode", 3),
     /// Place authored pointer artwork in the cursor layer. It follows the accepted
     /// pointer position, shares node properties and does not intercept input.
     "cursor" => Cursor("Node", 2).with_children(),
@@ -288,7 +257,7 @@ constructors! {
     /// stage.replace(row(gap: 8) { viewport; bar; });
     /// }
     /// ```
-    "scrollbar" => ScrollBar("ScrollBarNode", 2).unsaved(),
+    "scrollbar" => ScrollBar("ScrollBarNode", 2),
     /// Float ordinary children beside this node's logical parent, above the scene.
     /// The parent anchors placement without measuring the popup in its flow.
     /// The floating layer uses its own opacity, blend, mask and transforms;

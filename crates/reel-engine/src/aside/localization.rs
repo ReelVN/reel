@@ -151,7 +151,7 @@ pub(super) struct Translations {
     service: Localization,
     loader: SourceLoader,
     pending: Vec<Pending>,
-    revision: Option<RootToken>,
+    pub(super) revision: Option<RootToken>,
     selected: bool,
     generation: u64,
 }

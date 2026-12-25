@@ -135,7 +135,6 @@ impl VideoDecoderFactory for VitaVideoDecoderFactory {
             end,
             video_end,
             seek_position: 0.,
-            poster: false,
             prefer_video: false,
             pcm: super::pcm_pool::PcmPool::default(),
             _active_decoder: active_decoder,
@@ -158,7 +157,6 @@ struct VitaDecoder {
     end: f64,
     video_end: f64,
     seek_position: f64,
-    poster: bool,
     prefer_video: bool,
     pcm: super::pcm_pool::PcmPool,
     // Keep last so Rust drops `player` and `frames` before releasing the slot.
@@ -225,15 +223,12 @@ impl VitaDecoder {
         }
     }
     fn audio(&mut self) -> Result<Option<AudioFrames>, String> {
-        if self.audio_done && !self.poster {
+        if self.audio_done {
             return Ok(None);
         }
         let frames = self.pcm.prepare(&self.budget)?;
         match self.player.poll_audio(frames)? {
             NativePoll::Ready(packet) => {
-                if self.poster {
-                    return Err("poster decoder admitted unexpected audio".into());
-                }
                 let rate = f64::from(packet.sample_rate);
                 let skip = ((self.seek_position - packet.pts).max(0.) * rate).ceil() as usize;
                 let keep = ((self.end - packet.pts).max(0.) * rate).ceil() as usize;
@@ -285,14 +280,6 @@ impl VideoDecoder for VitaDecoder {
         self.video_end = self.video_end.min(seconds);
         self.info.duration = Some(self.end);
     }
-    fn prepare_poster(&mut self, seconds: f64) -> Result<(), String> {
-        self.poster = true;
-        self.player.set_audio_enabled(false);
-        self.info.audio_sample_rate = None;
-        self.audio_done = true;
-        let position = seconds.min((self.video_end - 0.001).max(0.));
-        self.seek(position)
-    }
     fn poll_packet(&mut self, demand: DecodeDemand) -> Result<Poll<Option<DecodedPacket>>, String> {
         if self.stopped.load(Ordering::Acquire) {
             return Err("AvPlayer decode cancelled".into());
@@ -305,10 +292,9 @@ impl VideoDecoder for VitaDecoder {
                     self.prefer_video = false;
                     return Ok(Poll::Ready(Some(DecodedPacket::Video(video))));
                 }
-            } else if (demand.audio || self.poster)
+            } else if demand.audio
                 && let Some(audio) = self.audio()?
             {
-                // Disabled poster audio still drains native buffers internally.
                 self.prefer_video = true;
                 return Ok(Poll::Ready(Some(DecodedPacket::Audio(audio))));
             }

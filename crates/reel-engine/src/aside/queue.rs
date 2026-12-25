@@ -1,6 +1,6 @@
 //! Session queues share the VM heap budget, including replacement storage.
 use super::AdapterError;
-use aside_vm::{Heap, HeapBudgetUsage, HeapError, HeapReservation};
+use aside_vm::{Heap, HeapReservation};
 use std::{
     collections::{VecDeque, vec_deque},
     ops::{Index, IndexMut},
@@ -9,14 +9,14 @@ use std::{
 // Field order releases the allocation before refunding its reservation.
 pub(super) struct ChargedQueue<T> {
     data: VecDeque<T>,
-    charge: Option<HeapReservation>,
+    _charge: Option<HeapReservation>,
 }
 
 impl<T> Default for ChargedQueue<T> {
     fn default() -> Self {
         Self {
             data: VecDeque::new(),
-            charge: None,
+            _charge: None,
         }
     }
 }
@@ -45,7 +45,7 @@ impl<T> ChargedQueue<T> {
         data.append(&mut self.data);
         *self = Self {
             data,
-            charge: Some(charge),
+            _charge: Some(charge),
         };
         Ok(())
     }
@@ -59,13 +59,6 @@ impl<T> ChargedQueue<T> {
     }
 
     // A replacement session adopts the existing storage only after admission.
-    pub(super) fn transfer_to(&mut self, usage: &HeapBudgetUsage) -> Result<(), HeapError> {
-        if let Some(charge) = &mut self.charge {
-            *charge = usage.reserve(charge.bytes())?;
-        }
-        Ok(())
-    }
-
     pub(super) fn release_if_empty(&mut self) {
         if self.is_empty() {
             *self = Self::default();
@@ -106,10 +99,6 @@ impl<T> ChargedQueue<T> {
 
     pub(super) fn remove(&mut self, index: usize) -> Option<T> {
         self.data.remove(index)
-    }
-
-    pub(super) fn retain(&mut self, keep: impl FnMut(&T) -> bool) {
-        self.data.retain(keep);
     }
 }
 

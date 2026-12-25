@@ -102,7 +102,6 @@ impl PendingInteraction {
 }
 
 impl SessionVm {
-    // Newly prepared and restored interactions transfer their key roots here.
     // A failed response leaves the session's existing interaction intact.
     pub(super) fn accept_story_input(
         &mut self,
@@ -110,7 +109,11 @@ impl SessionVm {
         interaction: InteractionId,
         reply: StoryInput,
     ) -> Result<(), AdapterError> {
-        if let Err(error) = self.respond(ticket, HostResponse::Pending(ticket.wait_id())) {
+        if let Err(error) = self
+            .mark_input(ticket, interaction, &reply)
+            .and_then(|()| self.respond(ticket, HostResponse::Pending(ticket.wait_id())))
+        {
+            self.story.cancel_pending(interaction);
             reply.release(self.vm.heap_mut())?;
             return Err(error);
         }
