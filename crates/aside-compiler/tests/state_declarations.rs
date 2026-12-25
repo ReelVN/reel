@@ -240,7 +240,7 @@ fn static_declarations_roundtrip_metadata_and_register_current_classes_without_n
             .package()
             .constants
             .iter()
-            .any(|c| matches!(c,bc::Const::Utf8(s)if s=="profile"||s=="points"))
+            .any(|c| matches!(c,bc::Const::Utf8(s)if s.as_ref() =="profile"||s.as_ref()=="points"))
     );
     let metadata = serde_json::to_vec(compiled.resume.table()).unwrap();
     let table: ResumeTable = serde_json::from_slice(&metadata).unwrap();

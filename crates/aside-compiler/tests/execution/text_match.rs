@@ -29,7 +29,6 @@ fn typed_short_text_patterns_keep_order_in_a_packed_program() {
         choose
             .code
             .iter()
-            .map(Result::unwrap)
             .filter(|instruction| instruction.opcode == opcode as u16)
             .count()
     };

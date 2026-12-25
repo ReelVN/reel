@@ -44,7 +44,7 @@ fn compiled(source: &str) -> lowering::Compilation {
     assert!(disassembly.contains("Return"));
     for (i, function) in result.program.package().functions.iter().enumerate() {
         assert!(function.source_map.len() <= function.code.len());
-        for (pc, _) in function.code.indexed_iter().map(Result::unwrap) {
+        for (pc, _) in function.code.indexed_iter() {
             let span = result
                 .program
                 .source_at(bc::FunctionId(i as u32), bc::Pc(pc as u32))
@@ -90,7 +90,6 @@ fn consume() {
         generator
             .code
             .iter()
-            .map(Result::unwrap)
             .filter(|op| op.opcode == bc::Opcode::Yield as u16)
             .count(),
         2
@@ -106,7 +105,6 @@ fn consume() {
         let code = &consumer
             .code
             .indexed_iter()
-            .map(Result::unwrap)
             .filter(|(pc, _)| cleanup.contains(bc::Pc(*pc as u32)))
             .map(|(_, i)| i)
             .collect::<Vec<_>>();
@@ -172,7 +170,6 @@ fn source_runs_preserve_computation_and_control_flow_locations() {
         let computation: Vec<_> = compiled.program.package().functions[function.index()]
             .code
             .indexed_iter()
-            .map(Result::unwrap)
             .filter(|(_, instruction)| {
                 !matches!(
                     bc::instruction_spec(instruction.opcode).unwrap().opcode,
@@ -213,7 +210,7 @@ fn source_runs_preserve_computation_and_control_flow_locations() {
             .package()
             .constants
             .iter()
-            .filter(|c| matches!(c, bc::Const::Utf8(s) if s == "same"))
+            .filter(|c| matches!(c, bc::Const::Utf8(s) if s.as_ref() == "same"))
             .count(),
         1
     );
@@ -244,7 +241,6 @@ fn repeated_value_constants_share_slots_without_merging_object_constants() {
         function
             .code
             .iter()
-            .map(Result::unwrap)
             .filter(|instruction| instruction.opcode == bc::Opcode::MakeTuple as u16)
             .count(),
         2
@@ -253,7 +249,6 @@ fn repeated_value_constants_share_slots_without_merging_object_constants() {
 fn call_sites(f: &bc::RuntimeFunction) -> Vec<usize> {
     f.code
         .indexed_iter()
-        .map(Result::unwrap)
         .filter_map(|(pc, i)| {
             bc::instruction_spec(i.opcode)
                 .unwrap()
@@ -319,7 +314,6 @@ fn dynamic_calls_have_contiguous_windows_and_preserve_live_values() {
     let calls: Vec<_> = f
         .code
         .iter()
-        .map(Result::unwrap)
         .filter(|i| bc::instruction_spec(i.opcode).unwrap().opcode.is_call())
         .map(|i| {
             let bc::Descriptor::Call(call) = &f.descriptors[i.operands[1] as usize] else {
@@ -338,7 +332,6 @@ fn dynamic_calls_have_contiguous_windows_and_preserve_live_values() {
     let pcs: Vec<_> = f
         .code
         .indexed_iter()
-        .map(Result::unwrap)
         .filter(|(_, i)| bc::instruction_spec(i.opcode).unwrap().opcode.is_call())
         .map(|(pc, _)| pc)
         .collect();
@@ -349,23 +342,18 @@ fn dynamic_calls_have_contiguous_windows_and_preserve_live_values() {
         })
         .collect();
     assert_eq!(spans, ["one()", "two()", "one()", "take(two(), b: one())"]);
-    let saved_left = f.code.instruction(pcs[0]).unwrap().unwrap().operands[0];
+    let saved_left = f.code.instruction(pcs[0]).unwrap().operands[0];
     let add_pc = f
         .code
         .indexed_iter()
-        .map(Result::unwrap)
         .filter(|(_, i)| i.opcode == bc::Opcode::Add as u16)
         .last()
         .unwrap()
         .0;
-    assert_eq!(
-        f.code.instruction(add_pc).unwrap().unwrap().operands[1],
-        saved_left
-    );
+    assert_eq!(f.code.instruction(add_pc).unwrap().operands[1], saved_left);
     for i in &f
         .code
         .indexed_iter()
-        .map(Result::unwrap)
         .filter(|(pc, _)| *pc > pcs[0] && *pc < add_pc)
         .map(|(_, i)| i)
         .collect::<Vec<_>>()
@@ -392,13 +380,11 @@ fn branches_short_circuit_and_null_coalescing_have_explicit_edges() {
     assert!(
         f.code
             .iter()
-            .map(Result::unwrap)
             .any(|i| i.opcode == bc::Opcode::BranchNull as u16)
     );
     assert!(
         f.code
             .iter()
-            .map(Result::unwrap)
             .filter(|i| i.opcode == bc::Opcode::BranchBool as u16)
             .count()
             >= 5
@@ -424,23 +410,15 @@ fn terminal_value_subexpressions_preserve_return_and_short_circuit_edges() {
         !in_arg
             .code
             .iter()
-            .map(Result::unwrap)
             .any(|i| bc::instruction_spec(i.opcode).unwrap().opcode.is_call())
     );
     let in_eq = function(p, "in_eq");
-    assert!(
-        !in_eq
-            .code
-            .iter()
-            .map(Result::unwrap)
-            .any(|i| i.opcode == bc::Opcode::Eq as u16)
-    );
+    assert!(!in_eq.code.iter().any(|i| i.opcode == bc::Opcode::Eq as u16));
     for (name, returns) in [("in_short", 2), ("in_coalesce", 3)] {
         let f = function(p, name);
         assert_eq!(
             f.code
                 .iter()
-                .map(Result::unwrap)
                 .filter(|i| i.opcode == bc::Opcode::Return as u16)
                 .count(),
             returns
@@ -475,7 +453,6 @@ fn forward_readonly_cells_and_mutual_recursion_keep_binding_identity() {
         let init_pc = f
             .code
             .indexed_iter()
-            .map(Result::unwrap)
             .find(|(_, i)| {
                 i.opcode == bc::Opcode::BindInit as u16 && i.operands[0] == binding as u32
             })
@@ -484,7 +461,6 @@ fn forward_readonly_cells_and_mutual_recursion_keep_binding_identity() {
         let first_read_pc = f
             .code
             .indexed_iter()
-            .map(Result::unwrap)
             .find(|(_, i)| {
                 if cell {
                     bc::instruction_spec(i.opcode).unwrap().opcode.is_call()
@@ -496,7 +472,7 @@ fn forward_readonly_cells_and_mutual_recursion_keep_binding_identity() {
             .unwrap();
         assert_eq!(init_pc < first_read_pc, initialized);
         if cell {
-            assert!(f.code.iter().map(Result::unwrap).any(|i| {
+            assert!(f.code.iter().any(|i| {
                 i.opcode == bc::Opcode::CellNew as u16 && i.operands[0] == binding as u32
             }));
         } else {
@@ -519,7 +495,6 @@ fn forward_readonly_cells_and_mutual_recursion_keep_binding_identity() {
     let new_pc = outer
         .code
         .indexed_iter()
-        .map(Result::unwrap)
         .find(|(_, i)| {
             i.opcode == bc::Opcode::CellNew as u16
                 && outer.bindings[i.operands[0] as usize].name == later.name
@@ -529,14 +504,12 @@ fn forward_readonly_cells_and_mutual_recursion_keep_binding_identity() {
     let closure_pc = outer
         .code
         .indexed_iter()
-        .map(Result::unwrap)
         .find(|(_, i)| i.opcode == bc::Opcode::MakeClosure as u16)
         .map(|(pc, _)| pc)
         .unwrap();
     let init_pc = outer
         .code
         .indexed_iter()
-        .map(Result::unwrap)
         .find(|(_, i)| {
             i.opcode == bc::Opcode::BindInit as u16
                 && outer.bindings[i.operands[0] as usize].name == later.name
@@ -564,7 +537,6 @@ fn try_catch_finally_uses_shared_region_contract_and_cleanup_queries() {
     let pc = bc::Pc(
         f.code
             .indexed_iter()
-            .map(Result::unwrap)
             .find(|(_, i)| i.opcode == bc::Opcode::Return as u16)
             .map(|(pc, _)| pc)
             .unwrap() as u32,
@@ -590,7 +562,6 @@ fn try_catch_finally_uses_shared_region_contract_and_cleanup_queries() {
     assert!(
         f.code
             .iter()
-            .map(Result::unwrap)
             .any(|i| i.opcode == bc::Opcode::Rethrow as u16)
     );
 }
@@ -769,7 +740,6 @@ fn default_block_tails_nested_returns_loops_and_throw_still_compile() {
         function(p, "nested")
             .code
             .iter()
-            .map(Result::unwrap)
             .any(|i| i.opcode == bc::Opcode::Return as u16)
     );
 }
@@ -1234,7 +1204,6 @@ fn cleanup_aware_loop_edges_stay_in_their_lexical_regions() {
     assert!(
         f.code
             .iter()
-            .map(Result::unwrap)
             .filter(|i| i.opcode == bc::Opcode::Leave as u16)
             .count()
             >= 2
@@ -1259,17 +1228,15 @@ fn while_condition_targets_cover_labels_terminal_paths_and_cleanup() {
         assert!(
             !f.code
                 .iter()
-                .map(Result::unwrap)
                 .any(|i| bc::instruction_spec(i.opcode).unwrap().opcode.is_call()),
             "unreachable call in {name}"
         );
     }
     let f = function(p, "condition_continue");
-    let head = f.code.instruction(0).unwrap().unwrap().operands[0];
+    let head = f.code.instruction(0).unwrap().operands[0];
     let jump = f
         .code
         .iter()
-        .map(Result::unwrap)
         .zip(&f.source_map)
         .find(|(_, map)| {
             &source[map.span.start as usize..map.span.end as usize] == "continue outer;"
@@ -1283,18 +1250,13 @@ fn while_condition_targets_cover_labels_terminal_paths_and_cleanup() {
         let jump = f
             .code
             .iter()
-            .map(Result::unwrap)
             .zip(&f.source_map)
             .find(|(_, map)| {
                 &source[map.span.start as usize..map.span.end as usize] == "break outer;"
             })
             .unwrap()
             .0;
-        let next = f
-            .code
-            .instruction(jump.operands[0] as usize)
-            .unwrap()
-            .unwrap();
+        let next = f.code.instruction(jump.operands[0] as usize).unwrap();
         assert_eq!(next.opcode, bc::Opcode::LoadInt16 as u16);
         assert_eq!(next.operands[1], 7);
     }
@@ -1303,7 +1265,6 @@ fn while_condition_targets_cover_labels_terminal_paths_and_cleanup() {
         cleanup
             .code
             .iter()
-            .map(Result::unwrap)
             .any(|i| i.opcode == bc::Opcode::Leave as u16)
     );
     assert_eq!(cleanup.regions.len(), 1);
@@ -1316,7 +1277,6 @@ fn while_condition_targets_cover_labels_terminal_paths_and_cleanup() {
     let (pc, leave) = cleanup
         .code
         .indexed_iter()
-        .map(Result::unwrap)
         .find(|(_, i)| i.opcode == bc::Opcode::Leave as u16)
         .unwrap();
     let handler = result
@@ -1341,7 +1301,6 @@ fn while_condition_targets_cover_labels_terminal_paths_and_cleanup() {
         !function(p, "forever")
             .code
             .iter()
-            .map(Result::unwrap)
             .any(|i| i.opcode == bc::Opcode::Return as u16)
     );
 }
@@ -1385,15 +1344,9 @@ fn module_nested_bindings_roundtrip_with_initializer_identity() {
                 .iter()
                 .any(|g| g.source == identity.source)
         );
-        assert!(
-            p.functions[result.entry.index()]
-                .code
-                .iter()
-                .map(Result::unwrap)
-                .any(|i| {
-                    i.opcode == bc::Opcode::BindInit as u16 && i.operands[0] == identity.binding.0
-                })
-        );
+        assert!(p.functions[result.entry.index()].code.iter().any(|i| {
+            i.opcode == bc::Opcode::BindInit as u16 && i.operands[0] == identity.binding.0
+        }));
         initializer_locals::assert_local_structure(&module, &result);
     }
     let result = compiled("let mut i=0;while i<2{i+=1;}");
@@ -1404,7 +1357,6 @@ fn module_nested_bindings_roundtrip_with_initializer_identity() {
         initializer
             .code
             .iter()
-            .map(Result::unwrap)
             .filter(|i| i.opcode == bc::Opcode::GlobalInit as u16)
             .count(),
         1

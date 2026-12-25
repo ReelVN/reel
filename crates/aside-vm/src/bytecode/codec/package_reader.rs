@@ -1,4 +1,4 @@
-//! Package envelope, shape scan and fallible materialization.
+//! Read the package envelope and decode each section once.
 use super::*;
 
 fn get_package(r: &mut Reader<'_>) -> Result<(RuntimePackage, usize), Error> {
@@ -10,23 +10,18 @@ fn get_package(r: &mut Reader<'_>) -> Result<(RuntimePackage, usize), Error> {
         signatures: r.expected(r.counts[3])?,
         natives: r.expected(r.counts[4])?,
         modules: r.expected(r.counts[5])?,
-        functions: {
-            get_code_store(r)?;
-            let functions = r.expected(r.counts[6])?;
-            if let Some(scan) = r.code_scan.take() {
-                r.code_store = Some(scan.finish(r.function_word)?);
-            }
-            functions
-        },
+        functions: r.expected(r.counts[6])?,
         capabilities: r.expected(r.counts[7])?,
         ..RuntimePackage::default()
     };
+    r.allocation -= r.descriptor_interner.scratch_bytes();
+    r.descriptor_interner = DescriptorInterner::default();
     let sources_start = r.pos;
     package.sources = r.expected(r.counts[8])?;
     Ok((package, r.pos - sources_start))
 }
 
-/// Complete allocation-bounded shape/index scan, then fallible materialization.
+/// Decode bounded sections once, validating counts and indices as they arrive.
 /// Semantic verification and runtime capability checks are explicit next steps.
 pub fn decode(input: &[u8], limits: Limits) -> Result<RuntimePackage, Error> {
     decode_with_source_extent(input, limits).map(|(package, _)| package)
@@ -77,21 +72,10 @@ pub(in crate::bytecode) fn decode_with_source_extent(
         .try_reserve_exact(r.counts[5] as usize)
         .map_err(|_| r.error(ErrorKind::Allocation, "module count directory"))?;
     r.charge(0, r.globals.capacity() * size_of::<u32>())?;
-    let allocation_base = r.allocation;
-    let _scan = get_package(&mut r)?;
+    let (mut package, source_extent) = get_package(&mut r)?;
     if r.pos != input.len() {
         return Err(r.error(ErrorKind::Encoding, "trailing bytes"));
     }
-    // Reuse the count directory; materialization admits each unique payload.
-    let scanned_work = r.work;
-    r.pos = HEADER_BYTES;
-    r.materialize = true;
-    r.records = 0;
-    r.allocation = allocation_base;
-    r.work = scanned_work;
-    r.globals.clear();
-    r.function_word = 0;
-    let (mut package, source_extent) = get_package(&mut r)?;
     if counts(&package)? != r.counts {
         return Err(r.error(ErrorKind::Encoding, "section count mismatch"));
     }

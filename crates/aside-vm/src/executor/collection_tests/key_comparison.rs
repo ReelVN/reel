@@ -21,7 +21,7 @@ fn construction(count: u32) -> BytecodePackage {
                 }
             };
             let index = constants.len() as u32;
-            constants.push(Const::Utf8(key));
+            constants.push(Const::Utf8(key.into()));
             constants.push(Const::Int((i + pass) as i64));
             code.extend([
                 op(Opcode::LoadConst, 1, index, 0),

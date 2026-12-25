@@ -29,7 +29,7 @@ impl FunctionBuilder<'_, '_> {
     ) -> Result<(), Box<Error>> {
         if let Some((ty, optional)) = self.record_member_type(node) {
             let key = self.l.b.string(&self.l.package.symbols[name.index()])?;
-            let key = self.constant(bc::Const::Utf8(key), node)?;
+            let key = self.constant(bc::Const::Utf8(key.into()), node)?;
             if optional {
                 self.op(
                     bc::Opcode::PatternField,
@@ -195,7 +195,7 @@ impl FunctionBuilder<'_, '_> {
             PreparedLocation::Index { object, key, .. } => (object, key),
             PreparedLocation::Member { object, symbol, .. } => {
                 let name = self.l.package.symbols[symbol.index()].clone();
-                (object, self.constant(bc::Const::Utf8(name), node)?)
+                (object, self.constant(bc::Const::Utf8(name.into()), node)?)
             }
             PreparedLocation::Name { .. } => {
                 return Err(self

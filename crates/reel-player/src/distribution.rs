@@ -306,10 +306,10 @@ pub fn bind_text_archive(
         let entry = index
             .get(TEXT_POOL_ENTRY)
             .ok_or_else(|| io::Error::other("text package has no original text pool"))?;
-        if descriptor.byte_len != entry.length || descriptor.digest != entry.version {
+        if u64::from(descriptor.byte_len) != entry.length || descriptor.digest != entry.version {
             return Err(io::Error::other("text pool does not match ASB"));
         }
-        let len = usize::try_from(entry.length).map_err(io::Error::other)?;
+        let len = descriptor.byte_len as usize;
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(len).map_err(io::Error::other)?;
         bytes.resize(len, 0);

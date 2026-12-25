@@ -41,13 +41,13 @@ impl Evaluator<'_, '_> {
             CompileConstant::Bool(v) => bc::Const::Bool(*v),
             CompileConstant::Int(v) => bc::Const::Int(*v),
             CompileConstant::FloatBits(v) => bc::Const::FloatBits(*v),
-            CompileConstant::Utf8(v) => bc::Const::Utf8(self.b.string(v)?),
+            CompileConstant::Utf8(v) => bc::Const::Utf8(self.b.string(v)?.into()),
         }))
     }
 
     fn release_constant(&mut self, value: Option<bc::Const>) {
         if let Some(bc::Const::Utf8(text)) = value {
-            self.b.release_bytes(text.capacity());
+            self.b.release_bytes(text.len());
         }
     }
 

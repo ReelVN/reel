@@ -48,8 +48,11 @@ impl super::constants::Evaluator<'_, '_> {
                         bytes.extend_from_slice(piece.as_bytes());
                         self.b.release_bytes(piece.capacity());
                     }
+                    self.b.release_bytes(bytes.capacity() - bytes.len());
                     return Ok(Some(bc::Const::Utf8(
-                        String::from_utf8(bytes).expect("decoded unicode"),
+                        String::from_utf8(bytes)
+                            .expect("decoded unicode")
+                            .into_boxed_str(),
                     )));
                 }
                 _ => return Ok(None),

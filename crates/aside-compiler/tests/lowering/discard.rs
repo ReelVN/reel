@@ -5,7 +5,6 @@ fn opcodes(function: &bc::RuntimeFunction, opcode: bc::Opcode) -> usize {
     function
         .code
         .iter()
-        .map(Result::unwrap)
         .filter(|i| i.opcode == opcode as u16)
         .count()
 }
@@ -14,7 +13,6 @@ fn null_loads(program: &bc::RuntimePackage, function: &bc::RuntimeFunction) -> u
     function
         .code
         .iter()
-        .map(Result::unwrap)
         .filter(|i| {
             i.opcode == bc::Opcode::LoadConst as u16
                 && matches!(program.constants[i.operands[1] as usize], bc::Const::Null)
@@ -55,7 +53,7 @@ fn branch_and_discard_uses_keep_operand_checks_without_copying_a_bool_result() {
             .position(|f| std::ptr::eq(f, discard))
             .unwrap() as u32,
     );
-    for (pc, instruction) in discard.code.indexed_iter().map(Result::unwrap) {
+    for (pc, instruction) in discard.code.indexed_iter() {
         if instruction.opcode == bc::Opcode::BranchBool as u16 {
             let location = compiled.program.source_at(id, bc::Pc(pc as u32)).unwrap();
             assert_eq!(
@@ -122,7 +120,7 @@ fn grouped_logical_checks_keep_the_operator_span_and_children_keep_outputs() {
             .position(|f| std::ptr::eq(f, scan))
             .unwrap() as u32,
     );
-    for (pc, instruction) in scan.code.indexed_iter().map(Result::unwrap) {
+    for (pc, instruction) in scan.code.indexed_iter() {
         if instruction.opcode == bc::Opcode::BranchBool as u16 {
             let location = compiled.program.source_at(id, bc::Pc(pc as u32)).unwrap();
             assert_eq!(

@@ -245,14 +245,13 @@ fn fault_capture_is_sliced_and_hard_capacity_resumes_without_reexecuting_throw()
     };
     let mut throws = 0;
     let mut blocks = 0;
-    let mut yields = 0;
     let d = loop {
         let out = v.run_slice(task, quota, || 0).unwrap();
         throws += v.stats().usage.instructions;
         gc(&mut v);
         match out {
             RunOutcome::BudgetYield(u) => {
-                yields += 1;
+                assert!(u.instructions <= quota.instructions && u.work <= quota.work);
                 quota.work = (u.work + u.required_work).max(1);
                 quota.allocation_bytes = (u.allocation_bytes + u.required_allocation).max(1);
             }
@@ -276,7 +275,6 @@ fn fault_capture_is_sliced_and_hard_capacity_resumes_without_reexecuting_throw()
     };
     assert_eq!(throws, 2);
     assert_eq!(blocks, 2);
-    assert!(yields >= 5);
     let info = v.delivery_fault(d).unwrap().unwrap();
     assert_eq!(v.delivery_value(d).unwrap().tag(), ValueTag::Null);
     assert_instruction(

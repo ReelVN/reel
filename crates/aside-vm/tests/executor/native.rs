@@ -144,7 +144,7 @@ fn host_ticket_and_wait_are_scoped_to_vm_epoch_and_current_issue() {
 #[test]
 fn repeated_native_calls_resume_without_allocating_or_leaking_stack_values() {
     let mut v = vm(fixtures::helper_native());
-    warm_code(&v);
+
     let allocation = allocation_counter::measure(|| {
         for _ in 0..1000 {
             v.start(fixtures::ENTRY, &[], OWNER, Context::Ordinary)
@@ -591,7 +591,6 @@ fn pending_native_calls_survive_task_switches_gc_and_cancellation() {
         SessionEpoch(4),
     )
     .unwrap();
-    warm_code(&vm);
     let mut tasks: Vec<_> = (0..13)
         .map(|i| {
             vm.start(FunctionId(1), &[Value::int(i)], OWNER, Context::Ordinary)
@@ -735,7 +734,7 @@ fn native_value_hot_loop_reuses_identity_without_allocation_or_allocate_effect()
         i(Opcode::Return, 1, 0, 0),
     ];
     let mut v = vm(p);
-    warm_code(&v);
+
     let task = v
         .start(fixtures::ENTRY, &[], OWNER, Context::Ordinary)
         .unwrap();

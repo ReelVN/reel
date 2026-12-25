@@ -86,7 +86,7 @@ impl FunctionBuilder<'_, '_> {
             let ty = self.l.ty(ty, 0)?;
             self.op(bc::Opcode::CheckType, value.operand(), ty.0, 0, node)?;
             let name = self.l.b.string(name)?;
-            let name = self.constant_id(bc::Const::Utf8(name))?;
+            let name = self.constant_id(bc::Const::Utf8(name.into()))?;
             self.op(bc::Opcode::LoadConst, key.operand(), name.0, 0, node)?;
             self.l.b.push(&mut pairs, [key, value])?;
         }
@@ -102,7 +102,7 @@ impl FunctionBuilder<'_, '_> {
         )?;
         self.registers.release(window);
         let tag = self.l.b.string(tag)?;
-        let tag = self.constant_id(bc::Const::Utf8(tag))?;
+        let tag = self.constant_id(bc::Const::Utf8(tag.into()))?;
         self.op(bc::Opcode::LoadConst, tuple.start.operand(), tag.0, 0, node)?;
         let descriptor = self.descriptor(bc::Descriptor::Sequence(tuple, None))?;
         let output = self.temp()?;

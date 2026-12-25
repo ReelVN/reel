@@ -128,15 +128,15 @@ fn forward_readonly_cell_carries_initialization_and_write_contract() {
     );
     assert!(!f.bindings[0].mutable);
     assert_eq!(
-        f.code.instruction(0).unwrap().unwrap(),
+        f.code.instruction(0).unwrap(),
         Instruction::new(Opcode::CellNew, 0, 0, 0)
     );
     assert_eq!(
-        f.code.iter().map(Result::unwrap).nth(1).unwrap().opcode,
+        f.code.iter().nth(1).unwrap().opcode,
         Opcode::MakeClosure as u16
     );
     assert_eq!(
-        f.code.iter().map(Result::unwrap).nth(3).unwrap().opcode,
+        f.code.iter().nth(3).unwrap().opcode,
         Opcode::BindInit as u16
     );
     assert_eq!(
@@ -158,7 +158,7 @@ fn forward_readonly_cell_carries_initialization_and_write_contract() {
     let mut register_access = Vec::new();
     Opcode::CellNew
         .spec()
-        .visit_registers(f, &f.code.instruction(0).unwrap().unwrap(), |r, a| {
+        .visit_registers(f, &f.code.instruction(0).unwrap(), |r, a| {
             register_access.push((r, a))
         })
         .unwrap();

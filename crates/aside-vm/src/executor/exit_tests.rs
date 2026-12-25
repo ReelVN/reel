@@ -512,11 +512,6 @@ fn script_return_handles_normal_budget_clock_type_fault_and_regions() {
         v.active.frames.data.len() == 2
             && matches!(v.active.frames.data.last(), Some(Frame::Script(s)) if s.pending.is_none() && s.pc == Pc(1))
     });
-    vm.program.package().functions[1]
-        .code
-        .fetch_budgeted(1, &mut vm.code_window, &mut |_, _| true)
-        .unwrap()
-        .unwrap();
     let RunOutcome::BudgetYield(usage) = vm
         .run_slice(
             task,

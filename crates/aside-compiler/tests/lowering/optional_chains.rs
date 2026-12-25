@@ -137,7 +137,7 @@ fn trusted_native_values_calls_and_optional_chains_share_the_registry() {
         assert_eq!(cp.len(), 1);
         assert_eq!(p.natives[0], seed.package().natives[0]);
         let bc::Descriptor::Call(v) =
-            &f.descriptors[f.code.instruction(cp[0]).unwrap().unwrap().operands[1] as usize]
+            &f.descriptors[f.code.instruction(cp[0]).unwrap().operands[1] as usize]
         else {
             panic!()
         };

@@ -208,7 +208,7 @@ impl Metadata {
                 })?;
             let target = bc::FunctionId(source.initializer.function_id);
             require(
-                instructions.next().transpose()?
+                instructions.next()
                     == Some(bc::Instruction::new(bc::Opcode::Call, 0, index as u32, 0))
                     && init.descriptors[index]
                         == bc::Descriptor::Call(bc::CallDesc {
@@ -224,14 +224,13 @@ impl Metadata {
                 "project initializer order differs from metadata",
             )?;
         }
-        let load = instructions.next().expect("validated initializer length")?;
+        let load = instructions.next().expect("validated initializer length");
         require(
             load.opcode == bc::Opcode::LoadConst as u16
                 && load.operands[0] == 0
                 && load.operands[2] == 0
                 && p.constants[load.operands[1] as usize] == bc::Const::Null
-                && instructions.next().transpose()?
-                    == Some(bc::Instruction::new(bc::Opcode::Return, 0, 0, 0)),
+                && instructions.next() == Some(bc::Instruction::new(bc::Opcode::Return, 0, 0, 0)),
             Invalid,
             "project initializer terminal differs",
         )?;

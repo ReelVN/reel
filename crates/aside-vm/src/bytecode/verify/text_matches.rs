@@ -39,19 +39,7 @@ impl MatchFunctions {
         let mut optional = Budget {
             owned: budget
                 .owned
-                .saturating_add(package.text_pool.map_or(0, |pool| {
-                    usize::try_from(pool.byte_len).unwrap_or(usize::MAX)
-                }))
-                .saturating_add(
-                    package
-                        .functions
-                        .first()
-                        .and_then(|f| f.code.store())
-                        .map_or(0, |store| {
-                            let code = store.cache_stats();
-                            code.hot_limit_bytes + code.construction_scratch_bytes
-                        }),
-                )
+                .saturating_add(package.text_pool.map_or(0, |pool| pool.byte_len as usize))
                 .saturating_add(TextMatches::HEADER_BYTES),
             ..*budget
         };
@@ -188,8 +176,7 @@ impl TextMatches {
         let mut candidates = budget.vec::<Candidate>(literal_checks)?;
         let mut previous: Option<(Pc, [u32; 3])> = None;
         budget.work(code.len() as u64)?;
-        for item in code.indexed_iter() {
-            let (pc, instruction) = item?;
+        for (pc, instruction) in code.indexed_iter() {
             let [reg, next, _] = instruction.operands;
             if let Some((test_pc, [dest, source, ty])) = previous.take()
                 && instruction.opcode == Opcode::BranchBool as u16

@@ -177,8 +177,8 @@ fn tuple_constants_are_shallow_dag_values_and_not_null() {
     let mut vm = load(package(
         vec![
             Const::Int(4),
-            Const::Tuple(vec![]),
-            Const::Tuple(vec![ConstId(0), ConstId(1)]),
+            Const::Tuple(vec![].into()),
+            Const::Tuple(vec![ConstId(0), ConstId(1)].into()),
         ],
         vec![op(Opcode::LoadConst, 0, 2, 0), op(Opcode::Return, 0, 0, 0)],
         vec![],
@@ -308,7 +308,7 @@ fn dict_numeric_keys_cover_duplicates_zero_bool_and_large_int_precision() {
 #[test]
 fn dict_tuple_keys_compare_by_value_and_reject_nested_nan() {
     let mut p = dict_package(
-        vec![Const::Tuple(vec![]), Const::Tuple(vec![])],
+        vec![Const::Tuple(vec![].into()), Const::Tuple(vec![].into())],
         vec![Const::Int(1), Const::Int(2)],
     );
     let mut vm = load(p.clone());
@@ -319,7 +319,7 @@ fn dict_tuple_keys_compare_by_value_and_reject_nested_nan() {
     assert_eq!(vm.heap().info(dict).unwrap().len, 1);
     assert_eq!(vm.heap().dict_entry(dict, 0).unwrap().1.as_int(), Some(2));
     p.constants[0] = Const::FloatBits(f64::NAN.to_bits());
-    p.constants[1] = Const::Tuple(vec![ConstId(0)]);
+    p.constants[1] = Const::Tuple(vec![ConstId(0)].into());
     let mut vm = load(p);
     let task = vm
         .start(FunctionId(0), &[], RootOwner(9), Context::Ordinary)
@@ -439,7 +439,7 @@ fn named_capture_and_long_name_binding_survive_gc_mutation_and_cancellation() {
     for action in 0..4 {
         let mut p = spread_rest_package();
         p.symbols[4] = name.clone();
-        p.constants = vec![Const::Utf8(name.clone()), Const::Int(42)];
+        p.constants = vec![Const::Utf8(name.clone().into()), Const::Int(42)];
         p.functions[0].code[2] = op(Opcode::MakeDict, 2, 0, 0);
         p.functions[0].descriptors[0] = Descriptor::Dict(vec![[Reg(0), Reg(1)]]);
         let parameter = p.signatures[1].rest.take().unwrap();
@@ -562,7 +562,7 @@ fn unhashable_key_reports_a_rooted_tuple_element_path() {
     let mut p = dict_package(
         vec![
             Const::FloatBits(f64::NAN.to_bits()),
-            Const::Tuple(vec![ConstId(0)]),
+            Const::Tuple(vec![ConstId(0)].into()),
         ],
         vec![Const::Int(1), Const::Int(2)],
     );
@@ -678,7 +678,7 @@ fn dict_overwrite_keeps_structure_version_and_traces_new_value_during_mark() {
 #[test]
 fn tuple_constants_larger_than_a_mutation_are_constructed_in_budgeted_steps() {
     let p = package(
-        vec![Const::Int(1), Const::Tuple(vec![ConstId(0); 257])],
+        vec![Const::Int(1), Const::Tuple(vec![ConstId(0); 257].into())],
         vec![op(Opcode::LoadConst, 0, 1, 0), op(Opcode::Return, 0, 0, 0)],
         vec![],
         1,

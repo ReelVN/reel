@@ -930,7 +930,7 @@ fn append_declaration(
                 C::Bool(v) => aside_vm::bytecode::Const::Bool(*v),
                 C::Int(v) => aside_vm::bytecode::Const::Int(*v),
                 C::FloatBits(v) => aside_vm::bytecode::Const::FloatBits(*v),
-                C::Utf8(v) => aside_vm::bytecode::Const::Utf8(v.clone()),
+                C::Utf8(v) => aside_vm::bytecode::Const::Utf8(v.clone().into()),
             };
             text.push_str(" = ");
             text.push_str(&constant(&value));

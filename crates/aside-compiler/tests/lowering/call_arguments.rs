@@ -6,7 +6,7 @@ use aside_compiler::byte_range;
 
 fn descriptor(f: &bc::RuntimeFunction, pc: usize) -> &bc::CallDesc {
     let bc::Descriptor::Call(c) =
-        &f.descriptors[f.code.instruction(pc).unwrap().unwrap().operands[1] as usize]
+        &f.descriptors[f.code.instruction(pc).unwrap().operands[1] as usize]
     else {
         panic!("call descriptor")
     };
@@ -43,7 +43,7 @@ fn shared_operand_metadata_keeps_calls_sources_and_fresh_container_constructions
     let call_pcs = call_sites(run);
     let ids: Vec<_> = call_pcs
         .iter()
-        .map(|&pc| run.code.instruction(pc).unwrap().unwrap().operands[1])
+        .map(|&pc| run.code.instruction(pc).unwrap().operands[1])
         .collect();
     assert_eq!(ids[0], ids[1]);
     assert_ne!(ids[0], ids[2]);
@@ -63,17 +63,17 @@ fn reachable(f: &bc::RuntimeFunction, start: usize) -> Vec<bool> {
         if std::mem::replace(&mut seen[pc], true) {
             continue;
         }
-        match bc::instruction_spec(f.code.instruction(pc).unwrap().unwrap().opcode)
+        match bc::instruction_spec(f.code.instruction(pc).unwrap().opcode)
             .unwrap()
             .flow
         {
-            bc::Flow::Next => todo.push(f.code.next_pc(pc).unwrap().unwrap()),
+            bc::Flow::Next => todo.push(f.code.next_pc(pc).unwrap()),
             bc::Flow::Jump | bc::Flow::Leave => {
-                todo.push(f.code.instruction(pc).unwrap().unwrap().operands[0] as usize)
+                todo.push(f.code.instruction(pc).unwrap().operands[0] as usize)
             }
             bc::Flow::Branch => todo.extend([
-                f.code.instruction(pc).unwrap().unwrap().operands[1] as usize,
-                f.code.next_pc(pc).unwrap().unwrap(),
+                f.code.instruction(pc).unwrap().operands[1] as usize,
+                f.code.next_pc(pc).unwrap(),
             ]),
             _ => (),
         }
@@ -101,7 +101,7 @@ fn packed_arguments_capture_in_source_order_and_keep_callee_builder_live() {
     );
     let new = pcs(f, bc::Opcode::ArgsNew);
     assert_eq!(new.len(), 1);
-    let builder = f.code.instruction(new[0]).unwrap().unwrap().operands[0];
+    let builder = f.code.instruction(new[0]).unwrap().operands[0];
     let cp = call_sites(f);
     let final_pc = *cp.last().unwrap();
     let desc = descriptor(f, final_pc);
@@ -118,7 +118,6 @@ fn packed_arguments_capture_in_source_order_and_keep_callee_builder_live() {
     let append: Vec<_> = f
         .code
         .indexed_iter()
-        .map(Result::unwrap)
         .filter(|(_, i)| {
             [
                 bc::Opcode::ArgsPush as u16,
@@ -143,7 +142,7 @@ fn packed_arguments_capture_in_source_order_and_keep_callee_builder_live() {
         assert_eq!(i.operands[0], builder);
         assert_eq!(
             i.operands[1],
-            f.code.instruction(cp[index]).unwrap().unwrap().operands[0]
+            f.code.instruction(cp[index]).unwrap().operands[0]
         );
         assert!(cp[index] < *pc && *pc < cp[index + 1]);
     }
@@ -200,7 +199,7 @@ fn defaults_and_rest_closures_capture_the_declared_parameters() {
         (rest.name, rest.ty, rest.mutable)
     );
     assert!(pcs(take, bc::Opcode::CellNew).iter().all(|&pc| {
-        take.code.instruction(pc).unwrap().unwrap().operands[0] as usize
+        take.code.instruction(pc).unwrap().operands[0] as usize
             != take
                 .bindings
                 .iter()
@@ -231,11 +230,8 @@ fn optional_calls_guard_builder_and_all_argument_operations() {
         let new = pcs(f, bc::Opcode::ArgsNew)[0];
         let guards = pcs(f, bc::Opcode::BranchNull);
         let guard = *guards.iter().filter(|&&pc| pc < new).max().unwrap();
-        let null = reachable(
-            f,
-            f.code.instruction(guard).unwrap().unwrap().operands[1] as usize,
-        );
-        let nonnull = reachable(f, f.code.next_pc(guard).unwrap().unwrap());
+        let null = reachable(f, f.code.instruction(guard).unwrap().operands[1] as usize);
+        let nonnull = reachable(f, f.code.next_pc(guard).unwrap());
         for pc in pcs(f, bc::Opcode::ArgsNew)
             .into_iter()
             .chain(pcs(f, bc::Opcode::ArgsSpread))
@@ -354,11 +350,8 @@ fn terminal_spread_sources_omit_pending_append_call_and_preserve_cleanup() {
         let cp = call_sites(f);
         assert!(dom[cp[0]][spread] && dom[cp[1]][spread]);
         let pc = pcs(f, bc::Opcode::BranchBool)[0];
-        let then = reachable(f, f.code.next_pc(pc).unwrap().unwrap());
-        let otherwise = reachable(
-            f,
-            f.code.instruction(pc).unwrap().unwrap().operands[1] as usize,
-        );
+        let then = reachable(f, f.code.next_pc(pc).unwrap());
+        let otherwise = reachable(f, f.code.instruction(pc).unwrap().operands[1] as usize);
         let (terminal, continued) = if expression.starts_with("if flag{return")
             || expression.starts_with("if flag{throw")
         {

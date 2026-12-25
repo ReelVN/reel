@@ -41,7 +41,7 @@ Reads committed saves via `DirectorySaves::list/read` and prints JSON to stdout 
 
 ### `package-size`
 
-Loads an ASB and writes JSON reporting file size, bytecode capacities, execution-page cache size, and uncompressed per-module code counts to a separate output path.
+Loads an ASB and writes JSON reporting file size, bytecode capacities, constant slot bytes, and per-module instruction bytes to a separate output path.
 
 Pass `--resources DATA_ROOT` when the ASB sits directly inside an exported data directory to include `resource_indexes`:
 - `host_native`: metadata reservations measured on the host (128 MiB cap).

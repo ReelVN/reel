@@ -203,7 +203,6 @@ pub fn static_call_target(
     let instruction = f
         .code
         .instruction(pc.index())
-        .map_err(|e| ResumeError::new(e.to_string()))?
         .ok_or_else(|| ResumeError::new("resume point PC"))?;
     instruction_target(
         program,

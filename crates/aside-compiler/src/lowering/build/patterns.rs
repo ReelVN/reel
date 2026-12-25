@@ -158,7 +158,7 @@ impl FunctionBuilder<'_, '_> {
                         ));
                     };
                     let name = self.l.b.string(self.l.m.hir().text(key.span))?;
-                    let index = self.constant(bc::Const::Utf8(name), field)?;
+                    let index = self.constant(bc::Const::Utf8(name.into()), field)?;
                     let item = self.temp()?;
                     self.op(
                         bc::Opcode::IndexGet,
@@ -594,7 +594,9 @@ impl FunctionBuilder<'_, '_> {
                 continue;
             }
             let key = match field {
-                Some(field) => bc::Const::Utf8(self.l.b.string(self.l.m.hir().text(field.span))?),
+                Some(field) => {
+                    bc::Const::Utf8(self.l.b.string(self.l.m.hir().text(field.span))?.into())
+                }
                 None => bc::Const::Int(index as i64),
             };
             let part = if open {
@@ -666,9 +668,10 @@ impl FunctionBuilder<'_, '_> {
             return Ok(None);
         };
         let ty = bc::TypeId(self.l.package.types.len() as u32);
-        self.l
-            .b
-            .push(&mut self.l.package.types, bc::TypeDef::StringLiteral(text))?;
+        self.l.b.push(
+            &mut self.l.package.types,
+            bc::TypeDef::StringLiteral(text.into()),
+        )?;
         Ok(Some(ty))
     }
 }

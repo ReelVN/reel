@@ -1056,14 +1056,6 @@ mod scheduling;
 
 fn assert_instruction(vm: &Vm, location: Location, ordinal: usize) {
     let code = &vm.program().package().functions[location.code.function.index()].code;
-    let (pc, _) = code.indexed_iter().nth(ordinal).unwrap().unwrap();
+    let (pc, _) = code.indexed_iter().nth(ordinal).unwrap();
     assert_eq!(location.pc, Pc(pc as u32));
-}
-
-fn warm_code(vm: &Vm) {
-    for function in &vm.program().package().functions {
-        for word in function.code.words() {
-            word.unwrap();
-        }
-    }
 }

@@ -194,13 +194,8 @@ impl Proof {
         let i = f
             .code
             .instruction(self.pc)
-            .map_err(|_| SchemaError::Contract("default code cannot be read"))?
             .ok_or(SchemaError::Contract("default has no data result"))?;
-        self.pc = f
-            .code
-            .next_pc(self.pc)
-            .map_err(|_| SchemaError::Contract("default code cannot be read"))?
-            .unwrap();
+        self.pc = f.code.next_pc(self.pc).unwrap();
         let [a, b, _] = i.operands;
         let op = crate::bytecode::instruction_spec(i.opcode).unwrap().opcode;
         match op {

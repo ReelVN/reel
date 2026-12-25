@@ -91,9 +91,8 @@ pub(crate) fn prepare_flow<'a>(
     admit_scratch(f.code.len(), registers, count, b)?;
     let mut ops = Vec::new();
     reserve(&mut ops, f.code.len())?;
-    for item in f.code.ranged_iter() {
+    for (range, instruction) in f.code.ranged_iter() {
         b.work(1)?;
-        let (range, instruction) = item.map_err(|e| ResumeError::new(e.to_string()))?;
         ops.push(Op {
             pc: Pc(range.start as u32),
             end: Pc(range.end as u32),

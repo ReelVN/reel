@@ -79,7 +79,7 @@ fn finish(vm: &mut Vm, task: TaskId) -> DeliveryId {
 fn resident_text_is_shared_on_demand_and_unrooted_literals_are_collected() {
     for external in [false, true] {
         let constants = (0..4096)
-            .map(|i| Const::Utf8(format!("{i}:{}", "正文😀".repeat(32))))
+            .map(|i| Const::Utf8(format!("{i}:{}", "正文😀".repeat(32)).into()))
             .collect();
         let mut package = package(constants, 4095);
         let pool = external.then(|| externalize_text(&mut package).unwrap());
@@ -145,15 +145,15 @@ fn resident_text_is_shared_on_demand_and_unrooted_literals_are_collected() {
 
 #[test]
 fn colliding_text_and_bytes_keep_their_own_values_and_share_nested_tuples() {
-    let mut constants = vec![Const::Utf8("first".into()), Const::Tuple(vec![ConstId(0)])];
+    let mut constants = vec![
+        Const::Utf8("first".into()),
+        Const::Tuple(vec![ConstId(0)].into()),
+    ];
     constants.resize(4096, Const::Int(0));
-    constants.push(Const::Bytes(b"second".to_vec()));
-    constants.push(Const::Tuple(vec![
-        ConstId(1),
-        ConstId(4096),
-        ConstId(0),
-        ConstId(1),
-    ]));
+    constants.push(Const::Bytes(b"second".as_slice().into()));
+    constants.push(Const::Tuple(
+        vec![ConstId(1), ConstId(4096), ConstId(0), ConstId(1)].into(),
+    ));
     let program = verify(package(constants, 4097), Limits::default()).unwrap();
     assert_eq!(
         program.constant_cache_len(),
@@ -184,7 +184,7 @@ fn colliding_text_and_bytes_keep_their_own_values_and_share_nested_tuples() {
 fn nested_tuple_dag_survives_gc_and_releases_on_cancel() {
     let mut constants = vec![Const::Utf8("小さな物語😀".into())];
     for id in 0..80 {
-        constants.push(Const::Tuple(vec![ConstId(id), ConstId(id)]));
+        constants.push(Const::Tuple(vec![ConstId(id), ConstId(id)].into()));
     }
     let mut package = package(constants, 80);
     let pool = externalize_text(&mut package).unwrap();
@@ -288,7 +288,7 @@ fn external_text_binding_checks_identity_range_and_code_point_boundaries() {
         ErrorKind::Encoding
     );
     package.constants[0] = Const::Text {
-        offset: u64::MAX,
+        offset: u32::MAX,
         len: 2,
     };
     assert_eq!(
@@ -462,7 +462,7 @@ fn default_tuple_materialization_shares_the_cursor_through_asb_gc_and_cancel() {
     for encoded in [false, true] {
         let mut constants = vec![Const::Utf8("共用immutable😀".into())];
         for id in 0..60 {
-            constants.push(Const::Tuple(vec![ConstId(id), ConstId(id)]));
+            constants.push(Const::Tuple(vec![ConstId(id), ConstId(id)].into()));
         }
         let (mut package, support) = default_package(constants, 60);
         let pool = externalize_text(&mut package).unwrap();
@@ -534,7 +534,7 @@ fn constant_default_type_failures_report_the_native_call() {
     for aggregate in [false, true] {
         for encoded in [false, true] {
             let constants = if aggregate {
-                vec![Const::Int(7), Const::Tuple(vec![ConstId(0)])]
+                vec![Const::Int(7), Const::Tuple(vec![ConstId(0)].into())]
             } else {
                 vec![Const::Utf8("wrong type".into())]
             };
@@ -614,7 +614,7 @@ fn constant_default_type_failures_report_the_native_call() {
 
 #[test]
 fn default_cold_string_prepays_object_storage_and_reuses_the_live_pool_value() {
-    let (package, support) = default_package(vec![Const::Utf8("long😀".repeat(4096))], 0);
+    let (package, support) = default_package(vec![Const::Utf8("long😀".repeat(4096).into())], 0);
     let program = verify(package, Limits::default()).unwrap();
     let mut vm = Vm::load(program, support, VmLimits::default(), SessionEpoch(1)).unwrap();
     let task = vm

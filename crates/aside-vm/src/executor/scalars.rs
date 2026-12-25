@@ -79,7 +79,7 @@ impl Vm {
     /// Run verified instructions until a suspension or a slice boundary.
     /// Executes scalar ops, synchronous field/index/dict/binding ops, and
     /// inline script Call/Return directly against `TaskState.stack` and
-    /// resident `CodePage` slices using a local fuel counter.
+    /// function-local word slices using a local fuel counter.
     #[allow(unused_assignments)]
     pub(super) fn run_body_loop(
         &mut self,
@@ -93,11 +93,6 @@ impl Vm {
         let mut func_idx = func_id.index();
         let mut pc = frame.pc.0;
         let mut reg_base = frame.regs.base as usize;
-        let mut cached_inst = frame
-            .instruction
-            .filter(|_| frame.instruction_pc == frame.pc);
-        let mut cached_end = frame.instruction_end.0;
-        let mut code_start = self.program.package().functions[func_idx].code.start() as usize;
 
         let has_deadline = meter.budget.deadline_ns.is_some();
         let mut executed: u64 = 0;
@@ -178,7 +173,7 @@ impl Vm {
                 let rem_inst = meter.budget.instructions - meter.usage.instructions;
                 let rem_work = meter.budget.work - meter.usage.work;
                 if has_deadline && !first_step && meter.clock_steps == 0 {
-                    sync_frame_pc!(cached_inst, cached_end, None);
+                    sync_frame_pc!(None, pc, None);
                     if meter.deadline_reached(now) {
                         return Ok(ScalarStep::Budget);
                     }
@@ -192,39 +187,9 @@ impl Vm {
                 }
             }
 
-            let word = if let Some(inst) = cached_inst.take() {
-                Word::cached(inst, pc, cached_end)
-            } else {
-                let global = code_start + pc as usize;
-                if let Some((page_base, bytes)) = self.code_window.page_bytes()
-                    && global >= page_base
-                    && let Some(pair) = bytes
-                        .get((global - page_base) * 4..)
-                        .and_then(|s| s.first_chunk::<8>())
-                {
-                    Word::read(pair)
-                } else {
-                    flush_fuel!();
-                    let Some(word) = self.program.package().functions[func_idx].code.fetch_word(
-                        pc as usize,
-                        &mut self.code_window,
-                        &mut |work, alloc| meter.take(0, work, alloc),
-                    )?
-                    else {
-                        sync_frame_pc!(None, 0, None);
-                        return Ok(ScalarStep::Budget);
-                    };
-                    fuel = compute_fuel(meter, first_step);
-                    budget_starved = (meter.budget.instructions - meter.usage.instructions) == 0
-                        || (meter.budget.work - meter.usage.work) == 0;
-                    if fuel == 0 && !budget_starved {
-                        cached_inst = Some(word.instruction(pc));
-                        cached_end = word.end(pc);
-                        continue;
-                    }
-                    word
-                }
-            };
+            let word = self.program.package().functions[func_idx]
+                .code
+                .word(pc as usize);
 
             let op_u8 = word.opcode();
             let next_pc = word.end(pc);
@@ -619,9 +584,6 @@ impl Vm {
                 func_idx = func_id.index();
                 pc = top.pc.0;
                 reg_base = top.regs.base as usize;
-                cached_inst = top.instruction.filter(|_| top.instruction_pc == top.pc);
-                cached_end = top.instruction_end.0;
-                code_start = self.program.package().functions[func_idx].code.start() as usize;
                 fuel = compute_fuel(meter, false);
                 continue;
             }

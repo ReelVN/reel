@@ -1,4 +1,19 @@
-//! Shared zlib streaming and accounting for debug sources and execution pages.
+//! Streaming zlib for optional debug sources.
+use miniz_oxide::inflate::{
+    TINFLStatus,
+    core::{DecompressorOxide, decompress, inflate_flags},
+};
+
+pub(super) const INFLATE_WORKSPACE_BYTES: usize = size_of::<DecompressorOxide>();
+
+pub(super) fn inflate_source(source: &[u8], output: &mut [u8]) -> bool {
+    let mut state = Box::new(DecompressorOxide::new());
+    let flags = inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER
+        | inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
+    let (status, consumed, written) = decompress(&mut state, source, output, 0, flags);
+    status == TINFLStatus::Done && consumed == source.len() && written == output.len()
+}
+
 use super::{Error, ErrorKind};
 use miniz_oxide::deflate::core::{
     CompressorOxide, TDEFLFlush, TDEFLStatus, compress_to_output, create_comp_flags_from_zip_params,

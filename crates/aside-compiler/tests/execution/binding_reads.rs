@@ -110,7 +110,6 @@ fn immutable_member_receivers_survive_gc_at_every_small_slice() {
                 vm.program().package().functions[location.code.function.index()]
                     .code
                     .instruction(location.pc.index())
-                    .unwrap()
                     .is_some_and(|instruction| instruction.opcode == bc::Opcode::GetFieldIC as u16)
             }) {
                 member_yields += 1;

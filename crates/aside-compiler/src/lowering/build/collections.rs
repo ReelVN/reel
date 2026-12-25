@@ -189,7 +189,7 @@ impl FunctionBuilder<'_, '_> {
                         .l
                         .b
                         .string(self.l.m.hir().name(token.name.expect("field name")))?;
-                    self.constant_to(bc::Const::Utf8(text), field, Demand::Into(key_slot))?;
+                    self.constant_to(bc::Const::Utf8(text.into()), field, Demand::Into(key_slot))?;
                     true
                 }
                 h::FieldKey::Expression(key) => self.value_into(key, depth, key_slot)?,

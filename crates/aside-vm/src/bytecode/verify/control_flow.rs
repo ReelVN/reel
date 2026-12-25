@@ -58,7 +58,7 @@ pub(super) fn validate_regions(
                     f.code
                         .previous_pc(cleanup.end.index())
                         .expect("cleanup boundary"),
-                )?
+                )
                 .expect("verified PC");
             check(
                 end.opcode == Opcode::EndFinally as u16 && end.operands[0] as usize == index,

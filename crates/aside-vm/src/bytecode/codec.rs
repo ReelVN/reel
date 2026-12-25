@@ -1,8 +1,5 @@
-//! Explicit little-endian wire codec. The first pass materializes no payloads.
+//! Explicit little-endian wire codec. Each function owns its words.
 mod package_reader;
-use super::code_residency::{
-    CodeBlock, CodeLayout, CodeScan, CodeStore, CodeStoreBuilder, PAGE_WORDS,
-};
 use super::*;
 pub use package_reader::decode;
 pub(super) use package_reader::decode_with_source_extent;
@@ -28,8 +25,6 @@ struct Writer {
     #[cfg(test)]
     unverified_fixture: bool,
     records: u64,
-    code_store: Option<Arc<CodeStore>>,
-    function_word: u32,
     limits: Limits,
 }
 impl Writer {
@@ -101,7 +96,6 @@ struct Reader<'a> {
     input: &'a [u8],
     pos: usize,
     limits: Limits,
-    materialize: bool,
     records: u32,
     allocation: usize,
     work: u64,
@@ -114,9 +108,6 @@ struct Reader<'a> {
     code: u32,
     regions: u32,
     global_bound: u32,
-    code_scan: Option<CodeScan>,
-    code_store: Option<Arc<CodeStore>>,
-    function_word: u32,
     descriptor_interner: DescriptorInterner,
 }
 impl<'a> Reader<'a> {
@@ -125,7 +116,6 @@ impl<'a> Reader<'a> {
             input,
             pos: 0,
             limits,
-            materialize: false,
             records: 0,
             allocation: 0,
             work: 0,
@@ -138,9 +128,6 @@ impl<'a> Reader<'a> {
             code: 0,
             regions: 0,
             global_bound: 0,
-            code_scan: None,
-            code_store: None,
-            function_word: 0,
             descriptor_interner: DescriptorInterner::default(),
         }
     }
@@ -282,21 +269,21 @@ impl<T: Wire> Wire for Option<T> {
 impl<T: Wire> Wire for Vec<T> {
     const MIN: usize = 4;
     fn put(&self, w: &mut Writer) -> Result<(), Error> {
-        put_vec_with(self, w, |value, writer| value.put(writer))
+        put_vec_with(self, self.capacity(), w, Wire::put)
     }
     fn get(r: &mut Reader<'_>) -> Result<Self, Error> {
         counted_vec(r).map(|(values, _)| values)
     }
 }
 fn put_vec_with<T: Wire>(
-    values: &Vec<T>,
+    values: &[T],
+    capacity: usize,
     w: &mut Writer,
     mut put: impl FnMut(&T, &mut Writer) -> Result<(), Error>,
 ) -> Result<(), Error> {
     w.capacity(
         values.len(),
-        values
-            .capacity()
+        capacity
             .checked_mul(size_of::<T>())
             .ok_or_else(|| Error::new(ErrorKind::Limit, "vector capacity"))?,
     )?;
@@ -317,46 +304,41 @@ fn counted_vec_with<T: Wire>(
 ) -> Result<(Vec<T>, usize), Error> {
     let count = r.count::<T>()?;
     let mut out = Vec::new();
-    if r.materialize {
-        out.try_reserve_exact(count)
-            .map_err(|_| r.error(ErrorKind::Allocation, "vector reservation"))?;
-        r.charge(
-            0,
-            (out.capacity() - count)
-                .checked_mul(size_of::<T>())
-                .ok_or_else(|| r.error(ErrorKind::Limit, "capacity overflow"))?,
-        )?;
-    }
+    out.try_reserve_exact(count)
+        .map_err(|_| r.error(ErrorKind::Allocation, "vector reservation"))?;
+    r.charge(
+        0,
+        (out.capacity() - count)
+            .checked_mul(size_of::<T>())
+            .ok_or_else(|| r.error(ErrorKind::Limit, "capacity overflow"))?,
+    )?;
     for _ in 0..count {
-        let x = get(r)?;
-        if r.materialize {
-            out.push(x);
-        }
+        out.push(get(r)?);
     }
     Ok((out, count))
+}
+fn put_text(text: &str, capacity: usize, w: &mut Writer) -> Result<(), Error> {
+    w.capacity(1, capacity)?;
+    u32::try_from(text.len())
+        .map_err(|_| Error::new(ErrorKind::Limit, "string length"))?
+        .put(w)?;
+    w.write(text.as_bytes())
 }
 impl Wire for String {
     const MIN: usize = 4;
     fn put(&self, w: &mut Writer) -> Result<(), Error> {
-        w.capacity(1, self.capacity())?;
-        u32::try_from(self.len())
-            .map_err(|_| Error::new(ErrorKind::Limit, "string length"))?
-            .put(w)?;
-        w.write(self.as_bytes())
+        put_text(self, self.capacity(), w)
     }
     fn get(r: &mut Reader<'_>) -> Result<Self, Error> {
         let count = u32::get(r)?;
         r.charge(1, count as usize)?;
-        let materialize = r.materialize;
         let mut out = String::new();
         let text = std::str::from_utf8(r.take(count as usize)?)
             .map_err(|_| Error::new(ErrorKind::Encoding, "invalid UTF-8"))?;
-        if materialize {
-            out.try_reserve_exact(text.len())
-                .map_err(|_| Error::new(ErrorKind::Allocation, "string reservation"))?;
-            out.push_str(text);
-            r.charge(0, out.capacity() - count as usize)?;
-        }
+        out.try_reserve_exact(text.len())
+            .map_err(|_| Error::new(ErrorKind::Allocation, "string reservation"))?;
+        out.push_str(text);
+        r.charge(0, out.capacity() - count as usize)?;
         Ok(out)
     }
 }
@@ -460,18 +442,14 @@ fn get_source_map(r: &mut Reader<'_>, expected: u32) -> Result<CompactSourceMap,
         return Ok(CompactSourceMap::default());
     }
     let len = u32::get(r)? as usize;
+    if count as usize > len / 4 {
+        return Err(r.error(ErrorKind::Encoding, "source map needs four deltas per run"));
+    }
     r.charge(
         count,
         CompactSourceMap::planned_capacity(count as usize, len)?,
     )?;
-    let materialize = r.materialize;
-    let bytes = r.take(len)?;
-    if materialize {
-        CompactSourceMap::from_encoded(bytes, count)
-    } else {
-        CompactSourceMap::scan(bytes, count)?;
-        Ok(CompactSourceMap::default())
-    }
+    CompactSourceMap::from_encoded(r.take(len)?, count)
 }
 fn put_function(
     code: &FunctionDef<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
@@ -496,20 +474,16 @@ fn put_function(
     code.captures.put(w)?;
     code.bindings.put(w)?;
     put_descriptors(&code.descriptors, w)?;
-    let words = CodeLayout::word_count(&code.code)?;
-    w.capacity(0, code.code.capacity_bytes())?;
-    let start = w.function_word;
-    start.put(w)?;
-    u32::try_from(words)
-        .map_err(|_| Error::new(ErrorKind::Limit, "code words"))?
-        .put(w)?;
-    w.function_word = w
-        .function_word
-        .checked_add(words as u32)
-        .ok_or_else(|| Error::new(ErrorKind::Limit, "code range"))?;
-    if code.code.runtime_words().is_some()
-        || (w.bytes.is_none() && w.digest.is_none() && w.code_store.is_none())
-    {
+    if let Some(words) = code.code.runtime_words() {
+        w.capacity(words.len(), code.code.capacity_bytes())?;
+        (words.len() as u32).put(w)?;
+        if w.digest.is_none() && w.bytes.is_none() {
+            w.advance(std::mem::size_of_val(words))?;
+        } else {
+            for word in words {
+                word.put(w)?;
+            }
+        }
         put_pc_metadata(code, w, Ok)?;
     } else {
         let raw = code.code.editable().expect("editable code");
@@ -525,7 +499,19 @@ fn put_function(
         )?;
         let mut pcs = Vec::new();
         CompactCode::ordinal_pcs(raw, &mut pcs)?;
+        let count = pcs[raw.len()];
+        w.capacity(count as usize, code.code.capacity_bytes())?;
+        count.put(w)?;
         let unverified = w.unverified_fixture();
+        if w.bytes.is_some() || w.digest.is_some() {
+            CompactCode::emit_words(raw, &pcs, unverified, |word| word.put(w))?;
+        } else {
+            w.advance(
+                (count as usize)
+                    .checked_mul(4)
+                    .ok_or_else(|| Error::new(ErrorKind::Limit, "word bytes"))?,
+            )?;
+        }
         put_pc_metadata(code, w, |target| {
             super::compact::encode_pc(&pcs, target, unverified)
         })?;
@@ -554,20 +540,18 @@ fn get_descriptors(r: &mut Reader<'_>, expected: u32) -> Result<SharedDescriptor
         .ok_or_else(|| r.error(ErrorKind::Limit, "descriptor slot capacity"))?;
     r.charge(count, slots)?;
     let mut out = SharedDescriptors::default();
-    if r.materialize {
-        out.entries
-            .try_reserve_exact(count as usize)
-            .map_err(|_| r.error(ErrorKind::Allocation, "descriptor slots"))?;
+    if count as usize > r.input.len() - r.pos {
+        return Err(r.error(
+            ErrorKind::Truncated,
+            "descriptor count exceeds remaining input",
+        ));
     }
+    out.entries
+        .try_reserve_exact(count as usize)
+        .map_err(|_| r.error(ErrorKind::Allocation, "descriptor slots"))?;
     for _ in 0..count {
         let before = r.allocation;
         let value = Descriptor::get(r)?;
-        if !r.materialize {
-            // Payloads are scanned without allocation. Materialization admits each
-            // unique object and its interner scratch before retaining it.
-            r.allocation = before;
-            continue;
-        }
         if let Some(shared) = r.descriptor_interner.get(&value) {
             r.allocation = before;
             out.entries.push(shared);
@@ -611,7 +595,8 @@ fn put_pc_metadata(
         let mut size = 0usize;
         let entries = || {
             code.source_map.entries().map(|mut entry| {
-                entry.pc = map(entry.pc)?;
+                entry.pc =
+                    map(entry.pc).map_err(|_| Error::new(ErrorKind::Source, "source map PC"))?;
                 Ok(entry)
             })
         };
@@ -659,58 +644,46 @@ impl Wire for RuntimeFunction {
             captures: r.expected(lens[0])?,
             bindings: r.expected(lens[1])?,
             descriptors: get_descriptors(r, lens[2])?,
-            code: CompactCode::get(r)?,
+            code: get_code(r)?,
             regions: r.expected(lens[4])?,
             source_map: get_source_map(r, lens[5])?,
         };
-        if r.materialize
-            && [
-                out.captures.len(),
-                out.bindings.len(),
-                out.descriptors.len(),
-                out.code.len(),
-                out.regions.len(),
-                out.source_map.len(),
-            ] != lens.map(|x| x as usize)
+        if [
+            out.captures.len(),
+            out.bindings.len(),
+            out.descriptors.len(),
+            out.code.len(),
+            out.regions.len(),
+            out.source_map.len(),
+        ] != lens.map(|x| x as usize)
         {
             return Err(r.error(ErrorKind::Encoding, "function count mismatch"));
         }
         Ok(out)
     }
 }
-impl Wire for CompactCode {
-    fn put(&self, w: &mut Writer) -> Result<(), Error> {
-        w.capacity(self.end_pc(), self.capacity_bytes())?;
-        (self.end_pc() as u32).put(w)?;
-        for word in self.words() {
-            word?.put(w)?;
-        }
-        Ok(())
+fn get_code(r: &mut Reader<'_>) -> Result<CompactCode, Error> {
+    let count = r.code;
+    let len = r.count::<u32>()?;
+    r.code = len as u32;
+    let bytes = r.take(len * 4)?;
+    r.charge(0, CompactCode::allocation(bytes.len()) - bytes.len())?;
+    let words: Arc<[u32]> = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(u32::from_le_bytes)
+        .collect();
+    let actual = CompactCode::try_scan_words_checked(
+        len,
+        |pc| Ok(words[pc]),
+        |_, i, spec| check_instruction_indices(i, spec, r),
+    )?;
+    if actual != count as usize {
+        return Err(r.error(ErrorKind::Encoding, "instruction count mismatch"));
     }
-    fn get(r: &mut Reader<'_>) -> Result<Self, Error> {
-        let start = u32::get(r)?;
-        let words = u32::get(r)?;
-        let count = r.code;
-        if start != r.function_word {
-            return Err(r.error(ErrorKind::Encoding, "noncontiguous function code"));
-        }
-        r.function_word = start
-            .checked_add(words)
-            .ok_or_else(|| r.error(ErrorKind::Limit, "function code range"))?;
-        r.code = words;
-        if let Some(mut scan) = r.code_scan.take() {
-            let actual = scan.function(start, r.function_word, |i, spec| {
-                check_instruction_indices(i, spec, r)
-            })?;
-            if actual != count as usize {
-                return Err(r.error(ErrorKind::Encoding, "instruction count mismatch"));
-            }
-            r.code_scan = Some(scan);
-            return Ok(CompactCode::default());
-        }
-        let store = r.code_store.as_ref().expect("scanned execution store");
-        CompactCode::from_store(store.clone(), start, words, count)
-    }
+    Ok(CompactCode::admitted(words, count))
 }
 fn check_instruction_indices(
     instruction: &Instruction,
@@ -733,161 +706,6 @@ fn check_instruction_indices(
         }
     }
     Ok(())
-}
-fn prepare_code_store(
-    package: &BytecodePackage<
-        impl InstructionSequence,
-        impl SourceMapSequence,
-        impl DescriptorSequence,
-    >,
-    limits: Limits,
-    owned: usize,
-    #[cfg(test)] unverified: bool,
-) -> Result<Arc<CodeStore>, Error> {
-    if let Some(store) = package
-        .functions
-        .first()
-        .and_then(|f| f.code.runtime_store())
-        && package.functions.iter().all(|f| {
-            f.code
-                .runtime_store()
-                .is_some_and(|other| Arc::ptr_eq(store, other))
-        })
-    {
-        return Ok(store.clone());
-    }
-    let layout = CodeLayout::measure(package.functions.iter().map(|f| &f.code))?;
-    limits.allocation(
-        owned.checked_add(layout.capacity_bytes()?),
-        "code packing capacity",
-    )?;
-    if u64::from(layout.words) * 4 > limits.max_work {
-        return Err(Error::new(ErrorKind::Limit, "code packing work"));
-    }
-    let mut builder = CodeStoreBuilder::new(layout)?;
-    #[cfg(not(test))]
-    let unverified = false;
-    for f in &package.functions {
-        if let Some(words) = f.code.runtime_words() {
-            builder.append(words)?;
-        } else {
-            builder.append_ordinal(f.code.editable().expect("editable code"), unverified)?;
-        }
-    }
-    builder.finish()
-}
-fn put_code_store(
-    package: &BytecodePackage<
-        impl InstructionSequence,
-        impl SourceMapSequence,
-        impl DescriptorSequence,
-    >,
-    w: &mut Writer,
-) -> Result<(), Error> {
-    let store = w.code_store.clone().or_else(|| {
-        package
-            .functions
-            .first()
-            .and_then(|f| f.code.runtime_store())
-            .cloned()
-    });
-    if let Some(store) = store {
-        w.capacity(
-            store.words_len() as usize + store.blocks().len(),
-            store.cache_stats().cold_capacity_bytes,
-        )?;
-        store.words_len().put(w)?;
-        (store.blocks().len() as u32).put(w)?;
-        for block in store.blocks() {
-            block.offset.put(w)?;
-            block.len.put(w)?;
-        }
-        (store.packed().len() as u32).put(w)?;
-        w.write(store.packed())?;
-    } else {
-        // Editable IR is measured before verification. Use a conservative wire
-        // bound without compressing or allocating a second copy of its code.
-        let layout = CodeLayout::measure(package.functions.iter().map(|f| &f.code))?;
-        layout.words.put(w)?;
-        (layout.blocks as u32).put(w)?;
-        for _ in 0..layout.blocks {
-            0u32.put(w)?;
-            0u32.put(w)?;
-        }
-        let upper = layout.packed_bound;
-        (upper as u32).put(w)?;
-        // Measuring has neither an output vector nor a digest.
-        debug_assert!(w.bytes.is_none() && w.digest.is_none());
-        w.len = w
-            .len
-            .checked_add(upper)
-            .ok_or_else(|| Error::new(ErrorKind::Limit, "encoded size"))?;
-        if w.len > w.max || w.len as u64 > w.limits.max_work {
-            return Err(Error::new(ErrorKind::Limit, "encoded byte/work limit"));
-        }
-    }
-    Ok(())
-}
-fn get_code_store(r: &mut Reader<'_>) -> Result<(), Error> {
-    let words = u32::get(r)?;
-    let blocks = r.count::<CodeBlock>()?;
-    if blocks != (words as usize).div_ceil(PAGE_WORDS) {
-        return Err(r.error(ErrorKind::Encoding, "execution page count"));
-    }
-    let mut directory = Vec::new();
-    if r.materialize {
-        r.take(blocks * CodeBlock::MIN)?;
-    } else {
-        directory
-            .try_reserve_exact(blocks)
-            .map_err(|_| r.error(ErrorKind::Allocation, "execution page directory"))?;
-        for _ in 0..blocks {
-            directory.push(CodeBlock::get(r)?);
-        }
-    }
-    let packed = u32::get(r)? as usize;
-    r.charge(0, packed)?;
-    let scratch = if words == 0 {
-        0
-    } else {
-        CodeStore::construction_scratch_bytes()
-    };
-    let allocation = CodeStore::planned_capacity_bytes(words, packed, blocks)?
-        .checked_add(scratch)
-        .ok_or_else(|| r.error(ErrorKind::Limit, "execution construction capacity"))?;
-    r.charge(
-        words,
-        allocation.saturating_sub(packed + blocks * size_of::<CodeBlock>()),
-    )?;
-    r.work = r
-        .work
-        .checked_add(u64::from(words) * 4)
-        .ok_or_else(|| r.error(ErrorKind::Limit, "execution scan work"))?;
-    if r.work > r.limits.max_work {
-        return Err(r.error(ErrorKind::Limit, "execution scan work"));
-    }
-    let bytes = r.take(packed)?;
-    if !r.materialize {
-        let mut data = Vec::new();
-        data.try_reserve_exact(packed)
-            .map_err(|_| r.error(ErrorKind::Allocation, "compressed execution words"))?;
-        data.extend_from_slice(bytes);
-        r.code_scan = Some(CodeScan::new(words, data, directory)?);
-    }
-    Ok(())
-}
-impl Wire for CodeBlock {
-    const MIN: usize = 8;
-    fn put(&self, w: &mut Writer) -> Result<(), Error> {
-        self.offset.put(w)?;
-        self.len.put(w)
-    }
-    fn get(r: &mut Reader<'_>) -> Result<Self, Error> {
-        Ok(Self {
-            offset: u32::get(r)?,
-            len: u32::get(r)?,
-        })
-    }
 }
 pub(super) fn shared_descriptor_capacity(
     package: &BytecodePackage<
@@ -939,7 +757,6 @@ fn put_package_prefix<C: InstructionSequence, S: SourceMapSequence, D: Descripto
     code.signatures.put(w)?;
     code.natives.put(w)?;
     code.modules.put(w)?;
-    put_code_store(code, w)?;
     w.capacity(
         0,
         shared_descriptor_capacity(code, |bytes| w.scratch(bytes))?,
@@ -1036,14 +853,9 @@ pub(super) fn encode_verified(program: &VerifiedProgram, limits: Limits) -> Resu
     }
     let stats = program.stats();
     let package = program.package();
-    // The shared store is already in canonical wire order. Loaded debug
-    // sources may have used a different compression, so measure their output.
-    let measured = package
-        .functions
-        .first()
-        .and_then(|f| f.code.runtime_store())
-        .filter(|_| program.has_canonical_encoded_size())
-        .map(|_| (stats.encoded_bytes, stats.records));
+    let measured = program
+        .has_canonical_encoded_size()
+        .then_some((stats.encoded_bytes, stats.records));
     encode_fields(package, limits, stats.owned_capacity_bytes, measured)
 }
 fn encode_fields(
@@ -1076,21 +888,6 @@ fn encode_fields_impl(
     measured: Option<(usize, u64)>,
     #[cfg(test)] unverified_fixture: bool,
 ) -> Result<Vec<u8>, Error> {
-    let borrowed = package
-        .functions
-        .first()
-        .and_then(|f| f.code.runtime_store())
-        .is_some();
-    let store = prepare_code_store(
-        package,
-        limits,
-        owned,
-        #[cfg(test)]
-        unverified_fixture,
-    )?;
-    let owned = owned
-        .checked_add(if borrowed { 0 } else { store.capacity_bytes() })
-        .ok_or_else(|| Error::new(ErrorKind::Limit, "encoding code capacity"))?;
     let wire_bytes = if let Some((bytes, records)) = measured {
         if bytes > limits.max_bytes || bytes as u64 > limits.max_work {
             return Err(Error::new(ErrorKind::Limit, "encoded byte/work limit"));
@@ -1111,8 +908,6 @@ fn encode_fields_impl(
             #[cfg(test)]
             unverified_fixture,
             records: 0,
-            code_store: Some(store.clone()),
-            function_word: 0,
             limits,
         };
         put_package(package, &mut measure)?;
@@ -1140,11 +935,8 @@ fn encode_fields_impl(
         #[cfg(test)]
         unverified_fixture,
         records: 0,
-        code_store: None,
-        function_word: 0,
         limits,
     };
-    w.code_store = Some(store);
     w.write(MAGIC)?;
     package.format_version.put(&mut w)?;
     package.language_version.put(&mut w)?;
@@ -1181,23 +973,13 @@ pub(super) fn measure_with_source_extent(
         digest: None,
         bytes: None,
         len: HEADER_BYTES,
-        max: if package
-            .functions
-            .iter()
-            .any(|f| f.code.runtime_words().is_some())
-        {
-            limits.max_bytes
-        } else {
-            isize::MAX as usize
-        },
+        max: limits.max_bytes,
         capacity: size_of::<BytecodePackage>(),
         shared_descriptor: false,
         retained: 0,
         #[cfg(test)]
         unverified_fixture: false,
         records: 0,
-        code_store: None,
-        function_word: 0,
         limits,
     };
     if let Some(bytes) = source_extent {
@@ -1240,17 +1022,8 @@ pub(crate) fn identity(
         #[cfg(test)]
         unverified_fixture: false,
         records: 0,
-        code_store: None,
-        function_word: 0,
         limits,
     };
-    writer.code_store = Some(prepare_code_store(
-        package,
-        limits,
-        0,
-        #[cfg(test)]
-        false,
-    )?);
     package.format_version.put(&mut writer)?;
     package.language_version.put(&mut writer)?;
     package.host_abi_version.put(&mut writer)?;
@@ -1274,8 +1047,6 @@ pub(super) fn decoded_identity(input: &[u8], limits: Limits) -> Result<[u8; 32],
         #[cfg(test)]
         unverified_fixture: false,
         records: 0,
-        code_store: None,
-        function_word: 0,
         limits,
     };
     writer.write(&input[MAGIC.len()..MAGIC.len() + 3 * size_of::<u32>() + size_of::<u64>()])?;

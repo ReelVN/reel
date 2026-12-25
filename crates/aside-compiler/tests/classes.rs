@@ -363,7 +363,6 @@ fn class_initialization_and_exception_cleanup_run_once_across_slices() {
         let references = function
             .code
             .iter()
-            .map(Result::unwrap)
             .filter(|op| op.opcode == bc::Opcode::SuperRef as u16)
             .count();
         assert_eq!((bindings, references), (expected, expected), "{name}");

@@ -7,19 +7,18 @@ The compiler and VM share this binary format (rebuild artifacts on format change
 All integers are little-endian. Vectors and UTF-8 strings use `u32` lengths; `bool` and `Option` tags use `u8` (`0`/`1`); enums use explicit `u8` tags; records pack without padding; registers are `u8` and other IDs are `u32`; wire and runtime PCs address `u32` execution words.
 
 - **68-byte header**: `ASIDBC02` (8 bytes), format/language/host ABI versions (`3×u32`), `content_version` (`u64`), total encoded bytes (`u32`), and nine section counts (`9×u32`).
-- **Payload prefix**: optional `TextPoolDescriptor` (`u8` presence; when `1`, `u64` byte length + 32-byte BLAKE3 digest).
+- **Payload prefix**: optional `TextPoolDescriptor` (`u8` presence; when `1`, `u32` byte length + 32-byte BLAKE3 digest).
 - **Sections** (each repeats its `u32` count, matching the header): symbols, types, constants, signatures, natives, modules, functions, capabilities, and sources.
 
 Record layouts follow `model.rs`:
 - **Module**: global count, then path, imports, exports, globals, and initializer.
-- **Function**: counts for captures/bindings/descriptors/code/regions/source_map, `register_count`, then module, name, kind, signature, context, and the six tables. Code count is logical instructions; the code table entry is `(word_start: u32, word_len: u32)`.
-- **Shared code** (between modules and functions): total words (`u32`), block count (`u32`), `(offset, length)` pairs (`2×u32` each), packed byte length (`u32`), and independent zlib blocks (each inflating to `32 KiB` except the final block). Function ranges partition the word stream in declaration order; instructions may cross block boundaries.
+- **Function**: counts for captures/bindings/descriptors/code/regions/source_map, `register_count`, then module, name, kind, signature, context, and the six tables. Code count is logical instructions. The code table contains a `u32` word count followed by little-endian words in execution order.
 - **Source map**: `u32` run count, then (if nonempty) `u32` packed byte length and packed runs. Every 32 runs reset previous PC/file/start to `0`; each run encodes four shortest unsigned LEB128 zigzag deltas (PC, file, start from previous; end from current start). Runtime lookup binary-searches a sparse `(PC, byte offset)` index and decodes at most 32 runs.
 - **Source file**: `SymbolId` path (`u32`), uncompressed UTF-8 length (`u32`), compressed length (`u32`), and a level-1 zlib stream.
 
 | Record | Tags |
 | --- | --- |
-| `Const` | `0 Null`, `1 Bool`, `2 Int64`, `3 Float64Bits`, `4 Utf8`, `5 Bytes`, `6 Tuple`, `7 Text(u64 offset, u32 length)` |
+| `Const` | `0 Null`, `1 Bool`, `2 Int64`, `3 Float64Bits`, `4 Utf8`, `5 Bytes`, `6 Tuple`, `7 Text(u32 offset, u32 length)` |
 | `TypeDef` | `0 Builtin`, `1 Tuple`, `2 Union`, `3 Function`, `4 Named`, `5 StringLiteral`, `6 Record`, `7 Array`, `8 Record (optional fields)` |
 | `FunctionKind` | `0 Plain`, `1 Async` (reserved), `2 Generator`, `3 Native(u32 NativeId)` |
 | `Context` | `0 Ordinary`, `1 NoWait`, `2 Derived`, `3 Init` |
@@ -57,7 +56,7 @@ Integer immediates use two’s-complement field bits without extensions. A range
 
 Field sites cache positions and method resolution. Named arguments use the same binding rules as packed arguments. A call site must check the identity of a dynamically resolved callable before reusing a target. Caches do not keep guest objects alive.
 
-Editable instructions use ordinal labels. Assembly rebases branches, exception ranges and source runs to word PCs together. The boundary bitmap admits heads and the exclusive end of a range. No target may enter an extension. The current store compresses the stream with an 8 MiB page cache per verified program.
+Editable instructions use ordinal labels. Assembly rebases branches, exception ranges and source runs to word PCs together. A word tagged `ExtraArg` cannot start an instruction. Range ends may equal the function’s word count.
 
 Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b` `BindingId`, `c` `CaptureId`, `q` typed descriptor, `p` `Pc`. Suspend column: `W` external wait, `Y` generator yield, `T` thread suspend.
 
@@ -168,4 +167,4 @@ Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b
 
 ## Validation and execution admission
 
-Decoding checks counts and structural limits with checked arithmetic and fallible reservations before materialization. Verification validates DAGs, storage, regions, and source maps before constructing `VerifiedProgram`. Execution additionally checks all opcodes (including unreachable code), native signatures/ABI, and capabilities against trusted `RuntimeSupport`. Format regression inputs live in [fixtures.rs](fixtures.rs) and [testdata](testdata).
+Decoding checks counts and structural limits before allocating each table. The decoder reads each function's words directly. Instruction lookup returns an optional instruction at a word PC and iteration yields instructions without per-read errors. Verification validates DAGs, storage, regions, and source maps before constructing `VerifiedProgram`. Execution additionally checks all opcodes (including unreachable code), native signatures/ABI, and capabilities against trusted `RuntimeSupport`. Format regression inputs live in [fixtures.rs](fixtures.rs).

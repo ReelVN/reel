@@ -115,8 +115,7 @@ fn packed_text_dispatch_reduces_steps_and_keeps_small_budgets_live() {
     assert_eq!(previous.0, 191);
     assert_eq!(optimized.0, previous.0);
     assert_eq!(optimized.1 + 382, previous.1);
-    // The preceding run warmed the code page. This budget can execute one
-    // original test but lacks enough work for an indexed lookup.
+    // The budget covers one source test but not an indexed lookup.
     let tight = run(
         &mut indexed,
         key,

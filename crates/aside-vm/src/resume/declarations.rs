@@ -42,9 +42,8 @@ pub(super) fn definition(
     let mut registers = BTreeMap::<u32, Origin>::new();
     let mut scratch = 0usize;
     let mut result = None;
-    for item in f.code.ranged_iter() {
+    for (range, i) in f.code.ranged_iter() {
         b.work(1)?;
-        let (range, i) = item.map_err(|e| ResumeError::new(e.to_string()))?;
         let spec = bc::instruction_spec(i.opcode).unwrap();
         let [a, d, _] = i.operands;
         let origin = match spec.opcode {

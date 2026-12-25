@@ -952,7 +952,7 @@ impl FunctionBuilder<'_, '_> {
             let value = match part {
                 StringPart::Text(text) => {
                     let text = self.string_piece(text)?;
-                    Some(self.constant(bc::Const::Utf8(text), n)?)
+                    Some(self.constant(bc::Const::Utf8(text.into()), n)?)
                 }
                 StringPart::Expression { node, .. } => self.value(node, depth)?,
             };

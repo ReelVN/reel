@@ -288,12 +288,6 @@ fn loaded(encoded: bool, case: u8, derived: bool) -> (Vm, TaskId, Value) {
         vm.put(frame.regs, 2, key).unwrap();
     }
     *vm.active.frames.data.last_mut().unwrap() = Frame::Script(frame);
-    // Keep code residency outside the retry window being compared.
-    vm.program.package().functions[0]
-        .code
-        .fetch_budgeted(0, &mut vm.code_window, &mut |_, _| true)
-        .unwrap()
-        .unwrap();
     (vm, task, cell)
 }
 

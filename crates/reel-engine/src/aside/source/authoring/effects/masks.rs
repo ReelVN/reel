@@ -370,7 +370,7 @@ impl Proof<'_> {
                 *value = Some(match parameter.default.as_ref()? {
                     aside_vm::bytecode::Const::Int(v) => Static::Number(*v as f64),
                     aside_vm::bytecode::Const::FloatBits(v) => Static::Number(f64::from_bits(*v)),
-                    aside_vm::bytecode::Const::Utf8(v) => Static::Text(Arc::from(v.as_str())),
+                    aside_vm::bytecode::Const::Utf8(v) => Static::Text(Arc::from(v.as_ref())),
                     _ => return None,
                 });
             }

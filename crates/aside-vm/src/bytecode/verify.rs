@@ -1,4 +1,3 @@
-use super::code_residency::{CodeLayout, CodeStoreBuilder};
 use super::*;
 use std::collections::{BinaryHeap, hash_map::RandomState};
 use std::fmt::Write;
@@ -163,7 +162,7 @@ impl VerifiedProgram {
             .flatten()
     }
     /// Every statically named member, including operands in unreachable code.
-    /// VM loading interns these names without decoding execution pages again.
+    /// VM loading interns these names directly from verified metadata.
     pub(crate) fn member_symbols(&self) -> &[SymbolId] {
         &self.0.member_symbols
     }
@@ -176,13 +175,7 @@ impl VerifiedProgram {
     pub fn editable_clone_cost(&self) -> Result<EditableCloneCost, Error> {
         let p = self.package();
         let overflow = || Error::new(ErrorKind::Limit, "editable clone cost");
-        let shared = p
-            .functions
-            .first()
-            .and_then(|f| f.code.runtime_store())
-            .map_or(0, |store| store.cache_stats().cold_capacity_bytes);
         let mut retained = self.0.stats.owned_capacity_bytes - self.0.stats.derived_capacity_bytes;
-        retained = retained.checked_sub(shared).ok_or_else(overflow)?;
         retained = retained
             .checked_sub(p.functions.capacity() * size_of::<RuntimeFunction>())
             .ok_or_else(overflow)?;
@@ -246,32 +239,15 @@ impl VerifiedProgram {
             work_units: work,
         })
     }
-    /// Inspect shared cold execution storage and the bounded lazy page cache.
-    pub fn code_cache_stats(&self) -> Option<super::code_residency::CodeCacheStats> {
-        self.package()
-            .functions
-            .first()
-            .and_then(|f| f.code.store())
-            .map(|store| store.cache_stats())
-    }
-    /// Capacity reserved by execution admission, including pages not yet loaded.
+    /// Retained bytes including the shared text pool.
     pub fn execution_capacity_bytes(&self) -> usize {
-        let actual = self.0.stats.owned_capacity_bytes
-            + self.text_match_capacity_bytes()
-            + self.1.as_ref().map_or(0, |pool| pool.capacity_bytes());
-        self.code_cache_stats().map_or(actual, |code| {
-            actual + code.hot_limit_bytes + code.construction_scratch_bytes
-        })
+        self.stats().owned_capacity_bytes
     }
     pub fn stats(&self) -> PackageStats {
         let mut stats = self.0.stats;
         let match_bytes = self.text_match_capacity_bytes();
         stats.derived_capacity_bytes += match_bytes;
         stats.owned_capacity_bytes += match_bytes;
-        if let Some(code) = self.code_cache_stats() {
-            stats.owned_capacity_bytes += code.resident_capacity_bytes;
-            stats.instruction_bytes += code.resident_capacity_bytes;
-        }
         if let Some(pool) = &self.1 {
             stats.owned_capacity_bytes += pool.capacity_bytes();
         }
@@ -593,16 +569,7 @@ fn verify_runtime_with_identity(
     source_extent: Option<usize>,
     identity: impl FnOnce(&RuntimePackage) -> Result<[u8; 32], Error>,
 ) -> Result<VerifiedProgram, Error> {
-    let (mut stats, layouts) = validate_program(&package, limits, source_extent)?;
-    if let Some(store) = package
-        .functions
-        .first()
-        .and_then(|f| f.code.runtime_store())
-    {
-        stats.validation_scratch_peak = stats
-            .validation_scratch_peak
-            .max(store.cache_stats().construction_scratch_bytes + package.modules.capacity() * 4);
-    }
+    let (stats, layouts) = validate_program(&package, limits, source_extent)?;
     let identity = identity(&package)?;
     let canonical_encoded_size = source_extent.is_none() || package.sources.is_empty();
     publish(
@@ -627,12 +594,7 @@ fn compact_package(
     let mut functions = budget.vec::<RuntimeFunction>(p.functions.len())?;
     let mut retained = stats.owned_capacity_bytes;
     let mut descriptors = DescriptorInterner::default();
-    let mut ranges = budget.vec::<(u32, u32, u32)>(p.functions.len())?;
     let mut instruction_bytes = 0usize;
-    let layout = CodeLayout::measure(p.functions.iter().map(|f| &f.code))?;
-    let build_bound = layout.capacity_bytes()?;
-    budget.admit_capacity(retained, build_bound)?;
-    let mut builder = CodeStoreBuilder::new(layout)?;
     let mut use_cursor = 0;
     for (fi, mut f) in p.functions.into_iter().enumerate() {
         budget.work(
@@ -651,12 +613,18 @@ fn compact_package(
                 .checked_mul(20)
                 .ok_or_else(|| Error::new(ErrorKind::Limit, "source map construction size"))?,
         )?;
+        // Rebase in a temporary vector, then share the immutable words with release builds.
+        let build_bound = f
+            .code
+            .len()
+            .checked_mul(20)
+            .and_then(|n| n.checked_add(4 + CompactCode::HEADER_BYTES))
+            .ok_or_else(|| Error::new(ErrorKind::Limit, "function word capacity"))?;
         budget.admit_capacity(
             retained,
             build_bound + descriptors.scratch_bytes() + source_bound,
         )?;
-        let start = builder.words_len();
-        let pcs = builder.append_ordinal(&f.code, false)?;
+        let (code, pcs) = CompactCode::from_ordinal(&f.code)?;
         super::compact::map_metadata_pcs(&mut f.regions, &mut f.source_map, |pc| {
             pcs.get(pc.index())
                 .copied()
@@ -671,9 +639,9 @@ fn compact_package(
             used.pc = Pc(pcs[used.pc.index()]);
             use_cursor += 1;
         }
-        ranges.push((start, builder.words_len() - start, f.code.len() as u32));
-        budget.peak = budget.peak.max(budget.scratch + builder.capacity_bytes());
-        retained -= f.code.capacity_bytes();
+        drop(pcs);
+        instruction_bytes += code.capacity_bytes();
+        retained = retained - f.code.capacity_bytes() + code.capacity_bytes();
         retained = retained - f.source_map.capacity_bytes() + source_map.capacity_bytes();
         drop(f.code);
         drop(f.source_map);
@@ -691,23 +659,14 @@ fn compact_package(
                 &mut descriptors,
                 &mut budget,
                 &mut retained,
-                builder.capacity_bytes(),
+                0,
             )?,
-            code: CompactCode::default(),
+            code,
             regions: f.regions,
             source_map,
         });
     }
-    let store = builder.finish()?;
     drop(descriptors);
-    for (f, &(start, words, count)) in functions.iter_mut().zip(&ranges) {
-        f.code = CompactCode::from_store(store.clone(), start, words, count)?;
-    }
-    budget.release(ranges);
-    if !functions.is_empty() {
-        instruction_bytes +=
-            store.cache_stats().cold_capacity_bytes + functions.len() * size_of::<CompactCode>();
-    }
     let package = BytecodePackage {
         format_version: p.format_version,
         language_version: p.language_version,

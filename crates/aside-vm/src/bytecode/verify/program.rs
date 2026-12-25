@@ -49,30 +49,6 @@ pub(super) fn validate_program(
     source_extent: Option<usize>,
 ) -> Result<(PackageStats, DerivedLayouts), Error> {
     version(p)?;
-    if let Some(store) = p.functions.first().and_then(|f| f.code.runtime_store()) {
-        let mut start = 0u32;
-        for f in &p.functions {
-            check(
-                f.code
-                    .runtime_store()
-                    .is_some_and(|other| std::sync::Arc::ptr_eq(store, other))
-                    && f.code.runtime_start() == start,
-                ErrorKind::Encoding,
-                "shared function code layout",
-            )?;
-            start = start
-                .checked_add(
-                    u32::try_from(f.code.end_pc())
-                        .map_err(|_| Error::new(ErrorKind::Limit, "code extent"))?,
-                )
-                .ok_or_else(|| Error::new(ErrorKind::Limit, "code extent"))?;
-        }
-        check(
-            start == store.words_len(),
-            ErrorKind::Encoding,
-            "shared function code extent",
-        )?;
-    }
     let (encoded, owned, records) =
         super::super::codec::measure_with_source_extent(p, limits, source_extent)?;
     check(
@@ -80,16 +56,7 @@ pub(super) fn validate_program(
         ErrorKind::Limit,
         "retained records",
     )?;
-    let hot = p
-        .functions
-        .first()
-        .and_then(|f| f.code.runtime_store())
-        .map_or(0, |store| {
-            let s = store.cache_stats();
-            s.hot_limit_bytes + s.construction_scratch_bytes
-        });
-    let capacity = limits.allocation(owned.checked_add(hot), "execution cache capacity")?;
-    let mut b = Budget::new(limits, capacity);
+    let mut b = Budget::new(limits, owned);
     b.work(encoded as u64)?;
     validate_symbols(p, &mut b)?;
     let mut slots = ConstantSlots::default();
@@ -106,7 +73,7 @@ pub(super) fn validate_program(
             })?;
             check(
                 offset
-                    .checked_add(u64::from(*len))
+                    .checked_add(*len)
                     .is_some_and(|end| end <= pool.byte_len),
                 ErrorKind::Index,
                 "text constant outside its pool",
@@ -368,17 +335,7 @@ pub(super) fn validate_program(
     for file in &p.sources {
         symbol(p, file.path)?;
     }
-    let mut instruction_bytes = p
-        .functions
-        .first()
-        .and_then(|f| f.code.runtime_store())
-        .map_or(0, |store| store.cache_stats().cold_capacity_bytes);
-    if p.functions
-        .first()
-        .is_some_and(|f| f.code.runtime_store().is_some())
-    {
-        instruction_bytes += p.functions.len() * size_of::<CompactCode>();
-    }
+    let mut instruction_bytes = 0usize;
     let mut registers = 0u64;
     let code_count = p.functions.iter().try_fold(0usize, |sum, f| {
         sum.checked_add(f.code.len())
@@ -455,7 +412,7 @@ pub(super) fn validate_program(
             validation_scratch_peak: b.peak.max(if p.sources.is_empty() {
                 0
             } else if source_extent.is_some() {
-                super::super::code_residency::INFLATE_WORKSPACE_BYTES
+                super::super::compression::INFLATE_WORKSPACE_BYTES
             } else {
                 super::super::compression::COMPRESSION_SCRATCH
             }),

@@ -481,7 +481,6 @@ impl TaskState {
 /// Shared program and heap with independently resumable task stacks.
 pub struct Vm {
     program: Rc<CodeLease>,
-    code_window: crate::bytecode::CodeWindow,
     active: TaskState,
     // The selected slot owns its state through active. Only that slot is
     // empty in tasks, so selection moves no root windows or frame buffers.
@@ -775,7 +774,6 @@ impl Vm {
         self.slices += 1;
         let mut meter = Meter::new(budget);
         let result = self.run(&mut meter, &mut now);
-        self.code_window = crate::bytecode::CodeWindow::default();
         self.cumulative_instructions += u64::from(meter.usage.instructions);
         self.cumulative_work += meter.usage.work;
         self.last_usage = meter.usage;
@@ -1035,6 +1033,6 @@ fn test_pc(vm: &Vm, function: u32, ordinal: u32) -> Pc {
             assert_eq!(ordinal as usize, code.len());
             code.end_pc()
         },
-        |item| item.unwrap().0,
+        |item| item.0,
     ) as u32)
 }

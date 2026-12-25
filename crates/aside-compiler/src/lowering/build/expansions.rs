@@ -126,24 +126,15 @@ impl<'a> FunctionBuilder<'_, 'a> {
             let falls = match &argument.value {
                 ExpandedValue::Expression(node) => self.value_into(*node, depth, dest)?,
                 ExpandedValue::Constant(value) => {
-                    let value = match value {
-                        bc::Const::Utf8(text) => bc::Const::Utf8(self.l.b.string(text)?),
-                        bc::Const::Bytes(bytes) => {
-                            let mut owned = Vec::new();
-                            self.l.b.reserve(&mut owned, bytes.len())?;
-                            self.l.b.work(bytes.len() as u64)?;
-                            owned.extend_from_slice(bytes);
-                            bc::Const::Bytes(owned)
-                        }
-                        bc::Const::Tuple(items) => {
-                            let mut owned = Vec::new();
-                            self.l.b.reserve(&mut owned, items.len())?;
-                            self.l.b.work(items.len() as u64)?;
-                            owned.extend_from_slice(items);
-                            bc::Const::Tuple(owned)
-                        }
-                        other => other.clone(),
+                    let (items, payload) = match value {
+                        bc::Const::Utf8(text) => (text.len(), text.len()),
+                        bc::Const::Bytes(bytes) => (bytes.len(), bytes.len()),
+                        bc::Const::Tuple(ids) => (ids.len(), std::mem::size_of_val(ids.as_ref())),
+                        _ => (0, 0),
                     };
+                    self.l.b.work(items as u64)?;
+                    self.l.b.capacity(payload)?;
+                    let value = value.clone();
                     self.constant_to(value, argument.source, Demand::Into(dest))?;
                     true
                 }
@@ -208,7 +199,7 @@ impl<'a> FunctionBuilder<'_, 'a> {
             let key = self.l.b.string(key)?;
             let key_slot = bc::Reg(window.start.0 + i as u8 * 2);
             let value_slot = bc::Reg(key_slot.0 + 1);
-            self.constant_to(bc::Const::Utf8(key), *node, Demand::Into(key_slot))?;
+            self.constant_to(bc::Const::Utf8(key.into()), *node, Demand::Into(key_slot))?;
             let written = if text {
                 if let Some(value) = self.value(*node, depth)? {
                     self.op(bc::Opcode::TextNew, value_slot.operand(), 0, 0, *node)?;

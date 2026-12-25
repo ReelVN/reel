@@ -2,7 +2,6 @@
 //!
 //! Tooling uses [`verify`]; dispatchers must additionally use
 //! [`VerifiedProgram::require_runtime`] with their real execution capabilities.
-mod code_residency;
 mod codec;
 mod compact;
 mod compression;
@@ -19,11 +18,8 @@ mod text_pool;
 mod verify;
 
 pub use crate::{HostCallableSupport, HostMethodSupport, HostTypeSupport};
-pub(crate) use code_residency::CodeWindow;
-pub use code_residency::{CodeCacheStats, CodeStore};
 pub use codec::{decode, encode};
-pub(crate) use compact::Word;
-pub use compact::{CompactCode, CompactIter, InstructionSequence, ResidentCodeReader};
+pub use compact::{CompactCode, CompactIter, InstructionSequence};
 use descriptors::DescriptorInterner;
 pub use descriptors::{DescriptorSequence, SharedDescriptors};
 pub use encoded::EncodedProgram;

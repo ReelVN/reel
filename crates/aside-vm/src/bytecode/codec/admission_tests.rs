@@ -11,7 +11,6 @@ fn source_wire(source: &[u8], declared: usize) -> Vec<u8> {
 fn source_reader(wire: &[u8], limits: Limits) -> Reader<'_> {
     let mut reader = Reader::new(wire, limits);
     reader.counts[0] = 1;
-    reader.materialize = true;
     reader
 }
 
@@ -137,12 +136,8 @@ fn compressed_sources_admit_expanded_bytes_and_work_before_allocation() {
 
 #[test]
 fn compressed_source_rejects_wrong_lengths_trailing_data_and_invalid_utf8() {
-    let mut builder = CodeStoreBuilder::new(CodeLayout::new(1, 0).unwrap()).unwrap();
-    builder.append([Ok(Opcode::Return as u32)]).unwrap();
-    let store = builder.finish().unwrap();
     let read_source = |wire: &[u8]| {
         let mut reader = source_reader(wire, Limits::default());
-        reader.code_store = Some(store.clone());
         SourceFile::get(&mut reader)
     };
     for wire in [
@@ -164,60 +159,5 @@ fn compressed_source_rejects_wrong_lengths_trailing_data_and_invalid_utf8() {
     assert_eq!(
         read_source(&source_wire(b"hello", 5)).unwrap().text,
         "hello"
-    );
-}
-#[test]
-fn compressed_code_precharges_construction_workspace_before_inflating() {
-    let mut builder = CodeStoreBuilder::new(CodeLayout::new(1, 0).unwrap()).unwrap();
-    builder.append([Ok(Opcode::Return as u32)]).unwrap();
-    let store = builder.finish().unwrap();
-    let mut wire = Vec::new();
-    for value in [
-        1u32,
-        1,
-        0,
-        store.packed().len() as u32,
-        store.packed().len() as u32,
-    ] {
-        wire.extend_from_slice(&value.to_le_bytes());
-    }
-    wire.extend_from_slice(store.packed());
-    let capacity = CodeStore::planned_capacity_bytes(1, store.packed().len(), 1).unwrap()
-        + CodeStore::construction_scratch_bytes();
-    let mut rejected = Reader::new(
-        &wire,
-        Limits {
-            max_allocation_bytes: capacity - 1,
-            ..Limits::default()
-        },
-    );
-    let allocated = allocation_counter::measure(|| {
-        assert_eq!(
-            get_code_store(&mut rejected).unwrap_err().kind,
-            ErrorKind::Limit
-        );
-    });
-    assert!(rejected.code_scan.is_none());
-    assert!(
-        allocated.bytes_max < super::super::code_residency::PAGE_BYTES as u64,
-        "inflater workspace was allocated before admission"
-    );
-    let mut admitted = Reader::new(
-        &wire,
-        Limits {
-            max_allocation_bytes: capacity,
-            ..Limits::default()
-        },
-    );
-    get_code_store(&mut admitted).unwrap();
-    assert_eq!(admitted.allocation, capacity);
-    let mut scan = admitted.code_scan.unwrap();
-    assert_eq!(scan.function(0, 1, |_, _| Ok(())).unwrap(), 1);
-    assert_eq!(
-        scan.finish(1)
-            .unwrap()
-            .cache_stats()
-            .resident_capacity_bytes,
-        0
     );
 }

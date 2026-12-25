@@ -255,7 +255,7 @@ fn absent_builtin_members_reuse_the_scan_and_recheck_shadowing_and_receivers() {
 fn long_dict_keys_wait_for_the_lookup_budget() {
     let key = "k".repeat(16 * 1024);
     let mut program = point_lookup_package(true, false);
-    program.constants[0] = Const::Utf8(key.clone());
+    program.constants[0] = Const::Utf8(key.clone().into());
     let mut vm = load(program);
     let dict = vm.heap.alloc_dict().unwrap();
     let name = vm.heap.alloc_string(&key).unwrap();

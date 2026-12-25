@@ -582,9 +582,11 @@ fn extract_views(
                                     ),
                                 });
                             }
-                            ExpandedValue::Constant(bc::Const::Utf8(source_text.clone()))
+                            ExpandedValue::Constant(bc::Const::Utf8(source_text.clone().into()))
                         }
-                        "translations" => ExpandedValue::Constant(bc::Const::Utf8(key.clone())),
+                        "translations" => {
+                            ExpandedValue::Constant(bc::Const::Utf8(key.clone().into()))
+                        }
                         "params" if !holes.is_empty() => continue,
                         _ => ExpandedValue::Expression(node),
                     };
@@ -598,7 +600,7 @@ fn extract_views(
                     runtime.push(ExpandedArgument {
                         name: "translations".into(),
                         source,
-                        value: ExpandedValue::Constant(bc::Const::Utf8(key)),
+                        value: ExpandedValue::Constant(bc::Const::Utf8(key.into())),
                     });
                 }
                 Ok(Some(CallExpansion {

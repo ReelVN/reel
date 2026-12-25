@@ -27,7 +27,6 @@ fn numeric_patterns_compare_constants_directly_in_a_packed_program() {
         choose
             .code
             .iter()
-            .map(Result::unwrap)
             .filter(|instruction| instruction.opcode == bc::Opcode::EqNumber as u16)
             .count(),
         6

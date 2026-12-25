@@ -77,15 +77,6 @@ pub fn report_with_resources(input: &Path, output: &Path, resources: Option<&Pat
             })
         })
         .collect();
-    let cache = program.code_cache_stats().map(|cache| {
-        json!({
-            "cold_capacity_bytes": cache.cold_capacity_bytes,
-            "resident_capacity_bytes": cache.resident_capacity_bytes,
-            "hot_limit_bytes": cache.hot_limit_bytes,
-            "construction_scratch_bytes": cache.construction_scratch_bytes,
-            "capacity_ceiling_bytes": cache.capacity_ceiling_bytes
-        })
-    });
     let text_archive_bytes = distribution
         .package
         .distribution()
@@ -107,7 +98,7 @@ pub fn report_with_resources(input: &Path, output: &Path, resources: Option<&Pat
             "validation_scratch_peak_bytes": stats.validation_scratch_peak,
             "execution_capacity_bytes": program.execution_capacity_bytes(),
             "max_register_count": max_register_count,
-            "code_cache": cache
+            "constant_slots_bytes": std::mem::size_of_val(package.constants.as_slice())
         },
         "counts": {
             "modules": package.modules.len(), "functions": package.functions.len(),

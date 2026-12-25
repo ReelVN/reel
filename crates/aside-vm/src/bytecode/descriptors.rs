@@ -193,7 +193,7 @@ pub(super) fn descriptor_bytes(value: &Descriptor) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bytecode::{self as bc, DescriptorSequence, InstructionSequence};
+    use crate::bytecode::{self as bc, DescriptorSequence};
 
     fn repeated() -> bc::BytecodePackage {
         let mut package = bc::fixtures::helper_native();
@@ -222,13 +222,7 @@ mod tests {
         });
         let decoded = decoded.unwrap();
         let capacity = super::super::codec::measure(&decoded, limits).unwrap().1;
-        let hot = decoded.functions[0]
-            .code
-            .runtime_store()
-            .unwrap()
-            .cache_stats()
-            .resident_capacity_bytes;
-        assert!(capacity + hot >= allocation.bytes_current as usize);
+        assert!(capacity >= allocation.bytes_current as usize);
         assert!(
             allocation.bytes_max < 256 << 10,
             "decode peak {}",

@@ -5,7 +5,6 @@ use aside_compiler::{DiagnosticCode, byte_range};
 pub(super) fn pcs(f: &bc::RuntimeFunction, opcode: bc::Opcode) -> Vec<usize> {
     f.code
         .indexed_iter()
-        .map(Result::unwrap)
         .filter_map(|(pc, i)| (i.opcode == opcode as u16).then_some(pc))
         .collect()
 }
@@ -21,9 +20,9 @@ fn writes(f: &bc::RuntimeFunction, pc: usize, reg: u32) -> bool {
         return false;
     }
     let mut found = false;
-    bc::instruction_spec(f.code.instruction(pc).unwrap().unwrap().opcode)
+    bc::instruction_spec(f.code.instruction(pc).unwrap().opcode)
         .unwrap()
-        .visit_registers(f, &f.code.instruction(pc).unwrap().unwrap(), |r, access| {
+        .visit_registers(f, &f.code.instruction(pc).unwrap(), |r, access| {
             found |=
                 r.operand() == reg && matches!(access, bc::Access::Write | bc::Access::ReadWrite);
         })
@@ -45,7 +44,7 @@ pub(super) fn assert_live(f: &bc::RuntimeFunction, reg: u32, from: usize, to: us
 }
 fn sequence(f: &bc::RuntimeFunction, pc: usize) -> bc::RegWindow {
     let bc::Descriptor::Sequence(window, _) =
-        f.descriptors[f.code.instruction(pc).unwrap().unwrap().operands[1] as usize]
+        f.descriptors[f.code.instruction(pc).unwrap().operands[1] as usize]
     else {
         panic!("sequence descriptor")
     };
@@ -53,7 +52,7 @@ fn sequence(f: &bc::RuntimeFunction, pc: usize) -> bc::RegWindow {
 }
 fn dict(f: &bc::RuntimeFunction, pc: usize) -> &[[bc::Reg; 2]] {
     let bc::Descriptor::Dict(pairs) =
-        &f.descriptors[f.code.instruction(pc).unwrap().unwrap().operands[1] as usize]
+        &f.descriptors[f.code.instruction(pc).unwrap().operands[1] as usize]
     else {
         panic!("ordered dict descriptor")
     };
@@ -106,11 +105,11 @@ fn dict_key_value_order_preserves_duplicate_entries_until_one_make() {
     assert_eq!(pairs.len(), 3);
     let load = definition(f, pairs[0][0].operand(), make);
     assert_eq!(
-        f.code.instruction(load).unwrap().unwrap().opcode,
+        f.code.instruction(load).unwrap().opcode,
         bc::Opcode::LoadConst as u16
     );
     assert_eq!(
-        p.constants[f.code.instruction(load).unwrap().unwrap().operands[1] as usize],
+        p.constants[f.code.instruction(load).unwrap().operands[1] as usize],
         bc::Const::Utf8("named".into())
     );
     assert_ne!(pairs[1][0], pairs[2][0]);
@@ -152,29 +151,29 @@ fn index_reads_prepare_receiver_then_key_once_and_keep_nested_results() {
     let get = pcs(f, bc::Opcode::IndexGet);
     assert_eq!(get.len(), 2);
     assert_eq!(
-        f.code.instruction(get[0]).unwrap().unwrap().operands[1..3],
+        f.code.instruction(get[0]).unwrap().operands[1..3],
         [
-            f.code.instruction(cp[0]).unwrap().unwrap().operands[0],
-            f.code.instruction(cp[1]).unwrap().unwrap().operands[0]
+            f.code.instruction(cp[0]).unwrap().operands[0],
+            f.code.instruction(cp[1]).unwrap().operands[0]
         ]
     );
     assert_eq!(
-        f.code.instruction(get[1]).unwrap().unwrap().operands[1],
-        f.code.instruction(get[0]).unwrap().unwrap().operands[0]
+        f.code.instruction(get[1]).unwrap().operands[1],
+        f.code.instruction(get[0]).unwrap().operands[0]
     );
     assert_eq!(
-        f.code.instruction(get[1]).unwrap().unwrap().operands[2],
-        f.code.instruction(cp[2]).unwrap().unwrap().operands[0]
+        f.code.instruction(get[1]).unwrap().operands[2],
+        f.code.instruction(cp[2]).unwrap().operands[0]
     );
     assert_live(
         f,
-        f.code.instruction(cp[0]).unwrap().unwrap().operands[0],
+        f.code.instruction(cp[0]).unwrap().operands[0],
         cp[0],
         get[0],
     );
     assert_live(
         f,
-        f.code.instruction(get[0]).unwrap().unwrap().operands[0],
+        f.code.instruction(get[0]).unwrap().operands[0],
         get[0],
         get[1],
     );
@@ -196,28 +195,25 @@ fn mixed_chain_prepares_left_to_right_and_writes_right_to_left() {
     let bind = pcs(f, bc::Opcode::BindWrite);
     assert_eq!(set.len(), 2);
     assert_eq!(bind.len(), 1);
-    let rhs = f.code.instruction(cp[4]).unwrap().unwrap().operands[0];
+    let rhs = f.code.instruction(cp[4]).unwrap().operands[0];
     assert_eq!(
-        f.code.instruction(set[0]).unwrap().unwrap().operands[..3],
+        f.code.instruction(set[0]).unwrap().operands[..3],
         [
-            f.code.instruction(cp[2]).unwrap().unwrap().operands[0],
-            f.code.instruction(cp[3]).unwrap().unwrap().operands[0],
+            f.code.instruction(cp[2]).unwrap().operands[0],
+            f.code.instruction(cp[3]).unwrap().operands[0],
             rhs
         ]
     );
     assert_eq!(
-        f.code.instruction(set[1]).unwrap().unwrap().operands[..3],
+        f.code.instruction(set[1]).unwrap().operands[..3],
         [
-            f.code.instruction(cp[0]).unwrap().unwrap().operands[0],
-            f.code.instruction(cp[1]).unwrap().unwrap().operands[0],
+            f.code.instruction(cp[0]).unwrap().operands[0],
+            f.code.instruction(cp[1]).unwrap().operands[0],
             rhs
         ]
     );
     assert!(cp[4] < set[0] && set[0] < set[1] && set[1] < bind[0]);
-    assert_eq!(
-        f.code.instruction(bind[0]).unwrap().unwrap().operands[1],
-        rhs
-    );
+    assert_eq!(f.code.instruction(bind[0]).unwrap().operands[1], rhs);
     for (call, write) in [
         (0, set[1]),
         (1, set[1]),
@@ -225,7 +221,7 @@ fn mixed_chain_prepares_left_to_right_and_writes_right_to_left() {
         (3, set[0]),
         (4, bind[0]),
     ] {
-        let reg = f.code.instruction(cp[call]).unwrap().unwrap().operands[0];
+        let reg = f.code.instruction(cp[call]).unwrap().operands[0];
         assert_live(f, reg, cp[call], write);
     }
     assert!(pcs(f, bc::Opcode::IndexGet).is_empty());
@@ -252,17 +248,17 @@ fn chain_supports_globals_captured_names_and_nested_index_locations() {
         (1, 1, 1, 1)
     );
     assert_eq!(
-        f.code.instruction(set[0]).unwrap().unwrap().operands[0],
-        f.code.instruction(get[0]).unwrap().unwrap().operands[0]
+        f.code.instruction(set[0]).unwrap().operands[0],
+        f.code.instruction(get[0]).unwrap().operands[0]
     );
     assert!(get[0] < set[0] && set[0] < cell[0] && cell[0] < global[0]);
     assert_eq!(
-        f.code.instruction(set[0]).unwrap().unwrap().operands[2],
-        f.code.instruction(cell[0]).unwrap().unwrap().operands[1]
+        f.code.instruction(set[0]).unwrap().operands[2],
+        f.code.instruction(cell[0]).unwrap().operands[1]
     );
     assert_eq!(
-        f.code.instruction(set[0]).unwrap().unwrap().operands[2],
-        f.code.instruction(global[0]).unwrap().unwrap().operands[0]
+        f.code.instruction(set[0]).unwrap().operands[2],
+        f.code.instruction(global[0]).unwrap().operands[0]
     );
 }
 
@@ -292,31 +288,26 @@ fn index_compound_reads_old_value_before_rhs_and_writes_original_position() {
         let set = pcs(f, bc::Opcode::IndexSet)[0];
         assert!(cp[1] < get && get < cp[2] && cp[2] < op && op < set);
         assert_eq!(
-            f.code.instruction(get).unwrap().unwrap().operands[1..3],
-            f.code.instruction(set).unwrap().unwrap().operands[..2]
+            f.code.instruction(get).unwrap().operands[1..3],
+            f.code.instruction(set).unwrap().operands[..2]
         );
         assert_eq!(
-            f.code.instruction(op).unwrap().unwrap().operands[1],
-            f.code.instruction(get).unwrap().unwrap().operands[0]
+            f.code.instruction(op).unwrap().operands[1],
+            f.code.instruction(get).unwrap().operands[0]
         );
         assert_eq!(
-            f.code.instruction(op).unwrap().unwrap().operands[2],
-            f.code.instruction(cp[2]).unwrap().unwrap().operands[0]
+            f.code.instruction(op).unwrap().operands[2],
+            f.code.instruction(cp[2]).unwrap().operands[0]
         );
         assert_eq!(
-            f.code.instruction(set).unwrap().unwrap().operands[2],
-            f.code.instruction(op).unwrap().unwrap().operands[0]
+            f.code.instruction(set).unwrap().operands[2],
+            f.code.instruction(op).unwrap().operands[0]
         );
-        for &reg in &f.code.instruction(set).unwrap().unwrap().operands[..2] {
+        for &reg in &f.code.instruction(set).unwrap().operands[..2] {
             let def = definition(f, reg, get);
             assert_live(f, reg, def, set);
         }
-        assert_live(
-            f,
-            f.code.instruction(get).unwrap().unwrap().operands[0],
-            get,
-            op,
-        );
+        assert_live(f, f.code.instruction(get).unwrap().operands[0], get, op);
     }
 }
 
@@ -440,13 +431,8 @@ fn conditional_fallthrough_keeps_prepared_values_and_shared_cfg_dominance() {
     let pushes = pcs(f, bc::Opcode::ArrayPush);
     assert_eq!(pushes.len(), 2);
     assert!(dom[pushes[1]][pushes[0]] && dom[set][pushes[1]]);
-    assert_live(
-        f,
-        f.code.instruction(make).unwrap().unwrap().operands[0],
-        make,
-        set,
-    );
-    for &reg in &f.code.instruction(set).unwrap().unwrap().operands[..2] {
+    assert_live(f, f.code.instruction(make).unwrap().operands[0], make, set);
+    for &reg in &f.code.instruction(set).unwrap().operands[..2] {
         let def = definition(f, reg, set);
         assert!(dom[set][def]);
         assert_live(f, reg, def, set);

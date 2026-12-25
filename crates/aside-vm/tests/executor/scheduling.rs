@@ -12,7 +12,7 @@ fn scalar_chain_preserves_progress_at_every_instruction_and_clock_boundary() {
     code.push(Instruction::new(Opcode::Return, 0, 0, 0));
     for quota in [1, 2, 7, 31, 32, 33, 4096] {
         let mut v = vm(package.clone());
-        warm_code(&v);
+
         let task = v
             .start(fixtures::ENTRY, &[], OWNER, Context::Ordinary)
             .unwrap();
@@ -92,7 +92,7 @@ fn cancellation_is_bounded_and_invalidates_ticket_immediately() {
 #[test]
 fn final_mark_progresses_between_single_instruction_slices() {
     let mut v = vm(loop_program(100_000));
-    warm_code(&v);
+
     let tasks = [OWNER, RootOwner(18)].map(|owner| {
         v.start(fixtures::ENTRY, &[], owner, Context::Ordinary)
             .unwrap()
@@ -129,7 +129,7 @@ fn final_mark_progresses_between_single_instruction_slices() {
 #[test]
 fn numeric_hot_loop_has_zero_allocator_calls_and_reports_real_work() {
     let mut v = vm(loop_program(100_000));
-    warm_code(&v);
+
     v.start(fixtures::ENTRY, &[], OWNER, Context::Ordinary)
         .unwrap();
     let mut instructions = 0;
@@ -172,7 +172,7 @@ fn numeric_hot_loop_has_zero_allocator_calls_and_reports_real_work() {
 #[test]
 fn soft_deadline_batches_clock_reads_without_relaxing_instruction_quota() {
     let mut v = vm(loop_program(10_000));
-    warm_code(&v);
+
     let task = v
         .start(fixtures::ENTRY, &[], OWNER, Context::Ordinary)
         .unwrap();
@@ -204,7 +204,7 @@ fn soft_deadline_batches_clock_reads_without_relaxing_instruction_quota() {
 #[test]
 fn soft_deadline_expiry_retains_the_next_instruction_for_resumption() {
     let mut v = vm(loop_program(1000));
-    warm_code(&v);
+
     let task = v
         .start(fixtures::ENTRY, &[], OWNER, Context::Ordinary)
         .unwrap();
@@ -248,7 +248,7 @@ fn slice_deadline_allocation_and_work_limits_preserve_unexecuted_operation() {
     captures.resize(6, CaptureSource::Binding(BindingId(0)));
     package.functions[1].captures.resize(6, CaptureKind::Cell);
     let mut v = vm(package);
-    warm_code(&v);
+
     v.start(fixtures::ENTRY, &[], OWNER, Context::Ordinary)
         .unwrap();
     let initial = v.stats();

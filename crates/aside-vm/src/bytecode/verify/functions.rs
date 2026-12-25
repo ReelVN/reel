@@ -93,8 +93,7 @@ pub(super) fn validate_function(
     validate_regions(f, b)?;
     let mut literal_checks = 0;
     let mut generator_ready = 0;
-    for item in f.code.ranged_iter() {
-        let (range, i) = item?;
+    for (range, i) in f.code.ranged_iter() {
         let pc = range.start;
         validate_instruction(p, f, range, &i, b, &mut mode, prefix)
             .map_err(|e| located(p, fi, pc, e))?;

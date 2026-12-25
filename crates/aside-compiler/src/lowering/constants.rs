@@ -8,7 +8,7 @@ pub(super) fn intern(package: &mut bc::BytecodePackage, b: &mut Budget) -> Resul
     for (index, constant) in package.constants.iter().enumerate() {
         b.work(1)?;
         if let bc::Const::Utf8(value) = constant {
-            b.push(&mut names, (value.as_str(), Some(index)))?;
+            b.push(&mut names, (value.as_ref(), Some(index)))?;
         } else {
             let key = match constant {
                 bc::Const::Null => Some((0u8, 0u64)),
@@ -74,7 +74,7 @@ pub(super) fn intern(package: &mut bc::BytecodePackage, b: &mut Budget) -> Resul
     package.constants.retain(|value| {
         let keep = representative[index] == index;
         if !keep && let bc::Const::Utf8(value) = value {
-            b.release_bytes(value.capacity());
+            b.release_bytes(value.len());
         }
         index += 1;
         keep

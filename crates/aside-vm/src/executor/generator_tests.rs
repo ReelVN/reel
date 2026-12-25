@@ -582,19 +582,6 @@ fn generator_and_array_iteration_report_actual_cost_and_reuse_storage() {
         let task = vm
             .start(FunctionId(2), &[source], RootOwner(9), Context::Ordinary)
             .unwrap();
-        // Prepare the first code page before measuring steady-state iteration.
-        assert!(matches!(
-            vm.run_slice(
-                task,
-                SliceBudget {
-                    instructions: 1,
-                    ..SliceBudget::default()
-                },
-                || 0,
-            )
-            .unwrap(),
-            RunOutcome::BudgetYield(_)
-        ));
         let mut delivery = None;
         let started = std::time::Instant::now();
         let measured = allocation_counter::measure(|| {

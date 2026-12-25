@@ -271,7 +271,7 @@ fn repeated_text_is_shared_across_modules_and_defaults_after_roundtrip() {
     assert_eq!(
         p.constants
             .iter()
-            .filter(|c| matches!(c, bc::Const::Utf8(s) if s == "共同文本"))
+            .filter(|c| matches!(c, bc::Const::Utf8(s) if s.as_ref() == "共同文本"))
             .count(),
         1
     );

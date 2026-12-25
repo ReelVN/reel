@@ -41,12 +41,12 @@ pub(super) fn dominators(c: &lowering::Compilation, id: bc::FunctionId) -> Vec<V
     let f = &c.program.package().functions[id.index()];
     let n = f.code.end_pc();
     let mut edges = vec![Vec::new(); n];
-    for (pc, i) in f.code.indexed_iter().map(Result::unwrap) {
+    for (pc, i) in f.code.indexed_iter() {
         let spec = bc::instruction_spec(i.opcode).unwrap();
         edges[pc].extend(match spec.flow {
-            bc::Flow::Next => vec![f.code.next_pc(pc).unwrap().unwrap()],
+            bc::Flow::Next => vec![f.code.next_pc(pc).unwrap()],
             bc::Flow::Jump | bc::Flow::Leave => vec![i.operands[0] as usize],
-            bc::Flow::Branch => vec![i.operands[1] as usize, f.code.next_pc(pc).unwrap().unwrap()],
+            bc::Flow::Branch => vec![i.operands[1] as usize, f.code.next_pc(pc).unwrap()],
             _ => vec![],
         });
         if spec.may_throw {
@@ -79,7 +79,7 @@ pub(super) fn dominators(c: &lowering::Compilation, id: bc::FunctionId) -> Vec<V
                         .previous_pc(f.regions[h.region.index()].finally.unwrap().end.index())
                         .unwrap();
                     assert_eq!(
-                        f.code.instruction(end).unwrap().unwrap().opcode,
+                        f.code.instruction(end).unwrap().opcode,
                         bc::Opcode::EndFinally as u16
                     );
                     edges[end].push(target.index());
@@ -184,14 +184,13 @@ fn root_exports_shadowing_forward_recursion_and_shared_capture_sources() {
     assert_eq!(p.modules[0].globals.len(), 2);
     assert_eq!(p.modules[0].exports.len(), 2);
     let f = &p.functions[c.entry.index()];
-    assert!(!f.code.iter().map(Result::unwrap).any(|i| matches!(
+    assert!(!f.code.iter().any(|i| matches!(
         bc::instruction_spec(i.opcode).unwrap().opcode,
         bc::Opcode::GlobalRead | bc::Opcode::GlobalWrite
     )));
     assert_eq!(
         f.code
             .iter()
-            .map(Result::unwrap)
             .filter(|i| i.opcode == bc::Opcode::GlobalInit as u16)
             .count(),
         2
@@ -202,11 +201,10 @@ fn root_exports_shadowing_forward_recursion_and_shared_capture_sources() {
         f.bindings[later.index()].storage,
         bc::BindingStorage::Cell(_)
     ));
-    let closure = f.code.indexed_iter().map(Result::unwrap).find(|(_, i)| i.opcode == bc::Opcode::MakeClosure as u16 && matches!(&f.descriptors[i.operands[1] as usize], bc::Descriptor::Closure{ function: target, .. } if p.symbols[p.functions[target.index()].name.index()] == "first")).map(|(pc, _)| pc).unwrap();
+    let closure = f.code.indexed_iter().find(|(_, i)| i.opcode == bc::Opcode::MakeClosure as u16 && matches!(&f.descriptors[i.operands[1] as usize], bc::Descriptor::Closure{ function: target, .. } if p.symbols[p.functions[target.index()].name.index()] == "first")).map(|(pc, _)| pc).unwrap();
     let init = f
         .code
         .indexed_iter()
-        .map(Result::unwrap)
         .find(|(_, i)| i.opcode == bc::Opcode::BindInit as u16 && i.operands[0] == later.0)
         .map(|(pc, _)| pc)
         .unwrap();
@@ -217,7 +215,6 @@ fn root_exports_shadowing_forward_recursion_and_shared_capture_sources() {
         let reset = f
             .code
             .indexed_iter()
-            .map(Result::unwrap)
             .find(|(_, i)| i.opcode == bc::Opcode::CellNew as u16 && i.operands[0] == b.0)
             .map(|(pc, _)| pc);
         if let Some(reset) = reset {
@@ -260,38 +257,25 @@ fn condition_body_catch_and_finally_entries_cover_cleanup_backedges() {
     let error = binding(&c, c.entry, symbol(&m, "error", O::EntryLocal));
     let catch = &f.regions[0].catch.as_ref().unwrap().range;
     assert_eq!(
-        f.code
-            .instruction(catch.start.index())
-            .unwrap()
-            .unwrap()
-            .opcode,
+        f.code.instruction(catch.start.index()).unwrap().opcode,
         bc::Opcode::CellNew as u16
     );
     assert_eq!(
-        f.code
-            .instruction(catch.start.index())
-            .unwrap()
-            .unwrap()
-            .operands[0],
+        f.code.instruction(catch.start.index()).unwrap().operands[0],
         error.0
     );
     assert_eq!(
-        f.code
-            .instruction(catch.start.index() + 1)
-            .unwrap()
-            .unwrap()
-            .opcode,
+        f.code.instruction(catch.start.index() + 1).unwrap().opcode,
         bc::Opcode::BindInit as u16
     );
     let head = f
         .code
         .iter()
-        .map(Result::unwrap)
         .find(|i| i.opcode == bc::Opcode::Jump as u16)
         .unwrap()
         .operands[0];
     let mut transfers = 0;
-    for (pc, i) in f.code.indexed_iter().map(Result::unwrap).filter(|(pc, _)| {
+    for (pc, i) in f.code.indexed_iter().filter(|(pc, _)| {
         matches!(
             &source[source_span(f, *pc).start as usize..source_span(f, *pc).end as usize],
             "continue outer;" | "break outer;"
@@ -324,7 +308,6 @@ fn condition_body_catch_and_finally_entries_cover_cleanup_backedges() {
     let reset = f
         .code
         .indexed_iter()
-        .map(Result::unwrap)
         .find(|(_, i)| i.opcode == bc::Opcode::CellNew as u16 && i.operands[0] == condition.0)
         .map(|(pc, _)| pc)
         .unwrap();

@@ -421,12 +421,6 @@ fn method_retry_charges_lookup_and_rejects_changed_fields() {
         .start(fixture.init, &[], RootOwner(1), bc::Context::Init)
         .unwrap();
     drive(&mut vm, init, &fixture, false).unwrap();
-    for word in vm.program().package().functions[fixture.main.index()]
-        .code
-        .words()
-    {
-        word.unwrap();
-    }
     for insert in [false, true] {
         let heap = vm.heap_mut();
         let fields = heap.alloc_dict().unwrap();

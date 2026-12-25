@@ -165,14 +165,14 @@ record!(ExceptionRegion {
     finally
 });
 impl Wire for TextPoolDescriptor {
-    const MIN: usize = 40;
+    const MIN: usize = 36;
     fn put(&self, w: &mut Writer) -> Result<(), Error> {
         self.byte_len.put(w)?;
         w.write(&self.digest)
     }
     fn get(r: &mut Reader<'_>) -> Result<Self, Error> {
         Ok(Self {
-            byte_len: u64::get(r)?,
+            byte_len: u32::get(r)?,
             digest: r.take(32)?.try_into().expect("text pool digest field"),
         })
     }
@@ -221,49 +221,36 @@ impl Wire for SourceFile {
         Ok(())
     }
     fn get(r: &mut Reader<'_>) -> Result<Self, Error> {
-        use crate::bytecode::code_residency::{INFLATE_WORKSPACE_BYTES, Inflater};
+        use crate::bytecode::compression::{INFLATE_WORKSPACE_BYTES, inflate_source};
 
         let path = SymbolId::get(r)?;
         let len = u32::get(r)? as usize;
         let packed = u32::get(r)? as usize;
         r.charge(1, len)?;
-        let materialize = r.materialize;
-        // Preserve the admission bound when the code store supplies this workspace.
         let allocation = r
             .allocation
             .checked_add(INFLATE_WORKSPACE_BYTES)
             .ok_or_else(|| r.error(ErrorKind::Limit, "source inflation capacity"))?;
         r.check_allocation(allocation, "source inflation capacity")?;
-        if materialize {
-            r.work = r
-                .work
-                .checked_add(len as u64 * 2)
-                .ok_or_else(|| r.error(ErrorKind::Limit, "source inflation work"))?;
-            if r.work > r.limits.max_work {
-                return Err(r.error(ErrorKind::Limit, "source inflation work"));
-            }
+        r.work = r
+            .work
+            .checked_add(len as u64 * 2)
+            .ok_or_else(|| r.error(ErrorKind::Limit, "source inflation work"))?;
+        if r.work > r.limits.max_work {
+            return Err(r.error(ErrorKind::Limit, "source inflation work"));
         }
         let bytes = r.take(packed)?;
-        let text = if materialize {
-            let mut output = Vec::new();
-            output
-                .try_reserve_exact(len)
-                .map_err(|_| Error::new(ErrorKind::Allocation, "source output"))?;
-            output.resize(len, 0);
-            let valid = match r.code_store.as_ref().filter(|store| store.words_len() != 0) {
-                Some(store) => store.inflate_source(bytes, &mut output)?,
-                None => Inflater::default().decode_exact(bytes, &mut output),
-            };
-            if !valid {
-                return Err(Error::new(ErrorKind::Encoding, "invalid compressed source"));
-            }
-            let text = String::from_utf8(output)
-                .map_err(|_| Error::new(ErrorKind::Encoding, "source is not UTF-8"))?;
-            r.charge(0, text.capacity() - len)?;
-            text
-        } else {
-            String::new()
-        };
+        let mut output = Vec::new();
+        output
+            .try_reserve_exact(len)
+            .map_err(|_| Error::new(ErrorKind::Allocation, "source output"))?;
+        output.resize(len, 0);
+        if !inflate_source(bytes, &mut output) {
+            return Err(Error::new(ErrorKind::Encoding, "invalid compressed source"));
+        }
+        let text = String::from_utf8(output)
+            .map_err(|_| Error::new(ErrorKind::Encoding, "source is not UTF-8"))?;
+        r.charge(0, text.capacity() - len)?;
         Ok(Self { path, text })
     }
 }
@@ -287,15 +274,15 @@ impl Wire for Const {
             }
             Self::Utf8(x) => {
                 4u8.put(w)?;
-                x.put(w)?
+                put_text(x, x.len(), w)?;
             }
             Self::Bytes(x) => {
                 5u8.put(w)?;
-                x.put(w)?
+                put_vec_with(x, x.len(), w, Wire::put)?;
             }
             Self::Tuple(x) => {
                 6u8.put(w)?;
-                x.put(w)?
+                put_vec_with(x, x.len(), w, Wire::put)?;
             }
             Self::Text { offset, len } => {
                 7u8.put(w)?;
@@ -311,9 +298,9 @@ impl Wire for Const {
             1 => Ok(Self::Bool(Wire::get(r)?)),
             2 => Ok(Self::Int(Wire::get(r)?)),
             3 => Ok(Self::FloatBits(Wire::get(r)?)),
-            4 => Ok(Self::Utf8(Wire::get(r)?)),
-            5 => Ok(Self::Bytes(Wire::get(r)?)),
-            6 => Ok(Self::Tuple(Wire::get(r)?)),
+            4 => Ok(Self::Utf8(String::get(r)?.into_boxed_str())),
+            5 => Ok(Self::Bytes(counted_vec(r)?.0.into_boxed_slice())),
+            6 => Ok(Self::Tuple(counted_vec(r)?.0.into_boxed_slice())),
             7 => Ok(Self::Text {
                 offset: Wire::get(r)?,
                 len: Wire::get(r)?,
@@ -361,7 +348,7 @@ impl Wire for TypeDef {
             }
             Self::Record(fields) if fields.iter().any(|field| field.optional) => {
                 8u8.put(w)?;
-                put_vec_with(fields, w, |field, w| {
+                put_vec_with(fields, fields.capacity(), w, |field, w| {
                     field.put(w)?;
                     field.optional.put(w)
                 })?;
@@ -642,7 +629,6 @@ impl Wire for ModuleDef {
             return Err(r.error(ErrorKind::Limit, "module globals"));
         }
         r.global_bound = globals;
-        // This small, bounded count directory is the only scan-pass allocation.
         let module = r.globals.len();
         r.globals.push(globals);
         let path = Wire::get(r)?;
@@ -659,13 +645,11 @@ impl Wire for ModuleDef {
             globals: r.expected(globals)?,
             initializer: Wire::get(r)?,
         };
-        if r.materialize && out.globals.len() != globals as usize {
+        if out.globals.len() != globals as usize {
             return Err(r.error(ErrorKind::Encoding, "global count mismatch"));
         }
-        if r.materialize {
-            for export in &out.exports {
-                r.index(export.global.0, bindings)?;
-            }
+        for export in &out.exports {
+            r.index(export.global.0, bindings)?;
         }
         Ok(out)
     }

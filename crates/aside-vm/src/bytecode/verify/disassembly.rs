@@ -60,8 +60,7 @@ pub fn disassemble(program: &VerifiedProgram, out: &mut impl Write) -> std::fmt:
         for (r, region) in f.regions.iter().enumerate() {
             writeln!(out, "  region e{r} {region:?}")?;
         }
-        for item in f.code.indexed_iter() {
-            let (pc, i) = item.map_err(|_| std::fmt::Error)?;
+        for (pc, i) in f.code.indexed_iter() {
             let spec = instruction_spec(i.opcode).expect("verified opcode");
             write!(out, "  {pc:04} {:04x} {}", i.opcode, spec.mnemonic)?;
             for (kind, operand) in spec.operands.iter().zip(i.operands) {

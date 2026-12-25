@@ -212,7 +212,6 @@ impl Vm {
         heap.code = Some(program.clone());
         Ok(Self {
             program,
-            code_window: crate::bytecode::CodeWindow::default(),
             active,
             tasks,
             task_index,

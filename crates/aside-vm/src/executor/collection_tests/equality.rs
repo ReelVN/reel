@@ -17,7 +17,7 @@ fn comparison(left: Const, right: Const, negated: bool) -> BytecodePackage {
 
 #[test]
 fn a_32_byte_comparison_checks_the_deadline_before_return() {
-    let value = Const::Bytes(vec![42; 32]);
+    let value = Const::Bytes(vec![42; 32].into());
     let mut vm = load(comparison(value.clone(), value, false));
     let task = vm
         .start(FunctionId(0), &[], RootOwner(9), Context::Ordinary)
@@ -125,10 +125,18 @@ fn exercise_comparison(
 fn byte_batches_preserve_cursors_roots_work_and_clock_yields() {
     let text = "中文🙂".repeat(12);
     let mut cases = vec![
-        (Const::Utf8(text.clone()), Const::Utf8(text.clone()), true),
-        (Const::Bytes(vec![]), Const::Bytes(vec![]), true),
         (
-            Const::Utf8(text.clone()),
+            Const::Utf8(text.clone().into()),
+            Const::Utf8(text.clone().into()),
+            true,
+        ),
+        (
+            Const::Bytes(vec![].into()),
+            Const::Bytes(vec![].into()),
+            true,
+        ),
+        (
+            Const::Utf8(text.clone().into()),
             Const::Utf8("short".into()),
             false,
         ),
@@ -138,7 +146,7 @@ fn byte_batches_preserve_cursors_roots_work_and_clock_yields() {
         different[mismatch] ^= 1;
         cases.push((
             Const::Bytes(text.as_bytes().into()),
-            Const::Bytes(different),
+            Const::Bytes(different.into()),
             false,
         ));
     }
@@ -155,11 +163,15 @@ fn byte_batches_preserve_cursors_roots_work_and_clock_yields() {
         }
     }
     // The same tuple still traverses its children; nested NaN remains unequal.
-    let mut p = comparison(Const::Utf8(text.clone()), Const::Utf8(text), false);
+    let mut p = comparison(
+        Const::Utf8(text.clone().into()),
+        Const::Utf8(text.into()),
+        false,
+    );
     p.constants.extend([
         Const::FloatBits(f64::NAN.to_bits()),
-        Const::Tuple(vec![ConstId(0), ConstId(2)]),
-        Const::Tuple(vec![ConstId(1), ConstId(2)]),
+        Const::Tuple(vec![ConstId(0), ConstId(2)].into()),
+        Const::Tuple(vec![ConstId(1), ConstId(2)].into()),
     ]);
     p.functions[0].code[0].operands[1] = 3;
     p.functions[0].code[1].operands[1] = 4;

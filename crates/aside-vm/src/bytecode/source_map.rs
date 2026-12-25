@@ -114,10 +114,6 @@ impl CompactSourceMap {
         })
     }
 
-    pub(crate) fn scan(bytes: &[u8], count: u32) -> Result<(), Error> {
-        scan(bytes, count, |_, _| {})
-    }
-
     pub(crate) fn encode(
         entries: impl ExactSizeIterator<Item = SourceMapEntry>,
         write: impl FnMut(&[u8]) -> Result<(), Error>,

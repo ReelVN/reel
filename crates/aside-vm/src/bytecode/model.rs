@@ -102,10 +102,17 @@ pub enum Const {
     Bool(bool),
     Int(i64),
     FloatBits(u64),
-    Utf8(String),
-    Text { offset: u64, len: u32 },
-    Bytes(Vec<u8>),
-    Tuple(Vec<ConstId>),
+    /// Inline UTF-8 literal, stored without spare capacity.
+    Utf8(Box<str>),
+    /// Byte range in the package's shared UTF-8 text pool.
+    Text {
+        offset: u32,
+        len: u32,
+    },
+    /// Inline binary literal.
+    Bytes(Box<[u8]>),
+    /// Earlier constants in tuple order.
+    Tuple(Box<[ConstId]>),
 }
 
 impl Const {
@@ -123,7 +130,7 @@ impl Const {
 /// of its file/container name or the other resources shipped beside it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextPoolDescriptor {
-    pub byte_len: u64,
+    pub byte_len: u32,
     pub digest: [u8; 32],
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]

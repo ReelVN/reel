@@ -17,7 +17,8 @@ impl TextPool {
         std::str::from_utf8(&bytes)
             .map_err(|_| Error::new(ErrorKind::Encoding, "text pool is not UTF-8"))?;
         let descriptor = TextPoolDescriptor {
-            byte_len: bytes.len() as u64,
+            byte_len: u32::try_from(bytes.len())
+                .map_err(|_| Error::new(ErrorKind::Limit, "text pool exceeds u32"))?,
             digest: *blake3::hash(&bytes).as_bytes(),
         };
         Ok(Self {
@@ -44,9 +45,8 @@ impl TextPool {
         self.bytes.capacity() + std::mem::size_of::<Vec<u8>>() + 2 * std::mem::size_of::<usize>()
     }
 
-    pub(crate) fn text(&self, offset: u64, len: u32) -> Result<&[u8], Error> {
-        let start = usize::try_from(offset)
-            .map_err(|_| Error::new(ErrorKind::Index, "text pool offset exceeds address space"))?;
+    pub(crate) fn text(&self, offset: u32, len: u32) -> Result<&[u8], Error> {
+        let start = offset as usize;
         let end = start
             .checked_add(len as usize)
             .ok_or_else(|| Error::new(ErrorKind::Index, "text pool range overflow"))?;
@@ -88,19 +88,18 @@ pub fn externalize_text(
             "package already uses an external text pool",
         ));
     }
-    let mut len = 0usize;
+    let mut len = 0u32;
     for constant in &package.constants {
         if let Const::Utf8(text) = constant {
-            u32::try_from(text.len())
-                .map_err(|_| Error::new(ErrorKind::Limit, "text constant length"))?;
-            len = len
-                .checked_add(text.len())
-                .ok_or_else(|| Error::new(ErrorKind::Limit, "text pool length"))?;
+            len = u32::try_from(text.len())
+                .ok()
+                .and_then(|n| len.checked_add(n))
+                .ok_or_else(|| Error::new(ErrorKind::Limit, "text pool exceeds u32"))?;
         }
     }
     let mut bytes = Vec::new();
     bytes
-        .try_reserve_exact(len)
+        .try_reserve_exact(len as usize)
         .map_err(|_| Error::new(ErrorKind::Allocation, "text pool reservation"))?;
     for constant in &package.constants {
         if let Const::Utf8(text) = constant {
@@ -113,7 +112,7 @@ pub fn externalize_text(
         if let Const::Utf8(text) = constant {
             let len = text.len() as u32;
             *constant = Const::Text { offset, len };
-            offset += u64::from(len);
+            offset += len;
         }
     }
     package.text_pool = Some(pool.descriptor());

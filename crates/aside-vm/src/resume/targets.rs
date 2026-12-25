@@ -34,17 +34,13 @@ fn register_target(
     b: &mut Verification,
 ) -> Result<FunctionId, ResumeError> {
     let mut end = block.end;
-    let mut window = Default::default();
     while let Some(start) = f.code.previous_pc(end) {
         b.work(1)?;
         if start < block.start {
             break;
         }
         end = start;
-        let (instruction, _) = f
-            .code
-            .fetch_cached(start, &mut window)
-            .map_err(|e| ResumeError::new(e.to_string()))?;
+        let instruction = f.code.instruction(start).expect("instruction head");
         let spec = bc::instruction_spec(instruction.opcode).unwrap();
         if spec.flow != bc::Flow::Next {
             break;
@@ -142,7 +138,6 @@ fn last_entry(f: &bc::RuntimeFunction, pc: Pc, b: &mut Verification) -> Result<u
     let mut entry = 0;
     for instruction in f.code.iter() {
         b.work(1)?;
-        let instruction = instruction.map_err(|e| ResumeError::new(e.to_string()))?;
         let spec = bc::instruction_spec(instruction.opcode).unwrap();
         let targets = match spec.flow {
             bc::Flow::Jump | bc::Flow::Leave => &instruction.operands[..1],
@@ -207,9 +202,8 @@ pub(super) fn global_target(
         .ok_or_else(|| ResumeError::new("resume global has no initializer"))?;
     let mut producer = None;
     for (index, f) in program.package().functions.iter().enumerate() {
-        for item in f.code.ranged_iter() {
+        for (range, instruction) in f.code.ranged_iter() {
             b.work(1)?;
-            let (range, instruction) = item.map_err(|e| ResumeError::new(e.to_string()))?;
             if instruction.opcode != bc::Opcode::GlobalInit as u16 {
                 continue;
             }
@@ -249,16 +243,12 @@ fn receiver_type(
     mut pc: Pc,
     b: &mut Verification,
 ) -> Result<TypeId, ResumeError> {
-    let mut window = Default::default();
     'resolve: loop {
         let mut end = pc.index();
         while let Some(start) = f.code.previous_pc(end) {
             b.work(1)?;
             end = start;
-            let (instruction, _) = f
-                .code
-                .fetch_cached(start, &mut window)
-                .map_err(|e| ResumeError::new(e.to_string()))?;
+            let instruction = f.code.instruction(start).expect("instruction head");
             let spec = bc::instruction_spec(instruction.opcode).unwrap();
             if spec.opcode == bc::Opcode::CheckType && instruction.operands[0] == reg.operand() {
                 return Ok(TypeId(instruction.operands[1]));
@@ -493,9 +483,8 @@ fn declared_method(
         ));
     }
     let function = &p.functions[method.function.index()];
-    for instruction in function.code.ranged_iter() {
+    for (_, instruction) in function.code.ranged_iter() {
         b.work(1)?;
-        let (_, instruction) = instruction.map_err(|e| ResumeError::new(e.to_string()))?;
         if instruction.opcode == bc::Opcode::SuperRef as u16 {
             return Err(ResumeError::new(
                 "resumable methods cannot depend on a super binding",

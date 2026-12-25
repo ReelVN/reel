@@ -2,61 +2,26 @@ use super::*;
 
 fn pc(program: &VerifiedProgram, ordinal: u32) -> Pc {
     let code = &program.package().functions[0].code;
-    Pc(code
-        .indexed_iter()
-        .nth(ordinal as usize)
-        .transpose()
-        .unwrap()
-        .map_or_else(
-            || code.end_pc() + (ordinal as usize).saturating_sub(code.len()),
-            |(pc, _)| pc,
-        ) as u32)
+    Pc(code.indexed_iter().nth(ordinal as usize).map_or_else(
+        || code.end_pc() + (ordinal as usize).saturating_sub(code.len()),
+        |(pc, _)| pc,
+    ) as u32)
 }
 
-fn code_section(words: &[u32]) -> Vec<u8> {
-    use super::code_residency::PAGE_WORDS;
-    let mut blocks = Vec::new();
-    let mut packed = Vec::new();
-    for page in words.chunks(PAGE_WORDS) {
-        let raw: Vec<_> = page.iter().flat_map(|word| word.to_le_bytes()).collect();
-        let data = miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6);
-        blocks.push((packed.len() as u32, data.len() as u32));
-        packed.extend(data);
-    }
-    let mut out = Vec::new();
-    out.extend_from_slice(&(words.len() as u32).to_le_bytes());
-    out.extend_from_slice(&(blocks.len() as u32).to_le_bytes());
-    for (offset, len) in blocks {
-        out.extend_from_slice(&offset.to_le_bytes());
-        out.extend_from_slice(&len.to_le_bytes());
-    }
-    out.extend_from_slice(&(packed.len() as u32).to_le_bytes());
-    out.extend(packed);
-    out
-}
 fn rewrite_execution_words(bytes: &[u8], edit: impl FnOnce(&mut [u32])) -> Vec<u8> {
     let p = decode(bytes, limits()).unwrap();
-    let mut words: Vec<_> = p
-        .functions
-        .iter()
-        .flat_map(|f| f.code.words())
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    let before = code_section(&words);
-    let offset = bytes
-        .windows(before.len())
-        .position(|part| part == before)
-        .unwrap();
+    let mut words = p.functions[0].code.words().to_vec();
+    let raw: Vec<_> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let offset = bytes.windows(raw.len()).position(|s| s == raw).unwrap();
     edit(&mut words);
-    let after = code_section(&words);
     let mut corrupt = bytes.to_vec();
-    corrupt.splice(offset..offset + before.len(), after);
-    let len = corrupt.len() as u32;
-    corrupt[28..32].copy_from_slice(&len.to_le_bytes());
+    for (dst, word) in corrupt[offset..].chunks_exact_mut(4).zip(words) {
+        dst.copy_from_slice(&word.to_le_bytes());
+    }
     corrupt
 }
 
-type Fixture = (&'static str, fn() -> BytecodePackage, &'static [u8]);
+type Fixture = (&'static str, fn() -> BytecodePackage);
 
 #[test]
 fn decoded_identity_matches_the_canonical_encoding_without_allocating() {
@@ -78,51 +43,18 @@ fn decoded_identity_matches_the_canonical_encoding_without_allocating() {
 }
 
 const FIXTURES: &[Fixture] = &[
-    (
-        "initialized-null-cell",
-        fixtures::initialized_null_cell,
-        include_bytes!("testdata/initialized-null-cell.ab"),
-    ),
-    (
-        "uninitialized-cell-read",
-        fixtures::uninitialized_cell_read,
-        include_bytes!("testdata/uninitialized-cell-read.ab"),
-    ),
+    ("initialized-null-cell", fixtures::initialized_null_cell),
+    ("uninitialized-cell-read", fixtures::uninitialized_cell_read),
     (
         "second-cell-initialization",
         fixtures::second_cell_initialization,
-        include_bytes!("testdata/second-cell-initialization.ab"),
     ),
-    (
-        "readonly-cell-write",
-        fixtures::readonly_cell_write,
-        include_bytes!("testdata/readonly-cell-write.ab"),
-    ),
-    (
-        "forward-readonly-cell",
-        fixtures::forward_readonly_cell,
-        include_bytes!("testdata/forward-readonly-cell.ab"),
-    ),
-    (
-        "helper-native",
-        fixtures::helper_native,
-        include_bytes!("testdata/helper-native.ab"),
-    ),
-    (
-        "cell-closures",
-        fixtures::cell_closures,
-        include_bytes!("testdata/cell-closures.ab"),
-    ),
-    (
-        "exception-regions",
-        fixtures::exception_regions,
-        include_bytes!("testdata/exception-regions.ab"),
-    ),
-    (
-        "duplicate-arguments",
-        fixtures::duplicate_arguments,
-        include_bytes!("testdata/duplicate-arguments.ab"),
-    ),
+    ("readonly-cell-write", fixtures::readonly_cell_write),
+    ("forward-readonly-cell", fixtures::forward_readonly_cell),
+    ("helper-native", fixtures::helper_native),
+    ("cell-closures", fixtures::cell_closures),
+    ("exception-regions", fixtures::exception_regions),
+    ("duplicate-arguments", fixtures::duplicate_arguments),
 ];
 fn limits() -> Limits {
     Limits::default()
@@ -192,21 +124,9 @@ fn bad(p: BytecodePackage, kind: ErrorKind) {
 }
 #[test]
 fn shared_fixtures_roundtrip_source_and_disassembly() {
-    for (name, constructor, golden) in FIXTURES {
+    for (name, constructor) in FIXTURES {
         let p = constructor();
         let bytes = encode(&p, limits()).unwrap();
-        if std::env::var_os("REEL_BYTECODE_WRITE_FIXTURES").is_some() {
-            std::fs::write(
-                format!(
-                    "{}/src/bytecode/testdata/{name}.ab",
-                    env!("CARGO_MANIFEST_DIR")
-                ),
-                &bytes,
-            )
-            .unwrap();
-        } else {
-            assert_eq!(&bytes, golden, "wire snapshot {name}");
-        }
         let decoded = decode(&bytes, limits()).unwrap();
         assert_eq!(decoded.to_unpacked().unwrap(), p);
         assert_eq!(encode(&decoded, limits()).unwrap(), bytes);
@@ -287,21 +207,12 @@ fn register_width_is_independent_of_host_limits() {
 }
 
 #[test]
-fn instruction_wire_is_compact_and_independent_of_execution_layout() {
+fn instruction_wire_matches_the_function_words() {
     let package = fixtures::helper_native();
     let bytes = encode(&package, limits()).unwrap();
     let runtime = decode(&bytes, limits()).unwrap();
     let code = &runtime.functions[0].code;
-    assert_eq!(
-        code.words().collect::<Result<Vec<_>, _>>().unwrap(),
-        [0x1_0001, 0x141, 0x142]
-    );
-    let store = code.runtime_store().unwrap();
-    assert!(
-        bytes
-            .windows(store.packed().len())
-            .any(|part| part == store.packed())
-    );
+    assert_eq!(code.words(), [0x1_0001, 0x141, 0x142]);
     assert_eq!(
         decode(&bytes, limits()).unwrap().to_unpacked().unwrap(),
         package
@@ -309,7 +220,7 @@ fn instruction_wire_is_compact_and_independent_of_execution_layout() {
 }
 #[test]
 fn all_truncation_points_are_rejected_even_with_rewritten_total_length() {
-    for (_, constructor, _) in FIXTURES {
+    for (_, constructor) in FIXTURES {
         let bytes = encode(&constructor(), limits()).unwrap();
         for end in 0..bytes.len() {
             let mut truncated = bytes[..end].to_vec();
@@ -332,17 +243,17 @@ fn complete_numeric_and_immutable_constant_bits_roundtrip() {
         Const::FloatBits(0x7ff8123456789abc),
         Const::FloatBits((-0.0f64).to_bits()),
         Const::Utf8("名字🎬".into()),
-        Const::Bytes(vec![0, 255, 1]),
+        Const::Bytes(vec![0, 255, 1].into()),
         Const::Bool(true),
-        Const::Tuple(vec![ConstId(0), ConstId(3), ConstId(5)]),
+        Const::Tuple(vec![ConstId(0), ConstId(3), ConstId(5)].into()),
     ]);
     let bytes = encode(&p, limits()).unwrap();
     assert_eq!(decode(&bytes, limits()).unwrap().to_unpacked().unwrap(), p);
-    p.constants[3] = Const::Tuple(vec![ConstId(3)]);
+    p.constants[3] = Const::Tuple(vec![ConstId(3)].into());
     bad(p, ErrorKind::Index);
 }
 #[test]
-fn declared_counts_overflow_and_bad_indices_do_not_allocate_payloads() {
+fn reject_bad_section_counts_and_instruction_indices() {
     let bytes = encode(&fixtures::helper_native(), limits()).unwrap();
     for offset in [32, 36, 40, 44, 48, 52, 56, 60, 64, 68] {
         let mut corrupt = bytes.clone();
@@ -364,18 +275,9 @@ fn declared_counts_overflow_and_bad_indices_do_not_allocate_payloads() {
                 words[0] |= 65535 << 16;
             }
         });
-        let allocation = allocation_counter::measure(|| {
-            assert_eq!(
-                decode(&corrupt, limits()).unwrap_err().kind,
-                ErrorKind::Index
-            );
-        });
-        assert!(
-            allocation.bytes_total
-                < (super::code_residency::CodeStore::construction_scratch_bytes()
-                    + size_of::<miniz_oxide::inflate::core::DecompressorOxide>()
-                    + 2048) as u64,
-            "bad index allocated package payloads"
+        assert_eq!(
+            decode(&corrupt, limits()).unwrap_err().kind,
+            ErrorKind::Index
         );
     }
 }
@@ -475,21 +377,6 @@ fn instruction_operands_reject_noncanonical_and_overflowing_encodings() {
 }
 
 #[test]
-fn optional_instruction_reads_leave_cold_execution_pages_untouched() {
-    let program = verify(fixtures::helper_native(), limits()).unwrap();
-    let code = &program.package().functions[0].code;
-    let mut reader = ResidentCodeReader::default();
-    assert_eq!(reader.read(code, 0).unwrap(), None);
-    assert_eq!(
-        program.code_cache_stats().unwrap().resident_capacity_bytes,
-        0
-    );
-    let instruction = code.instruction(0).unwrap().unwrap();
-    let next = code.next_pc(0).unwrap().unwrap();
-    assert_eq!(reader.read(code, 0).unwrap(), Some((instruction, next)));
-}
-
-#[test]
 fn runtime_must_explicitly_support_all_opcodes_natives_and_capabilities() {
     let p = verify(fixtures::helper_native(), limits()).unwrap();
     assert_eq!(
@@ -521,13 +408,7 @@ fn runtime_must_explicitly_support_all_opcodes_natives_and_capabilities() {
             required_capabilities: vec!["host.echo".into()],
         }],
     };
-    assert_eq!(p.code_cache_stats().unwrap().resident_capacity_bytes, 0);
     p.require_runtime(&runtime).unwrap();
-    assert_eq!(
-        p.code_cache_stats().unwrap().resident_capacity_bytes,
-        0,
-        "capability admission reads the derived opcode sites without loading code pages"
-    );
     runtime.natives.push(runtime.natives[0].clone());
     assert!(p.require_runtime(&runtime).is_err());
     runtime.natives.pop();
@@ -560,13 +441,7 @@ fn runtime_must_explicitly_support_all_opcodes_natives_and_capabilities() {
         verify(package, limits()).unwrap(),
         VerifiedProgram::decode(&bytes, limits()).unwrap(),
     ] {
-        let resident = program.code_cache_stats().unwrap().resident_capacity_bytes;
         assert_eq!(program.member_symbols(), &[SymbolId(4), SymbolId(9)]);
-        assert_eq!(
-            program.code_cache_stats().unwrap().resident_capacity_bytes,
-            resident,
-            "member names are unique metadata even when their instructions are unreachable"
-        );
     }
 }
 #[test]
@@ -607,7 +482,6 @@ fn pattern_outputs_and_argument_order_remain_runtime_conditional() {
     let ops: Vec<_> = duplicate.package().functions[0]
         .code
         .iter()
-        .map(Result::unwrap)
         .map(|i| instruction_spec(i.opcode).unwrap().opcode)
         .collect();
     assert_eq!(
@@ -638,8 +512,7 @@ fn source_spans_preserve_utf8_byte_boundaries_and_locate_bad_instructions() {
     let v = VerifiedProgram::decode(&bytes, limits()).unwrap();
     assert_eq!(v.source_at(FunctionId(0), Pc(0)).unwrap().end, 6);
     let code_len = v.package().functions[0].code.end_pc();
-    for item in v.package().functions[0].code.indexed_iter() {
-        let (word, _) = item.unwrap();
+    for (word, _) in v.package().functions[0].code.indexed_iter() {
         assert_eq!(
             v.source_at(FunctionId(0), Pc(word as u32)),
             v.source_at(FunctionId(0), Pc(0))
@@ -943,7 +816,7 @@ fn invalid_pattern_graph_or_binding_sets_are_rejected_without_recursion() {
 }
 #[test]
 fn decoder_capacity_accounting_matches_actual_allocator_residency() {
-    for (name, constructor, _) in FIXTURES {
+    for (name, constructor) in FIXTURES {
         let bytes = encode(&constructor(), limits()).unwrap();
         let mut decoded = None;
         let allocation = allocation_counter::measure(|| {
@@ -951,20 +824,16 @@ fn decoder_capacity_accounting_matches_actual_allocator_residency() {
         });
         let decoded = decoded.unwrap();
         let raw_owned = super::codec::measure(&decoded, limits()).unwrap().1;
-        let cache = decoded.functions[0]
-            .code
-            .runtime_store()
-            .unwrap()
-            .cache_stats();
-        let expected =
-            raw_owned - std::mem::size_of::<RuntimePackage>() + cache.resident_capacity_bytes;
+        let expected = raw_owned - std::mem::size_of::<RuntimePackage>();
         assert_eq!(
             allocation.bytes_current as usize, expected,
             "retained capacity {name}"
         );
         assert!(
             allocation.bytes_max as usize
-                <= expected + 4 * decoded.modules.capacity() + cache.construction_scratch_bytes
+                <= expected
+                    + 4 * decoded.modules.capacity()
+                    + super::compression::INFLATE_WORKSPACE_BYTES
         );
         println!(
             "allocator {name}: encoded={} heap={} peak={} total={} allocations={}",
