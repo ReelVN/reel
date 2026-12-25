@@ -87,7 +87,7 @@ pub(super) fn upload(
         });
         Image {
             view: textures.as_slice()[0].create_view(&Default::default()),
-            brush: Default::default(),
+            bindings: gpu.bindings.clone(),
             texture: textures.as_slice()[0].clone(),
             size,
             layout: reel_core::texture::ImageLayout::identity(size),

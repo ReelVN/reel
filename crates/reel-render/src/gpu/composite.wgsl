@@ -1,9 +1,9 @@
 struct Params { opacity: f32, mode: u32, progress: f32, softness: f32, invert: f32, blend: u32, mask_red: u32, source_uv: vec4<f32>, mask_uv: vec4<f32>, backdrop_uv: vec4<f32> /*MASK_FIELDS*/ };
-@group(0) @binding(0) var source: texture_2d<f32>;
-@group(0) @binding(1) var mask: texture_2d<f32>;
-@group(0) @binding(2) var linear_sampler: sampler;
-@group(0) @binding(3) var<uniform> params: Params;
-@group(0) @binding(4) var backdrop: texture_2d<f32>;
+@group(1) @binding(0) var source: texture_2d<f32>;
+@group(1) @binding(1) var mask: texture_2d<f32>;
+@group(1) @binding(2) var linear_sampler: sampler;
+@group(0) @binding(0) var<uniform> params: Params;
+@group(1) @binding(4) var backdrop: texture_2d<f32>;
 struct Varying { @builtin(position) pos: vec4<f32>, @location(0) mask_uv: vec2<f32>, @location(1) source_uv: vec2<f32>, @location(2) backdrop_uv: vec2<f32> };
 @vertex fn vertex(@builtin(vertex_index) i: u32) -> Varying {
     let uv = vec2(f32((i << 1u) & 2u), f32(i & 2u));

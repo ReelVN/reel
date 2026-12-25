@@ -62,9 +62,8 @@ impl Context<'_> {
         ];
         let appearance = image_appearance(image, appearance, batch.brush.sampler.quality, repeat);
         let direct = geometry.direct_paint(mesh::PaintSource::Texture, repeat, appearance.as_ref());
-        let mut state = PaintState {
+        let state = PaintState {
             image: image.view.clone(),
-            brush: None,
             yuv: None,
             coverage: false,
             repeat,
@@ -75,7 +74,6 @@ impl Context<'_> {
             opaque: geometry.opaque_paint(direct),
             scissor: geometry.scissor(self.state.scissor, self.state.size),
         };
-        self.reuse_brush(&mut state, image.brush_cache());
         if let Some(mut pending) = self.instance_batch.take() {
             if pending.state.same_material(&state)
                 && pending.state.direct == state.direct
@@ -152,7 +150,7 @@ impl Context<'_> {
             pending.state.bounded,
             pending.state.opaque,
         )?;
-        let (group, offset) = pending.state.brush(&mut self.uniforms, &self.pipelines)?;
+        let (group, block) = pending.state.brush(&mut self.uniforms, &self.pipelines)?;
         let storage =
             self.geometry_cache
                 .upload_instances(self.gpu, &pending.geometry, &mut self.encoder)?;
@@ -180,7 +178,7 @@ impl Context<'_> {
         );
         pass.set_pipeline(&pipeline);
         pending.state.scissor.apply(&mut pass);
-        pass.set_bind_group(0, group.as_ref(), &offset);
+        block.bind(&mut pass, &group);
         pass.set_vertex_buffer(0, storage.vertices.slice(..));
         pass.set_vertex_buffer(1, storage.instances.as_ref().unwrap().slice(..));
         pass.set_index_buffer(storage.indices.slice(..), wgpu::IndexFormat::Uint16);

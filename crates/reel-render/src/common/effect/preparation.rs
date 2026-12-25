@@ -191,7 +191,7 @@ mod tests {
         let refused = append_diagonal(original.clone(), &mut raw, b"diagonal", limit - 1).unwrap();
         assert_eq!(refused, original);
         assert_eq!(raw, b"ordinaryfull");
-        assert_eq!(&refused.encode_payload(&raw).unwrap()[..8], b"REELSHD2");
+        assert_eq!(&refused.encode_payload(&raw).unwrap()[..8], b"REELSHD3");
         let admitted = append_diagonal(original, &mut raw, b"diagonal", limit).unwrap();
         assert_eq!(admitted.code(&raw, false), Some(&b"ordinary"[..]));
         assert_eq!(admitted.full_target_code(&raw), Some(&b"full"[..]));

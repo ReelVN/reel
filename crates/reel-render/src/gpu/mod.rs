@@ -7,6 +7,7 @@
     )
 )]
 mod device;
+mod bindings;
 mod target_cache;
 mod targets;
 pub use device::{DeviceGeneration, DeviceLoss, Gpu, GpuError, GpuLimits, Quality, SurfaceFailure};

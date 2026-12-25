@@ -9,13 +9,14 @@ use std::sync::{
 
 pub(super) struct Allocation {
     pub(super) target: Target,
-    pub(super) presentation: Mutex<Option<(wgpu::BindGroupLayout, wgpu::BindGroup)>>,
+    pub(super) bindings: super::bindings::Bindings,
     pins: AtomicUsize,
     pool: BudgetPool,
     bytes: u64,
 }
 impl Drop for Allocation {
     fn drop(&mut self) {
+        self.bindings.retire(&self.target.view);
         self.pool.release(Domain::Target, self.bytes)
     }
 }
@@ -451,7 +452,7 @@ impl TargetCache {
             target.allocation = Some(owner.clone());
             Allocation {
                 target,
-                presentation: Mutex::default(),
+                bindings: gpu.bindings.clone(),
                 pins: AtomicUsize::new(0),
                 pool: pool.clone(),
                 bytes: cost,

@@ -208,6 +208,7 @@ impl Renderer {
     /// Respond to a host memory warning without waiting for the device.
     /// Keep live feedback, transition inputs and in-progress preparations.
     pub fn release_idle(&mut self) {
+        self.gpu.bindings.clear();
         self.feedback.prune();
         self.geometry.clear();
         self.uniforms.clear();

@@ -143,10 +143,6 @@ impl Cache {
                 pipeline::texture(0),
                 pipeline::texture(1),
                 pipeline::sampler(2),
-                wgpu::BindGroupLayoutEntry {
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ..pipeline::uniform(3)
-                },
                 pipeline::texture(4),
                 pipeline::sampler(5),
                 pipeline::sampler(6),
@@ -325,59 +321,19 @@ impl Prepared {
             );
         }
         let uniform = uniforms.write(bytemuck::cast_slice(&words))?;
-        let mut bindings = smallvec::SmallVec::<[wgpu::BindGroupEntry<'_>; 12]>::new();
-        bindings.extend([
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(inputs.source),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(inputs.mask),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::Sampler(&samplers[0]),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: uniform.binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 4,
-                resource: wgpu::BindingResource::TextureView(inputs.backdrop),
-            },
-            wgpu::BindGroupEntry {
-                binding: 5,
-                resource: wgpu::BindingResource::Sampler(&samplers[1]),
-            },
-            wgpu::BindGroupEntry {
-                binding: 6,
-                resource: wgpu::BindingResource::Sampler(&samplers[2]),
-            },
-            wgpu::BindGroupEntry {
-                binding: 7,
-                resource: wgpu::BindingResource::Sampler(&samplers[3]),
-            },
-        ]);
-        bindings.extend(
-            inputs
-                .images
-                .iter()
-                .enumerate()
-                .map(|(i, image)| wgpu::BindGroupEntry {
-                    binding: i as u32 + 8,
-                    resource: wgpu::BindingResource::TextureView(&image.view),
-                }),
-        );
-        let group = uniforms
-            .gpu
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("mask expression"),
-                layout: &self.pipeline.layout,
-                entries: &bindings,
-            });
+        let mut textures = super::bindings::Textures::new(&self.pipeline.layout);
+        textures
+            .texture(0, inputs.source)
+            .texture(1, inputs.mask)
+            .sampler(2, &samplers[0])
+            .texture(4, inputs.backdrop);
+        for (i, sampler) in samplers[1..].iter().enumerate() {
+            textures.sampler(5 + i as u32, sampler);
+        }
+        for (i, image) in inputs.images.iter().enumerate() {
+            textures.texture(8 + i as u32, &image.view);
+        }
+        let group = textures.bind(uniforms.gpu);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("masked subtree"),
             color_attachments: &[Some(target.attachment(params.clear))],
@@ -389,7 +345,7 @@ impl Prepared {
         pass.set_viewport(0., 0., target.size[0] as f32, target.size[1] as f32, 0., 1.);
         pass.set_pipeline(&self.pipeline.render);
         params.scissor.apply(&mut pass);
-        pass.set_bind_group(0, &group, &[uniform.offset]);
+        uniform.bind(&mut pass, &group);
         pass.draw(0..3, 0..1);
         Ok(())
     }
@@ -431,11 +387,11 @@ fn shader_with_split(
     }
     code.write_str(before_coverage)?;
     code.write_str(after_coverage)?;
-    code.write_str("\n@group(0) @binding(5) var repeat_x: sampler;\n@group(0) @binding(6) var repeat_y: sampler;\n@group(0) @binding(7) var repeat_xy: sampler;\n")?;
+    code.write_str("\n@group(1) @binding(5) var repeat_x: sampler;\n@group(1) @binding(6) var repeat_y: sampler;\n@group(1) @binding(7) var repeat_xy: sampler;\n")?;
     for i in 0..program.sources().len() {
         writeln!(
             code,
-            "@group(0) @binding({}) var image_{i}: texture_2d<f32>;",
+            "@group(1) @binding({}) var image_{i}: texture_2d<f32>;",
             i + 8
         )
         .unwrap();

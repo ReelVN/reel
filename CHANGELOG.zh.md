@@ -4,7 +4,9 @@
 
 ## 未发布
 
-- `reel-dev perf report` 直接汇总播放器采集结果。删除旧 `frame-cost`、`render-cost`、`perf verify` 及 Cargo 包装命令。`package-size` 报告加载时的字节码和归档体积，无需遍历分页函数体。 Vita3K 使用模拟器设置中指定的存储目录。
+- 特效和遮罩资源需要重新导出。REELSHD3 将 WGSL 动态 uniform 与可复用的纹理和采样器绑定分组。
+
+- `reel-dev perf report` 直接汇总播放器采集结果。删除旧 `frame-cost`、`render-cost`、`perf verify` 及 Cargo 包装命令。`package-size` 报告加载时的字节码和归档体积，无需遍历分页函数体。Vita3K 使用模拟器设置中指定的存储目录。
 
 - Rust 音频宿主在 `AudioActivityRequest` 中直接传入 `scope`，通过 `Playback` 排入后续片段。活动服务移除所有者注册与回收回执，PCM 占用以共享预算池为准。
 

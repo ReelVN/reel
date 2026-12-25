@@ -39,6 +39,7 @@ pub struct Gpu {
     pub adapter: wgpu::Adapter,
     pub(super) generation: DeviceGeneration,
     pub(super) limits: GpuLimits,
+    pub(super) bindings: super::bindings::Bindings,
     lost: Arc<Mutex<Option<Arc<DeviceLoss>>>>,
     fault: Arc<Mutex<Option<Arc<DriverFault>>>>,
 }
@@ -52,6 +53,7 @@ impl Clone for Gpu {
             adapter: self.adapter.clone(),
             generation: self.generation,
             limits: self.limits,
+            bindings: self.bindings.clone(),
             lost: self.lost.clone(),
             fault: self.fault.clone(),
         }
@@ -117,8 +119,7 @@ impl Gpu {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("reel device"),
-                required_features: adapter.features()
-                    & wgpu::Features::SHADER_F16,
+                required_features: adapter.features() & wgpu::Features::SHADER_F16,
                 // Mobile Vulkan adapters may expose 16 KiB uniform bindings.
                 // Effects already check their size against the granted limits.
                 required_limits: wgpu::Limits::default().or_worse_values_from(&adapter.limits()),
@@ -145,6 +146,7 @@ impl Gpu {
             adapter,
             generation,
             limits,
+            bindings: Default::default(),
             lost,
             fault,
         })

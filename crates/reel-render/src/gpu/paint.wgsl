@@ -13,8 +13,8 @@ struct VertexOut {
     out.source_window = source_window;
     return out;
 }
-@group(0) @binding(0) var image: texture_2d<f32>;
-@group(0) @binding(1) var image_sampler: sampler;
+@group(1) @binding(0) var image: texture_2d<f32>;
+@group(1) @binding(1) var image_sampler: sampler;
 struct ImageAppearance {
     top_left: vec4<f32>,
     top_right: vec4<f32>,
@@ -31,7 +31,7 @@ struct ImageAppearance {
     // Zero means the complete physical texture uses its ordinary sampler.
     view_bounds: vec4<f32>,
 }
-@group(0) @binding(2) var<uniform> appearance: ImageAppearance;
+@group(0) @binding(0) var<uniform> appearance: ImageAppearance;
 // Stops interpolate in their declared space before entering linear composition.
 fn linear_paint(position: vec2<f32>) -> vec4<f32> {
     var t = dot(appearance.x.xyz, vec3<f32>(position, 1.0));
@@ -233,12 +233,12 @@ fn regional_uv(v: VertexOut) -> vec2<f32> {
 @fragment fn fragment_regional(v: VertexOut) -> @location(0) vec4<f32> {
     return textureSample(image, image_sampler, regional_uv(v)) * v.color;
 }
-@group(0) @binding(3) var chroma_u: texture_2d<f32>;
-@group(0) @binding(4) var chroma_v: texture_2d<f32>;
+@group(1) @binding(3) var chroma_u: texture_2d<f32>;
+@group(1) @binding(4) var chroma_v: texture_2d<f32>;
 struct VideoColor {
     r: vec4<f32>, g: vec4<f32>, b: vec4<f32>, transfer: vec4<f32>,
 }
-@group(0) @binding(5) var<uniform> video_color: VideoColor;
+@group(0) @binding(1) var<uniform> video_color: VideoColor;
 fn video_chroma(v: VertexOut, offset: vec2<f32>) -> vec2<f32> {
     let uv = textureSample(chroma_u, image_sampler, source_uv(v, textureDimensions(chroma_u)) + offset);
     if video_color.transfer.y == 1.0 { return uv.rg; }

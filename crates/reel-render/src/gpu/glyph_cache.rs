@@ -16,7 +16,7 @@ mod upload;
 pub(super) use crate::common::glyph_key::RunKey;
 pub(super) struct Page {
     pub view: wgpu::TextureView,
-    pub(super) brush: super::draw::BrushCache,
+    pub(super) bindings: super::bindings::Bindings,
     texture: wgpu::Texture,
     allocator: Mutex<AtlasAllocator>,
     pub size: [u32; 2],
@@ -24,6 +24,7 @@ pub(super) struct Page {
 }
 impl Drop for Page {
     fn drop(&mut self) {
+        self.bindings.retire(&self.view);
         self.pool.release(
             Domain::Texture,
             u64::from(self.size[0]) * u64::from(self.size[1]),
@@ -278,7 +279,7 @@ impl GlyphCache {
             let allocation = allocator.allocate(requested).unwrap();
             let page = Arc::new(Page {
                 view: texture.create_view(&Default::default()),
-                brush: Default::default(),
+                bindings: gpu.bindings.clone(),
                 texture,
                 allocator: Mutex::new(allocator),
                 size,

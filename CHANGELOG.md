@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Re-export effect and mask assets. REELSHD3 separates dynamic WGSL uniforms from reusable texture and sampler bindings.
+
 - `reel-dev perf report` summarizes player captures directly. Removed the old `frame-cost`, `render-cost`, `perf verify` and Cargo wrapper commands. `package-size` reports admitted bytecode and archive sizes without traversing paged function bodies. Vita3K uses the storage root configured in its own settings.
 
 - Rust audio hosts pass `scope` directly in `AudioActivityRequest` and queue segments through `Playback`. The activity service no longer issues owner or retirement receipts. PCM usage follows the shared budget pool.

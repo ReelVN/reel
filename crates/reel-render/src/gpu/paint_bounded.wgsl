@@ -17,8 +17,8 @@ struct VertexOut {
     out.source_window = source_window;
     return out;
 }
-@group(0) @binding(0) var image: texture_2d<f32>;
-@group(0) @binding(1) var image_sampler: sampler;
+@group(1) @binding(0) var image: texture_2d<f32>;
+@group(1) @binding(1) var image_sampler: sampler;
 @fragment fn fragment_solid(v: VertexOut) -> @location(0) vec4<f32> {
     return vec4<f32>(v.color);
 }

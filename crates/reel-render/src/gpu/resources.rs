@@ -13,7 +13,7 @@ use std::sync::{
 
 pub struct Image {
     pub view: wgpu::TextureView,
-    pub(super) brush: super::draw::BrushCache,
+    pub(super) bindings: super::bindings::Bindings,
     pub(super) texture: wgpu::Texture,
     pub size: [u32; 2],
     pub(super) layout: ImageLayout,
@@ -36,6 +36,7 @@ pub(super) fn reserve_texture(pool: &BudgetPool, bytes: u64) -> Result<(), GpuEr
 }
 impl Drop for Image {
     fn drop(&mut self) {
+        self.bindings.retire(&self.view);
         if let Some(pool) = &self.pool {
             pool.release(Domain::Texture, self.bytes)
         }
@@ -63,10 +64,6 @@ impl Image {
             }
         }
     }
-    pub(super) fn brush_cache(&self) -> &super::draw::BrushCache {
-        &self.brush
-    }
-
     pub(super) fn uv_transform(&self) -> reel_ui::kurbo::Affine {
         let [x, y] = self.layout.uv_scale();
         let [ox, oy] = self.layout.uv_origin();
@@ -169,8 +166,13 @@ pub(super) fn rows_per_upload(height: u32, first: u32, available: u64, row_bytes
 }
 pub(super) struct WhiteTexture {
     pub(super) view: wgpu::TextureView,
-    pub(super) brush: super::draw::BrushCache,
+    pub(super) bindings: super::bindings::Bindings,
     initialization: Arc<WhiteInitialization>,
+}
+impl Drop for WhiteTexture {
+    fn drop(&mut self) {
+        self.bindings.retire(&self.view);
+    }
 }
 // The callback owns the physical allocation until initialization completes.
 struct WhiteInitialization {
@@ -236,7 +238,7 @@ impl WhiteTexture {
         // ordered even if the first frame using this view is abandoned.
         let texture = Arc::new(Self {
             view,
-            brush: Default::default(),
+            bindings: gpu.bindings.clone(),
             initialization,
         });
         gpu.submit(encoder);
@@ -291,7 +293,7 @@ pub(super) fn create_image(
     )?;
     Ok(Image {
         view,
-        brush: Default::default(),
+        bindings: gpu.bindings.clone(),
         texture,
         size,
         layout: ImageLayout::identity(size),

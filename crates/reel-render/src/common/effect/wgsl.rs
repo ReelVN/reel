@@ -15,7 +15,7 @@ pub(super) fn compile(
     if masked {
         writeln!(
             source,
-            "@group(0) @binding({}) var reel_composite_mask: texture_2d<f32>;",
+            "@group(1) @binding({}) var reel_composite_mask: texture_2d<f32>;",
             5 + program.textures().len()
         )
         .unwrap();
@@ -23,9 +23,9 @@ pub(super) fn compile(
     source.push_str(
         r#"
 struct ReelEffectContext { slots: array<vec4<f32>, 10> }
-@group(0) @binding(0) var reel_source: texture_2d<f32>;
-@group(0) @binding(1) var reel_sampler: sampler;
-@group(0) @binding(2) var<uniform> reel_context: ReelEffectContext;
+@group(1) @binding(0) var reel_source: texture_2d<f32>;
+@group(1) @binding(1) var reel_sampler: sampler;
+@group(0) @binding(0) var<uniform> reel_context: ReelEffectContext;
 "#,
     );
     if generated.parameters.slots.is_empty() {
@@ -34,7 +34,7 @@ struct ReelEffectContext { slots: array<vec4<f32>, 10> }
         source.push_str(&generated.declarations);
     }
     source.push_str(r#"
-@group(0) @binding(3) var<uniform> reel_parameters: ReelEffectParameters;
+@group(0) @binding(1) var<uniform> reel_parameters: ReelEffectParameters;
 fn reel_source_sample(uv: vec2<f32>) -> vec4<f32> {
     let p = vec3(clamp(uv, vec2(0.0), vec2(1.0)), 1.0);
     let q = vec2(dot(reel_context.slots[2].xyz, p), dot(reel_context.slots[3].xyz, p));
@@ -127,7 +127,7 @@ fn reel_output(color: vec4<f32>, coverage: f32) -> vec4<f32> {
     }
     if !source_sampler {
         source = source.replace(
-            "@group(0) @binding(0) var reel_source: texture_2d<f32>;\n",
+            "@group(1) @binding(0) var reel_source: texture_2d<f32>;\n",
             "",
         );
         let start = source.find("fn reel_source_sample(").unwrap();
@@ -169,7 +169,7 @@ fn texture_functions(program: &EffectProgram, limit: usize) -> Result<String, Ge
         }
     }
     let mut code = String::new();
-    writeln!(code, "struct ReelTextureMetadata {{ values: array<vec4<f32>,{}> }}\n@group(0) @binding(4) var<uniform> reel_texture_meta: ReelTextureMetadata;", count * 2).unwrap();
+    writeln!(code, "struct ReelTextureMetadata {{ values: array<vec4<f32>,{}> }}\n@group(0) @binding(2) var<uniform> reel_texture_meta: ReelTextureMetadata;", count * 2).unwrap();
     if channel_uses.iter().any(|usage| usage & 4 != 0) {
         code.push_str("fn reel_texture_encode(x:vec3<f32>)->vec3<f32>{return select(1.055*pow(max(x,vec3(0.0)),vec3(1.0/2.4))-0.055,12.92*x,x<=vec3(0.0031308));}\n");
     }
@@ -177,7 +177,7 @@ fn texture_functions(program: &EffectProgram, limit: usize) -> Result<String, Ge
         if channels == 0 {
             continue;
         }
-        writeln!(code,"@group(0) @binding({}) var reel_texture_{binding}:texture_2d<f32>;\nfn reel_texture_{binding}_read(uv:vec2<f32>)->vec4<f32>{{let t=reel_texture_meta.values[{}];let m=reel_texture_meta.values[{}];let h=m.xy;let o=m.zw;let at=clamp(o+uv*t.xy,o+h,o+t.xy-h);let edge=round(saturate(min(at,1.0-at)*0.5/h+0.5)*256.0)/256.0;return textureSampleLevel(reel_texture_{binding},reel_sampler,at,0.0)*(edge.x*edge.y);}}",5+binding,binding*2,binding*2+1).unwrap();
+        writeln!(code,"@group(1) @binding({}) var reel_texture_{binding}:texture_2d<f32>;\nfn reel_texture_{binding}_read(uv:vec2<f32>)->vec4<f32>{{let t=reel_texture_meta.values[{}];let m=reel_texture_meta.values[{}];let h=m.xy;let o=m.zw;let at=clamp(o+uv*t.xy,o+h,o+t.xy-h);let edge=round(saturate(min(at,1.0-at)*0.5/h+0.5)*256.0)/256.0;return textureSampleLevel(reel_texture_{binding},reel_sampler,at,0.0)*(edge.x*edge.y);}}",5+binding,binding*2,binding*2+1).unwrap();
         if channels & 1 != 0 {
             writeln!(code,"fn reel_texture_{binding}_color(uv:vec2<f32>)->vec4<f32>{{return reel_texture_{binding}_read(uv);}}").unwrap();
         }

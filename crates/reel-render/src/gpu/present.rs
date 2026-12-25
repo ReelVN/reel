@@ -32,8 +32,8 @@ impl SurfacePass {
             ],
         });
         let shader = r#"
-@group(0) @binding(0) var source: texture_2d<f32>;
-@group(0) @binding(1) var linear_sampler: sampler;
+@group(1) @binding(0) var source: texture_2d<f32>;
+@group(1) @binding(1) var linear_sampler: sampler;
 struct Varying { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 @vertex fn vertex(@builtin(vertex_index) i: u32) -> Varying {
     let uv = vec2(f32((i << 1u) & 2u), f32(i & 2u));
@@ -44,16 +44,21 @@ struct Varying { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> }
     return vec4(c.rgb, 1.0);
 }
 "#;
-        let pipeline = pipeline::pipeline_entry(
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Reel presentation"),
+            bind_group_layouts: &[None, Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = pipeline::pipeline_with_layout(
             device,
             Quality {
                 format,
                 samples: 1,
                 degraded: false,
             },
-            &layout,
-            shader,
-            false,
+            &pipeline_layout,
+            &pipeline::shader_module(device, shader),
+            (pipeline::VertexInput::None, "vertex"),
             pipeline::FragmentOutput {
                 entry: "fragment",
                 blend: None,
@@ -76,32 +81,11 @@ struct Varying { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> }
         prepared: &mut Prepared,
         surface: &wgpu::TextureView,
     ) {
-        // Keep the binding with its target. Evicting the target releases the
-        // source view even when the host keeps its surface pipeline alive.
-        let mut cached = prepared.output.presentation.lock().unwrap();
-        let group = if let Some((layout, group)) = cached.as_ref()
-            && *layout == self.layout
-        {
-            group.clone()
-        } else {
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("surface source"),
-                layout: &self.layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&prepared.output.target.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                ],
-            });
-            *cached = Some((self.layout.clone(), group.clone()));
-            group
-        };
-        drop(cached);
+        let mut textures = super::bindings::Textures::new(&self.layout);
+        textures
+            .texture(0, &prepared.output.target.view)
+            .sampler(1, &self.sampler);
+        let group = prepared.output.bindings.get(device, textures);
         let mut pass = prepared
             .encoder
             .begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -121,7 +105,7 @@ struct Varying { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> }
                 occlusion_query_set: None,
             });
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &group, &[]);
+        pass.set_bind_group(1, &group, &[]);
         pass.draw(0..3, 0..1);
     }
 }

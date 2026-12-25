@@ -4,7 +4,6 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, OnceLock};
 #[cfg(not(target_arch = "wasm32"))]
 use std::task::{Context, Poll, Waker};
-use wgpu::util::DeviceExt;
 
 #[cfg(all(test, feature = "gpu-tests"))]
 #[path = "pipeline/overwrite_tests.rs"]
@@ -210,7 +209,6 @@ pub struct Pipelines {
     pub composite_layout: wgpu::BindGroupLayout,
     pub samplers: [wgpu::Sampler; 4],
     pub nearest_samplers: [wgpu::Sampler; 4],
-    pub plain_appearance: wgpu::Buffer,
     pub masks: super::mask::Cache,
     pub effects: super::effect::Cache,
 }
@@ -247,25 +245,15 @@ impl Pipelines {
             bounded_composite_shader,
             samplers,
             nearest_samplers,
-            plain_appearance,
         ) = validation_scope(gpu, || {
             let paint_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("paint"),
-                entries: &[texture(0), sampler(1), uniform(2)],
+                entries: &[texture(0), sampler(1)],
             });
             let composite_layout =
                 device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                     label: Some("composite"),
-                    entries: &[
-                        texture(0),
-                        texture(1),
-                        sampler(2),
-                        texture(4),
-                        wgpu::BindGroupLayoutEntry {
-                            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                            ..uniform(3)
-                        },
-                    ],
+                    entries: &[texture(0), texture(1), sampler(2), texture(4)],
                 });
             let paint_shader = shader_module(
                 device,
@@ -289,14 +277,7 @@ impl Pipelines {
             });
             let yuv_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("planar video"),
-                entries: &[
-                    texture(0),
-                    sampler(1),
-                    uniform(2),
-                    texture(3),
-                    texture(4),
-                    uniform(5),
-                ],
+                entries: &[texture(0), sampler(1), texture(3), texture(4)],
             });
             let composite_code = include_str!("composite.wgsl");
             let composite_shader = shader_module(device, composite_code);
@@ -336,11 +317,6 @@ impl Pipelines {
             };
             let samplers = create_samplers(wgpu::FilterMode::Linear);
             let nearest_samplers = create_samplers(wgpu::FilterMode::Nearest);
-            let plain_appearance = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("plain image appearance"),
-                contents: &[0u8; 160],
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
             (
                 paint_layout,
                 composite_layout,
@@ -351,7 +327,6 @@ impl Pipelines {
                 bounded_composite_shader,
                 samplers,
                 nearest_samplers,
-                plain_appearance,
             )
         })?;
 
@@ -485,7 +460,6 @@ impl Pipelines {
             composite_layout,
             samplers,
             nearest_samplers,
-            plain_appearance,
             masks: super::mask::Cache::default(),
             effects: super::effect::Cache::default(),
         })
@@ -496,7 +470,7 @@ impl Pipelines {
         target: &Target,
         inputs: CompositeInputs<'_>,
         params: &CompositeParams,
-    ) -> Result<(wgpu::BindGroup, u32), GpuError> {
+    ) -> Result<(wgpu::BindGroup, super::uniform::Uniform), GpuError> {
         let words = params.uniform_words(target, inputs.source, inputs.mask, inputs.backdrop);
         self.composite_group_words(uniforms, inputs, &words)
     }
@@ -505,50 +479,22 @@ impl Pipelines {
         uniforms: &mut super::uniform::Batch<'_>,
         inputs: CompositeInputs<'_>,
         words: &[u32; COMPOSITE_WORDS],
-    ) -> Result<(wgpu::BindGroup, u32), GpuError> {
+    ) -> Result<(wgpu::BindGroup, super::uniform::Uniform), GpuError> {
         let CompositeInputs {
             source,
             mask,
             backdrop,
         } = inputs;
-        let buffer = uniforms.write(bytemuck::cast_slice(words))?;
-        let key = (
-            self.composite_layout.clone(),
-            [source.clone(), mask.clone(), backdrop.clone()],
-            uniforms.pages.len(),
-        );
-        let group = uniforms.composites.entry(key).or_insert_with(|| {
-            uniforms
-                .gpu
-                .device
-                .create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("composite"),
-                    layout: &self.composite_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(source),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(mask),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: wgpu::BindingResource::Sampler(&self.samplers[0]),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 3,
-                            resource: buffer.binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 4,
-                            resource: wgpu::BindingResource::TextureView(backdrop),
-                        },
-                    ],
-                })
-        });
-        Ok((group.clone(), buffer.offset))
+        let mut textures = super::bindings::Textures::new(&self.composite_layout);
+        textures
+            .texture(0, source)
+            .texture(1, mask)
+            .sampler(2, &self.samplers[0])
+            .texture(4, backdrop);
+        Ok((
+            textures.bind(uniforms.gpu),
+            uniforms.write(bytemuck::cast_slice(words))?,
+        ))
     }
     pub(super) fn effect_resample(
         &self,
@@ -602,7 +548,7 @@ impl Pipelines {
         params: CompositeParams,
     ) -> Result<(), GpuError> {
         let pipeline = self.composite_pipeline(&params);
-        let (group, offset) = self.composite_group(uniforms, target, inputs, &params)?;
+        let (group, block) = self.composite_group(uniforms, target, inputs, &params)?;
         let full = crate::common::target_writes::FullOverwrite::composite(
             target.size,
             target.storage_size(),
@@ -624,7 +570,7 @@ impl Pipelines {
         pass.set_viewport(0., 0., target.size[0] as f32, target.size[1] as f32, 0., 1.);
         pass.set_pipeline(pipeline);
         params.scissor.apply(&mut pass);
-        pass.set_bind_group(0, &group, &[offset]);
+        block.bind(&mut pass, &group);
         pass.draw(0..3, 0..1);
         Ok(())
     }
@@ -647,10 +593,10 @@ impl Pipelines {
         });
         pass.set_viewport(0., 0., target.size[0] as f32, target.size[1] as f32, 0., 1.);
         for (inputs, params) in inputs.filter(|(_, params)| !params.scissor.empty()) {
-            let (group, offset) = self.composite_group(uniforms, target, inputs, &params)?;
+            let (group, block) = self.composite_group(uniforms, target, inputs, &params)?;
             pass.set_pipeline(self.composite_pipeline(&params));
             params.scissor.apply(&mut pass);
-            pass.set_bind_group(0, &group, &[offset]);
+            block.bind(&mut pass, &group);
             pass.draw(0..3, 0..1);
         }
         Ok(())
@@ -661,47 +607,10 @@ pub(super) struct FragmentOutput<'a> {
     pub blend: Option<wgpu::BlendState>,
 }
 
-pub(super) fn pipeline_entry(
-    device: &wgpu::Device,
-    quality: Quality,
-    layout: &wgpu::BindGroupLayout,
-    code: &str,
-    mesh: bool,
-    fragment: FragmentOutput<'_>,
-) -> wgpu::RenderPipeline {
-    pipeline_vertex(
-        device,
-        quality,
-        layout,
-        code,
-        (
-            if mesh {
-                VertexInput::Mesh
-            } else {
-                VertexInput::None
-            },
-            "vertex",
-        ),
-        fragment,
-    )
-}
-
 pub(super) enum VertexInput {
     None,
     Mesh,
     Instances,
-}
-
-pub(super) fn pipeline_vertex(
-    device: &wgpu::Device,
-    quality: Quality,
-    layout: &wgpu::BindGroupLayout,
-    code: &str,
-    vertex: (VertexInput, &str),
-    fragment: FragmentOutput<'_>,
-) -> wgpu::RenderPipeline {
-    let shader = shader_module(device, code);
-    pipeline_module(device, quality, layout, &shader, vertex, fragment)
 }
 
 pub(super) fn shader_module(device: &wgpu::Device, code: &str) -> wgpu::ShaderModule {
@@ -721,7 +630,7 @@ pub(super) fn pipeline_module(
 ) -> wgpu::RenderPipeline {
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("reel"),
-        bind_group_layouts: &[Some(layout)],
+        bind_group_layouts: &[Some(&super::uniform::layout(device)), Some(layout)],
         immediate_size: 0,
     });
     pipeline_with_layout(device, quality, &pipeline_layout, shader, vertex, fragment)
@@ -819,18 +728,6 @@ pub(super) fn operation_words(operation: CompositeOperation) -> (u32, f32, f32) 
     }
 }
 
-pub(super) fn uniform(binding: u32) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Uniform,
-            has_dynamic_offset: true,
-            min_binding_size: None,
-        },
-        count: None,
-    }
-}
 pub(super) fn validated<T>(gpu: &Gpu, create: impl FnOnce() -> T) -> Result<T, GpuError> {
     validation_scope(gpu, create)
 }

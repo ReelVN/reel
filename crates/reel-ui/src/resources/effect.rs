@@ -198,7 +198,7 @@ impl EffectShaderDescriptor {
         raw.get(self.full_target_offset? as usize..)
     }
     /// Attach a proved ordinary-color diagonal-source GXP segment. Its separate
-    /// boundary is encoded in the current REELSHD2 envelope.
+    /// boundary is encoded in the current REELSHD3 envelope.
     pub fn with_diagonal_variant(
         mut self,
         offset: u32,
@@ -268,7 +268,7 @@ impl EffectShaderDescriptor {
     }
 
     /// Encode the little-endian prepared shader envelope followed by complete
-    /// target fragment bytes. REELSHD2 gives every optional code segment its own
+    /// target fragment bytes. REELSHD3 gives every optional code segment its own
     /// boundary; zero denotes an absent segment.
     pub fn encode_payload(&self, raw: &[u8]) -> Result<Vec<u8>, EffectShaderPayloadError> {
         if !self.matches_bytes(raw) {
@@ -278,7 +278,7 @@ impl EffectShaderDescriptor {
             Self::checked_payload_len(self.parameters.len(), self.source_footprint, raw.len())
                 .ok_or(EffectShaderPayloadError::Limit)?;
         let mut bytes = Vec::with_capacity(capacity);
-        bytes.extend_from_slice(b"REELSHD2");
+        bytes.extend_from_slice(b"REELSHD3");
         bytes.extend_from_slice(&self.abi.to_le_bytes());
         bytes.push(format_byte(self.format));
         bytes.push(type_byte(self.output));
@@ -317,7 +317,7 @@ impl EffectShaderDescriptor {
             return Err(Limit);
         }
         if bytes.len() < FIXED_HEADER_BYTES
-            || &bytes[..8] != b"REELSHD2"
+            || &bytes[..8] != b"REELSHD3"
             || bytes[14] > 1
             || bytes[15] > 1
         {
@@ -522,7 +522,7 @@ mod tests {
         )
         .unwrap();
         let base = original.encode_payload(original_raw).unwrap();
-        assert_eq!(&base[..8], b"REELSHD2");
+        assert_eq!(&base[..8], b"REELSHD3");
         assert_eq!(&base[104..108], &0u32.to_le_bytes());
         let (decoded, range) = EffectShaderDescriptor::decode_payload(&base, base.len()).unwrap();
         assert_eq!(decoded, original);
@@ -536,7 +536,7 @@ mod tests {
         assert_eq!(descriptor.full_target_code(raw), Some(&b"full"[..]));
         assert_eq!(descriptor.diagonal_code(raw), Some(&b"diagonal"[..]));
         let bytes = descriptor.encode_payload(raw).unwrap();
-        assert_eq!(&bytes[..8], b"REELSHD2");
+        assert_eq!(&bytes[..8], b"REELSHD3");
         let (decoded, range) = EffectShaderDescriptor::decode_payload(&bytes, bytes.len()).unwrap();
         assert_eq!(range.start, 124);
         assert_eq!(decoded, descriptor);

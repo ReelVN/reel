@@ -1,25 +1,14 @@
 #[path = "draw_instances.rs"]
 mod instances;
 pub(super) use instances::InstanceBatch;
-use super::{Gpu, GpuError, mesh, pipeline::Pipelines, replay::Context, resources, targets::Target};
+use super::{GpuError, mesh, pipeline::Pipelines, replay::Context, resources, targets::Target};
 use reel_ui::frame::{FrameDraw, FrameDrawing, ImageAppearance, RecordLocation};
 use reel_ui::{
     imaging::record::Clip,
     kurbo::{Affine, Rect},
     peniko::{Brush, Extend, Fill, ImageQuality, color::LinearSrgb},
 };
-use std::{
-    borrow::Cow,
-    sync::{Arc, Mutex},
-};
-
-#[derive(Default)]
-pub(super) struct BrushCache(Mutex<Option<Box<CachedBrush>>>);
-
-struct CachedBrush {
-    layout: wgpu::BindGroupLayout,
-    group: wgpu::BindGroup,
-}
+use std::sync::Arc;
 
 pub(super) struct PaintBatch {
     target: Target,
@@ -34,7 +23,6 @@ struct VideoState {
 #[derive(PartialEq)]
 struct PaintState {
     image: wgpu::TextureView,
-    brush: Option<wgpu::BindGroup>,
     coverage: bool,
     yuv: Option<VideoState>,
     repeat: [bool; 2],
@@ -57,7 +45,6 @@ impl PaintState {
 
 struct SampledImage<'a> {
     view: &'a wgpu::TextureView,
-    brush_cache: Option<&'a BrushCache>,
     coverage: bool,
     yuv: Option<&'a super::video::Planes>,
     quality: ImageQuality,
@@ -67,14 +54,12 @@ impl<'a> SampledImage<'a> {
     fn coverage(page: &'a super::glyph_cache::Page) -> Self {
         Self {
             coverage: true,
-            brush_cache: Some(&page.brush),
             ..Self::plain(&page.view)
         }
     }
     fn plain(view: &'a wgpu::TextureView) -> Self {
         Self {
             view,
-            brush_cache: None,
             coverage: false,
             yuv: None,
             quality: ImageQuality::Medium,
@@ -148,7 +133,6 @@ impl Context<'_> {
             mesh,
             SampledImage {
                 source: mesh::PaintSource::Solid,
-                brush_cache: Some(&white.brush),
                 ..SampledImage::plain(&white.view)
             },
             [false; 2],
@@ -622,7 +606,6 @@ impl Context<'_> {
             mesh,
             SampledImage {
                 view: &image.view,
-                brush_cache: Some(image.brush_cache()),
                 coverage: false,
                 yuv: image.yuv.as_ref(),
                 quality,
@@ -644,7 +627,6 @@ impl Context<'_> {
         let mesh = mesh.into();
         let SampledImage {
             view: image,
-            brush_cache,
             coverage,
             yuv,
             quality,
@@ -718,12 +700,11 @@ impl Context<'_> {
                 });
             }
         }
-        let mut state = PaintState {
+        let state = PaintState {
             bounded: mesh.bounded_color.paint(direct),
             direct,
             opaque: mesh.opaque_paint(direct),
             image: image.clone(),
-            brush: None,
             coverage: coverage && direct.is_none(),
             yuv: yuv.map(|planes| VideoState {
                 chroma: planes.chroma.clone(),
@@ -738,9 +719,6 @@ impl Context<'_> {
                 .scissor
                 .for_vertices(&mesh.vertices, self.state.size),
         };
-        if let Some(cache) = brush_cache {
-            self.reuse_brush(&mut state, cache);
-        }
         self.expand_instances()?;
         self.queue_mesh(target, mesh, state)
     }
@@ -781,72 +759,19 @@ impl Context<'_> {
             Ok(())
         }
     }
-    fn reuse_brush(&self, state: &mut PaintState, cache: &BrushCache) {
-        if state.appearance.is_some()
-            || state.yuv.is_some()
-            || state.repeat != [false; 2]
-            || state.quality == ImageQuality::Low
-        {
-            return;
-        }
-        let layout = &self.pipelines.paint_layout;
-        let mut cached = cache.0.lock().unwrap();
-        if let Some(binding) = cached.as_mut() {
-            if binding.layout != *layout {
-                // Replace the single slot when the renderer changes quality.
-                binding.layout = layout.clone();
-                binding.group = state.create_brush(self.gpu, &self.pipelines, None, None);
-            }
-        } else {
-            *cached = Some(Box::new(CachedBrush {
-                layout: layout.clone(),
-                group: state.create_brush(self.gpu, &self.pipelines, None, None),
-            }));
-        }
-        state.brush = cached.as_ref().map(|binding| binding.group.clone());
-    }
 }
-
 impl PaintState {
     fn brush(
         &self,
         uniforms: &mut super::uniform::Batch<'_>,
         pipelines: &Pipelines,
-    ) -> Result<(Cow<'_, wgpu::BindGroup>, smallvec::SmallVec<[u32; 2]>), GpuError> {
-        if let Some(group) = &self.brush {
-            return Ok((Cow::Borrowed(group), smallvec::smallvec![0]));
+    ) -> Result<(wgpu::BindGroup, super::uniform::Uniform), GpuError> {
+        let video_bytes = if self.yuv.is_some() { 64 } else { 0 };
+        let (uniform, [appearance, conversion, _]) =
+            uniforms.allocate([size_of::<super::gradient::Uniform>(), video_bytes, 0])?;
+        if let Some(values) = &self.appearance {
+            appearance.copy_from_slice(bytemuck::cast_slice(values));
         }
-        let data = self
-            .appearance
-            .as_ref()
-            .map(|values| uniforms.write(bytemuck::cast_slice(values)))
-            .transpose()?;
-        let mut offsets = smallvec::smallvec![data.as_ref().map_or(0, |v| v.offset)];
-        let conversion;
-        let video = if let Some(yuv) = &self.yuv {
-            use reel_core::image::{Yuv420Layout, YuvTransfer};
-            let mut words = [[0f32; 4]; 4];
-            words[..3].copy_from_slice(&yuv.color.rgb_rows());
-            words[3][0] = f32::from(yuv.color.transfer == YuvTransfer::Srgb);
-            words[3][1] = f32::from(yuv.layout == Yuv420Layout::Nv12);
-            conversion = uniforms.write(bytemuck::cast_slice(&words))?;
-            offsets.push(conversion.offset);
-            Some((yuv, &conversion))
-        } else {
-            None
-        };
-        let group = self.create_brush(uniforms.gpu, pipelines, data.as_ref(), video);
-        Ok((Cow::Owned(group), offsets))
-    }
-
-    fn create_brush(
-        &self,
-        gpu: &Gpu,
-        pipelines: &Pipelines,
-        uniform: Option<&super::uniform::Uniform>,
-        video: Option<(&VideoState, &super::uniform::Uniform)>,
-    ) -> wgpu::BindGroup {
-        let device = &gpu.device;
         let PaintState {
             image,
             repeat,
@@ -863,51 +788,25 @@ impl PaintState {
         } else {
             usize::from(repeat[0]) + 2 * usize::from(repeat[1])
         };
-        let sampler = &samplers[index];
-        let appearance = &pipelines.plain_appearance;
-        let base = [
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(image),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: uniform.map_or_else(|| appearance.as_entire_binding(), |u| u.binding()),
-            },
-        ];
-        if let Some((yuv, conversion)) = video {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("video brush"),
-                layout: &pipelines.yuv_layout,
-                entries: &[
-                    base[0].clone(),
-                    base[1].clone(),
-                    base[2].clone(),
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&yuv.chroma[0]),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(&yuv.chroma[1]),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: conversion.binding(),
-                    },
-                ],
-            })
+        let layout = if self.yuv.is_some() {
+            &pipelines.yuv_layout
         } else {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("reel brush"),
-                layout: &pipelines.paint_layout,
-                entries: &base,
-            })
+            &pipelines.paint_layout
+        };
+        let mut textures = super::bindings::Textures::new(layout);
+        textures.texture(0, image).sampler(1, &samplers[index]);
+        if let Some(yuv) = &self.yuv {
+            use reel_core::image::{Yuv420Layout, YuvTransfer};
+            let mut words = [[0f32; 4]; 4];
+            words[..3].copy_from_slice(&yuv.color.rgb_rows());
+            words[3][0] = f32::from(yuv.color.transfer == YuvTransfer::Srgb);
+            words[3][1] = f32::from(yuv.layout == Yuv420Layout::Nv12);
+            conversion.copy_from_slice(bytemuck::cast_slice(&words));
+            textures
+                .texture(3, &yuv.chroma[0])
+                .texture(4, &yuv.chroma[1]);
         }
+        Ok((textures.bind(uniforms.gpu), uniform))
     }
 
     fn pipeline<'a>(
@@ -1002,8 +901,8 @@ impl Context<'_> {
         let mut previous_pipeline = None;
         let mut previous_scissor = None;
         for run in materials() {
-            let (brush, offset) = run[0].state.brush(&mut self.uniforms, &self.pipelines)?;
-            pass.set_bind_group(0, brush.as_ref(), &offset);
+            let (brush, block) = run[0].state.brush(&mut self.uniforms, &self.pipelines)?;
+            block.bind(&mut pass, &brush);
             for entry in run {
                 let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Draw);
                 let pipeline = entry.state.pipeline(&self.pipelines, coverage_target);
