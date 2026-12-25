@@ -510,9 +510,7 @@ impl Vm {
         descriptor: DescriptorId,
         field: u32,
     ) -> Option<DictSource> {
-        match &self.program.package().functions[s.code.function.index()].descriptors
-            [descriptor.index()]
-        {
+        match &self.functions.descriptors(s.code.function.index())[descriptor.index()] {
             Descriptor::Dict(fields) => fields.get(field as usize).copied().map(DictSource::Pair),
             Descriptor::DictSources(sources) => sources.get(field as usize).copied(),
             _ => unreachable!(),

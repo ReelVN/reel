@@ -87,19 +87,40 @@ fn chapter_replays_keys_and_rejects_equal_sequence_score_changes() {
         (current.replace("story_ver: 7", "story_ver: 8"), false),
         (current.replace("crossroads", "changed"), false),
     ] {
-        let mut vm = prepared(&script);
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering::Relaxed}};
+        // First execution of the transition closure occurs during replay.
+        let mut story = source::compile_story(&script, "model", 1, "opening").unwrap();
+        let limits = bc::Limits::default();
+        let encoded = story.program.encode(limits).unwrap();
+        let bytes = encoded.as_bytes().to_vec();
+        let pause = Arc::new(AtomicBool::new(false));
+        let pending = pause.clone();
+        story.program = bc::VerifiedProgram::decode_directory(
+            encoded.directory(), bytes.len(), limits, move |at, n| {
+                if pending.swap(false, Relaxed) {
+                    return Err(std::io::ErrorKind::WouldBlock.into());
+                }
+                Ok(bytes[at as usize..][..n].to_vec())
+            },
+        ).unwrap();
+        let mut vm = models::start(story);
         drive(&mut vm, false);
         let previous = vm.reading.view().interaction.unwrap().id();
         let task = vm.task();
-        let result = replay(&mut vm, StorySave::decode(&wire).unwrap());
-        assert_eq!(result.is_ok(), valid, "{result:?}");
+        let save = StorySave::decode(&wire).unwrap();
         if valid {
+            pause.store(true, Relaxed);
+            vm.begin_jump(&mut None, save).unwrap();
+            assert!(!vm.advance_jump(&mut None, "en", SliceBudget::default(), || 0).unwrap());
+            assert!(vm.advance_jump(&mut None, "en", SliceBudget::default(), || 0).unwrap());
+            vm.commit_jump(&mut None).unwrap();
             assert!(
                 matches!(vm.reading.view().interaction,Some(crate::InteractionView::Dialogue(d)) if d.text()=="家")
             );
             reveal_and_advance(&mut vm.reading);
             assert_eq!(next_scene_line(&mut vm), Some("returned"));
         } else {
+            assert!(replay(&mut vm, save).is_err());
             assert_eq!(vm.task(), task);
             assert_eq!(vm.reading.view().interaction.unwrap().id(), previous);
             select(&mut vm.reading, "north");

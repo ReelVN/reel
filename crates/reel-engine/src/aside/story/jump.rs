@@ -204,6 +204,11 @@ impl Session {
                     }
                 }
                 SessionStep::Progress | SessionStep::Vm(RunOutcome::BudgetYield(_)) => (),
+                SessionStep::Vm(RunOutcome::ResourceBlocked(b))
+                    if b.resource == aside_vm::executor::BlockedResource::Program =>
+                {
+                    break;
+                }
                 SessionStep::Vm(RunOutcome::Waiting(_))
                     if at_target || self.completion_pending() =>
                 {

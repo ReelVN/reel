@@ -120,15 +120,12 @@ impl Vm {
         }
         // Only closure operands and linked globals read a native as a value.
         // Prepare each once so reads keep stable identity and never allocate.
-        let closures = p.functions.iter().flat_map(|function| {
-            function
-                .descriptors
-                .iter()
-                .filter_map(|descriptor| match descriptor {
-                    Descriptor::Closure { function, .. } => Some(*function),
-                    _ => None,
-                })
-        });
+        let closures = (0..p.functions.len())
+            .flat_map(|i| program.references(FunctionId(i as u32)))
+            .filter_map(|r| match r {
+                Reference::Closure(id) => Some(id),
+                _ => None,
+            });
         let linked = p.modules.iter().flat_map(|module| {
             module
                 .globals
@@ -201,6 +198,11 @@ impl Vm {
         });
         heap.code = Some(program.clone());
         Ok(Self {
+            functions: function_cache::FunctionCache::new(
+                program.clone(),
+                &usage,
+                limits.function_cache_bytes,
+            )?,
             program,
             active,
             tasks,

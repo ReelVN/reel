@@ -195,12 +195,16 @@ fn main() {
         "lowering capacity ledger differs from real retained allocation"
     );
     let time = Instant::now();
-    let bytes = bc::encode(result.program.package(), bc::Limits::default()).unwrap();
+    let bytes = result
+        .program
+        .encode(bc::Limits::default())
+        .unwrap()
+        .into_bytes();
     let encode_us = time.elapsed().as_micros();
     let time = Instant::now();
-    let decoded = bc::decode(&bytes, bc::Limits::default()).unwrap();
+    let decoded = bc::VerifiedProgram::decode(&bytes, bc::Limits::default()).unwrap();
     let decode_us = time.elapsed().as_micros();
-    assert_eq!(result.program.package(), &decoded);
+    assert_eq!(result.program.package(), decoded.package());
     if let Some(directory) = std::env::var_os("ASIDE_LOWERING_EVIDENCE") {
         let directory = std::path::PathBuf::from(directory);
         let mut disassembly = String::new();

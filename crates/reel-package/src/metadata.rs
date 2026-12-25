@@ -155,16 +155,17 @@ impl Metadata {
                 "game entry requires Ordinary plain, capture-free function with zero required arguments",
             )?;
         }
-        self.validate_initializer(p, &mut modules, budget)
+        self.validate_initializer(program, &mut modules, budget)
     }
 
     fn validate_initializer(
         &self,
-        p: &bc::RuntimePackage,
+        program: &bc::VerifiedProgram,
         modules: &mut [ModuleSlot<'_>],
         budget: &mut Budget,
     ) -> Result<(), Error> {
         use ErrorKind::Metadata as Invalid;
+        let p = program.package();
         let init = p
             .functions
             .get(self.initializer.function_id as usize)
@@ -183,17 +184,18 @@ impl Metadata {
             Invalid,
             "invalid project initializer module",
         )?;
+        let id = bc::FunctionId(self.initializer.function_id);
+        let n = self.initialization_order.len();
         require(
-            init.code.len() == self.initialization_order.len() + 2
-                && init.descriptors.len() == self.initialization_order.len()
+            program.function_counts(id) == (n + 2, n)
                 && init.register_count == 1
                 && init.bindings.is_empty()
                 && init.regions.is_empty(),
             Invalid,
             "invalid project initializer structure",
         )?;
-        let mut instructions = init.code.iter();
-        for (index, &module) in self.initialization_order.iter().enumerate() {
+        let mut calls = program.references(id);
+        for &module in &self.initialization_order {
             budget.charge(1)?;
             // The order has exactly as many entries as there are distinct
             // source modules. Taking each slot rejects repeats and missing IDs.
@@ -208,32 +210,11 @@ impl Metadata {
                 })?;
             let target = bc::FunctionId(source.initializer.function_id);
             require(
-                instructions.next()
-                    == Some(bc::Instruction::new(bc::Opcode::Call, 0, index as u32, 0))
-                    && init.descriptors[index]
-                        == bc::Descriptor::Call(bc::CallDesc {
-                            contract: None,
-                            target: bc::CallTarget::Function(target),
-                            arguments: bc::Arguments::Window(bc::RegWindow {
-                                start: bc::Reg(0),
-                                len: 0,
-                            }),
-                            names: Vec::new(),
-                        }),
+                calls.next() == Some(bc::Reference::Call(target)),
                 Invalid,
                 "project initializer order differs from metadata",
             )?;
         }
-        let load = instructions.next().expect("validated initializer length");
-        require(
-            load.opcode == bc::Opcode::LoadConst as u16
-                && load.operands[0] == 0
-                && load.operands[2] == 0
-                && p.constants[load.operands[1] as usize] == bc::Const::Null
-                && instructions.next() == Some(bc::Instruction::new(bc::Opcode::Return, 0, 0, 0)),
-            Invalid,
-            "project initializer terminal differs",
-        )?;
         Ok(())
     }
 }

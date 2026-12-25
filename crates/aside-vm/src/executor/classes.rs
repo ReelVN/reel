@@ -96,15 +96,10 @@ impl Vm {
             .as_int()
             .unwrap() as usize;
         let descriptor = self
-            .class_slot(class, ClassSlot::Descriptor)?
+            .class_slot(class, ClassSlot::Definition)?
             .as_int()
             .unwrap() as usize;
-        let Descriptor::Class(desc) =
-            &self.program.package().functions[function].descriptors[descriptor]
-        else {
-            unreachable!()
-        };
-        Ok(desc)
+        Ok(&self.program.package().functions[function].classes[descriptor])
     }
     pub(super) fn class_alive(&self, value: Value) -> Result<(), FaultKind> {
         class_alive_in(&self.heap, value)
@@ -287,11 +282,13 @@ impl Vm {
         dest: Reg,
         descriptor: DescriptorId,
     ) -> Result<(), FaultKind> {
-        let Descriptor::Class(desc) = &self.program.package().functions[s.code.function.index()]
-            .descriptors[descriptor.index()]
+        let f = &self.program.package().functions[s.code.function.index()];
+        let Descriptor::Class(id) =
+            self.functions.descriptors(s.code.function.index())[descriptor.index()]
         else {
             unreachable!()
         };
+        let desc = &f.classes[id.index()];
         let base = desc
             .base
             .map(|r| self.read(s.regs, r))
@@ -318,7 +315,7 @@ impl Vm {
                 &[
                     base,
                     Value::int(s.code.function.0 as i64),
-                    Value::int(descriptor.0 as i64),
+                    Value::int(id.0 as i64),
                     Value::NULL,
                     Value::NULL,
                     Value::NULL,
@@ -415,14 +412,10 @@ impl Vm {
         self.scratch.data.clear();
         self.scratch.data.push(Value::int(i64::from(function.0)));
         let f = &self.program.package().functions[s.code.function.index()];
-        // The descriptor belongs to the current class-building frame.
-        let Descriptor::Class(desc) = &f.descriptors[self
-            .class_slot(class, ClassSlot::Descriptor)?
+        let desc = &f.classes[self
+            .class_slot(class, ClassSlot::Definition)?
             .as_int()
-            .unwrap() as usize]
-        else {
-            unreachable!()
-        };
+            .unwrap() as usize];
         let captures = if (index as usize) < desc.fields.len() {
             &desc.fields[index as usize].captures
         } else {

@@ -320,7 +320,7 @@ dependencies = [
  "aside-vm",
  "blake3",
  "hashbrown 0.17.2",
- "miniz_oxide 0.9.1",
+ "lz4_flex",
  "serde",
  "slab",
  "slotmap",

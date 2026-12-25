@@ -39,14 +39,15 @@ impl NativeFrame {
     }
 
     fn provided_arguments<'a>(&self, stack: &'a [Value]) -> Result<ProvidedArguments<'a>, VmError> {
-        let values = if let Some(start) = self.positional_start {
-            &self.bound_arguments(stack)?[..(start + self.argument_count) as usize]
+        let positional_start = self.positional_start;
+        let values = if positional_start.is_some() {
+            self.bound_arguments(stack)?
         } else {
             self.args.window(stack, 0, self.args.len)?
         };
         Ok(ProvidedArguments {
             values,
-            positional_start: self.positional_start,
+            positional_start,
         })
     }
 }
@@ -339,9 +340,9 @@ impl Vm {
                 let Frame::Script(s) = self.active.frames.data[self.index(frame)?] else {
                     return Err(VmError::Contract("argument source"));
                 };
-                let Descriptor::Call(desc) = &self.program.package().functions
-                    [s.code.function.index()]
-                .descriptors[descriptor.index()] else {
+                let Descriptor::Call(desc) =
+                    &self.functions.descriptors(s.code.function.index())[descriptor.index()]
+                else {
                     unreachable!()
                 };
                 match desc.arguments {
@@ -395,9 +396,8 @@ impl Vm {
         count: u32,
         site: NativeSite,
     ) -> Result<(), VmError> {
-        self.push_native_bound(native, source, count, site, None)
+        self.push_native_bound(native, source, count, site, None, None)
     }
-    #[inline(always)]
     pub(super) fn push_native_bound(
         &mut self,
         native: NativeId,
@@ -405,16 +405,7 @@ impl Vm {
         count: u32,
         site: NativeSite,
         receiver: Option<Value>,
-    ) -> Result<(), VmError> {
-        self.push_native_bound_inner(native, source, count, site, receiver)
-    }
-    fn push_native_bound_inner(
-        &mut self,
-        native: NativeId,
-        source: ArgSource,
-        count: u32,
-        site: NativeSite,
-        receiver: Option<Value>,
+        positional: Option<(u32, u32)>,
     ) -> Result<(), VmError> {
         let signature = self.program.package().natives[native.index()].signature;
         let declared = self.program.package().signatures[signature.index()].effects;
@@ -433,8 +424,7 @@ impl Vm {
         }
         let sig = &self.program.package().signatures[signature.index()];
         let has_defaults = self.native_parameters.data[native.index()].has_defaults;
-        let positional_start = self.native_window(native, source, count, receiver.is_some());
-        let layout = NativeLayout::new(sig, if positional_start.is_some() { 0 } else { count });
+        let layout = NativeLayout::new(sig, if positional.is_some() { 0 } else { count });
         if receiver.is_some() && layout.parameters == 0 {
             return Err(HeapError::OutOfBounds.into());
         }
@@ -460,9 +450,9 @@ impl Vm {
         if let Some(value) = receiver {
             self.active.stack[bound.base as usize] = value;
         }
-        self.active.frames.data.push(Frame::Native(NativeFrame {
+        let mut frame = NativeFrame {
             faults,
-            positional_start,
+            positional_start: positional.map(|(_, start)| start),
             id,
             await_activation: matches!(source, ArgSource::Await { .. }).then_some(id.0),
             native,
@@ -485,41 +475,36 @@ impl Vm {
             derived_output: None,
             fault_count: 0,
             pending_fault: None,
-            action: NativeAction::Arguments(CallArguments::new(
-                source,
-                u32::from(receiver.is_some()),
-            )),
-        }));
+            action: NativeAction::Invoke(NativeInput::Entry),
+        };
+        if let Some((from, prefix)) = positional {
+            // The caller's verified window is live through frame publication.
+            let src = from as usize;
+            let dst = (bound.base + prefix) as usize;
+            if count != 0 {
+                self.active
+                    .stack
+                    .copy_within(src..src + count as usize, dst);
+            }
+            let args = frame
+                .bound_arguments(&self.active.stack)
+                .map_err(heap_fault);
+            let params = &self.program.package().signatures[signature.index()].parameters;
+            let checked = args.and_then(|args| {
+                params
+                    .iter()
+                    .zip(args)
+                    .try_for_each(|(param, &v)| self.check_type(param.ty, v))
+            });
+            if let Err(kind) = checked {
+                self.native_fault(&mut frame, kind)?;
+            }
+        } else {
+            frame.action =
+                NativeAction::Arguments(CallArguments::new(source, u32::from(receiver.is_some())));
+        }
+        self.active.frames.data.push(Frame::Native(frame));
         Ok(())
-    }
-    pub(super) fn native_window(
-        &self,
-        native: NativeId,
-        source: ArgSource,
-        count: u32,
-        receiver: bool,
-    ) -> Option<u32> {
-        let ArgSource::Caller { frame, descriptor } = source else {
-            return None;
-        };
-        let Frame::Script(caller) = self.active.frames.data.last().filter(|p| p.id() == frame)?
-        else {
-            return None;
-        };
-        let package = self.program.package();
-        let Descriptor::Call(call) =
-            &package.functions[caller.code.function.index()].descriptors[descriptor.index()]
-        else {
-            return None;
-        };
-        let signature = &package.signatures[package.natives[native.index()].signature.index()];
-        let start = u32::from(receiver);
-        (signature.rest.is_none()
-            && signature.property_bag_tail.is_none()
-            && count as usize + start as usize <= signature.parameters.len()
-            && call.names.is_empty()
-            && matches!(call.arguments, Arguments::Window(_)))
-        .then_some(start)
     }
     /// Borrow the bound native arguments, including defaults and any receiver.
     pub fn host_arguments(&self, ticket: HostTicket) -> Result<&[Value], VmError> {

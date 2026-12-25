@@ -6,15 +6,15 @@ The compiler and VM share this binary format (rebuild artifacts on format change
 
 All integers are little-endian. Vectors and UTF-8 strings use `u32` lengths; `bool` and `Option` tags use `u8` (`0`/`1`); enums use explicit `u8` tags; records pack without padding; registers are `u8` and other IDs are `u32`; wire and runtime PCs address `u32` execution words.
 
-- **68-byte header**: `ASIDBC02` (8 bytes), format/language/host ABI versions (`3×u32`), `content_version` (`u64`), total encoded bytes (`u32`), and nine section counts (`9×u32`).
+- **72-byte header**: `ASIDBC02` (8 bytes), format/language/host ABI versions (`3×u32`), `content_version` (`u64`), total encoded bytes (`u32`), nine section counts (`9×u32`) and directory length including the header (`u32`).
 - **Payload prefix**: optional `TextPoolDescriptor` (`u8` presence; when `1`, `u32` byte length + 32-byte BLAKE3 digest).
 - **Sections** (each repeats its `u32` count, matching the header): symbols, types, constants, signatures, natives, modules, functions, capabilities, and sources.
 
 Record layouts follow `model.rs`:
 - **Module**: global count, then path, imports, exports, globals, and initializer.
-- **Function**: counts for captures/bindings/descriptors/code/regions/source_map, `register_count`, then module, name, kind, signature, context, and the six tables. Code count is logical instructions. The code table contains a `u32` word count followed by little-endian words in execution order.
+- **Function**: counts for captures/bindings/descriptors/code/regions/source_map, `register_count`, then module, name, kind, signature, context, and the header tables (captures, bindings, classes, regions and source map), block record and cross-function references. Code count is logical instructions. Class definitions stay in the directory. Each function block contains the local descriptors and a `u32` word count followed by little-endian words in execution order. The directory records each block’s offset, stored size, decoded size, nested record count and BLAKE3 digest. A smaller stored size indicates LZ4. Offsets are relative to the end of the directory. The directory ends with member symbols, the first use of each opcode, the linked-global write flag and one parameter-sharing flag per function.
 - **Source map**: `u32` run count, then (if nonempty) `u32` packed byte length and packed runs. Every 32 runs reset previous PC/file/start to `0`; each run encodes four shortest unsigned LEB128 zigzag deltas (PC, file, start from previous; end from current start). Runtime lookup binary-searches a sparse `(PC, byte offset)` index and decodes at most 32 runs.
-- **Source file**: `SymbolId` path (`u32`), uncompressed UTF-8 length (`u32`), compressed length (`u32`), and a level-1 zlib stream.
+- **Source file**: `SymbolId` path (`u32`), uncompressed UTF-8 length (`u32`), compressed length (`u32`), and one LZ4 block.
 
 | Record | Tags |
 | --- | --- |
@@ -24,7 +24,7 @@ Record layouts follow `model.rs`:
 | `FunctionKind` | `0 Plain`, `1 Async` (reserved), `2 Generator`, `3 Native(u32 NativeId)` |
 | `Context` | `0 Ordinary`, `1 NoWait`, `2 Derived`, `3 Init` |
 | `CaptureKind` | `0 Value`, `1 Cell` |
-| `Descriptor` | `0 Global`, `1 Closure`, `2 Call`, `3 Sequence`, `4 Dict`, `5 Class`, `6 Super`, `7 Property`, `8 Pattern`, `9 Spawn`, `10 DictSources`, `11 NumericProperty`, `12 Literal(Vec<ConstId> keys, Vec<ConstId> values, item)` |
+| `Descriptor` | `0 Global`, `1 Closure`, `2 Call`, `3 Sequence`, `4 Dict`, `5 Class(ClassId)`, `6 Super`, `7 Property`, `8 Pattern`, `9 Spawn`, `10 DictSources`, `11 NumericProperty`, `12 Literal(Vec<ConstId> keys, Vec<ConstId> values, item)` |
 | `BindingInitialization` | `0 Explicit`, `1 Parameter(u32)` |
 | `ParameterDefault` | `0 Constant(u32 ConstId)`, `1 Inline` (inside `Option`) |
 | `DictSources` entry | `0 Pair([Reg; 2])`, `1 Spread(Reg)` |
@@ -165,7 +165,7 @@ Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b
 - **Unwind cursor**: Consumes each entered `RegionId` and steps strictly up the original PC's ancestors; `EndFinally` requires its matching active record.
 - **Await**: An unsigned nonzero `top` gives the first unused register. Reset the unused tail to null before suspending, including slots left by earlier iterations. Zero keeps the full window. Dispatches Host objects through a unary native adapter, sharing the scheduling and generation-checked cancellation protocol with pending waits.
 
-- `MakeConstTable` and `MakeConstArray` read a flat vector of scalar pool entries incrementally. The table stores a constant ID for each string or integer key in source order. The key format requires B02 revision 3. The array omits keys. Each execution owns its mutable container. Dictionary entries keep source order and normal overwrite semantics.
+- `MakeConstTable` and `MakeConstArray` read a flat vector of scalar pool entries incrementally. The table stores a constant ID for each string or integer key in source order. B02 revision 4 retains typed constant IDs for keys. The array omits keys. Each execution owns its mutable container. Dictionary entries keep source order and normal overwrite semantics.
 ## Literals and collection capture
 
 - **Text pools**. `Text{offset, len}` addresses raw UTF-8 bytes. Binding matches the index identity against the descriptor. Verification bounds the ranges and loading checks UTF-8 on the complete string, including across page boundaries. The VM heap owns the result. Native parameter defaults stay inline.

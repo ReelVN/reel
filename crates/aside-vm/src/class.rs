@@ -1,7 +1,7 @@
 //! One traced layout shared by execution, model copying and property access.
 use crate::{
     CellContract, Heap, HeapError, ObjectKind, Value,
-    bytecode::{BuiltinType, Descriptor, SymbolId, TypeDef, TypeId},
+    bytecode::{BuiltinType, SymbolId, TypeDef, TypeId},
     payload::Payload,
 };
 
@@ -10,7 +10,7 @@ use crate::{
 pub(crate) enum ClassSlot {
     Base,
     Function,
-    Descriptor,
+    Definition,
     Members,
     Fields,
     Statics,
@@ -240,7 +240,7 @@ impl Heap {
             return Ok(CellContract::untyped_mutable());
         };
         let Some(descriptor) = self
-            .get_field(owner, ClassSlot::Descriptor as u32)?
+            .get_field(owner, ClassSlot::Definition as u32)?
             .as_int()
         else {
             return Ok(CellContract::untyped_mutable());
@@ -254,9 +254,7 @@ impl Heap {
         };
         let package = code.package();
         let func = &package.functions[function as usize];
-        let Descriptor::Class(desc) = &func.descriptors[descriptor as usize] else {
-            return Err(HeapError::WrongKind);
-        };
+        let desc = &func.classes[descriptor as usize];
         let field = desc.fields.get(field_index).ok_or(HeapError::OutOfBounds)?;
         let kind = match package.types[field.ty.index()] {
             TypeDef::Builtin(kind) => kind,

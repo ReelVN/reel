@@ -1,4 +1,4 @@
-use super::{Error, ErrorKind, Instruction, InstructionSpec, OperandKind, Pc, instruction_spec};
+use super::{Error, ErrorKind, Instruction, OperandKind, Pc, instruction_spec};
 
 /// PCs address entries in editable vectors and words in runtime code.
 /// Verified code is resident. Reading it never allocates or performs I/O.
@@ -156,8 +156,7 @@ pub(super) fn pack(i: Instruction, pc: u32, wide: bool) -> (u32, Option<u32>) {
     )
 }
 
-/// A head and the next physical word. Only the extension flag makes the
-/// second word part of this instruction. Dispatch reads fields on demand.
+/// A head and the extension word, zero when the instruction has no extension.
 #[derive(Clone, Copy)]
 pub(crate) struct Word(u32, u32);
 
@@ -179,11 +178,7 @@ impl Word {
 
     #[inline(always)]
     fn high(self) -> u32 {
-        if self.0 & EXTENDED == 0 {
-            0
-        } else {
-            self.1 >> 8
-        }
+        self.1 >> 8
     }
 
     #[inline(always)]
@@ -309,83 +304,25 @@ impl CompactCode {
         Ok((Self::admitted(words.into(), code.len() as u32), pcs))
     }
     /// Validate wire headers without constructing an expanded instruction vector.
-    #[cfg(test)]
-    pub(crate) fn scan_words(
-        words: usize,
-        mut get: impl FnMut(usize) -> u32,
-    ) -> Result<usize, Error> {
-        Self::scan_words_checked(words, &mut get, |_| Ok(()))
-    }
-    #[cfg(test)]
-    pub(crate) fn scan_words_checked(
-        words: usize,
-        mut get: impl FnMut(usize) -> u32,
-        mut check: impl FnMut(&Instruction) -> Result<(), Error>,
-    ) -> Result<usize, Error> {
-        Self::try_scan_words_checked(
-            words,
-            |pc| Ok(get(pc)),
-            |_, instruction, _| check(instruction),
-        )
-    }
-    pub(crate) fn try_scan_words_checked(
-        words: usize,
-        mut get: impl FnMut(usize) -> Result<u32, Error>,
-        mut check: impl FnMut(usize, &Instruction, &InstructionSpec) -> Result<(), Error>,
-    ) -> Result<usize, Error> {
+    pub(super) fn scan_words(words: &[u32]) -> Result<usize, Error> {
         let mut pc = 0;
         let mut count = 0;
-        while pc < words {
-            let head = get(pc)?;
-            let spec = instruction_spec((head & 127) as u16)
-                .ok_or_else(|| Error::new(ErrorKind::Opcode, "expected instruction head"))?;
-            let extra = if head & EXTENDED == 0 {
-                0
-            } else {
-                if pc + 1 >= words {
-                    return Err(Error::new(ErrorKind::Truncated, "missing ExtraArg"));
-                }
-                let word = get(pc + 1)?;
-                if word & 255 != EXTRA_ARG {
-                    return Err(Error::new(ErrorKind::Encoding, "expected ExtraArg"));
-                }
-                word
-            };
-            let word = Word(head, extra);
-            let i = word.instruction(pc as u32);
-            let end = word.end(pc as u32);
-            if extra != 0 {
-                let high = extra >> 8;
-                let valid = match FORMS[i.opcode as usize] {
-                    Form::Abc => {
-                        high != 0
-                            && !matches!(
-                                spec.operands[2],
-                                OperandKind::Unused
-                                    | OperandKind::ReadReg
-                                    | OperandKind::WriteReg
-                                    | OperandKind::ReadWriteReg
-                                    | OperandKind::Imm8
-                            )
-                    }
-                    Form::Abx | Form::AbxReversed => {
-                        spec.operands[1] != OperandKind::Imm16 && (1..=65535).contains(&high)
-                    }
-                    Form::AbcBranch => ordinal_len(pc, &i)? == 2,
-                    Form::Asbx => high <= 65535 && ordinal_len(pc, &i)? == 2,
-                    Form::Sax => high <= 255 && ordinal_len(pc, &i)? == 2,
-                };
-                if !valid {
+        while let Some(&head) = words.get(pc) {
+            if instruction_spec((head & 127) as u16).is_none() {
+                return Err(Error::new(ErrorKind::Opcode, "expected instruction head"));
+            }
+            if head & EXTENDED != 0 {
+                let &tail = words
+                    .get(pc + 1)
+                    .ok_or_else(|| Error::new(ErrorKind::Truncated, "missing ExtraArg"))?;
+                let instruction = Word(head, tail).instruction(pc as u32);
+                if ordinal_len(pc, &instruction)? != 2
+                    || pack(instruction, pc as u32, true).1 != Some(tail)
+                {
                     return Err(Error::new(ErrorKind::Encoding, "invalid ExtraArg payload"));
                 }
             }
-            for (kind, value) in spec.operands.iter().zip(i.operands) {
-                if *kind == OperandKind::Unused && value != 0 {
-                    return Err(Error::new(ErrorKind::Encoding, "unused operand"));
-                }
-            }
-            check(pc, &i, spec)?;
-            pc = end as usize;
+            pc += word_len(head);
             count += 1;
         }
         Ok(count)
@@ -626,7 +563,8 @@ impl super::RuntimePackage {
                 captures: f.captures.clone(),
                 register_count: f.register_count,
                 bindings: f.bindings.clone(),
-                descriptors: f.descriptors.to_vec(),
+                classes: f.classes.clone(),
+                descriptors: f.descriptors.clone(),
                 code,
                 regions,
                 source_map,
@@ -673,13 +611,12 @@ mod tests {
         for tail in [3, 5] {
             assert_eq!(words[tail] & 255, EXTRA_ARG);
             assert_eq!(packed.instruction(tail), None);
-            assert!(CompactCode::scan_words(tail, |pc| words[pc]).is_err());
-            assert!(
-                CompactCode::scan_words(words.len(), |pc| if pc == tail { 0 } else { words[pc] })
-                    .is_err()
-            );
+            assert!(CompactCode::scan_words(&words[..tail]).is_err());
+            let mut damaged = words.to_vec();
+            damaged[tail] = 0;
+            assert!(CompactCode::scan_words(&damaged).is_err());
         }
-        assert!(CompactCode::scan_words(1, |_| EXTRA_ARG).is_err());
+        assert!(CompactCode::scan_words(&[EXTRA_ARG]).is_err());
         assert_eq!(packed.previous_pc(6), Some(4));
     }
     #[test]

@@ -19,6 +19,7 @@ indices!(
     BindingId,
     CaptureId,
     DescriptorId,
+    ClassId,
     RegionId,
     SourceId,
     Pc
@@ -54,7 +55,7 @@ impl Reg {
     }
 }
 
-pub const FORMAT_VERSION: u32 = 3;
+pub const FORMAT_VERSION: u32 = 4;
 pub const LANGUAGE_VERSION: u32 = 1;
 pub const HOST_ABI_VERSION: u32 = 1;
 
@@ -352,6 +353,8 @@ pub struct FunctionDef<C = Vec<Instruction>, S = Vec<SourceMapEntry>> {
     pub captures: Vec<CaptureKind>,
     pub register_count: u32,
     pub bindings: Vec<BindingDef>,
+    /// Definitions referenced by classes that may outlive the creating frame.
+    pub classes: Vec<ClassDesc>,
     /// Indexed call sites and operand lists owned by this function.
     pub descriptors: Vec<Descriptor>,
     pub code: C,
@@ -501,7 +504,7 @@ pub enum Descriptor {
         values: Vec<ConstId>,
         item: Option<TypeId>,
     },
-    Class(ClassDesc),
+    Class(ClassId),
     Super {
         base: Reg,
         member: SymbolId,

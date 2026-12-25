@@ -141,7 +141,7 @@ impl Vm {
                     .transpose()?
                     .flatten(),
             };
-            return self.push_native_bound(native, source, count, site, receiver);
+            return self.push_native_bound(native, source, count, site, receiver, None);
         }
         let layout = self.script_layout(function, count);
         let module = ModuleInstanceId(f.module.0);
@@ -175,9 +175,8 @@ impl Vm {
         } else if let ArgSource::Caller { frame, descriptor } = source
             && let Some(Frame::Script(parent)) = self.active.frames.data.last()
             && parent.id == frame
-            && let Descriptor::Call(call) = &self.program.package().functions
-                [parent.code.function.index()]
-            .descriptors[descriptor.index()]
+            && let Descriptor::Call(call) =
+                &self.functions.descriptors(parent.code.function.index())[descriptor.index()]
             && matches!(call.arguments, Arguments::Window(w) if w.len == count)
         {
             // A deferred constructor enters through its class frame.

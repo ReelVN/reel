@@ -30,6 +30,77 @@ mod type_regressions;
 mod typed_arrays;
 
 #[test]
+fn paged_tasks_retry_io_pin_frames_and_reject_a_damaged_reload() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    };
+    let mut source =
+        String::from("fn parked() { let mut x = 1; try { x += 3; } finally { x += 4; } x }\n");
+    for i in 0..64 {
+        source.push_str(&format!("fn leaf{i}() {{ {i} }}\n"));
+    }
+    let compiled = compile_source(&source);
+    let id = |name: &str| function_id(compiled.program.package(), name);
+    let limits = bc::Limits::default();
+    let encoded = compiled.program.encode(limits).unwrap();
+    let bytes = encoded.as_bytes().to_vec();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counter = reads.clone();
+    let program = bc::VerifiedProgram::decode_directory(
+        encoded.directory(),
+        bytes.len(),
+        limits,
+        move |at, len| {
+            let mut body = bytes[at as usize..][..len].to_vec();
+            match counter.fetch_add(1, Relaxed) {
+                0 => return Err(std::io::ErrorKind::WouldBlock.into()),
+                usize::MAX => body[0] ^= 1,
+                _ => (),
+            }
+            Ok(body)
+        },
+    )
+    .unwrap();
+    let mut vm = Vm::load(
+        program,
+        bc::RuntimeSupport::default(),
+        VmLimits {
+            function_cache_bytes: 4096,
+            ..Default::default()
+        },
+        SessionEpoch(1),
+    )
+    .unwrap();
+    let start = |vm: &mut Vm, name: &str| {
+        vm.start(id(name), &[], RootOwner(1), bc::Context::Ordinary)
+            .unwrap()
+    };
+    let parked = start(&mut vm, "parked");
+    assert_eq!(reads.load(Relaxed), 0);
+    assert!(
+        matches!(run_to_outcome(&mut vm, parked, false), RunOutcome::ResourceBlocked(b) if b.resource == BlockedResource::Program)
+    );
+    assert!(matches!(
+        vm.run_slice(parked, tiny_budget(), || 0).unwrap(),
+        RunOutcome::BudgetYield(_)
+    ));
+    for i in 0..64 {
+        let task = start(&mut vm, &format!("leaf{i}"));
+        assert_eq!(finish(&mut vm, task, false).as_int(), Some(i));
+    }
+    let stats = vm.stats();
+    assert!(stats.function_evictions > 0 && stats.function_cache_bytes <= 4096);
+    reads.store(usize::MAX, Relaxed);
+    assert_eq!(finish(&mut vm, parked, true).as_int(), Some(8));
+    let evicted = start(&mut vm, "leaf0");
+    assert!(matches!(
+        vm.run_slice(evicted, SliceBudget::default(), || 0),
+        Err(VmError::Format(_))
+    ));
+}
+
+#[test]
 fn task_switches_during_incremental_gc_preserve_both_argument_stacks() {
     let compiled = compile_source("fn hold(x) { x[0] }");
     let hold = function_id(compiled.program.package(), "hold");
@@ -212,11 +283,15 @@ fn large_dictionaries_keep_key_types_spread_order_and_bounded_registers() {
     with_source_vm(&source, |vm, entry, tiny| {
         let f = &vm.program().package().functions[entry.index()];
         assert!(f.register_count <= 32);
-        assert!(
-            f.descriptors
-                .iter()
-                .any(|d| matches!(d, bc::Descriptor::Literal { keys, .. } if keys.len() == 500))
-        );
+        if !vm.program().is_paged() {
+            assert!(
+                f.descriptors.iter().any(
+                    |d| matches!(d, bc::Descriptor::Literal { keys, .. } if keys.len() == 500)
+                )
+            );
+        } else {
+            assert!(f.descriptors.is_empty() && f.code.is_empty());
+        }
         let task = vm
             .start(entry, &[], RootOwner(1), bc::Context::Ordinary)
             .unwrap();

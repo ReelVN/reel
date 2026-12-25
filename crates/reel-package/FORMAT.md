@@ -1,22 +1,24 @@
-# Reel ASB v2
+# Reel ASB v3
 
-ASB packages verified Aside bytecode, source metadata, and optional distribution configuration (format version `2.1`). Model and validation implementations live in [src/lib.rs](src/lib.rs), [distribution.rs](src/distribution.rs), and [codec.rs](src/codec.rs).
+ASB packages verified Aside bytecode, source metadata, and optional distribution configuration (format version `3.0`). Model and validation implementations live in [src/lib.rs](src/lib.rs), [distribution.rs](src/distribution.rs), and [codec.rs](src/codec.rs).
 
 ## Container layout
 
 All integers are little-endian.
-- The 72-byte header contains `REELASB\0`, `major:u16` (2), `minor:u16` (1), `volume_count:u32`, `total_len:u64`, `index_offset:u64` (72), `index_len:u64` and a 32-byte BLAKE3 digest over both tables that follow.
+- The 72-byte header contains `REELASB\0`, `major:u16` (3), `minor:u16` (0), `volume_count:u32`, `total_len:u64`, `index_offset:u64` (72), `index_len:u64` and a 32-byte BLAKE3 digest over both tables that follow.
 - The index begins with `volume_count` records of 41 bytes each. Each stores `kind:u8` (2 for RTP, 1 for RPK), `byte_len:u64` and the 32-byte BLAKE3 digest of the archive's on-disk index. The optional text volume comes first, then the resource volumes in manifest order. Mounting rejects mismatches before playback.
 - **56-byte index records**: `kind:u32`, `flags:u32`, `offset:u64` (file-relative), `length:u64`, and 32-byte BLAKE3 payload digest.
 
 | Kind | Payload | Presence |
 | --- | --- | --- |
-| 1 | Verified Aside bytecode | Required |
+| 1 | B02 directory including per-function digests | Required |
 | 2 | UTF-8 JSON code metadata, schema 1 | Required |
 | 3 | UTF-8 JSON `Distribution` | Exported projects |
 | 4 | Effect definitions and linked function bindings | Projects using compiled effects |
 
 Kinds 1–4 set `flags=1` when present. Readers reject unknown required sections and unknown flag bits. Section kinds are unique and occupy disjoint ranges outside the header and index. Full decoding verifies all payload digests, then ignores unknown optional sections (`flags=0`). The seekable distribution reader validates the header, index, and `Distribution` only.
+
+Kind 1 is the last indexed section. Its digest covers the [B02 directory](../aside-vm/src/bytecode/FORMAT.md). The remaining bytes of the ASB contain the contiguous function bodies belonging to that directory. The B02 total length includes these bodies. A player retains the original file and validates each body when it first needs to execute it.
 
 `Distribution` holds optional `text`, ordered `resources`, `catalogs` (mapping canonical language tags to text-archive entries; requires `text` when nonempty), optional `loose` (`Project` or `Directory(path)`), and optional positive `vita_script_memory_mib`. Paths resolve relative to the ASB directory.
 
@@ -50,8 +52,8 @@ Storage modes:
 
 Mounting loads only the header and main index; range reads fetch addressed directory records and blocks into a reusable 128 KiB workspace while checking cancellation between chunks.
 
-## Web resources (`game.web.json` v2)
+## Web resources (`game.web.json` v3)
 
-The UTF-8 JSON object contains `version` (2), ordered `ranges` and `media`. Each range gives the file length and index length of the corresponding ASB resource volume. The browser fetches its 32-byte header and exact index range in parallel and uses the ordinary RPK reader and ASB volume check. Entries use raw storage for subsequent HTTP range requests.
+The UTF-8 JSON object contains `version` (3), `code` (ASB length and startup prefix length), ordered `ranges` and `media`. Each range gives the file length and index length of the corresponding ASB volume, starting with the text archive. The browser fetches the ASB prefix and each archive's 32-byte header and exact index range. It requests function bodies and raw UTF-8 pages as needed.
 
 Media entries map logical names to a relative `file` (`media/<hash>.<extension>`), `length` and lowercase BLAKE3 `hash`. Equal media contents with the same extension share a file. The RTP stores the text pool and catalogs. All lengths must be nonnegative safe JavaScript integers. Logical names must be unique across volumes, media and text.

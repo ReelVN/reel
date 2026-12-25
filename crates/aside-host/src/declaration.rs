@@ -416,6 +416,7 @@ pub fn seed(
             captures: vec![],
             register_count: 0,
             bindings: vec![],
+            classes: vec![],
             descriptors: vec![],
             code: vec![],
             regions: vec![],

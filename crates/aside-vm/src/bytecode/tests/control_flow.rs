@@ -84,9 +84,12 @@ fn nested_try_can_leave_inside_finally_but_cannot_escape_it() {
     ];
     let program = verify(p.clone(), limits()).unwrap();
     assert_eq!(
-        program
-            .cleanup_handler(FunctionId(0), Pc(3), CleanupDestination::Leave(Pc(5)), None)
-            .unwrap(),
+        unwind_target(
+            &program.package().functions[0],
+            Pc(3),
+            None,
+            Some(CleanupDestination::Leave(Pc(5)))
+        ),
         None,
         "an inner Leave preserves the already active outer finally"
     );
@@ -140,44 +143,20 @@ fn protected_and_handler_blocks_cannot_have_different_lexical_parents() {
 }
 
 #[test]
-fn leave_cleanup_preserves_enclosing_catch_and_validates_destination() {
+fn leave_cleanup_preserves_enclosing_catch() {
     let p = verify(cleanups_nested_in_catch(), limits()).unwrap();
+    let function = &p.package().functions[0];
     for (source, destination, region) in [(5, 9, 2), (9, 12, 1), (12, 16, 0)] {
         let exit = CleanupDestination::Leave(pc(&p, destination));
         assert_eq!(
-            p.cleanup_handler(FunctionId(0), pc(&p, source), exit, None)
-                .unwrap()
+            unwind_target(function, pc(&p, source), None, Some(exit))
                 .unwrap()
                 .region,
             RegionId(region)
         );
         assert_eq!(
-            p.cleanup_handler(FunctionId(0), pc(&p, source), exit, Some(RegionId(region)))
-                .unwrap(),
+            unwind_target(function, pc(&p, source), Some(RegionId(region)), Some(exit)),
             None
         );
     }
-    assert_eq!(
-        p.cleanup_handler(
-            FunctionId(0),
-            pc(&p, 12),
-            CleanupDestination::Leave(pc(&p, 17)),
-            None
-        )
-        .unwrap_err()
-        .kind,
-        ErrorKind::Index
-    );
-    assert_eq!(
-        p.cleanup_handler(FunctionId(0), pc(&p, 17), CleanupDestination::Return, None)
-            .unwrap_err()
-            .kind,
-        ErrorKind::Index
-    );
-    assert_eq!(
-        p.cleanup_handler(FunctionId(1), pc(&p, 4), CleanupDestination::Return, None)
-            .unwrap_err()
-            .kind,
-        ErrorKind::Index
-    );
 }

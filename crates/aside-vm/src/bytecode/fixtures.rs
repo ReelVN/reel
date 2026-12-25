@@ -34,6 +34,7 @@ fn function(name: u32, signature: u32, registers: u32, code: Vec<Instruction>) -
         captures: Vec::new(),
         register_count: registers,
         bindings: Vec::new(),
+        classes: Vec::new(),
         descriptors: Vec::new(),
         code,
         regions: Vec::new(),

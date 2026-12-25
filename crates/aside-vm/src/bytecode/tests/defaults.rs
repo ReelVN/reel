@@ -110,11 +110,11 @@ fn ordinary_project_loading_scales_under_default_limits() {
     let count = 10_000;
     {
         let p = ordinary_large_package(count);
-        let bytes = super::super::codec::encode_unverified(&p);
+        let bytes = encode(&p, limits()).unwrap();
         let loaded = VerifiedProgram::load(&bytes, limits(), &support)
             .expect("ordinary project must load with unchanged default limits");
         assert_eq!(loaded.package().functions.len(), count as usize);
-        assert_eq!(encode(loaded.package(), limits()).unwrap(), bytes);
+        assert!(loaded.encode(limits()).unwrap().as_bytes() == bytes);
         assert!(loaded.stats().validation_work < count as u64 * 300);
         // A host registry containing repeated entries is normalized once as well.
         loaded

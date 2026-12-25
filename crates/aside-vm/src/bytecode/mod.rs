@@ -4,7 +4,6 @@
 //! [`VerifiedProgram::require_runtime`] with their real execution capabilities.
 mod codec;
 mod compact;
-mod compression;
 mod encoded;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixtures;
@@ -17,13 +16,14 @@ mod text_pool;
 mod verify;
 
 pub use crate::{HostCallableSupport, HostMethodSupport, HostTypeSupport};
-pub use codec::{decode, encode};
+pub use codec::{Reference, encode};
 pub use compact::{CompactCode, CompactIter, InstructionSequence};
 pub use encoded::EncodedProgram;
 pub use model::*;
 pub use source_map::{CompactSourceMap, SourceMapIter, SourceMapSequence};
 pub use spec::*;
 pub use text_pool::{ReadAt, TextPool, externalize_text};
+pub(crate) use verify::unwind_target;
 pub use verify::{
     CleanupDestination, EditableCloneCost, GlobalBinding, HandlerKind, HandlerTarget, PackageStats,
     VerifiablePackage, VerifiedProgram, disassemble, verify,

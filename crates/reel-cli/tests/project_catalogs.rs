@@ -117,15 +117,7 @@ fn content_addressed_catalogs_preserve_old_asbs_and_capture_source_revisions() {
     invalid
         .catalogs
         .insert("en-US".into(), "__reel/catalogs/missing.ftl".into());
-    let program = before.package.program().encode(Default::default()).unwrap();
-    let invalid_bytes = reel_package::encode(
-        &program,
-        before.package.metadata(),
-        Some(&invalid),
-        before.package.effects(),
-        Default::default(),
-    )
-    .unwrap();
+    let invalid_bytes = artifact.encode(Some(&invalid)).unwrap();
     let invalid_asb = output.join("missing-catalog.asb");
     fs::write(&invalid_asb, invalid_bytes).unwrap();
     assert!(
@@ -161,24 +153,6 @@ fn content_addressed_catalogs_preserve_old_asbs_and_capture_source_revisions() {
             .metadata()
             .bytecode_blake3,
         identity
-    );
-    assert_eq!(
-        before
-            .package
-            .program()
-            .package()
-            .functions
-            .iter()
-            .map(|f| &f.code)
-            .collect::<Vec<_>>(),
-        after
-            .package
-            .program()
-            .package()
-            .functions
-            .iter()
-            .map(|f| &f.code)
-            .collect::<Vec<_>>()
     );
     assert!(
         translation(

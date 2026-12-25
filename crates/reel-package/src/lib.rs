@@ -1,4 +1,4 @@
-//! ASB 2.1 containers for linked source graphs and embedded distribution metadata.
+//! ASB 3 containers for linked source graphs and embedded distribution metadata.
 pub mod archive;
 mod codec;
 mod effects;
@@ -10,7 +10,8 @@ mod metadata;
 pub mod resource_target;
 use aside_vm::bytecode as bc;
 pub use codec::{
-    HEADER_LEN, INDEX_ENTRY_LEN, MAGIC, VERSION, decode, decode_reader, encode, read_distribution,
+    HEADER_LEN, INDEX_ENTRY_LEN, MAGIC, VERSION, decode, decode_directory, decode_reader, encode,
+    read_distribution,
 };
 pub use metadata::*;
 

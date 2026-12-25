@@ -37,25 +37,13 @@ impl VerifiedProgram {
     }
 }
 
-pub(crate) fn validate(
-    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
-    limits: Limits,
-) -> Result<PackageStats, Error> {
-    validate_program(p, limits, None).map(|(stats, _)| stats)
-}
 pub(super) fn validate_program(
     p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
     limits: Limits,
-    source_extent: Option<usize>,
+    directory: bool,
 ) -> Result<(PackageStats, DerivedLayouts), Error> {
     version(p)?;
-    let (encoded, owned, records) =
-        super::super::codec::measure_with_source_extent(p, limits, source_extent)?;
-    check(
-        records <= limits.max_records as u64,
-        ErrorKind::Limit,
-        "retained records",
-    )?;
+    let (encoded, owned, records) = super::super::codec::measure(p, limits)?;
     let mut b = Budget::new(limits, owned);
     b.work(encoded as u64)?;
     validate_symbols(p, &mut b)?;
@@ -353,7 +341,12 @@ pub(super) fn validate_program(
     native_functions.resize(p.natives.len(), None);
     for (fi, f) in p.functions.iter().enumerate() {
         let function = FunctionId(fi as u32);
-        let mode = validate_function(p, fi, f, &mut uses, &mut b).map_err(|mut e| {
+        let mode = (if directory {
+            functions::validate_header(p, f, &mut b)
+        } else {
+            validate_function(p, fi, f, &mut uses, &mut b)
+        })
+        .map_err(|mut e| {
             e.function = Some(function);
             e
         })?;
@@ -404,16 +397,7 @@ pub(super) fn validate_program(
             records,
             declared_registers: registers,
             validation_work: b.work,
-            validation_scratch_peak: b
-                .peak
-                .max(if p.sources.is_empty() {
-                    0
-                } else if source_extent.is_some() {
-                    super::super::compression::INFLATE_WORKSPACE_BYTES
-                } else {
-                    super::super::compression::COMPRESSION_SCRATCH
-                })
-                .saturating_sub(derived_capacity_bytes),
+            validation_scratch_peak: b.peak.saturating_sub(derived_capacity_bytes),
         },
         DerivedLayouts {
             constant_slots: slots,

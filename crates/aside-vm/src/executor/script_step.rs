@@ -102,9 +102,8 @@ impl Vm {
         m: &mut Meter,
     ) -> Result<bool, VmError> {
         let release = 1 + self.upvalue_work(s) + self.commit_work(s.ret);
-        let regions = self.program.package().functions[s.code.function.index()]
-            .regions
-            .len() as u64;
+        let function = &self.program.package().functions[s.code.function.index()];
+        let regions = function.regions.len() as u64;
         let Some(origin) =
             origin.filter(|_| regions != 0 || matches!(reason, ExitReason::Leave(_)))
         else {
@@ -117,7 +116,14 @@ impl Vm {
         if !m.take(0, scan, 0) {
             return Ok(false);
         }
-        let handler = self.select_exit_handler(s, origin, reason, skip)?;
+        let destination = match reason {
+            ExitReason::Throw(_) => None,
+            ExitReason::Return | ExitReason::GeneratorClose { .. } => {
+                Some(CleanupDestination::Return)
+            }
+            ExitReason::Leave(target) => Some(CleanupDestination::Leave(target)),
+        };
+        let handler = unwind_target(function, origin, skip, destination);
         let superseded = self.superseded_unwind(s, origin, reason, handler);
         let (extra, bytes) = if superseded.is_some() && matches!(reason, ExitReason::Throw(_)) {
             (self.program_lookup_work(), crate::fault::FAULT_NODE_BYTES)
@@ -218,7 +224,9 @@ impl Vm {
             Opcode::CellNew => (1 + self.upvalue_work(s), crate::cell::CELL_BYTES),
             Opcode::CloseUpvalues => (1 + self.upvalue_work(s), 0),
             Opcode::MakeClosure => {
-                let Descriptor::Closure { function, captures } = &f.descriptors[b as usize] else {
+                let Descriptor::Closure { function, captures } =
+                    &self.functions.descriptors(s.code.function.index())[b as usize]
+                else {
                     unreachable!()
                 };
                 if matches!(
@@ -243,7 +251,9 @@ impl Vm {
             ),
             Opcode::EndFinally => (1, 0),
             Opcode::GlobalRead | Opcode::GlobalInit | Opcode::GlobalWrite => {
-                let Descriptor::Global { module, global } = f.descriptors[b as usize] else {
+                let Descriptor::Global { module, global } =
+                    self.functions.descriptors(s.code.function.index())[b as usize]
+                else {
                     unreachable!()
                 };
                 let binding = self.program.global_binding(module, global)?;
@@ -258,11 +268,12 @@ impl Vm {
             Opcode::SuperRef => (4, Values::allocation_bytes(2)),
             Opcode::PropertyRef => {
                 let object = self.value(s.regs, b)?;
-                let (key, fields) = match f.descriptors[c as usize] {
-                    Descriptor::Property { key, .. } => (key, 4),
-                    Descriptor::NumericProperty { key, .. } => (key, 6),
-                    _ => unreachable!(),
-                };
+                let (key, fields) =
+                    match self.functions.descriptors(s.code.function.index())[c as usize] {
+                        Descriptor::Property { key, .. } => (key, 4),
+                        Descriptor::NumericProperty { key, .. } => (key, 6),
+                        _ => unreachable!(),
+                    };
                 if object.tag() == ValueTag::Object
                     && matches!(
                         self.heap.read_object(object)?.kind(),

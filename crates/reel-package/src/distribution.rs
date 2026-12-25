@@ -59,6 +59,8 @@ pub const WEB_MANIFEST: &str = "game.web.json";
 pub struct WebManifest {
     /// Format revision, currently 3.
     pub version: u32,
+    /// ASB length and startup prefix length, both in bytes.
+    pub code: [u64; 2],
     /// [File length, trailing index length] in ASB volume order, including the text archive.
     pub ranges: Vec<[u64; 2]>,
     /// Content-addressed media files outside the RPK volumes.

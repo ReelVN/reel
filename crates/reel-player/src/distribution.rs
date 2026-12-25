@@ -253,7 +253,7 @@ pub(crate) fn load_from(
     project_resources: Option<&Path>,
     mut open: impl FnMut(&Path) -> io::Result<File>,
 ) -> io::Result<LoadedDistribution> {
-    let mut package = reel_package::decode_reader(&mut open(path)?, Default::default())?;
+    let mut package = reel_package::decode_reader(open(path)?, Default::default())?;
     let mut manifest = package
         .distribution()
         .cloned()

@@ -1,11 +1,9 @@
 //! Function, call, descriptor and pattern verification.
 use super::*;
 
-pub(super) fn validate_function(
+pub(super) fn validate_header(
     p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
-    fi: usize,
     f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence>,
-    uses: &mut InstructionUses,
     b: &mut Budget,
 ) -> Result<ParameterMode, Error> {
     get(&p.modules, f.module.0, "function module")?;
@@ -18,6 +16,7 @@ pub(super) fn validate_function(
                 && f.context == Context::Ordinary
                 && f.captures.is_empty()
                 && f.bindings.is_empty()
+                && f.classes.is_empty()
                 && f.descriptors.is_empty()
                 && f.code.is_empty()
                 && f.regions.is_empty()
@@ -77,17 +76,68 @@ pub(super) fn validate_function(
             )?,
         }
     }
-    let prefix = fixed as u32;
-    let mut mode = if bind {
+    Ok(if bind {
         ParameterMode::Bind
     } else if f.regions.is_empty() {
         ParameterMode::Share
     } else {
         ParameterMode::Copy
-    };
+    })
+}
+
+pub(super) fn validate_function(
+    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
+    fi: usize,
+    f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence>,
+    uses: &mut InstructionUses,
+    b: &mut Budget,
+) -> Result<ParameterMode, Error> {
+    let mode = validate_header(p, f, b)?;
+    if matches!(f.kind, FunctionKind::Native(_)) {
+        return Ok(mode);
+    }
+    validate_body(p, fi, f, uses, b, mode)
+}
+pub(super) fn validate_body(
+    p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
+    fi: usize,
+    f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence>,
+    uses: &mut InstructionUses,
+    b: &mut Budget,
+    mut mode: ParameterMode,
+) -> Result<ParameterMode, Error> {
+    let prefix = p.signatures[f.signature.index()].parameters.len() as u32;
     check(!f.code.is_empty(), ErrorKind::ControlFlow, "empty function")?;
     for descriptor in f.descriptors.iter() {
         validate_descriptor(p, f, descriptor, b)?;
+    }
+    // The Aside linker emits one synthetic initializer with its call targets in
+    // descriptor order. Hosts can inspect that order before admitting this body.
+    let module = &p.modules[f.module.index()];
+    if module.initializer == Some(FunctionId(fi as u32))
+        && p.symbols[module.path.index()] == "aside::project"
+    {
+        let mut instructions = f.code.ranged_iter().map(|(_, i)| i);
+        for (index, descriptor) in f.descriptors.iter().enumerate() {
+            check(
+                instructions.next() == Some(Instruction::new(Opcode::Call, 0, index as u32, 0))
+                    && matches!(descriptor, Descriptor::Call(CallDesc {
+                    contract: None, target: CallTarget::Function(_),
+                    arguments: Arguments::Window(RegWindow {start: Reg(0), len: 0}), names
+                }) if names.is_empty()),
+                ErrorKind::ControlFlow,
+                "project initializer order",
+            )?;
+        }
+        check(
+            instructions.next().is_some_and(|i| {
+                i == Instruction::new(Opcode::LoadConst, 0, i.operands[1], 0)
+                    && p.constants.get(i.operands[1] as usize) == Some(&Const::Null)
+            }) && instructions.next() == Some(Instruction::new(Opcode::Return, 0, 0, 0))
+                && instructions.next().is_none(),
+            ErrorKind::ControlFlow,
+            "project initializer terminal",
+        )?;
     }
     validate_source_map(p, f, false)?;
     validate_regions(f, b)?;
@@ -341,7 +391,8 @@ pub(super) fn validate_descriptor(
                 }
             }
         }
-        Descriptor::Class(c) => {
+        Descriptor::Class(id) => {
+            let c = get(&f.classes, id.0, "class definition")?;
             if let Some(id) = c.nominal {
                 ty(p, id)?;
                 check(

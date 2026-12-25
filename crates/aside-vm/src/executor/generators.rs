@@ -374,8 +374,9 @@ impl Vm {
         if created {
             self.preparation_fault(s, heap_fault(error))
         } else {
-            s.pc = Pc(self.program.package().functions[s.code.function.index()]
-                .code
+            s.pc = Pc(self
+                .functions
+                .code(s.code.function.index())
                 .previous_pc(s.pc.index())
                 .expect("generator resume PC") as u32);
             self.collection_fault(s, heap_fault(error))
@@ -634,8 +635,9 @@ impl Vm {
         s.pending = if matches!(self.active.cancellation, Cancellation::Cooperative) {
             // Cancellation at a suspension unwinds from the yield, even when
             // the next PC is outside its enclosing try block.
-            s.pc = Pc(self.program.package().functions[s.code.function.index()]
-                .code
+            s.pc = Pc(self
+                .functions
+                .code(s.code.function.index())
                 .previous_pc(s.pc.index())
                 .expect("suspended yield") as u32);
             None
@@ -643,12 +645,12 @@ impl Vm {
             self.put(s.env, 1, Value::NULL)?;
             self.clear(s.env, 2)?;
             Some(Pending::Exit {
-                origin: Some(Pc(
-                    self.program.package().functions[s.code.function.index()]
-                        .code
-                        .previous_pc(s.pc.index())
-                        .expect("generator origin PC") as u32,
-                )),
+                origin: Some(Pc(self
+                    .functions
+                    .code(s.code.function.index())
+                    .previous_pc(s.pc.index())
+                    .expect("generator origin PC")
+                    as u32)),
                 reason: ExitReason::GeneratorClose {
                     logical_id: self.generator_integer(generator, LOGICAL_ID)? as u64,
                     activation: s.id.0,

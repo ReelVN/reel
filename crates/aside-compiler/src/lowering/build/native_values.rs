@@ -42,6 +42,7 @@ impl Lowerer<'_> {
             captures: Vec::new(),
             register_count: 0,
             bindings: Vec::new(),
+            classes: Vec::new(),
             descriptors: Vec::new(),
             code: Vec::new(),
             regions: Vec::new(),

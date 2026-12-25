@@ -109,9 +109,21 @@ pub(super) fn with_source_vm(source: &str, check: impl Fn(&mut Vm, bc::FunctionI
     let compiled = compile_source(source);
     let package = compiled.program.package();
     let entry = function_id(package, "main");
-    let bytes = bc::encode(package, bc::Limits::default()).unwrap();
+    let limits = bc::Limits::default();
+    let encoded = compiled.program.encode(limits).unwrap();
     for tiny in [false, true] {
-        let program = bc::VerifiedProgram::decode(&bytes, bc::Limits::default()).unwrap();
+        let program = if tiny {
+            let bytes = encoded.as_bytes().to_vec();
+            bc::VerifiedProgram::decode_directory(
+                encoded.directory(),
+                bytes.len(),
+                limits,
+                move |at, n| Ok(bytes[at as usize..][..n].to_vec()),
+            )
+            .unwrap()
+        } else {
+            bc::VerifiedProgram::decode(encoded.as_bytes(), limits).unwrap()
+        };
         let mut vm = load_initialized(program, compiled.entry, tiny);
         check(&mut vm, entry, tiny);
         assert!(vm.is_idle());

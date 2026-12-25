@@ -535,6 +535,16 @@ fn web_release_separates_player_game_and_save_identity() {
     let index: reel_package::distribution::WebManifest =
         serde_json::from_slice(&fs::read(output.join("game.web.json")).unwrap()).unwrap();
     assert_eq!(index.version, 3);
+    let [total, end] = index.code.map(|n| n as usize);
+    let code = fs::read(output.join("game.asb")).unwrap();
+    assert_eq!(total, code.len());
+    assert!(end < total);
+    let package =
+        reel_package::decode_directory(&code[..end], total, Default::default(), |_, _| {
+            panic!("body read at startup")
+        })
+        .unwrap();
+    assert!(package.program().is_paged());
     let media = &index.media["intro.MP4"];
     assert_eq!(media.file, index.media["alias.mp4"].file);
     assert_eq!(media.file, format!("media/{}.mp4", blake3::hash(clip)));

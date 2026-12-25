@@ -35,7 +35,9 @@ impl Vm {
         let r = |n: u32| Reg(n as u8);
         let f = &self.program.package().functions[s.code.function.index()];
         if op == Opcode::MakeClosure {
-            let Descriptor::Closure { function, .. } = &f.descriptors[b as usize] else {
+            let Descriptor::Closure { function, .. } =
+                &self.functions.descriptors(s.code.function.index())[b as usize]
+            else {
                 unreachable!()
             };
             if matches!(
@@ -207,7 +209,9 @@ impl Vm {
                     .map_err(heap_fault)?;
             }
             Opcode::MakeConstArray | Opcode::MakeConstTable => {
-                let Descriptor::Literal { item, .. } = f.descriptors[b as usize] else {
+                let Descriptor::Literal { item, .. } =
+                    self.functions.descriptors(s.code.function.index())[b as usize]
+                else {
                     unreachable!()
                 };
                 let builder = match (op, item) {
@@ -226,7 +230,9 @@ impl Vm {
                 return Ok(false);
             }
             Opcode::MakeTuple | Opcode::MakeArray => {
-                let Descriptor::Sequence(window, item) = f.descriptors[b as usize] else {
+                let Descriptor::Sequence(window, item) =
+                    self.functions.descriptors(s.code.function.index())[b as usize]
+                else {
                     unreachable!()
                 };
                 let builder = if let Some(ty) = item {
@@ -253,28 +259,27 @@ impl Vm {
             }
             Opcode::PropertyRef => {
                 let host = self.read(s.regs, r(b))?;
-                let (key, action) = match self.program.package().functions[s.code.function.index()]
-                    .descriptors[c as usize]
-                {
-                    Descriptor::Property { key, writable } => (
-                        key,
-                        DictAction::PropertyRef {
-                            dest: r(a),
-                            object: r(b),
-                            writable,
-                        },
-                    ),
-                    Descriptor::NumericProperty { key, scale, offset } => (
-                        key,
-                        DictAction::NumericPropertyRef {
-                            dest: r(a),
-                            object: r(b),
-                            scale,
-                            offset,
-                        },
-                    ),
-                    _ => unreachable!(),
-                };
+                let (key, action) =
+                    match self.functions.descriptors(s.code.function.index())[c as usize] {
+                        Descriptor::Property { key, writable } => (
+                            key,
+                            DictAction::PropertyRef {
+                                dest: r(a),
+                                object: r(b),
+                                writable,
+                            },
+                        ),
+                        Descriptor::NumericProperty { key, scale, offset } => (
+                            key,
+                            DictAction::NumericPropertyRef {
+                                dest: r(a),
+                                object: r(b),
+                                scale,
+                                offset,
+                            },
+                        ),
+                        _ => unreachable!(),
+                    };
                 let key = self.read(s.regs, key)?;
                 if matches!(
                     self.heap.read_object(host).map_err(heap_fault)?.kind(),
@@ -317,7 +322,9 @@ impl Vm {
                 self.store_upvalue(cell, v, false).map_err(heap_fault)?;
             }
             Opcode::GlobalInit | Opcode::GlobalWrite => {
-                let Descriptor::Global { module, global } = f.descriptors[b as usize] else {
+                let Descriptor::Global { module, global } =
+                    self.functions.descriptors(s.code.function.index())[b as usize]
+                else {
                     unreachable!()
                 };
                 let binding = self
@@ -368,7 +375,9 @@ impl Vm {
                 return Err(FaultKind::Type);
             }
             Opcode::MakeClosure => {
-                let Descriptor::Closure { function, captures } = &f.descriptors[b as usize] else {
+                let Descriptor::Closure { function, captures } =
+                    &self.functions.descriptors(s.code.function.index())[b as usize]
+                else {
                     unreachable!()
                 };
                 let function = *function;

@@ -35,12 +35,13 @@ impl WebGame {
 
     /// Verify the linked program before following any package references.
     #[wasm_bindgen(constructor)]
-    pub fn new(bytes: &[u8]) -> Result<WebGame, JsValue> {
-        let limits = reel_package::Limits {
-            max_file_bytes: WEB_BOOT_FILE_BYTES,
-            ..Default::default()
-        };
-        let package = reel_package::decode(bytes, limits).map_err(js_error)?;
+    pub fn new(bytes: &[u8], total: usize, loader: RangeLoader) -> Result<WebGame, JsValue> {
+        if bytes.len() > WEB_BOOT_FILE_BYTES {
+            return Err(js_error("ASB directory exceeds Web startup limit"));
+        }
+        let read = crate::remote::code_reader(bytes, total, loader);
+        let package = reel_package::decode_directory(bytes, total, Default::default(), read)
+            .map_err(js_error)?;
         if !package
             .distribution()
             .is_some_and(|manifest| manifest.text.is_some() && manifest.loose.is_none())

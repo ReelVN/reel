@@ -5,7 +5,7 @@ use std::hash::BuildHasher;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PackageStats {
-    /// The measured wire size, before recompression when decoded from bytes.
+    /// Wire extent on decode, uncompressed body estimate for compiler inputs.
     pub encoded_bytes: usize,
     /// Bytes retained by the package, including the shared owner after verification.
     pub owned_capacity_bytes: usize,
@@ -54,7 +54,7 @@ struct VerifiedData {
     package: RuntimePackage,
     stats: PackageStats,
     constant_slots: program::ConstantSlots,
-    canonical_encoded_size: bool,
+    external: Option<paged::Functions>,
     limits: Limits,
     /// First bytecode function for each linked native declaration.
     native_functions: Vec<Option<FunctionId>>,
@@ -77,11 +77,11 @@ struct ModuleBindings {
     offsets: Vec<u32>,
     values: Vec<GlobalBinding>,
 }
-#[derive(Clone, Copy, Debug)]
-struct OpcodeUse {
-    opcode: u16,
-    function: FunctionId,
-    pc: Pc,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct OpcodeUse {
+    pub(super) opcode: u16,
+    pub(super) function: FunctionId,
+    pub(super) pc: Pc,
 }
 struct InstructionUses {
     opcodes: Vec<OpcodeUse>,
@@ -118,8 +118,8 @@ impl VerifiedProgram {
     pub fn package(&self) -> &RuntimePackage {
         &self.0.package
     }
-    pub(super) fn has_canonical_encoded_size(&self) -> bool {
-        self.0.canonical_encoded_size
+    pub(super) fn opcode_uses(&self) -> &[OpcodeUse] {
+        &self.0.opcode_uses
     }
     /// Whether any instruction initializes or writes a linked declaration global.
     pub fn writes_linked_globals(&self) -> bool {
@@ -155,10 +155,12 @@ impl VerifiedProgram {
     /// Copy this immutable package into the compiler's editable instruction model.
     /// Execution and serialization borrow compact storage without this expansion.
     pub fn to_unpacked(&self) -> Result<BytecodePackage, Error> {
+        self.require_materialized()?;
         self.package().to_unpacked()
     }
     /// Query editable-clone capacity and work before expanding execution words.
     pub fn editable_clone_cost(&self) -> Result<EditableCloneCost, Error> {
+        self.require_materialized()?;
         let p = self.package();
         let overflow = || Error::new(ErrorKind::Limit, "editable clone cost");
         let mut retained = self.0.stats.owned_capacity_bytes - self.0.stats.derived_capacity_bytes;
@@ -206,6 +208,10 @@ impl VerifiedProgram {
             work_units: work,
         })
     }
+    /// Reserved capacity for the text pages and their LRU, included in program bytes.
+    pub fn text_cache_bytes(&self) -> usize {
+        self.1.as_ref().map_or(0, TextPool::capacity_bytes)
+    }
     /// Retained bytes including the shared text pool.
     pub fn execution_capacity_bytes(&self) -> usize {
         self.stats().owned_capacity_bytes
@@ -225,8 +231,10 @@ impl VerifiedProgram {
 
     pub fn source_at(&self, function: FunctionId, pc: Pc) -> Option<SourceSpan> {
         let f = self.0.package.functions.get(function.index())?;
-        if !(pc.index() < f.code.end_pc() && f.code.is_boundary(pc.index())
-            || matches!(f.kind, FunctionKind::Native(_)) && pc.0 == 0)
+        if !(self.0.external.as_ref().map_or_else(
+            || pc.index() < f.code.end_pc() && f.code.is_boundary(pc.index()),
+            |dir| pc.0 < dir.blocks[function.index()].words,
+        ) || matches!(f.kind, FunctionKind::Native(_)) && pc.0 == 0)
         {
             return None;
         }
@@ -234,8 +242,31 @@ impl VerifiedProgram {
     }
     /// Decode and verify an owned program without retaining the input.
     pub fn decode(input: &[u8], limits: Limits) -> Result<Self, Error> {
-        let (package, source_extent) = super::codec::decode_with_source_extent(input, limits)?;
-        verify_runtime(package, limits, Some(source_extent))
+        let dir = super::codec::decode_all(input, limits)?;
+        let (mut stats, layouts) = validate_program(&dir.package, limits, false)?;
+        check(
+            layouts.opcode_uses == dir.ops
+                && layouts.member_symbols == dir.members
+                && layouts.writes_linked_globals == dir.writes
+                && layouts
+                    .parameter_modes
+                    .iter()
+                    .map(|mode| *mode == ParameterMode::Share)
+                    .eq(dir.shares.iter().copied()),
+            ErrorKind::Encoding,
+            "function summary",
+        )?;
+        stats.encoded_bytes = input.len();
+        stats.validation_scratch_peak += dir.scratch();
+        drop((dir.blocks, dir.shares, dir.members, dir.ops));
+        publish(dir.package, stats, layouts, limits, None)
+    }
+    pub(super) fn require_materialized(&self) -> Result<(), Error> {
+        check(
+            !self.is_paged(),
+            ErrorKind::Encoding,
+            "requires materialized functions",
+        )
     }
     /// Match the admitted archive identity without reading text at startup.
     pub fn bind_text_pool(mut self, pool: TextPool) -> Result<Self, Error> {
@@ -277,67 +308,6 @@ impl VerifiedProgram {
         let program = Self::decode(input, limits)?;
         program.require_runtime(support)?;
         Ok(program)
-    }
-    /// Routes from the instruction PC that starts this unwind (including the
-    /// Rethrow instruction, independently of the envelope's original source). Catch faults
-    /// bypass that catch; finally faults bypass the same finally. After cleanup,
-    /// `skip` identifies the consumed lexical subtree in the saved unwind
-    /// record. Subsequent targets are strict ancestors; inner layers never re-enter.
-    pub fn exception_handler(
-        &self,
-        function: FunctionId,
-        pc: Pc,
-        skip: Option<RegionId>,
-    ) -> Result<Option<HandlerTarget>, Error> {
-        let f = self.unwind_function(function, pc, skip)?;
-        Ok(exception_target(f, pc, skip))
-    }
-    /// Selects the next finally for a saved Return/Leave exit. Keep original_pc
-    /// and destination fixed while finally bodies execute; after EndFinally,
-    /// pass its region as consumed. A Leave remaining in its source's enclosing
-    /// protected/catch block preserves that block, including an outer catch.
-    /// Finally blocks never select themselves. No allocation or execution occurs.
-    /// A trusted executor queries an already determined exit: PC/cursor checks
-    /// do not revalidate arbitrary source-to-target control flow; a verified
-    /// instruction or valid executor state must guarantee destination legality.
-    pub fn cleanup_handler(
-        &self,
-        function: FunctionId,
-        original_pc: Pc,
-        destination: CleanupDestination,
-        consumed: Option<RegionId>,
-    ) -> Result<Option<HandlerTarget>, Error> {
-        let f = self.unwind_function(function, original_pc, consumed)?;
-        if let CleanupDestination::Leave(target) = destination {
-            check(
-                target.index() < f.code.end_pc() && f.code.is_boundary(target.index()),
-                ErrorKind::Index,
-                "cleanup target PC",
-            )?;
-        }
-        Ok(unwind_target(f, original_pc, consumed, Some(destination)))
-    }
-    fn unwind_function(
-        &self,
-        function: FunctionId,
-        pc: Pc,
-        skip: Option<RegionId>,
-    ) -> Result<&FunctionDef<impl InstructionSequence, impl SourceMapSequence>, Error> {
-        let f = get(&self.0.package.functions, function.0, "exception function")?;
-        check(
-            pc.index() < f.code.end_pc() && f.code.is_boundary(pc.index()),
-            ErrorKind::Index,
-            "exception source PC",
-        )?;
-        if let Some(id) = skip {
-            let consumed = get(&f.regions, id.0, "consumed exception region")?;
-            check(
-                ranges(consumed).any(|range| range.contains(pc)),
-                ErrorKind::Region,
-                "unwind cursor does not enclose original fault",
-            )?;
-        }
-        Ok(f)
     }
     /// A dispatcher must check its actual implemented opcodes and native registry.
     /// This includes unreachable code: unsupported instructions are never no-ops.
@@ -454,14 +424,15 @@ pub trait VerifiablePackage {
 }
 impl VerifiablePackage for BytecodePackage {
     fn verified(self, limits: Limits) -> Result<VerifiedProgram, Error> {
-        let (mut stats, mut layouts) = validate_program(&self, limits, None)?;
+        let (mut stats, mut layouts) = validate_program(&self, limits, false)?;
         let package = compact_package(self, &mut stats, &mut layouts.opcode_uses, limits)?;
-        publish(package, stats, layouts, limits, true)
+        publish(package, stats, layouts, limits, None)
     }
 }
 impl VerifiablePackage for RuntimePackage {
     fn verified(self, limits: Limits) -> Result<VerifiedProgram, Error> {
-        verify_runtime(self, limits, None)
+        let (stats, layouts) = validate_program(&self, limits, false)?;
+        publish(self, stats, layouts, limits, None)
     }
 }
 pub fn verify(package: impl VerifiablePackage, limits: Limits) -> Result<VerifiedProgram, Error> {
@@ -472,7 +443,7 @@ fn publish(
     mut stats: PackageStats,
     layouts: DerivedLayouts,
     limits: Limits,
-    canonical_encoded_size: bool,
+    external: Option<paged::Functions>,
 ) -> Result<VerifiedProgram, Error> {
     // The wire measurement counted an inline RuntimePackage. Publishing
     // moves that package into the shared allocation, alongside its layouts
@@ -489,7 +460,7 @@ fn publish(
             package,
             stats,
             constant_slots: layouts.constant_slots,
-            canonical_encoded_size,
+            external,
             limits,
             native_functions: layouts.native_functions,
             parameter_modes: layouts.parameter_modes,
@@ -500,15 +471,6 @@ fn publish(
         }),
         None,
     ))
-}
-fn verify_runtime(
-    package: RuntimePackage,
-    limits: Limits,
-    source_extent: Option<usize>,
-) -> Result<VerifiedProgram, Error> {
-    let (stats, layouts) = validate_program(&package, limits, source_extent)?;
-    let canonical_encoded_size = source_extent.is_none() || package.sources.is_empty();
-    publish(package, stats, layouts, limits, canonical_encoded_size)
 }
 fn compact_package(
     p: BytecodePackage,
@@ -579,6 +541,7 @@ fn compact_package(
             captures: f.captures,
             register_count: f.register_count,
             bindings: f.bindings,
+            classes: f.classes,
             descriptors: f.descriptors,
             code,
             regions: f.regions,
@@ -616,12 +579,7 @@ fn compact_package(
     stats.validation_work = budget.work;
     stats.validation_scratch_peak = original_peak
         .max(original_capacity + budget.peak)
-        .saturating_sub(stats.owned_capacity_bytes)
-        .max(if package.sources.is_empty() {
-            0
-        } else {
-            super::compression::COMPRESSION_SCRATCH
-        });
+        .saturating_sub(stats.owned_capacity_bytes);
     Ok(package)
 }
 #[derive(Clone, Copy)]
@@ -899,7 +857,7 @@ fn version(
 }
 
 mod program;
-pub(crate) use program::validate;
+mod paged;
 use program::validate_program;
 
 /// Resolve binding aliases iteratively before execution. No runtime object is
@@ -995,7 +953,8 @@ mod functions;
 use functions::validate_function;
 
 mod control_flow;
-use control_flow::{exception_target, ranges, unwind_target, validate_instruction, validate_regions};
+pub(crate) use control_flow::unwind_target;
+use control_flow::{validate_instruction, validate_regions};
 fn located(
     p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
     fi: usize,

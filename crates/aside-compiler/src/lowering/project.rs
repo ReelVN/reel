@@ -705,6 +705,7 @@ fn initializer(
             captures: Vec::new(),
             register_count: 1,
             bindings: Vec::new(),
+            classes: Vec::new(),
             descriptors,
             code,
             regions: Vec::new(),

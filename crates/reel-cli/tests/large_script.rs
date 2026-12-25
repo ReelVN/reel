@@ -89,8 +89,11 @@ fn release_script_preserves_dialogue_and_random_access() {
     if chapters == 1000 {
         assert!(pool >= 20 << 20);
     }
+    assert!(program.is_paged());
+    let pages = program.text_cache_bytes();
+    let skeleton = stats.owned_capacity_bytes - pages;
     println!(
-        "pool={pool} retained={} constants={} symbols={} instructions={} load_us={load_us}",
+        "pool={pool} skeleton={skeleton} text_cache={pages} retained={} constants={} symbols={} instructions={} load_us={load_us}",
         stats.owned_capacity_bytes,
         p.constants.capacity() * size_of::<aside_vm::bytecode::Const>(),
         p.symbols.capacity() * size_of::<String>()
@@ -98,6 +101,19 @@ fn release_script_preserves_dialogue_and_random_access() {
         stats.instruction_bytes
     );
     let mut session = run::open(story);
+    let report = |session: &reel_engine::Session| {
+        let vm = session.vm().stats();
+        let total = vm.program_bytes + vm.function_cache_bytes;
+        println!(
+            "functions={} loads={} evictions={} total_script={total}",
+            vm.function_cache_bytes, vm.function_loads, vm.function_evictions
+        );
+        assert!(vm.function_loads > 0);
+        if chapters == 1000 {
+            assert!(total <= 8 << 20, "script bytes {total}");
+        }
+    };
+    report(&session);
     println!("first_dialogue_us={}", start.elapsed().as_micros());
     if env::var_os("REEL_SCRIPT_BOOT_ONLY").is_some() {
         return;
@@ -134,6 +150,7 @@ fn release_script_preserves_dialogue_and_random_access() {
     run::advance(&mut session);
     assert_eq!(session.state(), StoryState::Finished);
     samples.sort_unstable();
+    report(&session);
     println!(
         "jumps={jumps} seed={seed} p50_ns={} p95_ns={} p99_ns={} max_ns={} after_seek={} heap_peak={}",
         samples[jumps / 2],

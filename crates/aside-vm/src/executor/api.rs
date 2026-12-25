@@ -319,6 +319,8 @@ pub struct VmLimits {
     /// Optional host task quota. Task state is allocated on demand and reused.
     pub max_tasks: u32,
     pub heap: HeapLimits,
+    /// Maximum resident bytes for function bodies loaded from a B02 source.
+    pub function_cache_bytes: usize,
     /// Maximum live values on each task's script and native call stack.
     pub max_stack_values: u32,
     pub max_frames: u32,
@@ -334,6 +336,11 @@ impl Default for VmLimits {
         Self {
             max_tasks: u32::MAX,
             heap: HeapLimits::default(),
+            function_cache_bytes: if cfg!(target_os = "vita") {
+                6 << 20
+            } else {
+                64 << 20
+            },
             max_stack_values: u32::MAX,
             max_frames: 128,
             max_unwinds: 256,
@@ -373,6 +380,12 @@ pub struct VmStats {
     /// Total live stack slots across all tasks, including suspended calls.
     pub stack_values: usize,
     pub program_bytes: u64,
+    /// Resident function bodies and cache slots, included in the heap budget.
+    pub function_cache_bytes: u64,
+    /// Number of successful function block decodes.
+    pub function_loads: u64,
+    /// Successful evictions of unpinned function bodies.
+    pub function_evictions: u64,
     pub control_bytes: u64,
 }
 

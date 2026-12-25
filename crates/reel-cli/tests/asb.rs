@@ -16,16 +16,21 @@ fn both_readers_reject_truncation_corruption_and_excessive_work() {
     let original = artifact("fn main(){1}", Some("main::main")).bytes;
     let reject = |bytes: &[u8], limits| {
         assert!(rp::decode(bytes, limits).is_err());
-        assert!(rp::decode_reader(&mut std::io::Cursor::new(bytes), limits).is_err());
+        assert!(rp::decode_reader(std::io::Cursor::new(bytes.to_vec()), limits).is_err());
     };
     for end in [0, rp::HEADER_LEN - 1, rp::HEADER_LEN, original.len() - 1] {
         reject(&original[..end], Limits::default());
     }
-    for at in [0, 10, 12, 40, rp::HEADER_LEN, original.len() - 1] {
+    for at in [0, 10, 12, 40, rp::HEADER_LEN] {
         let mut bytes = original.clone();
         bytes[at] ^= 1;
         reject(&bytes, Limits::default());
     }
+    let mut corrupt = original.clone();
+    *corrupt.last_mut().unwrap() ^= 1;
+    assert!(rp::decode(&corrupt, Limits::default()).is_err());
+    let lazy = rp::decode_reader(std::io::Cursor::new(corrupt.clone()), Limits::default()).unwrap();
+    assert!(lazy.program().is_paged());
     for limits in [
         Limits {
             max_metadata_bytes: 8,

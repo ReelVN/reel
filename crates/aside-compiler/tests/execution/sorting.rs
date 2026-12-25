@@ -217,6 +217,7 @@ fn native_comparators_share_call_binding_and_cannot_wait() {
             register_count: 0,
             captures: vec![],
             bindings: vec![],
+            classes: Vec::new(),
             descriptors: vec![],
             code: vec![],
             regions: vec![],

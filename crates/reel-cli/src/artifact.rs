@@ -308,7 +308,7 @@ fn prepare_code(
     }
     let metadata = rp::Metadata {
         schema_version: 1,
-        bytecode_blake3: rp::digest(bytecode.as_bytes()),
+        bytecode_blake3: rp::digest(bytecode.directory()),
         language_version: p.language_version,
         bytecode_version: p.format_version,
         host_abi_version: p.host_abi_version,
@@ -335,6 +335,10 @@ fn prepare_code(
 }
 
 impl PreparedCode {
+    pub(crate) fn body_bytes(&self) -> usize {
+        self.bytecode.as_bytes().len() - self.bytecode.directory().len()
+    }
+
     /// Serialize the ASB with its final external resource locations.
     pub fn encode(
         &self,
@@ -441,6 +445,7 @@ fn without_debug(p: &bc::RuntimePackage) -> bc::RuntimePackage {
                 captures: f.captures.clone(),
                 register_count: f.register_count,
                 bindings: f.bindings.clone(),
+                classes: f.classes.clone(),
                 descriptors: f.descriptors.clone(),
                 code: f.code.clone(),
                 regions: f.regions.clone(),

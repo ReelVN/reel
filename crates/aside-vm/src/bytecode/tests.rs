@@ -9,15 +9,31 @@ fn pc(program: &VerifiedProgram, ordinal: u32) -> Pc {
 }
 
 fn rewrite_execution_words(bytes: &[u8], edit: impl FnOnce(&mut [u32])) -> Vec<u8> {
-    let p = decode(bytes, limits()).unwrap();
-    let mut words = p.functions[0].code.words().to_vec();
-    let raw: Vec<_> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-    let offset = bytes.windows(raw.len()).position(|s| s == raw).unwrap();
+    let block = &super::codec::directory(bytes, bytes.len(), limits())
+        .unwrap()
+        .blocks[0];
+    assert_eq!(block.raw, block.stored);
+    let end = (block.offset + u64::from(block.raw)) as usize;
+    let start = end - block.words as usize * 4;
+    let mut words: Vec<_> = bytes[start..end]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(u32::from_le_bytes)
+        .collect();
     edit(&mut words);
     let mut corrupt = bytes.to_vec();
-    for (dst, word) in corrupt[offset..].chunks_exact_mut(4).zip(words) {
+    for (dst, word) in corrupt[start..end].chunks_exact_mut(4).zip(words) {
         dst.copy_from_slice(&word.to_le_bytes());
     }
+    let digest = blake3::hash(&bytes[block.offset as usize..end]);
+    let at = bytes
+        .windows(32)
+        .position(|s| s == digest.as_bytes())
+        .unwrap();
+    let hash = blake3::hash(&corrupt[block.offset as usize..end]);
+    corrupt[at..at + 32].copy_from_slice(hash.as_bytes());
     corrupt
 }
 
@@ -114,13 +130,13 @@ fn extensions_cannot_be_branch_targets_region_edges_or_source_locations() {
         words[2] = 0xffff_ff00 | Opcode::Jump as u32;
     });
     assert!(VerifiedProgram::decode(&bad_jump, limits()).is_err());
-    let mut runtime = decode(&bytes, limits()).unwrap();
+    let mut runtime = super::codec::decode_all(&bytes, limits()).unwrap().package;
     runtime.functions[0].regions[0].protected.start = Pc(1);
     assert_eq!(
         verify(runtime, limits()).unwrap_err().kind,
         ErrorKind::Region
     );
-    let mut runtime = decode(&bytes, limits()).unwrap();
+    let mut runtime = super::codec::decode_all(&bytes, limits()).unwrap().package;
     p.functions[0].source_map[0].pc = Pc(1);
     runtime.functions[0].source_map =
         CompactSourceMap::from_entries(&p.functions[0].source_map).unwrap();
@@ -153,7 +169,7 @@ fn all_truncation_points_are_rejected_even_with_rewritten_total_length() {
                 truncated[28..32].copy_from_slice(&(end as u32).to_le_bytes());
             }
             assert!(
-                decode(&truncated, limits()).is_err(),
+                VerifiedProgram::decode(&truncated, limits()).is_err(),
                 "accepted truncated input at {end}"
             );
         }
@@ -166,7 +182,7 @@ fn reject_bad_section_counts_and_instruction_indices() {
         let mut corrupt = bytes.clone();
         corrupt[offset..offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
         let allocation = allocation_counter::measure(|| {
-            assert!(decode(&corrupt, limits()).is_err());
+            assert!(VerifiedProgram::decode(&corrupt, limits()).is_err());
         });
         assert!(
             allocation.bytes_total < 2048,
@@ -183,7 +199,9 @@ fn reject_bad_section_counts_and_instruction_indices() {
             }
         });
         assert_eq!(
-            decode(&corrupt, limits()).unwrap_err().kind,
+            VerifiedProgram::decode(&corrupt, limits())
+                .unwrap_err()
+                .kind,
             ErrorKind::Index
         );
     }
@@ -237,16 +255,25 @@ fn unknown_version_tags_flags_unused_operands_and_trailing_bytes_fail() {
     for offset in [8, 12, 16] {
         let mut b = bytes.clone();
         b[offset] = 99;
-        assert_eq!(decode(&b, limits()).unwrap_err().kind, ErrorKind::Version);
+        assert_eq!(
+            VerifiedProgram::decode(&b, limits()).unwrap_err().kind,
+            ErrorKind::Version
+        );
     }
     let mut b = bytes.clone();
     b[0] = 0;
-    assert_eq!(decode(&b, limits()).unwrap_err().kind, ErrorKind::Encoding);
+    assert_eq!(
+        VerifiedProgram::decode(&b, limits()).unwrap_err().kind,
+        ErrorKind::Encoding
+    );
     let mut b = bytes.clone();
     b.push(0);
     let len = b.len() as u32;
     b[28..32].copy_from_slice(&len.to_le_bytes());
-    assert_eq!(decode(&b, limits()).unwrap_err().kind, ErrorKind::Encoding);
+    assert_eq!(
+        VerifiedProgram::decode(&b, limits()).unwrap_err().kind,
+        ErrorKind::Encoding
+    );
     let mut p = fixtures::helper_native();
     p.functions[0].code[0].opcode = u16::MAX;
     assert_eq!(
@@ -272,13 +299,17 @@ fn instruction_operands_reject_noncanonical_and_overflowing_encodings() {
             words[1] = tail;
         });
         assert_eq!(
-            decode(&corrupt, limits()).unwrap_err().kind,
+            VerifiedProgram::decode(&corrupt, limits())
+                .unwrap_err()
+                .kind,
             ErrorKind::Encoding
         );
     }
     let corrupt = rewrite_execution_words(&bytes, |words| words[0] = 0x1ff);
     assert_eq!(
-        decode(&corrupt, limits()).unwrap_err().kind,
+        VerifiedProgram::decode(&corrupt, limits())
+            .unwrap_err()
+            .kind,
         ErrorKind::Opcode
     );
 }
@@ -423,6 +454,24 @@ fn gallery(op: Opcode) -> BytecodePackage {
         }),
         names: vec![],
     };
+    f.classes = vec![ClassDesc {
+        nominal: None,
+        base: Some(Reg(1)),
+        fields: vec![ClassField {
+            name: SymbolId(12),
+            ty: TypeId(1),
+            mutable: false,
+            is_static: false,
+            initializer: None,
+            captures: vec![],
+        }],
+        methods: vec![ClassMethod {
+            name: SymbolId(13),
+            function: FunctionId(1),
+            is_static: true,
+            captures: vec![],
+        }],
+    }];
     f.descriptors = vec![
         Descriptor::Global {
             module: ModuleId(0),
@@ -455,24 +504,7 @@ fn gallery(op: Opcode) -> BytecodePackage {
             None,
         ),
         Descriptor::Dict(vec![[Reg(1), Reg(2)]]),
-        Descriptor::Class(ClassDesc {
-            nominal: None,
-            base: Some(Reg(1)),
-            fields: vec![ClassField {
-                name: SymbolId(12),
-                ty: TypeId(1),
-                mutable: false,
-                is_static: false,
-                initializer: None,
-                captures: vec![],
-            }],
-            methods: vec![ClassMethod {
-                name: SymbolId(13),
-                function: FunctionId(1),
-                is_static: true,
-                captures: vec![],
-            }],
-        }),
+        Descriptor::Class(ClassId(0)),
         Descriptor::Super {
             base: Reg(1),
             member: SymbolId(12),
@@ -673,36 +705,40 @@ fn invalid_pattern_graph_or_binding_sets_are_rejected_without_recursion() {
 #[test]
 fn decoder_capacity_accounting_matches_actual_allocator_residency() {
     for (name, constructor) in FIXTURES {
-        let bytes = encode(&constructor(), limits()).unwrap();
-        let mut decoded = None;
+        let encoded = verify(constructor(), limits())
+            .unwrap()
+            .encode(limits())
+            .unwrap();
+        let bytes = encoded.as_bytes();
+        let paged = |limit| {
+            VerifiedProgram::decode_directory(
+                encoded.directory(),
+                bytes.len(),
+                limit,
+                |_, _| unreachable!(),
+            )
+        };
+        let mut directory = None;
         let allocation = allocation_counter::measure(|| {
-            decoded = Some(decode(&bytes, limits()).unwrap());
+            directory = Some(paged(limits()).unwrap());
         });
-        let decoded = decoded.unwrap();
-        let raw_owned = super::codec::measure(&decoded, limits()).unwrap().1;
-        let expected = raw_owned - std::mem::size_of::<RuntimePackage>();
+        let stats = directory.unwrap().stats();
         assert_eq!(
-            allocation.bytes_current as usize, expected,
-            "retained capacity {name}"
+            allocation.bytes_current as usize, stats.owned_capacity_bytes,
+            "directory {name}"
         );
-        assert!(
-            allocation.bytes_max as usize
-                <= expected
-                    + 4 * decoded.modules.capacity()
-                    + super::compression::INFLATE_WORKSPACE_BYTES
+        let tight = Limits {
+            max_records: stats.records as u32 - 1,
+            ..limits()
+        };
+        assert_eq!(paged(tight).unwrap_err().kind, ErrorKind::Limit);
+        assert_eq!(
+            VerifiedProgram::decode(bytes, tight).unwrap_err().kind,
+            ErrorKind::Limit
         );
-        println!(
-            "allocator {name}: encoded={} heap={} peak={} total={} allocations={}",
-            bytes.len(),
-            allocation.bytes_current,
-            allocation.bytes_max,
-            allocation.bytes_total,
-            allocation.count_total
-        );
-        drop(decoded);
         let mut program = None;
         let retained = allocation_counter::measure(|| {
-            program = Some(VerifiedProgram::decode(&bytes, limits()).unwrap());
+            program = Some(VerifiedProgram::decode(bytes, limits()).unwrap());
         });
         let program = program.unwrap();
         let expected = program.stats().owned_capacity_bytes;
@@ -712,7 +748,13 @@ fn decoder_capacity_accounting_matches_actual_allocator_residency() {
         );
         assert!(
             retained.bytes_max as usize <= expected + program.stats().validation_scratch_peak,
-            "compact allocation peak {name}"
+            "compact allocation peak {name}: {} retained {expected} scratch {}",
+            retained.bytes_max,
+            program.stats().validation_scratch_peak
+        );
+        assert_eq!(
+            allocation_counter::measure(|| drop(program.clone())).bytes_total,
+            0
         );
     }
 }
@@ -726,8 +768,14 @@ fn hostile_field_mutations_never_panic_or_publish_invalid_programs() {
             let result = std::panic::catch_unwind(|| VerifiedProgram::decode(&mutated, limits()));
             assert!(result.is_ok(), "panic at byte {offset}={value}");
             if let Ok(program) = result.unwrap() {
-                let canonical = encode(program.package(), limits()).unwrap();
-                assert_eq!(canonical, mutated);
+                // Different LZ4 streams may describe the same source or function.
+                let canonical = program.encode(limits()).unwrap();
+                let roundtrip = VerifiedProgram::decode(canonical.as_bytes(), limits()).unwrap();
+                assert_eq!(
+                    program.package(),
+                    roundtrip.package(),
+                    "field {offset}={value}"
+                );
             }
         }
     }
@@ -879,6 +927,7 @@ fn budget_function(signature: u32, registers: u32, captures: usize) -> FunctionD
         captures: vec![CaptureKind::Cell; captures],
         register_count: registers.max(1),
         bindings: vec![],
+        classes: vec![],
         descriptors: vec![],
         code: vec![Instruction::new(Opcode::Return, 0, 0, 0)],
         regions: vec![],
@@ -985,29 +1034,6 @@ fn cleanups_nested_in_catch() -> BytecodePackage {
     ];
     p.functions.push(f);
     p
-}
-
-#[test]
-fn verified_native_cache_capacity_matches_actual_retained_allocation() {
-    let bytes = encode(&fixtures::helper_native(), limits()).unwrap();
-    let mut loaded = None;
-    let allocation = allocation_counter::measure(|| {
-        loaded = Some(VerifiedProgram::decode(&bytes, limits()).unwrap());
-    });
-    let program = loaded.unwrap();
-    let stats = program.stats();
-    assert_eq!(
-        allocation.bytes_current as usize,
-        stats.owned_capacity_bytes
-    );
-    assert!(
-        allocation.bytes_max as usize <= stats.owned_capacity_bytes + stats.validation_scratch_peak
-    );
-    let allocation = allocation_counter::measure(|| {
-        let shared = program.clone();
-        assert!(std::ptr::eq(shared.package(), program.package()));
-    });
-    assert_eq!(allocation.bytes_total, 0);
 }
 
 mod control_flow;

@@ -452,7 +452,11 @@ impl super::Descriptor {
                     }
                 }
             }
-            Self::Class(class) => {
+            Self::Class(id) => {
+                let class = f
+                    .classes
+                    .get(id.index())
+                    .ok_or_else(|| Error::new(ErrorKind::Index, "class definition"))?;
                 if let Some(base) = class.base {
                     visitor.emit(base, Access::Read)?;
                 }

@@ -74,9 +74,9 @@ impl Vm {
         frame: &ScriptFrame,
         descriptor: u32,
     ) -> Result<Value, FaultKind> {
-        let Descriptor::Global { module, global } = self.program.package().functions
-            [frame.code.function.index()]
-        .descriptors[descriptor as usize] else {
+        let Descriptor::Global { module, global } =
+            self.functions.descriptors(frame.code.function.index())[descriptor as usize]
+        else {
             unreachable!()
         };
         let binding = self

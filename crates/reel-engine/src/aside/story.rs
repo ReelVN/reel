@@ -817,11 +817,11 @@ fn chapter_function(
         if !seen.insert(id) {
             continue;
         }
-        for descriptor in p.functions[id.index()].descriptors.iter() {
-            match descriptor {
-                bc::Descriptor::Global { module, global } => {
+        for reference in program.references(id) {
+            match reference {
+                bc::Reference::Global(module, global) => {
                     let binding = program
-                        .global_binding(*module, *global)
+                        .global_binding(module, global)
                         .map_err(|_| MISMATCH)?;
                     if binding.mutable {
                         return Err(AdapterError::Input(
@@ -848,13 +848,9 @@ fn chapter_function(
                             .ok_or(AdapterError::Input("chapter cannot capture a module value"))?,
                     );
                 }
-                bc::Descriptor::Closure { function, .. } => todo.push(*function),
-                bc::Descriptor::Call(call) => {
-                    if let bc::CallTarget::Function(id) = call.target {
-                        todo.push(id);
-                    }
+                bc::Reference::Closure(function) | bc::Reference::Call(function) => {
+                    todo.push(function)
                 }
-                _ => (),
             }
         }
     }

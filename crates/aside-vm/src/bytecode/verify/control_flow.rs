@@ -245,7 +245,7 @@ pub(super) fn validate_instruction(
     let region_count = f.regions.len();
     if spec.may_throw && region_count != 0 {
         b.work(region_count as u64)?;
-        if let Some(target) = exception_target(f, Pc(pc as u32), None) {
+        if let Some(target) = unwind_target(f, Pc(pc as u32), None, None) {
             let r = &f.regions[target.region.index()];
             let range = match target.kind {
                 HandlerKind::Catch => r.catch.as_ref().expect("catch target").range,
@@ -426,13 +426,6 @@ pub(super) fn edge(
     }
     Ok(())
 }
-pub(super) fn exception_target(
-    f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence>,
-    pc: Pc,
-    skip: Option<RegionId>,
-) -> Option<HandlerTarget> {
-    unwind_target(f, pc, skip, None)
-}
 pub(super) fn strict_region_ancestor(
     f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence>,
     parent: RegionId,
@@ -454,7 +447,9 @@ pub(super) fn protected_or_catch_block(r: &ExceptionRegion, pc: Pc) -> Option<Pc
             .map(|c| c.range)
     }
 }
-pub(super) fn unwind_target(
+/// A consumed handler can only transfer to a strict ancestor. The verifier and
+/// executor use the same lexical ranges, including when the body is paged out.
+pub(crate) fn unwind_target(
     f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence>,
     pc: Pc,
     skip: Option<RegionId>,

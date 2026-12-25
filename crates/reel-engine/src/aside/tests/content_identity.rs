@@ -9,7 +9,7 @@ fn stripped(code: &str) -> Session {
     package.sources.clear();
     let limits = bc::Limits::default();
     let bytes = bc::encode(&package, limits).unwrap();
-    story.program = bc::verify(bc::decode(&bytes, limits).unwrap(), limits).unwrap();
+    story.program = bc::VerifiedProgram::decode(&bytes, limits).unwrap();
     models::start(story)
 }
 

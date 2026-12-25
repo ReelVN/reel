@@ -1,13 +1,15 @@
-//! Explicit little-endian wire codec. Each function owns its words.
+//! Little-endian B02 directory and independently compressed function blocks.
+mod blocks;
+pub(super) use blocks::{Block, references};
+pub use blocks::Reference;
 mod package_reader;
 use super::*;
-pub use package_reader::decode;
-pub(super) use package_reader::decode_with_source_extent;
+pub(super) use package_reader::{decode_all, directory};
 use std::mem::size_of;
 use std::sync::Arc;
 
 const MAGIC: &[u8; 8] = b"ASIDBC02";
-const HEADER_BYTES: usize = 68;
+pub(super) const HEADER_BYTES: usize = 72;
 
 trait Wire: Sized {
     const MIN: usize = 1;
@@ -16,6 +18,7 @@ trait Wire: Sized {
 }
 struct Writer {
     bytes: Option<Vec<u8>>,
+    payload: Vec<u8>,
     len: usize,
     max: usize,
     capacity: usize,
@@ -31,6 +34,7 @@ impl Writer {
             .retained
             .max(self.capacity)
             .checked_add(self.bytes.as_ref().map_or(0, Vec::capacity))
+            .and_then(|n| n.checked_add(self.payload.capacity()))
             .and_then(|n| n.checked_add(bytes));
         self.limits
             .allocation(requested, "encoding scratch capacity")?;
@@ -94,7 +98,7 @@ struct Reader<'a> {
     allocation: usize,
     work: u64,
     counts: [u32; 9],
-    globals: Vec<u32>,
+    blocks: Vec<Block>,
     registers: u32,
     bindings: u32,
     captures: u32,
@@ -113,7 +117,7 @@ impl<'a> Reader<'a> {
             allocation: 0,
             work: 0,
             counts: [0; 9],
-            globals: Vec::new(),
+            blocks: Vec::new(),
             registers: 0,
             bindings: 0,
             captures: 0,
@@ -423,8 +427,6 @@ macro_rules! tuple_enum {
 unit_enum!(BuiltinType {0=>Any,1=>Null,2=>Bool,3=>Int,4=>Float,5=>String,6=>Bytes,7=>Array,8=>Dict,9=>Tuple,10=>Class,11=>Instance,12=>Closure,13=>Generator,14=>Thread,15=>Future,16=>WeakRef,17=>PropertyRef,18=>TextBuffer,19=>ByteBuffer,20=>Set,21=>Range,22=>Iterator});
 
 mod records;
-#[cfg(test)]
-use records::compressed_source;
 fn get_source_map(r: &mut Reader<'_>, expected: u32) -> Result<CompactSourceMap, Error> {
     let count = u32::get(r)?;
     if count != expected {
@@ -465,6 +467,9 @@ fn put_function(
     code.context.put(w)?;
     code.captures.put(w)?;
     code.bindings.put(w)?;
+    code.classes.put(w)?;
+    let start = w.len;
+    let record_start = w.records;
     code.descriptors.put(w)?;
     if let Some(words) = code.code.runtime_words() {
         w.capacity(words.len(), code.code.capacity_bytes())?;
@@ -476,6 +481,13 @@ fn put_function(
                 word.put(w)?;
             }
         }
+        blocks::seal(
+            w,
+            start,
+            record_start,
+            words.len() as u32,
+            &code.descriptors,
+        )?;
         put_pc_metadata(code, w, Ok)?;
     } else {
         let raw = code.code.editable().expect("editable code");
@@ -504,6 +516,7 @@ fn put_function(
                     .ok_or_else(|| Error::new(ErrorKind::Limit, "word bytes"))?,
             )?;
         }
+        blocks::seal(w, start, record_start, count, &code.descriptors)?;
         put_pc_metadata(code, w, |target| {
             super::compact::encode_pc(&pcs, target, unverified)
         })?;
@@ -586,22 +599,17 @@ impl Wire for RuntimeFunction {
             context: Wire::get(r)?,
             captures: r.expected(lens[0])?,
             bindings: r.expected(lens[1])?,
-            descriptors: r.expected(lens[2])?,
-            code: get_code(r)?,
-            regions: r.expected(lens[4])?,
+            classes: Wire::get(r)?,
+            descriptors: Vec::new(),
+            code: CompactCode::default(),
+            regions: {
+                r.code = Wire::get(r)?;
+                let block = Block::read(r, lens[3])?;
+                r.blocks.push(block);
+                r.expected(lens[4])?
+            },
             source_map: get_source_map(r, lens[5])?,
         };
-        if [
-            out.captures.len(),
-            out.bindings.len(),
-            out.descriptors.len(),
-            out.code.len(),
-            out.regions.len(),
-            out.source_map.len(),
-        ] != lens.map(|x| x as usize)
-        {
-            return Err(r.error(ErrorKind::Encoding, "function count mismatch"));
-        }
         Ok(out)
     }
 }
@@ -618,40 +626,14 @@ fn get_code(r: &mut Reader<'_>) -> Result<CompactCode, Error> {
         .copied()
         .map(u32::from_le_bytes)
         .collect();
-    let actual = CompactCode::try_scan_words_checked(
-        len,
-        |pc| Ok(words[pc]),
-        |_, i, spec| check_instruction_indices(i, spec, r),
-    )?;
+    let actual = CompactCode::scan_words(&words)?;
     if actual != count as usize {
         return Err(r.error(ErrorKind::Encoding, "instruction count mismatch"));
     }
     Ok(CompactCode::admitted(words, count))
 }
-fn check_instruction_indices(
-    instruction: &Instruction,
-    spec: &InstructionSpec,
-    r: &Reader<'_>,
-) -> Result<(), Error> {
-    for (kind, value) in spec.operands.iter().zip(instruction.operands) {
-        use OperandKind::*;
-        match kind {
-            ReadReg | WriteReg | ReadWriteReg => r.index(value, r.registers)?,
-            Const => r.index(value, r.counts[2])?,
-            Symbol => r.index(value, r.counts[0])?,
-            Type => r.index(value, r.counts[1])?,
-            Binding | BindingWrite | BindingInit => r.index(value, r.bindings)?,
-            Capture => r.index(value, r.captures)?,
-            Pc => r.index(value, r.code)?,
-            Region => r.index(value, r.regions)?,
-            Descriptor(_) => r.index(value, r.descriptors)?,
-            _ => {}
-        }
-    }
-    Ok(())
-}
 
-fn put_package_prefix<C: InstructionSequence, S: SourceMapSequence>(
+fn put_package<C: InstructionSequence, S: SourceMapSequence>(
     code: &BytecodePackage<C, S>,
     w: &mut Writer,
 ) -> Result<(), Error> {
@@ -673,37 +655,10 @@ fn put_package_prefix<C: InstructionSequence, S: SourceMapSequence>(
         put_function(function, w)?;
     }
     code.capabilities.put(w)?;
-    // Count every resident source allocation before the first compressor starts.
-    // Later source files already belong to the package at this point.
-    w.capacity(
-        code.sources.len(),
-        code.sources.capacity() * size_of::<SourceFile>(),
-    )?;
-    w.capacity(
-        code.sources.len(),
-        code.sources.iter().try_fold(0usize, |n, source| {
-            n.checked_add(source.text.capacity())
-                .ok_or_else(|| Error::new(ErrorKind::Limit, "source capacity"))
-        })?,
-    )?;
-    Ok(())
+    code.sources.put(w)
 }
 
-fn put_package<C: InstructionSequence, S: SourceMapSequence>(
-    code: &BytecodePackage<C, S>,
-    w: &mut Writer,
-) -> Result<(), Error> {
-    put_package_prefix(code, w)?;
-    u32::try_from(code.sources.len())
-        .map_err(|_| Error::new(ErrorKind::Limit, "source count"))?
-        .put(w)?;
-    for source in &code.sources {
-        source.put(w)?;
-    }
-    Ok(())
-}
-
-fn counts(
+pub(super) fn counts(
     p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
 ) -> Result<[u32; 9], Error> {
     let lens = [
@@ -723,133 +678,96 @@ fn counts(
     }
     Ok(out)
 }
-/// Encodes validated fields; does not serialize Rust layout or runtime values.
+/// Verify and encode an authoring package in the same format as a linked program.
 pub fn encode(
-    package: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
+    package: &(impl VerifiablePackage + Clone),
     limits: Limits,
 ) -> Result<Vec<u8>, Error> {
-    let stats = super::verify::validate(package, limits)?;
-    // Validation's derived cache has been dropped; only the package remains
-    // resident while encoding allocates its output buffer.
-    encode_fields(
-        package,
-        limits,
-        stats.owned_capacity_bytes - stats.derived_capacity_bytes,
-        None,
-    )
+    encode_verified(&verify(package.clone(), limits)?, limits)
 }
-/// Serialize the immutable verifier result without rebuilding semantic metadata.
+
 pub(super) fn encode_verified(program: &VerifiedProgram, limits: Limits) -> Result<Vec<u8>, Error> {
-    if program
-        .package()
+    program.require_materialized()?;
+    let package = program.package();
+    if package
         .functions
         .iter()
         .any(|f| f.register_count > limits.max_registers.min(MAX_REGISTERS))
     {
         return Err(Error::new(ErrorKind::Limit, "register limit"));
     }
-    let stats = program.stats();
-    let package = program.package();
-    let measured = program
-        .has_canonical_encoded_size()
-        .then_some((stats.encoded_bytes, stats.records));
-    encode_fields(package, limits, stats.owned_capacity_bytes, measured)
+    encode_fields(package, limits, Some(program))
 }
+
 fn encode_fields(
     package: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
     limits: Limits,
-    owned: usize,
-    measured: Option<(usize, u64)>,
+    program: Option<&VerifiedProgram>,
 ) -> Result<Vec<u8>, Error> {
-    encode_fields_impl(
-        package,
-        limits,
-        owned,
-        measured,
-        #[cfg(test)]
-        false,
-    )
-}
-fn encode_fields_impl(
-    package: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
-    limits: Limits,
-    owned: usize,
-    measured: Option<(usize, u64)>,
-    #[cfg(test)] unverified_fixture: bool,
-) -> Result<Vec<u8>, Error> {
-    let wire_bytes = if let Some((bytes, records)) = measured {
-        if bytes > limits.max_bytes || bytes as u64 > limits.max_work {
-            return Err(Error::new(ErrorKind::Limit, "encoded byte/work limit"));
-        }
-        if records > u64::from(limits.max_records) {
-            return Err(Error::new(ErrorKind::Limit, "encoded record limit"));
-        }
-        bytes
-    } else {
-        let mut measure = Writer {
-            bytes: None,
-            len: HEADER_BYTES,
-            max: limits.max_bytes,
-            capacity: 0,
-            retained: owned,
-            #[cfg(test)]
-            unverified_fixture,
-            records: 0,
-            limits,
-        };
-        put_package(package, &mut measure)?;
-        measure.len
-    };
-    let len =
-        u32::try_from(wire_bytes).map_err(|_| Error::new(ErrorKind::Limit, "package size"))?;
-    limits.allocation(owned.checked_add(wire_bytes), "package/output allocation")?;
-    let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(wire_bytes)
-        .map_err(|_| Error::new(ErrorKind::Allocation, "encoded output"))?;
-    limits.allocation(
-        owned.checked_add(bytes.capacity()),
-        "package/output capacity",
-    )?;
+    let owned = program.map_or(0, VerifiedProgram::execution_capacity_bytes);
     let mut w = Writer {
-        bytes: Some(bytes),
+        bytes: Some(Vec::new()),
+        payload: Vec::new(),
         len: 0,
         max: limits.max_bytes,
         capacity: 0,
         retained: owned,
-        #[cfg(test)]
-        unverified_fixture,
         records: 0,
         limits,
+        #[cfg(test)]
+        unverified_fixture: program.is_none(),
     };
     w.write(MAGIC)?;
     package.format_version.put(&mut w)?;
     package.language_version.put(&mut w)?;
     package.host_abi_version.put(&mut w)?;
     package.content_version.put(&mut w)?;
-    len.put(&mut w)?;
+    0u32.put(&mut w)?;
     for n in counts(package)? {
         n.put(&mut w)?;
     }
+    0u32.put(&mut w)?;
     put_package(package, &mut w)?;
-    Ok(w.bytes.expect("output writer"))
+    program
+        .is_some_and(|p| p.writes_linked_globals())
+        .put(&mut w)?;
+    let members = program.map_or(&[][..], VerifiedProgram::member_symbols);
+    w.capacity(members.len(), 0)?;
+    (members.len() as u32).put(&mut w)?;
+    for member in members {
+        member.put(&mut w)?;
+    }
+    let ops = program.map_or(&[][..], VerifiedProgram::opcode_uses);
+    (ops.len() as u32).put(&mut w)?;
+    for op in ops {
+        op.opcode.put(&mut w)?;
+        op.function.put(&mut w)?;
+        op.pc.0.put(&mut w)?;
+    }
+    for i in 0..package.functions.len() {
+        program
+            .is_some_and(|p| p.parameter_mode(FunctionId(i as u32)) == ParameterMode::Share)
+            .put(&mut w)?;
+    }
+    let prefix = w.len;
+    w.advance(w.payload.len())?;
+    let total = u32::try_from(w.len).map_err(|_| Error::new(ErrorKind::Limit, "bytecode size"))?;
+    limits.allocation(owned.checked_add(w.len), "package/output capacity")?;
+    let mut bytes = w.bytes.unwrap();
+    bytes[28..32].copy_from_slice(&total.to_le_bytes());
+    bytes[68..72].copy_from_slice(&(prefix as u32).to_le_bytes());
+    bytes.extend(w.payload);
+    Ok(bytes)
 }
 pub(crate) fn measure(
     package: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
     limits: Limits,
 ) -> Result<(usize, usize, u64), Error> {
-    measure_with_source_extent(package, limits, None)
-}
-
-pub(super) fn measure_with_source_extent(
-    package: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
-    limits: Limits,
-    source_extent: Option<usize>,
-) -> Result<(usize, usize, u64), Error> {
     let mut w = Writer {
+        payload: Vec::new(),
         bytes: None,
         len: HEADER_BYTES,
-        max: limits.max_bytes,
+        max: usize::MAX,
         capacity: size_of::<BytecodePackage>(),
         retained: 0,
         #[cfg(test)]
@@ -857,20 +775,14 @@ pub(super) fn measure_with_source_extent(
         records: 0,
         limits,
     };
-    if let Some(bytes) = source_extent {
-        put_package_prefix(package, &mut w)?;
-        w.advance(bytes)?;
-    } else {
-        put_package(package, &mut w)?;
-    }
+    put_package(package, &mut w)?;
     Ok((w.len, w.capacity, w.records))
 }
 #[cfg(test)]
 pub(super) fn encode_unverified(
     package: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence>,
 ) -> Vec<u8> {
-    encode_fields_impl(package, Limits::default(), 0, None, true)
-        .expect("bounded malformed test fixture")
+    encode_fields(package, Limits::default(), None).expect("bounded malformed test fixture")
 }
 
 #[cfg(test)]

@@ -164,12 +164,17 @@ impl FunctionBuilder<'_, '_> {
                 _ => {}
             }
         }
-        let descriptor = self.descriptor(bc::Descriptor::Class(bc::ClassDesc {
-            nominal,
-            base,
-            fields,
-            methods,
-        }))?;
+        let class = bc::ClassId(self.def.classes.len() as u32);
+        self.l.b.push(
+            &mut self.def.classes,
+            bc::ClassDesc {
+                nominal,
+                base,
+                fields,
+                methods,
+            },
+        )?;
+        let descriptor = self.descriptor(bc::Descriptor::Class(class))?;
         let out = self.temp()?;
         self.op(bc::Opcode::MakeClass, out.operand(), descriptor.0, 0, node)?;
         if let Some(base) = base {

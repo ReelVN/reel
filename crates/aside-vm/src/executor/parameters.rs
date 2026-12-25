@@ -124,91 +124,44 @@ impl Vm {
             },
             Frame::Native(n) => n.bound,
         };
-        // Fixed positional native calls bind directly from the caller window.
-        // Admit all source reads before the first type check, including uninitialized reads.
-        if let Frame::Native(n) = frame
-            && let Some(start) = n.positional_start
-        {
-            let index = c.binding.index;
-            if index < count {
-                let reads = if index == 0 { u64::from(count) } else { 0 };
-                if !m.take(0, reads + 2 + self.type_checks.argument_extra(signature), 0) {
-                    return Ok(Blocked);
-                }
-                if index == 0 {
-                    let ArgSource::Caller {
-                        frame: id,
-                        descriptor,
-                    } = c.source
-                    else {
-                        unreachable!()
-                    };
-                    let Frame::Script(parent) = &self.active.frames.data[self.index(id)?] else {
-                        unreachable!()
-                    };
-                    let Descriptor::Call(call) = &self.program.package().functions
-                        [parent.code.function.index()]
-                    .descriptors[descriptor.index()] else {
-                        unreachable!()
-                    };
-                    let Arguments::Window(window) = call.arguments else {
-                        unreachable!()
-                    };
-                    if let Err(e) =
-                        self.borrow_stack_window(parent.regs, window.start.operand(), window.len)
-                    {
-                        return Ok(Ready(Err(heap_fault(e))));
-                    }
-                }
-                let slot = start + index;
-                let value = self.argument(c.source, index)?.1;
-                if let Err(kind) = self.check_type(sig.parameters[slot as usize].ty, value) {
-                    return Ok(Ready(Err(kind)));
-                }
-                self.put(bound, slot, value)?;
-                c.binding.index += 1;
-                return Ok(More);
+        if !matches!(c.source, ArgSource::None) && c.copied < count {
+            let i = c.copied;
+            if !m.take(0, self.argument_work(c.source, i), 0) {
+                return Ok(Blocked);
             }
-        } else {
-            if !matches!(c.source, ArgSource::None) && c.copied < count {
-                let i = c.copied;
-                if !m.take(0, self.argument_work(c.source, i), 0) {
-                    return Ok(Blocked);
-                }
-                let (name, value) = match self.checked_argument(c.source, i) {
-                    Ok(pair) => pair,
-                    Err(error) => return Ok(Ready(Err(language_fault(error)?))),
-                };
-                self.put(args, i * 2, name)?;
-                self.put(args, i * 2 + 1, value)?;
-                c.copied += 1;
-                return Ok(More);
+            let (name, value) = match self.checked_argument(c.source, i) {
+                Ok(pair) => pair,
+                Err(error) => return Ok(Ready(Err(language_fault(error)?))),
+            };
+            self.put(args, i * 2, name)?;
+            self.put(args, i * 2 + 1, value)?;
+            c.copied += 1;
+            return Ok(More);
+        }
+        if sig.rest.is_some() && c.parameter <= fixed && !self.is_initialized(bound, fixed) {
+            if !m.take(0, 3, self.heap.object_allocation_bytes(1)) {
+                return Ok(Blocked);
             }
-            if sig.rest.is_some() && c.parameter <= fixed && !self.is_initialized(bound, fixed) {
-                if !m.take(0, 3, self.heap.object_allocation_bytes(1)) {
-                    return Ok(Blocked);
-                }
-                match self.heap.alloc_array(&[]) {
-                    Ok(rest) => self.put(bound, fixed, rest)?,
-                    Err(e) => return Ok(Ready(Err(heap_fault(e)))),
-                }
-                return Ok(More);
+            match self.heap.alloc_array(&[]) {
+                Ok(rest) => self.put(bound, fixed, rest)?,
+                Err(e) => return Ok(Ready(Err(heap_fault(e)))),
             }
-            if c.binding.index < count {
-                return Ok(
-                    match self.bind_argument_step(
-                        signature,
-                        bound,
-                        args,
-                        &mut c.binding,
-                        m,
-                        matches!(frame, Frame::Native(_)),
-                    )? {
-                        Ready(Ok(())) => More,
-                        result => result,
-                    },
-                );
-            }
+            return Ok(More);
+        }
+        if c.binding.index < count {
+            return Ok(
+                match self.bind_argument_step(
+                    signature,
+                    bound,
+                    args,
+                    &mut c.binding,
+                    m,
+                    matches!(frame, Frame::Native(_)),
+                )? {
+                    Ready(Ok(())) => More,
+                    result => result,
+                },
+            );
         }
         if let Frame::Native(n) = frame
             && !n.has_defaults

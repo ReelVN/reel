@@ -47,7 +47,9 @@ pub(super) fn stage_media(
 }
 
 pub(super) fn write_index(index: WebManifest, staging: &Path) -> io::Result<u64> {
-    if index.ranges.iter().map(|range| range[1] + 32).sum::<u64>() > WEB_MANIFEST_BYTES as u64 {
+    if index.code[1] > WEB_BOOT_FILE_BYTES as u64
+        || index.ranges.iter().map(|range| range[1] + 32).sum::<u64>() > WEB_MANIFEST_BYTES as u64
+    {
         return Err(io::Error::other(
             "Web archive indexes exceed the startup limit",
         ));
@@ -55,27 +57,14 @@ pub(super) fn write_index(index: WebManifest, staging: &Path) -> io::Result<u64>
     let mut file = BufWriter::new(fs::File::create_new(staging.join(WEB_MANIFEST))?);
     serde_json::to_writer(&mut file, &index)?;
     file.flush()?;
-    Ok(file.get_ref().metadata()?.len())
+    let size = file.get_ref().metadata()?.len();
+    if size > WEB_MANIFEST_BYTES as u64 {
+        return Err(io::Error::other("Web manifest exceeds the startup limit"));
+    }
+    Ok(size)
 }
 
 const STARTUP: [&str; 2] = [MAIN_PACKAGE, WEB_MANIFEST];
-
-pub(super) fn check_startup(staging: &Path) -> io::Result<()> {
-    for name in STARTUP {
-        let limit = if name == WEB_MANIFEST {
-            WEB_MANIFEST_BYTES
-        } else {
-            WEB_BOOT_FILE_BYTES
-        };
-        if staging.join(name).metadata()?.len() > limit as u64 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("Web startup file {name} exceeds {} MiB", limit >> 20),
-            ));
-        }
-    }
-    Ok(())
-}
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -141,10 +130,8 @@ pub(super) fn package(
 
     // The index already covers all selected asset contents and physical ranges.
     let game = STARTUP.map(|name| staging.join(name));
-    let mut bytes = 0;
-    for path in &game {
-        bytes += path.metadata()?.len();
-    }
+    let manifest = fs::read(&game[1])?;
+    let bytes = serde_json::from_slice::<WebManifest>(&manifest)?.code[1] + manifest.len() as u64;
     let player = format!("player-{}", package_revision(&files)?);
     let index = include_str!("web/index.html")
         .replace("@PLAYER@", &player)

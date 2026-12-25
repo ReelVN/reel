@@ -290,7 +290,7 @@ fn resource_volumes(
     files: &BTreeMap<String, PathBuf>,
     staging: &Path,
     target: u64,
-    mut index: Option<reel_package::distribution::WebManifest>,
+    index: &mut Option<reel_package::distribution::WebManifest>,
 ) -> io::Result<u64> {
     manifest.resources.push(volume_name(1));
     let mut writer = ArchiveWriter::new_lz4hc(
@@ -300,7 +300,7 @@ fn resource_volumes(
     let mut bytes = 0;
 
     for (name, path) in files {
-        if let Some(index) = &mut index
+        if let Some(index) = index
             && let Some(length) = web::stage_media(index, staging, name, path)?
         {
             bytes += length;
@@ -308,7 +308,7 @@ fn resource_volumes(
         }
         let mut file = File::open(path)?;
         if !writer.is_empty() && writer.encoded_len_after(name, file.metadata()?.len())? > target {
-            finish_volume(writer, manifest, &mut index)?;
+            finish_volume(writer, manifest, index)?;
             let volume = volume_name(manifest.resources.len() + 1);
             writer = ArchiveWriter::new_lz4hc(
                 File::create(staging.join(&volume))?,
@@ -327,10 +327,7 @@ fn resource_volumes(
         };
         bytes += entry.length;
     }
-    finish_volume(writer, manifest, &mut index)?;
-    if let Some(index) = index {
-        bytes += web::write_index(index, staging)?;
-    }
+    finish_volume(writer, manifest, index)?;
     Ok(bytes)
 }
 
@@ -793,10 +790,13 @@ fn stage_export(
             vita_script_memory_mib,
         };
         let mut asset_bytes = 0;
-        let mut index = web_resources.then(|| reel_package::distribution::WebManifest {
-            version: 3,
-            media: BTreeMap::new(),
-            ranges: Vec::new(),
+        let mut index = (web_resources && artifact.profile == BuildProfile::Release).then(|| {
+            reel_package::distribution::WebManifest {
+                version: 3,
+                code: [0; 2],
+                media: BTreeMap::new(),
+                ranges: Vec::new(),
+            }
         });
         let release = artifact.profile == BuildProfile::Release;
         if release || !catalogs.files.is_empty() {
@@ -828,7 +828,7 @@ fn stage_export(
                 &resources,
                 staging,
                 options.pack_bytes.get().min(volume_cap.unwrap_or(u64::MAX)),
-                index,
+                &mut index,
             )?;
         } else {
             fs::create_dir_all(staging.join("resources"))?;
@@ -840,8 +840,12 @@ fn stage_export(
         }
         let encoded = artifact.encode(Some(&manifest)).map_err(io::Error::other)?;
         File::create_new(staging.join(MAIN_PACKAGE))?.write_all(&encoded)?;
-        if release && web_resources {
-            web::check_startup(staging)?;
+        if let Some(mut index) = index {
+            index.code = [
+                encoded.len() as u64,
+                (encoded.len() - artifact.body_bytes()) as u64,
+            ];
+            asset_bytes += web::write_index(index, staging)?;
         }
         Exported {
             kind: ExportKind::Directory,

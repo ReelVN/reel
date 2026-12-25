@@ -4,9 +4,10 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Re-export games for ASB 3 and B02 revision 4. Native and Web players load function bodies on first use. Class definitions remain available after eviction. Rust hosts load complete images with `VerifiedProgram::decode` and range-backed images with `VerifiedProgram::decode_directory`.
 - Rust hosts use a function-local `Vec<Descriptor>` for editable and verified bytecode. The `SharedDescriptors` and `DescriptorSequence` types have been removed.
 - Players read dialogue from `game.rtp` on demand through a 128 KiB page cache. Re-export packages with the raw text pool.
-- Large dictionaries with literal keys no longer reserve two registers per entry. Integer and string keys keep their types in constant tables. Rebuild bytecode and re-export game packages for B02 revision 3.
+- Large dictionaries with literal keys no longer reserve two registers per entry. Integer and string keys keep their types in constant tables.
 
 - Story jumps now wait for the requested audio position and queued segments before switching music. Rust hosts can check a held voice with `AudioActivityService::prepared`. Pausing or changing speed during a stream read wakes the next eligible decoder.
 - A clipped group at the end of a frame no longer crops the whole crossfade. WGPU includes the aligned readback buffer when selecting screenshot quality under a tight target budget.

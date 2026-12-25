@@ -274,7 +274,7 @@ impl Vm {
     ) -> Result<bool, VmError> {
         let package = self.program.package();
         let Descriptor::Literal { keys, values, .. } =
-            &package.functions[s.code.function.index()].descriptors[descriptor.index()]
+            &self.functions.descriptors(s.code.function.index())[descriptor.index()]
         else {
             unreachable!()
         };

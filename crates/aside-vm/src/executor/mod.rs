@@ -24,6 +24,7 @@ use calls::NativeSite;
 mod collection_tests;
 mod collections;
 mod constants;
+mod function_cache;
 mod generators;
 use generators::{GeneratorAction, GeneratorResume};
 #[cfg(test)]
@@ -474,6 +475,7 @@ impl TaskState {
 /// Shared program and heap with independently resumable task stacks.
 pub struct Vm {
     program: Rc<CodeLease>,
+    functions: function_cache::FunctionCache,
     active: TaskState,
     // The selected slot owns its state through active. Only that slot is
     // empty in tasks, so selection moves no root windows or frame buffers.
@@ -633,6 +635,9 @@ impl Vm {
             heap: self.heap.stats(),
             stack_values,
             program_bytes: self.program.charge.bytes(),
+            function_cache_bytes: self.functions.charge.bytes(),
+            function_loads: self.functions.loads,
+            function_evictions: self.functions.evictions,
             control_bytes: self.control_charge.bytes(),
         }
     }
@@ -732,15 +737,6 @@ impl Vm {
     #[inline(always)]
     fn is_initialized(&self, r: StackSlice, i: u32) -> bool {
         r.slot_read(self, i).is_ok()
-    }
-    #[inline]
-    fn borrow_stack_window(
-        &self,
-        slice: StackSlice,
-        start: u32,
-        len: u32,
-    ) -> Result<&[Value], HeapError> {
-        slice.window(&self.active.stack, start, len)
     }
     #[inline]
     fn alloc_stack_slice(&mut self, len: u32) -> Result<StackSlice, VmError> {
@@ -884,6 +880,12 @@ impl Vm {
                     event: self.serial()?,
                 });
                 continue;
+            }
+            if self.functions.paged()
+                && let Some(Frame::Script(s)) = self.active.frames.data.last()
+            {
+                self.functions
+                    .select(s.code.function, &self.active, &self.tasks.data)?;
             }
             let progressed = match self.active.frames.data.last() {
                 Some(Frame::Script(ScriptFrame {

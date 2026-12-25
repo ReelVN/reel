@@ -40,6 +40,7 @@ impl HeapBudgetUsage {
         self.0.peak.get()
     }
     pub fn remaining_bytes(&self) -> u64 {
+        self.collect_shared_refunds();
         self.0.limit.saturating_sub(self.0.used.get())
     }
     pub fn limit(&self) -> u64 {
@@ -101,7 +102,7 @@ impl HeapBudgetUsage {
 }
 
 pub struct Reservation {
-    usage: HeapBudgetUsage,
+    pub(crate) usage: HeapBudgetUsage,
     bytes: u64,
 }
 impl Reservation {

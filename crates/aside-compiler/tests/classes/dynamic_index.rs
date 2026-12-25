@@ -216,6 +216,7 @@ fn model_indices_share_bind_locations_and_replace_derived_dependencies() {
                     captures: vec![],
                     register_count: 0,
                     bindings: vec![],
+                    classes: Vec::new(),
                     descriptors: vec![],
                     code: vec![],
                     regions: vec![],

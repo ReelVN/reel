@@ -216,8 +216,8 @@ impl Vm {
             unreachable!()
         };
         let receiver = self.value(s.env, 1)?;
-        let Descriptor::Call(desc) = &self.program.package().functions[s.code.function.index()]
-            .descriptors[call.descriptor.index()]
+        let Descriptor::Call(desc) =
+            &self.functions.descriptors(s.code.function.index())[call.descriptor.index()]
         else {
             unreachable!()
         };

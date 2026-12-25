@@ -156,6 +156,22 @@ impl RemoteAsset {
     }
 }
 
+pub(super) fn code_reader(
+    bytes: &[u8],
+    total: usize,
+    loader: RangeLoader,
+) -> impl Fn(u64, usize) -> io::Result<Vec<u8>> + Send + Sync + use<> {
+    RemoteAsset {
+        key: String::new(),
+        file: "".into(),
+        hash: blake3::hash(bytes),
+        offset: 0,
+        length: total as u64,
+        total: total as u64,
+    }
+    .reader(loader)
+}
+
 impl Resources {
     pub fn new(
         json: &str,

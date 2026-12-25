@@ -8,8 +8,8 @@ use std::borrow::Cow;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
 pub const MAGIC: &[u8; 8] = b"REELASB\0";
-pub const VERSION: u16 = 2;
-const MINOR: u16 = 1;
+pub const VERSION: u16 = 3;
+const MINOR: u16 = 0;
 pub const HEADER_LEN: usize = 72;
 pub const INDEX_ENTRY_LEN: usize = 56;
 const BYTECODE: u32 = 1;
@@ -18,7 +18,7 @@ const DISTRIBUTION: u32 = 3;
 const EFFECTS: u32 = 4;
 const REQUIRED: u32 = 1;
 
-/// Write the header, bytecode, metadata, distribution, effects and index.
+/// Write the ASB startup directory followed by individually addressed B02 bodies.
 /// Reuses the serialization's verified program for metadata validation.
 pub fn encode(
     encoded: &bc::EncodedProgram,
@@ -27,10 +27,11 @@ pub fn encode(
     effects: &EffectProducts,
     limits: Limits,
 ) -> Result<Vec<u8>, Error> {
-    let bytecode = encoded.as_bytes();
+    let bytecode = encoded.directory();
+    let bodies = &encoded.as_bytes()[bytecode.len()..];
     let mut budget = Budget::new(limits);
     require(
-        bytecode.len() <= limits.bytecode.max_bytes,
+        encoded.as_bytes().len() <= limits.bytecode.max_bytes,
         ErrorKind::Limit,
         "B02 byte budget exceeded",
     )?;
@@ -57,10 +58,10 @@ pub fn encode(
     let distribution_bytes = distribution.as_deref().unwrap_or_default();
     budget.charge(distribution_bytes.len())?;
     let sections = [
-        (BYTECODE, bytecode),
         (METADATA, json.as_slice()),
         (DISTRIBUTION, distribution_bytes),
         (EFFECTS, effect_bytes.as_slice()),
+        (BYTECODE, bytecode),
     ]
     .into_iter()
     .filter(|(_, bytes)| !bytes.is_empty());
@@ -79,9 +80,10 @@ pub fn encode(
     let index_len = records.len() + section_count * INDEX_ENTRY_LEN;
     let total = sections
         .clone()
-        .try_fold(HEADER_LEN + index_len, |offset, (_, bytes)| {
-            offset.checked_add(bytes.len())
-        })
+        .try_fold(
+            HEADER_LEN + index_len + bodies.len(),
+            |offset, (_, bytes)| offset.checked_add(bytes.len()),
+        )
         .ok_or_else(|| Error::new(ErrorKind::Limit, "container size overflow"))?;
     require(
         total <= limits.max_file_bytes,
@@ -116,6 +118,7 @@ pub fn encode(
     for (_, bytes) in sections {
         out.extend_from_slice(bytes);
     }
+    out.extend_from_slice(bodies);
     Ok(out)
 }
 
@@ -141,26 +144,90 @@ fn index_entry(out: &mut Vec<u8>, kind: u32, offset: usize, length: usize, hash:
 /// Bounded static validation only. Unknown optional sections are hash-checked
 /// and ignored; they cannot affect entry, linking, or host authorization.
 pub fn decode(input: &[u8], limits: Limits) -> Result<CodePackage, Error> {
-    let mut budget = Budget::new(limits);
-    budget.charge(input.len())?;
-    let index = parse_header(input, input.len(), limits)?;
-    let directory = parse_index(input, &input[index.clone()], index, input.len(), limits)?;
-    decode_sections(directory, limits, &mut budget, |section| {
-        Ok(Cow::Borrowed(&input[section.range.clone()]))
-    })
+    decode_bytes(input, input.len(), limits, None)
 }
 
-/// Decode a file-backed package with one encoded section resident at a time.
-/// This applies the same limits and verification as decoding a byte slice.
-pub fn decode_reader(reader: &mut (impl Read + Seek), limits: Limits) -> io::Result<CodePackage> {
+/// Admit the startup bytes. The reader addresses the entire ASB, including its header.
+pub fn decode_directory(
+    prefix: &[u8],
+    total: usize,
+    limits: Limits,
+    read: impl Fn(u64, usize) -> io::Result<Vec<u8>> + Send + Sync + 'static,
+) -> Result<CodePackage, Error> {
+    decode_bytes(prefix, total, limits, Some(Box::new(read)))
+}
+
+fn decode_bytes(
+    input: &[u8],
+    total: usize,
+    limits: Limits,
+    read: Option<Box<bc::ReadAt>>,
+) -> Result<CodePackage, Error> {
     let mut budget = Budget::new(limits);
-    let (payload_len, directory) = read_index(reader, limits, &mut budget)?;
-    budget.charge(payload_len).map_err(io::Error::other)?;
-    decode_sections(directory, limits, &mut budget, |section| {
-        read_range(reader, section.range.clone())
-            .map(Cow::Owned)
-            .map_err(|error| Error::new(ErrorKind::Encoding, error.to_string()))
-    })
+    budget.charge(input.len())?;
+    let index = parse_header(input, total, limits)?;
+    let bytes = input
+        .get(index.clone())
+        .ok_or_else(|| Error::new(ErrorKind::Encoding, "truncated index"))?;
+    let directory = parse_index(input, bytes, index, total, limits)?;
+    let end = directory.sections.last().unwrap().range.end;
+    require(
+        read.is_none() || input.len() == end,
+        ErrorKind::Encoding,
+        "ASB startup length",
+    )?;
+    decode_sections(
+        directory,
+        limits,
+        &mut budget,
+        |section| Ok(Cow::Borrowed(&input[section.range.clone()])),
+        |section, bytes| {
+            let start = section.range.start;
+            if let Some(read) = read {
+                bc::VerifiedProgram::decode_directory(
+                    bytes,
+                    total - start,
+                    limits.bytecode,
+                    move |at, len| read(start as u64 + at, len),
+                )
+            } else {
+                bc::VerifiedProgram::decode(&input[start..], limits.bytecode)
+            }
+        },
+    )
+}
+
+/// Take ownership of the admitted file so subsequent reads keep its identity.
+pub fn decode_reader(
+    mut reader: impl Read + Seek + Send + 'static,
+    limits: Limits,
+) -> io::Result<CodePackage> {
+    let mut budget = Budget::new(limits);
+    let (total, directory) = read_index(&mut reader, limits, &mut budget)?;
+    let file = std::sync::Arc::new(std::sync::Mutex::new(reader));
+    let body = file.clone();
+    decode_sections(
+        directory,
+        limits,
+        &mut budget,
+        |section| {
+            read_range(&mut *file.lock().unwrap(), section.range.clone())
+                .map(Cow::Owned)
+                .map_err(|error| Error::new(ErrorKind::Encoding, error.to_string()))
+        },
+        |section, bytes| {
+            let start = section.range.start;
+            bc::VerifiedProgram::decode_directory(
+                bytes,
+                total - start,
+                limits.bytecode,
+                move |at, len| {
+                    let offset = start + at as usize;
+                    read_range(&mut *body.lock().unwrap(), offset..offset + len)
+                },
+            )
+        },
+    )
     .map_err(io::Error::other)
 }
 
@@ -174,23 +241,16 @@ fn decode_sections<'a>(
     limits: Limits,
     budget: &mut Budget,
     mut read: impl FnMut(&Section) -> Result<Cow<'a, [u8]>, Error>,
+    code: impl FnOnce(&Section, &[u8]) -> Result<bc::VerifiedProgram, bc::Error>,
 ) -> Result<CodePackage, Error> {
-    let mut program = None;
+    let bytecode = directory.sections.pop().unwrap();
     let mut metadata = None;
     let mut distribution = None;
     let mut effects = EffectProducts::default();
-    // The index is sorted by file offset. Verified code and metadata can be
-    // decoded independently and linked after all the encoded buffers are gone.
     for section in &directory.sections {
         let bytes = read(section)?;
         check_digest(&bytes, &section.digest)?;
         match section.kind {
-            BYTECODE => {
-                let decoded = bc::VerifiedProgram::decode(&bytes, limits.bytecode)
-                    .map_err(|e| Error::new(ErrorKind::Bytecode, e.to_string()))?;
-                budget.charge(bytes.len())?;
-                program = Some((decoded, section.digest));
-            }
             METADATA => metadata = Some(decode_json::<Metadata>(&bytes, limits, budget)?),
             DISTRIBUTION => {
                 distribution = Some(decode_distribution(
@@ -204,7 +264,12 @@ fn decode_sections<'a>(
             _ => (),
         }
     }
-    let (program, digest) = program.expect("required B02");
+    let bytes = read(&bytecode)?;
+    check_digest(&bytes, &bytecode.digest)?;
+    budget.charge(bytes.len())?;
+    let program =
+        code(&bytecode, &bytes).map_err(|e| Error::new(ErrorKind::Bytecode, e.to_string()))?;
+    let digest = bytecode.digest;
     let metadata = metadata.expect("required metadata");
     metadata.validate(&program, digest.into(), limits, budget)?;
     effects.validate(&program, limits, budget)?;
@@ -252,10 +317,9 @@ fn read_index(
     reader.read_exact(&mut header)?;
     let index_range = parse_header(&header, total, limits).map_err(io::Error::other)?;
     budget.charge(index_range.len()).map_err(io::Error::other)?;
-    let payload_len = total - index_range.end;
     let index = read_range(reader, index_range.clone())?;
     parse_index(&header, &index, index_range, total, limits)
-        .map(|directory| (payload_len, directory))
+        .map(|directory| (total, directory))
         .map_err(io::Error::other)
 }
 
@@ -365,7 +429,7 @@ fn parse_index(
         require(!section.is_empty(), Encoding, "empty section")?;
         if kind == BYTECODE {
             require(
-                section.len() <= limits.bytecode.max_bytes,
+                total - section.start <= limits.bytecode.max_bytes,
                 Limit,
                 "B02 byte budget exceeded",
             )?;
@@ -399,6 +463,11 @@ fn parse_index(
         require(section.range.start >= end, Encoding, "overlapping sections")?;
         end = section.range.end;
     }
+    require(
+        sections.last().unwrap().kind == BYTECODE,
+        Encoding,
+        "B02 must end the directory",
+    )?;
     Ok(Directory {
         sections,
         volumes: ids.as_chunks::<41>().0.to_vec(),

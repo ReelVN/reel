@@ -1,5 +1,5 @@
-//! Unified fuel-metered canonical Body interpreter loop operating directly on
-//! contiguous `TaskState.stack` slices and resident `CodePage` byte slices.
+//! The dispatcher pins the current body. The scalar loop borrows its words
+//! across straight-line execution, branches and arithmetic.
 use super::*;
 mod access;
 use access::Exit;
@@ -96,8 +96,8 @@ impl Vm {
         let Some(Frame::Script(mut frame)) = self.active.frames.data.last().copied() else {
             unreachable!()
         };
-        let mut func_id = frame.code.function;
-        let mut func_idx = func_id.index();
+        let mut func_idx = frame.code.function.index();
+        let mut code = self.functions.code(func_idx);
         let mut pc = frame.pc.0;
         let mut reg_base = frame.regs.base as usize;
 
@@ -194,9 +194,7 @@ impl Vm {
                 }
             }
 
-            let word = self.program.package().functions[func_idx]
-                .code
-                .word(pc as usize);
+            let word = code.word(pc as usize);
 
             let op_u8 = word.opcode();
             let next_pc = word.end(pc);
@@ -323,6 +321,7 @@ impl Vm {
                     match result {
                         Ok(()) => {
                             pc = next_pc;
+                            code = self.functions.code(func_idx);
                             continue;
                         }
                         Err(Exit::Fault(kind)) => {
@@ -514,6 +513,7 @@ impl Vm {
                                 );
                                 pc = next_pc;
                                 fuel = compute_fuel(meter, first_step);
+                                code = self.functions.code(func_idx);
                                 continue;
                             }
                             Some(Err(kind)) => {
@@ -563,17 +563,55 @@ impl Vm {
                 _ => {}
             }
 
-            let instruction = word.instruction(pc);
-            let [a, b, c] = instruction.operands;
             // Remaining operations admit their own instruction and work.
             flush_fuel!();
             if has_deadline && !first_step && !meter.next_short_step() {
-                sync_frame_pc!(Some(instruction), next_pc, None);
+                sync_frame_pc!(Some(word.instruction(pc)), next_pc, None);
                 if meter.deadline_reached(now) {
                     return Ok(ScalarStep::Budget);
                 }
             }
             first_step = false;
+            if matches!(
+                op_u8,
+                OP_GET_FIELD_IC | OP_SET_FIELD_IC | OP_INDEX_GET | OP_INDEX_SET | OP_ITER_ADVANCE
+            ) {
+                let c = word.index_c();
+                let top = self.active.frames.data.len() - 1;
+                frame.pc = Pc(pc);
+                frame.instruction_pc = Pc(pc);
+                frame.instruction = None;
+                frame.instruction_end = Pc(next_pc);
+                frame.member_symbol =
+                    matches!(op_u8, OP_GET_FIELD_IC | OP_SET_FIELD_IC).then_some(SymbolId(c));
+                let before = meter.usage.instructions;
+                let step = self.access(&mut frame, meter, op_u8, [a, b, c]);
+                match step {
+                    Ok(()) => {
+                        pc = next_pc;
+                        fuel = compute_fuel(meter, false);
+                        code = self.functions.code(func_idx);
+                        continue;
+                    }
+                    Err(Exit::Suspend) => {
+                        self.publish_body_frame(top, &frame);
+                        return Ok(ScalarStep::Done);
+                    }
+                    Err(Exit::Fault(kind)) => {
+                        // Reading an operand or resolving a name may fail before
+                        // its full cost is known. A refused step publishes nothing.
+                        if meter.usage.instructions != before || meter.take(1, 1, 0) {
+                            sync_frame_pc!(None, next_pc, frame.member_symbol);
+                            return self.finish_fault(kind);
+                        }
+                    }
+                    Err(Exit::Budget) => {}
+                }
+                sync_frame_pc!(Some(word.instruction(pc)), next_pc, frame.member_symbol);
+                return Ok(ScalarStep::Budget);
+            }
+            let instruction = word.instruction(pc);
+            let a = instruction.operands[0];
             let op = instruction_spec(instruction.opcode).unwrap().opcode;
             if op.is_call() || op_u8 == OP_RETURN {
                 frame.pc = Pc(pc);
@@ -600,48 +638,16 @@ impl Vm {
                     return Ok(ScalarStep::Done);
                 }
                 frame = *top;
-                func_id = top.code.function;
-                func_idx = func_id.index();
+                if self.functions.paged() && frame.code.function.index() != func_idx {
+                    self.functions
+                        .select(frame.code.function, &self.active, &self.tasks.data)?;
+                }
+                func_idx = frame.code.function.index();
+                code = self.functions.code(func_idx);
                 pc = top.pc.0;
                 reg_base = top.regs.base as usize;
                 fuel = compute_fuel(meter, false);
                 continue;
-            }
-            if matches!(
-                op_u8,
-                OP_GET_FIELD_IC | OP_SET_FIELD_IC | OP_INDEX_GET | OP_INDEX_SET | OP_ITER_ADVANCE
-            ) {
-                let top = self.active.frames.data.len() - 1;
-                frame.pc = Pc(pc);
-                frame.instruction_pc = Pc(pc);
-                frame.instruction = None;
-                frame.instruction_end = Pc(next_pc);
-                frame.member_symbol =
-                    matches!(op_u8, OP_GET_FIELD_IC | OP_SET_FIELD_IC).then_some(SymbolId(c));
-                let before = meter.usage.instructions;
-                let step = self.access(&mut frame, meter, op_u8, [a, b, c]);
-                match step {
-                    Ok(()) => {
-                        pc = next_pc;
-                        fuel = compute_fuel(meter, false);
-                        continue;
-                    }
-                    Err(Exit::Suspend) => {
-                        self.publish_body_frame(top, &frame);
-                        return Ok(ScalarStep::Done);
-                    }
-                    Err(Exit::Fault(kind)) => {
-                        // Reading an operand or resolving a name may fail before
-                        // its full cost is known. A refused step publishes nothing.
-                        if meter.usage.instructions != before || meter.take(1, 1, 0) {
-                            sync_frame_pc!(None, next_pc, frame.member_symbol);
-                            return self.finish_fault(kind);
-                        }
-                    }
-                    Err(Exit::Budget) => {}
-                }
-                sync_frame_pc!(Some(instruction), next_pc, frame.member_symbol);
-                return Ok(ScalarStep::Budget);
             }
             sync_frame_pc!(Some(instruction), next_pc, None);
             return Ok(ScalarStep::Body(op));

@@ -77,9 +77,9 @@ async function downloadGameFile(url, signal, limit, progress) {
     return readBytes(response, signal, limit, progress);
 }
 
-async function downloadRange(code, range, signal) {
+async function downloadRange(code, range, signal, progress) {
     const { file, fileOffset: start, fileSize: total, length } = range;
-    const url = gameFile(code, file);
+    const url = file ? gameFile(code, file) : code;
     const end = start + length - 1;
     const response = await fetch(url, {
         headers: { Range: `bytes=${start}-${end}` },
@@ -96,7 +96,7 @@ async function downloadRange(code, range, signal) {
         response.body?.cancel().catch(() => {});
         throw new Error(`Cannot read ${url.pathname} (HTTP ${response.status}). Serve byte ranges with Content-Range and no compression.`);
     }
-    const bytes = await readBytes(response, signal, length);
+    const bytes = await readBytes(response, signal, length, progress);
     if (bytes.length !== length) throw new Error(`Incomplete range from ${url.pathname}.`);
     return bytes;
 }
@@ -310,13 +310,18 @@ export async function mountGame(canvas, options = {}) {
         await initialize();
         signal.throwIfAborted();
         const progress = { loaded: 0, notify: onProgress };
-        const limit = WebGame.bootFileLimit();
-        game = new WebGame(await downloadGameFile(url, signal, limit, progress));
-        const volumes = game.archiveNames();
         const index = await downloadGameFile(gameFile(url, "game.web.json"), signal, WebGame.manifestLimit(), progress);
         const json = new TextDecoder("utf-8", { fatal: true }).decode(index);
-        const indexes = await archiveIndexes(url, volumes, JSON.parse(json).ranges, WebGame.manifestLimit(), signal);
-        game.setResources(json, indexes, rangeLoader(url, signal));
+        const { code: [fileSize, length], ranges } = JSON.parse(json);
+        if (!Number.isSafeInteger(fileSize) || fileSize > 0x7fffffff ||
+            !Number.isSafeInteger(length) || length <= 0 || length > fileSize || length > WebGame.bootFileLimit()) {
+            throw new Error("Invalid ASB directory length.");
+        }
+        const loader = rangeLoader(url, signal);
+        const prefix = await downloadRange(url, { fileOffset: 0, fileSize, length }, signal, progress);
+        game = new WebGame(prefix, fileSize, loader);
+        const indexes = await archiveIndexes(url, game.archiveNames(), ranges, WebGame.manifestLimit(), signal);
+        game.setResources(json, indexes, loader);
         const media = mediaSession(canvas.ownerDocument, url, game.mediaFiles(), signal, options);
         await mountPlayer(canvas, {
             locale, signal,

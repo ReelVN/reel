@@ -495,6 +495,7 @@ fn add_native_callable(p: &mut BytecodePackage) -> FunctionId {
         register_count: 0,
         captures: vec![],
         bindings: vec![],
+        classes: Vec::new(),
         descriptors: vec![],
         code: vec![],
         regions: vec![],

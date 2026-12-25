@@ -177,43 +177,28 @@ impl Wire for TextPoolDescriptor {
         })
     }
 }
-pub(super) fn compressed_source(
-    source: &[u8],
-    write: impl FnMut(&[u8]) -> Result<(), Error>,
-) -> Result<usize, Error> {
-    compression::compress(&mut compression::compressor(1), source, write)
-}
-
 impl Wire for SourceFile {
     const MIN: usize = 12;
     fn put(&self, w: &mut Writer) -> Result<(), Error> {
         self.path.put(w)?;
-        u32::try_from(self.text.len())
+        w.capacity(1, self.text.capacity())?;
+        let len = self.text.len();
+        u32::try_from(len)
             .map_err(|_| Error::new(ErrorKind::Limit, "source length"))?
             .put(w)?;
-        w.scratch(compression::COMPRESSION_SCRATCH)?;
-        let prefix = w.len;
-        0u32.put(w)?;
-        let len = compressed_source(self.text.as_bytes(), |part| w.write(part))?;
-        let len =
-            u32::try_from(len).map_err(|_| Error::new(ErrorKind::Limit, "packed source length"))?;
-        if let Some(bytes) = &mut w.bytes {
-            bytes[prefix..prefix + 4].copy_from_slice(&len.to_le_bytes());
+        if w.bytes.is_none() {
+            return w.advance(4 + len);
         }
-        Ok(())
+        w.scratch(lz4_flex::block::get_maximum_output_size(len))?;
+        let packed = lz4_flex::block::compress(self.text.as_bytes());
+        (packed.len() as u32).put(w)?;
+        w.write(&packed)
     }
     fn get(r: &mut Reader<'_>) -> Result<Self, Error> {
-        use crate::bytecode::compression::{INFLATE_WORKSPACE_BYTES, inflate_source};
-
         let path = SymbolId::get(r)?;
         let len = u32::get(r)? as usize;
         let packed = u32::get(r)? as usize;
         r.charge(1, len)?;
-        let allocation = r
-            .allocation
-            .checked_add(INFLATE_WORKSPACE_BYTES)
-            .ok_or_else(|| r.error(ErrorKind::Limit, "source inflation capacity"))?;
-        r.check_allocation(allocation, "source inflation capacity")?;
         r.work = r
             .work
             .checked_add(len as u64 * 2)
@@ -222,13 +207,10 @@ impl Wire for SourceFile {
             return Err(r.error(ErrorKind::Limit, "source inflation work"));
         }
         let bytes = r.take(packed)?;
-        let mut output = Vec::new();
-        output
-            .try_reserve_exact(len)
-            .map_err(|_| Error::new(ErrorKind::Allocation, "source output"))?;
-        output.resize(len, 0);
-        if !inflate_source(bytes, &mut output) {
-            return Err(Error::new(ErrorKind::Encoding, "invalid compressed source"));
+        let output = lz4_flex::block::decompress(bytes, len)
+            .map_err(|_| r.error(ErrorKind::Encoding, "source LZ4 data"))?;
+        if output.len() != len {
+            return Err(r.error(ErrorKind::Encoding, "source length"));
         }
         let text = String::from_utf8(output)
             .map_err(|_| Error::new(ErrorKind::Encoding, "source is not UTF-8"))?;
@@ -522,7 +504,7 @@ impl Wire for Descriptor {
             }
             Self::Class(x) => {
                 5u8.put(w)?;
-                x.put(w)?
+                x.0.put(w)?
             }
             Self::Super { base, member } => {
                 6u8.put(w)?;
@@ -557,7 +539,6 @@ impl Wire for Descriptor {
             0 => {
                 let module = ModuleId::get(r)?;
                 let global = GlobalId(u32::get(r)?);
-                r.index(global.0, r.globals[module.index()])?;
                 Ok(Self::Global { module, global })
             }
             1 => Ok(Self::Closure {
@@ -573,7 +554,7 @@ impl Wire for Descriptor {
                 values: Wire::get(r)?,
                 item: Wire::get(r)?,
             }),
-            5 => Ok(Self::Class(Wire::get(r)?)),
+            5 => Ok(Self::Class(ClassId(Wire::get(r)?))),
             6 => Ok(Self::Super {
                 base: Wire::get(r)?,
                 member: Wire::get(r)?,
@@ -611,14 +592,11 @@ impl Wire for ModuleDef {
             return Err(r.error(ErrorKind::Limit, "module globals"));
         }
         r.global_bound = globals;
-        let module = r.globals.len();
-        r.globals.push(globals);
         let path = Wire::get(r)?;
         let (imports, import_count) = counted_vec(r)?;
         let bindings = globals
             .checked_add(import_count as u32)
             .ok_or_else(|| r.error(ErrorKind::Limit, "module binding count"))?;
-        r.globals[module] = bindings;
         r.global_bound = bindings;
         let out = Self {
             path,

@@ -133,29 +133,6 @@ impl Vm {
         }
     }
 
-    pub(super) fn select_exit_handler(
-        &self,
-        s: &ScriptFrame,
-        origin: Pc,
-        reason: ExitReason,
-        skip: Option<RegionId>,
-    ) -> Result<Option<HandlerTarget>, VmError> {
-        Ok(match reason {
-            ExitReason::Throw(_) => {
-                self.program
-                    .exception_handler(s.code.function, origin, skip)?
-            }
-            ExitReason::Return | ExitReason::GeneratorClose { .. } => self
-                .program
-                .cleanup_handler(s.code.function, origin, CleanupDestination::Return, skip)?,
-            ExitReason::Leave(target) => self.program.cleanup_handler(
-                s.code.function,
-                origin,
-                CleanupDestination::Leave(target),
-                skip,
-            )?,
-        })
-    }
     pub(super) fn superseded_unwind(
         &self,
         s: &ScriptFrame,
