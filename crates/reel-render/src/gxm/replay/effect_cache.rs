@@ -68,9 +68,9 @@ impl Context<'_> {
             current,
             scope,
             hit,
-            &mut self.size,
-            &mut self.scissor,
-            &mut self.mesh_clip,
+            &mut self.state.size,
+            &mut self.state.scissor,
+            &mut self.state.mesh_clip,
         ) {
             self.recycle_target(unused)?;
         }

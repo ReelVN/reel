@@ -41,7 +41,7 @@ pub(in crate::gxm) fn prepare(
         gpu,
         programs,
         limits,
-        size,
+        state: replay::State::new(size),
         budgets,
         budget_scope: Budgets::new(limits),
         tickets: Vec::new(),
@@ -61,8 +61,8 @@ pub(in crate::gxm) fn prepare(
             effect_results_enabled && !capture,
         ),
         feedback_cache,
+        surface: frame.surface_epoch(),
         feedback_pending: Vec::new(),
-        feedback_provenance: Default::default(),
         feedback_inputs: Vec::new(),
         effect_inputs: Vec::new(),
         effect_replacements: Default::default(),
@@ -77,8 +77,6 @@ pub(in crate::gxm) fn prepare(
         selection: selection.clone(),
         retained_inputs: Vec::new(),
         warm,
-        warmed: false,
-        warmed_capture_excluded: false,
         targets: Vec::new(),
         available_targets: Vec::new(),
         target_writes: Default::default(),
@@ -87,9 +85,6 @@ pub(in crate::gxm) fn prepare(
         buffers: Vec::new(),
         paint_batch: None,
         instance_batch: None,
-        scissor: Scissor::full(size),
-        mesh_clip: None,
-        at: None,
     };
     let transform = Affine::scale_non_uniform(
         f64::from(size[0]) / frame.info().logical_size[0],
@@ -115,11 +110,10 @@ pub(in crate::gxm) fn prepare(
             .available_bytes()
             .saturating_add(budgets.targets.usage().bytes)
             .min(limits.target_bytes);
-        let history_bytes = feedback_cache.resident_bytes_unique(
-            &budgets.transient,
-            Target::allocation_identity,
-            |target, _| Ok(target.view.allocated_bytes() as u64),
-        )?;
+        let history_bytes = feedback_cache
+            .resident_bytes_unique(Target::allocation_identity, |target, _| {
+                Ok(target.view.allocated_bytes() as u64)
+            })?;
         // Histories are mandatory resident pixels, not reusable scratch. They
         // reduce admission without adding phantom targets to preallocation.
         let scratch_capacity = target_capacity.saturating_sub(history_bytes);
@@ -175,7 +169,20 @@ pub(in crate::gxm) fn prepare(
                     sampled: sampled.as_ref().unwrap_or(&direct),
                     borrow_viewport: false,
                 }),
-                |input, bytes, limit| context.collect_effect_inputs(input, bytes, limit),
+                |input, bytes, limit| {
+                    crate::common::effect_inputs::Resolved::collect(
+                        input,
+                        bytes,
+                        limit,
+                        context
+                            .frame_effects
+                            .enabled()
+                            .then_some((context.effect_results, EFFECT_QUALITY)),
+                        (budgets, &context.budget_scope, limits.transient_bytes),
+                        Target::same_allocation,
+                        |target| Some(target.view.allocated_bytes() as u64),
+                    )
+                },
                 |bytes| {
                     reserve(
                         &budgets.transient,
@@ -200,7 +207,14 @@ pub(in crate::gxm) fn prepare(
         if context.offscreen.sampled_backdrop() {
             context.target_storage = native::TargetStorage::Linear;
         }
-        context.adopt_effect_inputs(inputs);
+        context.effect_inputs = inputs.adopt(
+            context.effect_results,
+            &mut context.frame_effects,
+            &mut context.offscreen,
+            &context.budget_scope,
+            context.limits.target_bytes,
+            &mut context.tickets,
+        )?;
         let bytes = context.prepare_target_plan(frame, bytes)?;
         context.frame_effects.plan(bytes, scratch_capacity);
         context.prepare_effect_replacements()?;
@@ -250,8 +264,8 @@ pub(in crate::gxm) fn prepare(
     match output {
         Ok(output) => Ok(Prepared {
             output,
-            retained: context.warmed.then_some(context.warm).flatten(),
-            retained_capture_excluded: context.warmed_capture_excluded,
+            retained: context.state.warmed.and(context.warm),
+            retained_capture_excluded: context.state.warmed.unwrap_or(false),
             _work: work,
             readback: None,
         }),

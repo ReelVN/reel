@@ -22,13 +22,13 @@ impl Context<'_> {
             self.feedback,
             &self.offscreen,
             self.quality.raster_key().ok_or(GpuError::InvalidSize)?,
-            &self.budgets.transient,
-            &mut self.feedback_provenance,
+            self.surface,
+            &mut self.state.provenance,
         )?;
         // History includes the whole output and is not clipped by the current
         // source's finite ink. Its own masks/opacity/blend are applied later.
-        let scissor = self.scissor;
-        self.scissor = Scissor::full(self.size);
+        let scissor = self.state.scissor;
+        self.state.scissor = Scissor::full(self.state.size);
         if let Some((completed, source_grid)) = &request.completed {
             let output = self.target()?;
             self.project_source(
@@ -40,7 +40,7 @@ impl Context<'_> {
             )?;
             self.hold_feedback(completed.clone())?;
             self.recycle_target(source)?;
-            self.scissor = scissor;
+            self.state.scissor = scissor;
             return Ok(output);
         }
         // Always materialize separately: a child/effect may already own source
@@ -87,7 +87,7 @@ impl Context<'_> {
             self.feedback_pending = pending;
             result?;
         }
-        self.scissor = scissor;
+        self.state.scissor = scissor;
         Ok(source)
     }
 }

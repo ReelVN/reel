@@ -9,25 +9,29 @@ impl Context<'_> {
         pending: &[DeferredComposite<'_>],
     ) -> Result<(), GpuError> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::CompositeBatch);
-        let scissor = self.scissor;
-        let size = self.size;
-        let mesh_clip = self.mesh_clip;
+        let scissor = self.state.scissor;
+        let size = self.state.size;
+        let mesh_clip = self.state.mesh_clip;
         for item in pending {
-            self.scissor = item.scissor;
-            self.size = item.size;
-            self.mesh_clip = item.mesh_clip;
+            self.state.scissor = item.scissor;
+            self.state.size = item.size;
+            self.state.mesh_clip = item.mesh_clip;
             match item.paint {
                 DeferredPaint::Effect(terminal) => {
                     self.terminal_effect(drawing, target, &item.source, terminal, None)?;
                 }
                 DeferredPaint::View {
-                    view,
+                    view: Some(view),
                     composite,
                     invert,
                 } => {
                     self.combine_view(target, &item.source, view, composite, invert)?;
                 }
-                DeferredPaint::Full { composite, invert } => {
+                DeferredPaint::View {
+                    view: None,
+                    composite,
+                    invert,
+                } => {
                     self.combine_group(
                         target,
                         &item.source,
@@ -41,9 +45,9 @@ impl Context<'_> {
                 }
             }
         }
-        self.scissor = scissor;
-        self.size = size;
-        self.mesh_clip = mesh_clip;
+        self.state.scissor = scissor;
+        self.state.size = size;
+        self.state.mesh_clip = mesh_clip;
         Ok(())
     }
 }
@@ -66,6 +70,17 @@ impl ParentReplay for Context<'_> {
     fn initialize_sources(&mut self, pending: &[DeferredComposite<'_>]) -> Result<(), GpuError> {
         // Initialize empty sources before the parent phase starts writing.
         for item in pending {
+            #[cfg(feature = "profiling")]
+            if self
+                .offscreen
+                .entry(item.push)
+                .is_some_and(|e| e.canonical_push.is_some())
+            {
+                item.source.trace_event(
+                    crate::profiling::TraceKind::SourceReuse,
+                    "same-frame-source",
+                );
+            }
             self.ensure_sampled(&item.source.view)?;
         }
         Ok(())
@@ -87,13 +102,13 @@ impl ParentReplay for Context<'_> {
         start: usize,
         end: usize,
     ) -> Result<usize, GpuError> {
-        self.scissor = current.scopes.last().scissor;
-        self.mesh_clip = current.scopes.last().mesh_clip;
+        self.state.scissor = current.scopes.last().scissor;
+        self.state.mesh_clip = current.scopes.last().mesh_clip;
         let command = current.cursor.commands.at(start);
         let FrameOp::Draw(draw) = command.op else {
             unreachable!("planned parent draw")
         };
-        self.at = Some(command.origin.at);
+        self.state.at = Some(command.origin.at);
         let consumed = self.image_batch(
             target,
             current.cursor.commands.slice(start..end),

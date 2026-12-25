@@ -61,7 +61,6 @@ impl Collector<'_> {
             &|size| schedule.storage_size(size),
             self.pool,
         )?;
-        let grid = proof.grid();
         let hit = (self.lookup)(proof)?;
         Some(selected::Candidate {
             entry: selected::Entry {
@@ -70,7 +69,6 @@ impl Collector<'_> {
                 resume: 0,
                 commands,
                 token: hit.token,
-                grid,
             },
             owner: hit,
             events: parent.begin..0,

@@ -468,7 +468,6 @@ impl Renderer {
         let mut epoch = self.retained.epoch.lock().unwrap();
         if !capture && *epoch != Some(frame.surface_epoch()) {
             self.retained.inputs.clear();
-            self.feedback.reset_live();
             self.effect_results.clear();
             self.uniforms.clear();
             *self.retained.ceiling.lock().unwrap() = None;
@@ -742,7 +741,6 @@ impl Renderer {
             let mut required_target_bytes = 0;
             let mut selected_effect_inputs = None;
             let feedback_bytes = self.feedback.resident_bytes_unique(
-                &self.budgets.transient,
                 |target| {
                     target
                         .allocation
@@ -805,15 +803,21 @@ impl Renderer {
                             borrow_viewport: true,
                         }),
                         |input, bytes, limit| {
-                            Context::collect_effect_inputs(
+                            crate::common::effect_inputs::Resolved::collect(
                                 input,
                                 bytes,
                                 limit,
-                                effect_results_enabled.then_some(&self.effect_results),
-                                quality,
-                                &self.budgets,
-                                &budget_scope,
-                                self.gpu.limits.transient_bytes,
+                                quality
+                                    .raster_key()
+                                    .filter(|_| effect_results_enabled)
+                                    .map(|key| (&self.effect_results, key)),
+                                (
+                                    &self.budgets,
+                                    &budget_scope,
+                                    self.gpu.limits.transient_bytes,
+                                ),
+                                super::targets::Target::same_allocation,
+                                |target| (input.cost)(target.storage_size()).ok(),
                             )
                         },
                         |bytes| {
@@ -950,7 +954,7 @@ impl Renderer {
                 encoder,
                 pipelines,
                 quality,
-                size,
+                state: crate::common::replay::State::new(size),
                 budgets: &self.budgets,
                 tickets,
                 images,
@@ -972,8 +976,8 @@ impl Renderer {
                     effect_results_enabled && !capture,
                 ),
                 feedback: &self.feedback,
+                surface: frame.surface_epoch(),
                 feedback_pending: Vec::new(),
-                feedback_provenance: Default::default(),
                 effect_inputs: Vec::new(),
                 uniforms: self.uniforms.begin(
                     &self.gpu,
@@ -984,13 +988,9 @@ impl Renderer {
                 selection,
                 transition_reads: Vec::new(),
                 warm,
-                warmed: false,
-                warmed_capture_excluded: false,
                 target_allocations: Vec::new(),
                 available_targets: Vec::new(),
                 target_writes: Default::default(),
-                scissor: super::targets::Scissor::full(size),
-                mesh_clip: None,
                 paint_batch: None,
                 instance_batch: None,
                 geometry_policy,
@@ -1003,17 +1003,24 @@ impl Renderer {
             );
             ctx.frame_effects
                 .plan(required_target_bytes, scratch_capacity);
-            ctx.adopt_effect_inputs(
-                selected_effect_inputs.expect("selected target plan owns its resolved inputs"),
-            )?;
+            ctx.effect_inputs = selected_effect_inputs
+                .expect("selected target plan owns its resolved inputs")
+                .adopt(
+                    ctx.effect_results,
+                    &mut ctx.frame_effects,
+                    &mut ctx.offscreen,
+                    &ctx.budget_scope,
+                    self.gpu.limits.target_bytes,
+                    &mut ctx.tickets,
+                )?;
             let mut output = ctx.stream(frame.drawing(), transform, second.is_none())?;
             ctx.offscreen.disable_batches();
             let mut frames = vec![frame.clone()];
             if let Some((second, progress)) = second
-                && !ctx.warmed
+                && ctx.state.warmed.is_none()
             {
                 let b = ctx.stream(second.drawing(), transform, true)?;
-                if ctx.warmed {
+                if ctx.state.warmed.is_some() {
                     output = b;
                 } else {
                     let mixed = ctx.target()?;
@@ -1042,7 +1049,7 @@ impl Renderer {
             drop(ctx.offscreen);
             drop(offscreen_tickets);
             self.gpu.check()?;
-            let retained = if ctx.warmed {
+            let retained = if let Some(excluded) = ctx.state.warmed {
                 self.retained
                     .pending
                     .lock()
@@ -1077,7 +1084,7 @@ impl Renderer {
                         target: output.clone(),
                     },
                     super::targets::target_bytes(storage, quality)?,
-                    ctx.warmed_capture_excluded,
+                    excluded,
                 );
                 Some(token)
             } else {
@@ -1109,7 +1116,7 @@ impl Renderer {
                 owner: self.owner.clone(),
             };
             if let Some(token) = retained {
-                let flight = self.submit_flight(prepared, None);
+                let flight = self.submit_flight(prepared, false);
                 target_cache.reserve_metadata(
                     size,
                     quality,
@@ -1153,23 +1160,17 @@ impl Renderer {
         }
         Ok(())
     }
-    // Retained transition inputs use the same submission and buffer lifetime
-    // as ordinary frames, but only a submitted frame advances feedback.
-    fn submit_flight(&self, mut prepared: Prepared, id: Option<u64>) -> Inflight {
+    // Encoded work stays alive until the fence, even if presentation fails.
+    fn submit_flight(&self, mut prepared: Prepared, live: bool) -> Inflight {
         for (page, _) in &prepared.uniforms {
             page.upload(&self.gpu);
         }
-        if id.is_some() {
+        if live {
             for frame in &mut prepared.frames {
                 frame.retain_feedback();
             }
         }
         self.gpu.submit(prepared.encoder);
-        if id.is_some() {
-            for pending in prepared.feedback_pending {
-                self.feedback.publish(pending);
-            }
-        }
         self.effect_results.submitted();
         for pending in prepared.effect_pending {
             self.effect_results
@@ -1182,7 +1183,7 @@ impl Renderer {
             .queue
             .on_submitted_work_done(move || signal.store(true, Ordering::Release));
         Inflight {
-            present_id: id.filter(|_| prepared.capture.is_none()),
+            present_id: None,
             _capture: prepared.capture,
             pending_fence: Some(pending_fence),
             frames: prepared.frames,
@@ -1201,6 +1202,13 @@ impl Renderer {
     }
 
     pub fn submit(&mut self, prepared: Prepared) -> Result<u64, GpuError> {
+        self.submit_with(prepared, |_| Ok(()))
+    }
+    pub(super) fn submit_with(
+        &mut self,
+        mut prepared: Prepared,
+        present: impl FnOnce(&Gpu) -> Result<(), GpuError>,
+    ) -> Result<u64, GpuError> {
         self.validate_prepared(&prepared)?;
         self.feedback.validate(&prepared.feedback_pending)?;
         if self.inflight.len() >= self.gpu.limits.max_inflight {
@@ -1228,16 +1236,22 @@ impl Renderer {
         }
         let (cache_targets, size, quality) =
             (prepared.cache_targets, prepared.size, prepared.quality);
-        let flight = self.submit_flight(prepared, Some(id));
+        let surface = prepared.frames[0].surface_epoch();
+        let feedback = std::mem::take(&mut prepared.feedback_pending);
+        let flight = self.submit_flight(prepared, cache_targets);
         self.inflight.push(flight);
         self.gpu.check()?;
         self.images.submitted();
+        present(&self.gpu)?;
         if cache_targets {
-            let targets = &self.inflight.last().unwrap().targets;
+            let flight = self.inflight.last_mut().unwrap();
+            flight.present_id = Some(id);
+            let targets = &flight.targets;
             self.targets.publish(size, quality, targets);
             if let Some(coverage) = self.gpu.coverage_quality(quality) {
                 self.coverage_targets.publish(size, coverage, targets);
             }
+            self.feedback.accept(surface, feedback);
         }
         Ok(id)
     }

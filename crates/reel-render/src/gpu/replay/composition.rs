@@ -8,7 +8,7 @@ impl ChildOutput for Context<'_> {
         feedback_live: bool,
         base: &Target,
     ) -> Result<Stream<'a>, GpuError> {
-        self.scissor = source.scissor;
+        self.state.scissor = source.scissor;
         let child = self.start_stream(source, feedback_live)?;
         self.combine(
             child.scopes.last().target(),
@@ -33,7 +33,7 @@ impl ChildOutput for Context<'_> {
             return self.combine_cropped(target, source, view, composite, invert);
         }
         self.flush_draws()?;
-        if self.scissor.empty() {
+        if self.state.scissor.empty() {
             return Ok(());
         }
         self.ensure_sampled(&source.view);
@@ -48,7 +48,7 @@ impl ChildOutput for Context<'_> {
             },
             super::super::pipeline::CompositeParams {
                 clear: self.target_writes.take(target.slot),
-                scissor: self.scissor,
+                scissor: self.state.scissor,
                 opacity: composite.alpha,
                 invert,
                 operation: CompositeOperation::SourceOver,
@@ -81,7 +81,7 @@ impl ChildOutput for Context<'_> {
         paint: GroupPaint<'_>,
     ) -> Result<(), GpuError> {
         self.flush_draws()?;
-        if self.scissor.empty() {
+        if self.state.scissor.empty() {
             return Ok(());
         }
         let GroupPaint {
@@ -118,7 +118,7 @@ impl ChildOutput for Context<'_> {
         // The attached backdrop is copied only for a blend which reads it.
         let backdrop = if blend != 0 {
             let backdrop = self.target()?;
-            if !self.copy_backdrop(target, &backdrop, self.scissor, self.scissor) {
+            if !self.copy_backdrop(target, &backdrop, self.state.scissor, self.state.scissor) {
                 self.combine(
                     &backdrop,
                     &target.view,
@@ -136,7 +136,7 @@ impl ChildOutput for Context<'_> {
         self.ensure_sampled(mask);
         let params = super::super::pipeline::CompositeParams {
             clear: self.target_writes.take(target.slot),
-            scissor: self.scissor,
+            scissor: self.state.scissor,
             opacity: composite.alpha,
             invert,
             operation,
@@ -201,7 +201,7 @@ impl ChildOutput for Context<'_> {
         outer: Affine,
     ) -> Result<(), GpuError> {
         self.flush_draws()?;
-        if self.scissor.empty() {
+        if self.state.scissor.empty() {
             return Ok(());
         }
         let (old, new) = (&old.view, &new.view);
@@ -258,7 +258,7 @@ impl ChildOutput for Context<'_> {
             },
             super::super::pipeline::CompositeParams {
                 clear: self.target_writes.take(target.slot),
-                scissor: self.scissor,
+                scissor: self.state.scissor,
                 opacity: 1.,
                 invert: 0.,
                 operation: CompositeOperation::MaskedTransition(transition.progress),

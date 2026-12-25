@@ -18,7 +18,6 @@ pub(crate) enum EffectInputEvent {
     #[cfg(feature = "wgpu")]
     TargetCreations = 6,
     TailOutputsReleased = 7,
-    #[cfg(feature = "wgpu")]
     InputInstalls = 8,
 }
 #[cfg(any(feature = "wgpu", feature = "gxm"))]

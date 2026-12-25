@@ -77,7 +77,7 @@ impl Context<'_> {
     ) -> Result<(), GpuError> {
         self.flush_draws()?;
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Composite);
-        if self.scissor.empty() {
+        if self.state.scissor.empty() {
             return Ok(());
         }
         let Composition {
@@ -106,9 +106,9 @@ impl Context<'_> {
             CompositeOperation::Transition(_) | CompositeOperation::MaskedTransition(_)
         ) || blend != 0;
         let overwrite = crate::common::target_writes::FullOverwrite::composite(
-            self.size,
+            self.state.size,
             target.view.size(),
-            self.scissor,
+            self.state.scissor,
             replacing,
         );
         let _kind = reel_core::profile::Scope::new(if plain {
@@ -165,16 +165,19 @@ impl Context<'_> {
             values.extend(shader.int(name, unit));
         }
         values.extend(shader.vec4("u_params", [alpha, mode, progress, 0.]));
-        values.extend(shader.vec4("u_source_uv", source.source_uv(self.size, source_origin)));
+        values.extend(shader.vec4(
+            "u_source_uv",
+            source.source_uv(self.state.size, source_origin),
+        ));
         for (name, input) in [
             ("u_mask_uv", mask),
             ("u_expression_uv", expression.unwrap_or(source)),
         ] {
-            values.extend(shader.vec4(name, input.frame_uv(self.size)));
+            values.extend(shader.vec4(name, input.frame_uv(self.state.size)));
         }
         values.extend(shader.vec4(
             "u_backdrop_uv",
-            backdrop.source_uv(self.size, backdrop_origin),
+            backdrop.source_uv(self.state.size, backdrop_origin),
         ));
         values.extend(shader.float("u_invert", invert));
         values.extend(shader.float("u_blend", blend as f32));
@@ -183,7 +186,7 @@ impl Context<'_> {
             self.gpu,
             programs::Quad {
                 target: native::Target::Framebuffer(&target.framebuffer),
-                size: self.size,
+                size: self.state.size,
                 shader,
                 textures: &[
                     &source.view,
@@ -217,18 +220,18 @@ impl Context<'_> {
         invert: f32,
     ) -> Result<(), GpuError> {
         self.flush_draws()?;
-        if self.scissor.empty() {
+        if self.state.scissor.empty() {
             return Ok(());
         }
         // Allocation capacity follows the common plan; the copy keeps the source
         // grid and initializes only the pixels sampled by the final blend.
-        let size = self.size;
-        let scissor = self.scissor;
-        self.size = self.offscreen.backdrop_size(view.storage_size, size);
+        let size = self.state.size;
+        let scissor = self.state.scissor;
+        self.state.size = self.offscreen.backdrop_size(view.storage_size, size);
         let mut backdrop = self.target()?;
         backdrop.size = view.storage_size;
-        self.size = view.storage_size;
-        self.scissor = view.source_rect;
+        self.state.size = view.storage_size;
+        self.state.scissor = view.source_rect;
         if !self.copy_backdrop(&backdrop, target, view.parent_rect, view.source_rect)? {
             self.composition(
                 &backdrop,
@@ -246,8 +249,8 @@ impl Context<'_> {
                 },
             )?;
         }
-        self.size = size;
-        self.scissor = scissor;
+        self.state.size = size;
+        self.state.scissor = scissor;
         self.composition(
             target,
             Composition {
@@ -274,7 +277,7 @@ impl ChildOutput for Context<'_> {
         feedback_live: bool,
         base: &Target,
     ) -> Result<Stream<'a>, GpuError> {
-        self.scissor = source.scissor;
+        self.state.scissor = source.scissor;
         let child = self.start_stream(source, feedback_live)?;
         self.combine(
             child.scopes.last().target(),
@@ -336,7 +339,7 @@ impl ChildOutput for Context<'_> {
         paint: GroupPaint<'_>,
     ) -> Result<(), GpuError> {
         self.flush_draws()?;
-        if self.scissor.empty() {
+        if self.state.scissor.empty() {
             return Ok(());
         }
         let GroupPaint {
@@ -366,7 +369,7 @@ impl ChildOutput for Context<'_> {
         };
         let backdrop = if blend != 0 {
             let backdrop = self.target()?;
-            if !self.copy_backdrop(&backdrop, target, self.scissor, self.scissor)? {
+            if !self.copy_backdrop(&backdrop, target, self.state.scissor, self.state.scissor)? {
                 self.combine(
                     &backdrop,
                     target,

@@ -25,7 +25,7 @@ impl Context<'_> {
         crop: crate::common::source_crop::Crop,
     ) -> Result<Target, GpuError> {
         let mut target = self.target_for(crop.size, false)?;
-        target.size = self.size;
+        target.size = self.state.size;
         target.source_crop = Some(crop);
         #[cfg(feature = "profiling")]
         target.trace_event(crate::profiling::TraceKind::TargetAcquire, "cropped-view");
@@ -65,10 +65,10 @@ impl Context<'_> {
         Ok(())
     }
     pub fn target(&mut self) -> Result<Target, GpuError> {
-        self.target_for(self.size, false)
+        self.target_for(self.state.size, false)
     }
     pub fn coverage_target(&mut self) -> Result<Target, GpuError> {
-        self.target_for(self.size, true)
+        self.target_for(self.state.size, true)
     }
     pub(super) fn clip_target(
         &mut self,

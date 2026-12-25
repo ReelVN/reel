@@ -148,13 +148,13 @@ impl GroupEffects for Context<'_> {
         };
         let probe = pass.probe(
             &view,
-            self.size,
-            self.scissor,
+            self.state.size,
+            self.state.scissor,
             &self.offscreen,
             self.effect_quality(),
         )?;
         #[cfg(feature = "profiling")]
-        if probe.is_none() && !self.capture && !self.scissor.empty() {
+        if probe.is_none() && !self.capture && !self.state.scissor.empty() {
             let mut cache_misses = [0; crate::profiling::CACHE_MISS_LABELS.len()];
             cache_misses[12] = 1;
             crate::profiling::record_effect(crate::profiling::EffectSample {
@@ -251,7 +251,7 @@ impl GroupEffects for Context<'_> {
     }
 
     fn effect_raster(&self) -> ([u32; 2], Scissor) {
-        (self.size, self.scissor)
+        (self.state.size, self.state.scissor)
     }
 
     fn encode_effect(
@@ -613,7 +613,7 @@ impl GroupEffects for Context<'_> {
             self.target()?
         };
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::SourceComposite);
-        if self.scissor.empty() {
+        if self.state.scissor.empty() {
             return Ok(output);
         }
         self.ensure_sampled(&low.view)?;
@@ -630,7 +630,7 @@ impl GroupEffects for Context<'_> {
         values.extend(shader.int("u_mask", 1));
         values.extend(shader.vec4("u_source_uv", uv));
         values.extend(shader.vec4("u_backdrop_uv", bounds));
-        values.extend(shader.vec4("u_mask_uv", mask.frame_uv(self.size)));
+        values.extend(shader.vec4("u_mask_uv", mask.frame_uv(self.state.size)));
         values.extend(shader.vec4(
             "u_params",
             [
@@ -644,7 +644,7 @@ impl GroupEffects for Context<'_> {
             self.gpu,
             programs::Quad {
                 target: native::Target::Framebuffer(&output.framebuffer),
-                size: self.size,
+                size: self.state.size,
                 shader,
                 textures: &[&low.view, &mask.view],
                 values: &values,

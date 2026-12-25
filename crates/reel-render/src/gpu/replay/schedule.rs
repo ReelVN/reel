@@ -8,14 +8,14 @@ impl Context<'_> {
         target: &Target,
         pending: &[DeferredComposite<'_>],
     ) -> Result<(), GpuError> {
-        let saved = (self.size, self.scissor, self.mesh_clip);
+        let saved = (self.state.size, self.state.scissor, self.state.mesh_clip);
         let mut next = 0;
         while next < pending.len() {
             let item = &pending[next];
             if let DeferredPaint::Effect(terminal) = item.paint {
-                self.size = item.size;
-                self.scissor = item.scissor;
-                self.mesh_clip = item.mesh_clip;
+                self.state.size = item.size;
+                self.state.scissor = item.scissor;
+                self.state.mesh_clip = item.mesh_clip;
                 self.terminal_effect(drawing, target, &item.source, terminal, None)?;
                 next += 1;
             } else {
@@ -28,7 +28,7 @@ impl Context<'_> {
                 next = end;
             }
         }
-        (self.size, self.scissor, self.mesh_clip) = saved;
+        (self.state.size, self.state.scissor, self.state.mesh_clip) = saved;
         Ok(())
     }
 
@@ -68,7 +68,7 @@ impl Context<'_> {
                         invert,
                         operation: CompositeOperation::SourceOver,
                         blend: 0,
-                        source_origin: view.origin(),
+                        source_origin: view.map_or([0; 2], |v| v.origin()),
                         backdrop_origin: [0; 2],
                     },
                 )
@@ -117,8 +117,8 @@ impl ParentReplay for Context<'_> {
         start: usize,
         end: usize,
     ) -> Result<usize, GpuError> {
-        self.scissor = current.scopes.last().scissor;
-        self.mesh_clip = current.scopes.last().mesh_clip;
+        self.state.scissor = current.scopes.last().scissor;
+        self.state.mesh_clip = current.scopes.last().mesh_clip;
         let command = current.cursor.commands.at(start);
         let FrameOp::Draw(draw) = &command.op else {
             unreachable!("planned parent draw")

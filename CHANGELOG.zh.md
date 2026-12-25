@@ -4,6 +4,7 @@
 
 ## 未发布
 
+- 特效反馈只在呈现成功或无窗口提交获接受后更新。拒帧不再影响下一帧，也不会上报呈现成功。
 - WGPU 按帧上传动态着色参数。原来逐特效分配的缓冲及其统计字段 `EffectInputPlans::idle_target_bindings_released` 已移除。
 - Rust 宿主现在用 `source.compile(resources, info, transitions, limits, pool)` 直接得到实时 `RenderFrame`。已移除 `FrameBuild` 分步接口，帧上下文文本改用 `String`。
 - Rust 渲染器从绘图和遮罩借用 `Commands`，用 `at`、`get`、`slice` 或 `iter` 读取载荷。外部绘制改用 `FrameDraw::External`。

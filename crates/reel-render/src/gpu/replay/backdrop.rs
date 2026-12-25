@@ -96,16 +96,16 @@ impl Context<'_> {
         invert: f32,
     ) -> Result<(), GpuError> {
         self.flush_draws()?;
-        if self.scissor.empty() {
+        if self.state.scissor.empty() {
             return Ok(());
         }
         // Allocation capacity follows the common plan; the copy keeps the source
         // grid, preserving parent texels and MSAA sample positions.
-        let size = self.size;
-        self.size = self.offscreen.backdrop_size(view.storage_size, size);
+        let size = self.state.size;
+        self.state.size = self.offscreen.backdrop_size(view.storage_size, size);
         let mut backdrop = self.target()?;
         backdrop.size = view.storage_size;
-        self.size = size;
+        self.state.size = size;
         if !self.copy_backdrop(target, &backdrop, view.parent_rect, view.source_rect) {
             self.ensure_sampled(&target.view);
             self.pipelines.composite(
@@ -141,7 +141,7 @@ impl Context<'_> {
             },
             super::super::pipeline::CompositeParams {
                 clear: self.target_writes.take(target.slot),
-                scissor: self.scissor,
+                scissor: self.state.scissor,
                 opacity: composite.alpha,
                 invert,
                 operation: CompositeOperation::SourceOver,

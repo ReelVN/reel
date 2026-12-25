@@ -43,7 +43,7 @@ impl Context<'_> {
             let input = target_plan::Input {
                 frame,
                 second: None,
-                size: self.size,
+                size: self.state.size,
                 capture: self.capture,
                 samples: 1,
                 max_dimension: self.gpu.capabilities().max_texture_size,
@@ -326,7 +326,7 @@ impl Context<'_> {
             return Ok(None);
         };
         let mut source = self.macrotile_sources.swap_remove(index);
-        if self.size != source.plan.logical {
+        if self.state.size != source.plan.logical {
             return Err(GpuError::InvalidRecord {
                 at: current
                     .cursor

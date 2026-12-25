@@ -226,13 +226,14 @@ impl RenderBackend for WgpuBackend {
                     ..Default::default()
                 }),
             );
-        self.renderer.submit(prepared)?;
-        before_present();
-        let present = reel_core::profile::Scope::new(reel_core::profile::Phase::Present);
-        self.renderer.gpu().queue.present(texture);
-        let completed = self.renderer.gpu().check();
-        present.finish_counted(completed.is_ok());
-        completed?;
+        self.renderer.submit_with(prepared, |gpu| {
+            before_present();
+            let present = reel_core::profile::Scope::new(reel_core::profile::Phase::Present);
+            gpu.queue.present(texture);
+            let completed = gpu.check();
+            present.finish_counted(completed.is_ok());
+            completed
+        })?;
         Ok(PresentOutcome::PresentAccepted(frame.frame_id()))
     }
     fn cancel_preparation(&mut self, frame: &RenderFrame) {

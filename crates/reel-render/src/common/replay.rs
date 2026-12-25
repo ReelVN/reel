@@ -15,6 +15,8 @@ use reel_ui::{
     kurbo::Affine,
 };
 
+mod driver;
+pub(crate) use driver::{Replay, State};
 mod composition;
 pub(crate) use composition::{ChildOutput, GroupPaint};
 mod cursor;
@@ -129,16 +131,11 @@ struct MaskComposition<'a, T> {
 #[derive(Clone, Copy)]
 pub(crate) enum DeferredPaint<'a> {
     View {
-        view: SourceView,
+        view: Option<SourceView>,
         composite: GroupComposite,
         invert: f32,
     },
     Effect(TerminalEffect<'a>),
-    #[cfg(all(feature = "gxm", target_os = "vita"))]
-    Full {
-        composite: GroupComposite,
-        invert: f32,
-    },
 }
 
 #[derive(Clone)]

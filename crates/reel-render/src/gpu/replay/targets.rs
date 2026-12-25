@@ -5,14 +5,14 @@ use reel_core::budget::BudgetCategory;
 
 impl Context<'_> {
     pub(in crate::gpu) fn target(&mut self) -> Result<Target, GpuError> {
-        self.target_for(self.size, false)
+        self.target_for(self.state.size, false)
     }
     pub(in crate::gpu) fn coverage_target(&mut self) -> Result<Target, GpuError> {
-        self.target_for(self.size, true)
+        self.target_for(self.state.size, true)
     }
     pub(in crate::gpu) fn cropped_target(&mut self, crop: Crop) -> Result<Target, GpuError> {
         let mut target = self.target_for(crop.size, false)?;
-        target.size = self.size;
+        target.size = self.state.size;
         target.source_crop = Some(crop);
         Ok(target)
     }

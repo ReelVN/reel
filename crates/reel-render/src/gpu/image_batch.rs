@@ -80,8 +80,8 @@ impl Context<'_> {
                 .intersect(Rect::new(
                     0.,
                     0.,
-                    f64::from(self.size[0]),
-                    f64::from(self.size[1]),
+                    f64::from(self.state.size[0]),
+                    f64::from(self.state.size[1]),
                 ));
             if visible.width() > 0. && visible.height() > 0. {
                 let uv = image.uv_transform() * quad.brush_transform;
@@ -99,7 +99,7 @@ impl Context<'_> {
                         bounds,
                         transform,
                         uv,
-                        self.size,
+                        self.state.size,
                         mesh::ImagePaint {
                             color: quad.brush.image.color.map(|channel| channel * quad.alpha),
                             sampling: image.sampling(

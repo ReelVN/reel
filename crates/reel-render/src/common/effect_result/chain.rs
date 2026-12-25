@@ -179,15 +179,6 @@ pub(crate) struct SourceProof<'a> {
     layers: Layers<'a>,
 }
 impl<'a> SourceProof<'a> {
-    pub(crate) fn grid(&self) -> Grid {
-        let mut grid = self
-            .layers
-            .values
-            .first()
-            .map_or(self.result.grid, |layer| layer.grid);
-        grid.source_transform = Affine::IDENTITY.as_coeffs().map(f64::to_bits);
-        grid
-    }
     pub(crate) fn resolve<T: Clone>(mut self, cache: &Cache<T>) -> Option<Probe<'a>> {
         while let Some(layer) = self.layers.values.pop() {
             let token = cache.lookup_content(&self.result)?;

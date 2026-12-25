@@ -11,8 +11,8 @@ impl Context<'_> {
             self.feedback_cache,
             &self.offscreen,
             [8, 1],
-            &self.budgets.transient,
-            &mut self.feedback_provenance,
+            self.surface,
+            &mut self.state.provenance,
         )?;
         if let Some((completed, source_grid)) = &request.completed {
             let mut inputs = std::mem::take(&mut self.feedback_inputs);
@@ -22,8 +22,8 @@ impl Context<'_> {
             self.feedback_inputs = inputs;
             result?;
             let output = self.target()?;
-            let scissor = self.scissor;
-            self.scissor = Scissor::full(self.size);
+            let scissor = self.state.scissor;
+            self.state.scissor = Scissor::full(self.state.size);
             self.project_source(
                 &output,
                 completed,
@@ -31,7 +31,7 @@ impl Context<'_> {
                 1.,
                 pass.at,
             )?;
-            self.scissor = scissor;
+            self.state.scissor = scissor;
             self.recycle_target(source)?;
             return Ok(output);
         }

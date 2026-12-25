@@ -1,7 +1,8 @@
 //! Submitted effect pixels replacing proved source lifetimes of one preparation.
 use super::{
     GpuError,
-    effect_result::{Grid, Raster, Token},
+    effect_result::{Cache, FrameEffects, Raster, Token, chain},
+    renderer::{Budgets, Reservation},
     target_plan::Requirements,
     target_storage::Event,
 };
@@ -35,7 +36,6 @@ pub(crate) struct Entry {
     pub resume: usize,
     pub commands: Range<usize>,
     pub token: Token,
-    pub grid: Grid,
 }
 
 /// Backend-local physical owner identifier and its complete allocation cost.
@@ -252,4 +252,134 @@ pub(super) fn exclusions(candidates: &[Candidate], chosen: &[usize], out: &mut V
         }
     }
     out.truncate(written);
+}
+
+/// Views selected by the common schedule. A single physical output can serve
+/// several tokens, but contributes to admission and pinning only once.
+pub(crate) struct Resolved<T> {
+    plan: Plan,
+    views: Vec<(Token, T, u64)>,
+    metadata: Vec<Reservation>,
+}
+impl<T> Default for Resolved<T> {
+    fn default() -> Self {
+        Self {
+            plan: Plan::default(),
+            views: Vec::new(),
+            metadata: Vec::new(),
+        }
+    }
+}
+impl<T: Clone> Resolved<T> {
+    pub(crate) fn collect(
+        input: &super::target_plan::Input<'_>,
+        ordinary: u64,
+        capacity: u64,
+        outputs: Option<(&Cache<T>, [u32; 2])>,
+        budgets: (&Budgets, &Budgets, u64),
+        same: impl Fn(&T, &T) -> bool,
+        bytes: impl Fn(&T) -> Option<u64>,
+    ) -> Result<(u64, Self), GpuError> {
+        let Some((cache, quality)) =
+            outputs.filter(|(cache, _)| !input.capture && cache.has_outputs())
+        else {
+            return Ok((ordinary, Self::default()));
+        };
+        let (shared, local, limit) = budgets;
+        let mut views: Vec<(Token, T, u64)> = Vec::new();
+        let mut metadata = Vec::new();
+        let mut resolve = |proof: chain::SourceProof<'_>| {
+            let (token, output) = cache.lookup(&proof.resolve(cache)?)?;
+            let owner = views
+                .iter()
+                .position(|(_, held, _)| same(held, &output))
+                .unwrap_or(views.len());
+            let bytes = bytes(&output)?;
+            if !views.iter().any(|(prior, _, _)| *prior == token) {
+                views.push((token, output, bytes));
+            }
+            Some(Hit {
+                token,
+                owner,
+                bytes,
+            })
+        };
+        let result = input.collect_effect_inputs(
+            quality,
+            capacity,
+            &shared.transient,
+            &mut resolve,
+            shared.transient_reservations(local, limit, &mut metadata),
+        );
+        match result {
+            Ok(plan) if !plan.is_empty() => Ok((
+                plan.bytes(),
+                Self {
+                    plan,
+                    views,
+                    metadata,
+                },
+            )),
+            Ok(_)
+            | Err(
+                GpuError::Budget {
+                    domain: "transient",
+                    ..
+                }
+                | GpuError::Pressure {
+                    domain: "transient",
+                    ..
+                },
+            ) => Ok((ordinary, Self::default())),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn adopt(
+        self,
+        cache: &Cache<T>,
+        frame: &mut FrameEffects<T>,
+        schedule: &mut super::offscreen::Plan,
+        local: &Budgets,
+        limit: u64,
+        reservations: &mut Vec<Reservation>,
+    ) -> Result<Vec<(Token, T)>, GpuError> {
+        let Self {
+            plan,
+            views,
+            metadata,
+        } = self;
+        let mut pins = Vec::with_capacity(plan.owners().len());
+        for &owner in plan.owners() {
+            let (_, target, bytes) = &views[owner];
+            reservations.push(local.borrow_target(*bytes, limit)?);
+            pins.push(target.clone());
+        }
+        let selected: Vec<_> = views
+            .into_iter()
+            .filter(|(token, _, _)| plan.entries().iter().any(|entry| entry.token == *token))
+            .map(|(token, target, _)| (token, target))
+            .collect();
+        reservations.extend(metadata);
+        frame.adopt_inputs(pins);
+        schedule.set_effect_inputs(plan);
+        cache.release_tail_outputs(|token| selected.iter().any(|(kept, _)| *kept == token));
+        Ok(selected)
+    }
+}
+
+impl Entry {
+    pub(crate) fn output<T: Clone>(&self, selected: &[(Token, T)]) -> T {
+        #[cfg(feature = "profiling")]
+        crate::profiling::record_effect_input_event(
+            crate::profiling::EffectInputEvent::InputInstalls,
+            1,
+        );
+        selected
+            .iter()
+            .find(|(token, _)| *token == self.token)
+            .expect("selected source owner")
+            .1
+            .clone()
+    }
 }

@@ -392,7 +392,7 @@ impl Context<'_> {
         mesh::transform_glyphs(
             &mut mesh,
             parent_to_source.inverse(),
-            self.size,
+            self.state.size,
             [opacity; 4],
             at,
         )?;
@@ -450,11 +450,13 @@ impl Context<'_> {
         at: RecordLocation,
     ) -> Result<(), GpuError> {
         let allocation = self.mesh_allocation();
-        let mesh = self
-            .geometry_cache
-            .shapes
-            .tessellators
-            .clip(clip, outer, self.size, at, allocation)?;
+        let mesh = self.geometry_cache.shapes.tessellators.clip(
+            clip,
+            outer,
+            self.state.size,
+            at,
+            allocation,
+        )?;
         self.paint_solid(target, mesh)
     }
     fn paint_solid(
@@ -504,7 +506,7 @@ impl Context<'_> {
             image.layout,
             image.uv_transform(),
             coverage,
-            self.size,
+            self.state.size,
             image._backing.is_some(),
             at,
         )?;
@@ -576,7 +578,7 @@ impl Context<'_> {
                     self.mesh_allocation(),
                     draw,
                     outer,
-                    self.size,
+                    self.state.size,
                     image.uv_transform(),
                     sampling,
                     at,
@@ -618,7 +620,7 @@ impl Context<'_> {
                     (shape, fill, stroke),
                     crate::common::recording_cache::ShapeDependency {
                         transform: outer * transform,
-                        size: self.size,
+                        size: self.state.size,
                         uv: Affine::IDENTITY,
                         color,
                         sampling: Default::default(),
@@ -660,7 +662,7 @@ impl Context<'_> {
                     (shape, fill, stroke),
                     crate::common::recording_cache::ShapeDependency {
                         transform: outer * transform,
-                        size: self.size,
+                        size: self.state.size,
                         uv: image.uv_transform() * brush_transform.unwrap_or(Affine::IDENTITY),
                         color,
                         sampling,
@@ -700,7 +702,7 @@ impl Context<'_> {
                     (shape, fill, stroke),
                     crate::common::recording_cache::ShapeDependency {
                         transform: outer * transform,
-                        size: self.size,
+                        size: self.state.size,
                         uv: Affine::IDENTITY,
                         color: [composite.alpha; 4],
                         sampling: Default::default(),
@@ -806,7 +808,7 @@ impl Context<'_> {
                     bounds,
                     outer * *transform,
                     image.uv_transform() * brush_transform.unwrap_or(Affine::IDENTITY),
-                    self.size,
+                    self.state.size,
                     mesh::ImagePaint {
                         color: brush
                             .image
@@ -874,7 +876,7 @@ impl Context<'_> {
         let mut cached_run = self.glyph_cache.entries.get(&key);
         let dependency = crate::common::recording_cache::GlyphDependency {
             transform: outer * run.transform,
-            size: self.size,
+            size: self.state.size,
             color,
             font: run.font,
         };
@@ -944,7 +946,13 @@ impl Context<'_> {
             if let Some(next_page) = next_page
                 && let Some(previous) = page.replace(next_page)
             {
-                mesh::transform_glyphs(&mut batch, outer * run.transform, self.size, color, at)?;
+                mesh::transform_glyphs(
+                    &mut batch,
+                    outer * run.transform,
+                    self.state.size,
+                    color,
+                    at,
+                )?;
                 crate::common::recording_cache::Glyphs::capture(
                     &mut captured,
                     &mut batch,
@@ -959,7 +967,13 @@ impl Context<'_> {
             batch.quad(bounds, uv)?;
         }
         if let Some(page) = page {
-            mesh::transform_glyphs(&mut batch, outer * run.transform, self.size, color, at)?;
+            mesh::transform_glyphs(
+                &mut batch,
+                outer * run.transform,
+                self.state.size,
+                color,
+                at,
+            )?;
             crate::common::recording_cache::Glyphs::capture(
                 &mut captured,
                 &mut batch,
@@ -1028,10 +1042,11 @@ impl Context<'_> {
         paint: Paint<'_>,
     ) -> Result<(), GpuError> {
         let mesh = mesh.into();
-        if mesh.indices.is_empty() || self.scissor.empty() {
+        if mesh.indices.is_empty() || self.state.scissor.empty() {
             return Ok(());
         }
         let clipped = self
+            .state
             .mesh_clip
             .map(|clip| mesh.clipped(clip, self.mesh_allocation()))
             .transpose()?
@@ -1061,8 +1076,8 @@ impl Context<'_> {
             &mesh,
             direct,
             paint.dimensions,
-            self.size,
-            self.scissor,
+            self.state.size,
+            self.state.scissor,
             paint.texture.mip_count(),
         );
         let bounded = mesh.bounded_color.paint(direct, paint.format);
@@ -1080,8 +1095,8 @@ impl Context<'_> {
                     paint.format,
                 ),
                 paint.dimensions,
-                self.size,
-                self.scissor,
+                self.state.size,
+                self.state.scissor,
                 paint.texture.mip_count(),
             )
         } else {
@@ -1093,7 +1108,9 @@ impl Context<'_> {
             sampling,
             bounded,
             opaque,
-            self.scissor.for_vertices(&mesh.vertices, self.size),
+            self.state
+                .scissor
+                .for_vertices(&mesh.vertices, self.state.size),
         );
         state.alpha_tint = crate::common::appearance::constant_alpha_tint(
             state.sampling,
@@ -1109,7 +1126,7 @@ impl Context<'_> {
             state.interior = crate::common::sampling_domain::regional_interior(
                 &mesh,
                 state.dimensions,
-                self.size,
+                self.state.size,
                 state.scissor,
                 state.texture.mip_count(),
             );
@@ -1135,7 +1152,7 @@ impl Context<'_> {
         state.replace_transparent = self.paint_batch.is_none()
             && self.target_writes.pending(target.slot)
             && state.opaque.is_none()
-            && crate::common::target_writes::single_quad(&mesh, self.size);
+            && crate::common::target_writes::single_quad(&mesh, self.state.size);
         if let Some(mut batch) = self.paint_batch.take() {
             let result = batch.geometry.push(mesh, state);
             self.paint_batch = Some(batch);
@@ -1245,7 +1262,7 @@ impl Context<'_> {
                 }
                 values.extend(shader.vec2("u_dimensions", dimensions.map(|n| n as f32)));
                 values.extend(shader.float("u_yuv_transposed", f32::from(transposed)));
-                values.extend(shader.vec2("u_output_size", self.size.map(|n| n as f32)));
+                values.extend(shader.vec2("u_output_size", self.state.size.map(|n| n as f32)));
                 values.extend(shader.vec2("u_repeat", repeat.map(f32::from)));
                 values.extend(shader.array("u_appearance[0]", &appearance));
                 values.extend(shader.array("u_video[0]", &video));
@@ -1256,7 +1273,7 @@ impl Context<'_> {
                 #[cfg(feature = "profiling")]
                 let trace_data = {
                     let mut data = batch.target.trace_data();
-                    data.logical = self.size;
+                    data.logical = self.state.size;
                     data.source_extent = texture.size();
                     let mut region = scissor.intersect(Scissor::full(batch.target.view.size()));
                     if batch.target.macrotile_extent().is_none()
@@ -1285,7 +1302,7 @@ impl Context<'_> {
                 let result = self.gpu.draw_filtered(
                     native::Draw {
                         target: native::Target::Framebuffer(&batch.target.framebuffer),
-                        size: self.size,
+                        size: self.state.size,
                         program: &shader.program,
                         vertices,
                         instances: None,

@@ -123,7 +123,7 @@ impl Context<'_> {
         mesh::transform_glyphs(
             &mut mesh,
             parent_to_source.inverse(),
-            self.size,
+            self.state.size,
             [opacity; 4],
             at,
         )?;
@@ -158,7 +158,7 @@ impl Context<'_> {
             .lock()
             .unwrap()
             .tessellators
-            .clip(clip, outer, self.size, at, self.mesh_allocation())?;
+            .clip(clip, outer, self.state.size, at, self.mesh_allocation())?;
         self.paint_solid(target, mesh)
     }
     fn paint_solid(
@@ -241,7 +241,7 @@ impl Context<'_> {
             image.layout,
             image.uv_transform(),
             coverage,
-            self.size,
+            self.state.size,
             image.backing.is_some(),
             at,
         )?;
@@ -316,7 +316,7 @@ impl Context<'_> {
                     self.mesh_allocation(),
                     draw,
                     outer,
-                    self.size,
+                    self.state.size,
                     image.uv_transform(),
                     sampling,
                     at,
@@ -358,7 +358,7 @@ impl Context<'_> {
                     (shape, fill, stroke),
                     crate::common::recording_cache::ShapeDependency {
                         transform: outer * transform,
-                        size: self.size,
+                        size: self.state.size,
                         uv: Affine::IDENTITY,
                         color,
                         sampling: Default::default(),
@@ -422,7 +422,7 @@ impl Context<'_> {
                     (shape, fill, stroke),
                     crate::common::recording_cache::ShapeDependency {
                         transform: outer * transform,
-                        size: self.size,
+                        size: self.state.size,
                         uv: Affine::IDENTITY,
                         color: [composite.alpha; 4],
                         sampling: Default::default(),
@@ -456,7 +456,7 @@ impl Context<'_> {
             (shape, fill, stroke),
             crate::common::recording_cache::ShapeDependency {
                 transform: outer * transform,
-                size: self.size,
+                size: self.state.size,
                 uv,
                 color,
                 sampling,
@@ -531,7 +531,7 @@ impl Context<'_> {
         let mut glyphs = self.glyphs.entries.get(&key);
         let dependency = crate::common::recording_cache::GlyphDependency {
             transform: outer * run.transform,
-            size: self.size,
+            size: self.state.size,
             color,
             font: run.font,
         };
@@ -609,7 +609,13 @@ impl Context<'_> {
             if let Some(next_page) = next_page
                 && let Some(previous) = page.replace(next_page)
             {
-                mesh::transform_glyphs(&mut batch, outer * run.transform, self.size, color, at)?;
+                mesh::transform_glyphs(
+                    &mut batch,
+                    outer * run.transform,
+                    self.state.size,
+                    color,
+                    at,
+                )?;
                 crate::common::recording_cache::Glyphs::capture(
                     &mut captured,
                     &mut batch,
@@ -639,8 +645,8 @@ impl Context<'_> {
                 .intersect(Rect::new(
                     0.,
                     0.,
-                    f64::from(self.size[0]),
-                    f64::from(self.size[1]),
+                    f64::from(self.state.size[0]),
+                    f64::from(self.state.size[1]),
                 ));
             if visible.width() <= 0. || visible.height() <= 0. {
                 continue;
@@ -654,7 +660,13 @@ impl Context<'_> {
             batch.quad(bounds, uv)?;
         }
         if let Some(page) = page {
-            mesh::transform_glyphs(&mut batch, outer * run.transform, self.size, color, at)?;
+            mesh::transform_glyphs(
+                &mut batch,
+                outer * run.transform,
+                self.state.size,
+                color,
+                at,
+            )?;
             crate::common::recording_cache::Glyphs::capture(
                 &mut captured,
                 &mut batch,
@@ -732,10 +744,11 @@ impl Context<'_> {
             quality,
             source,
         } = image;
-        if mesh.indices.is_empty() || self.scissor.empty() {
+        if mesh.indices.is_empty() || self.state.scissor.empty() {
             return Ok(());
         }
         let clipped = self
+            .state
             .mesh_clip
             .map(|clip| mesh.clipped(clip, self.mesh_allocation()))
             .transpose()?
@@ -758,8 +771,8 @@ impl Context<'_> {
             &mesh,
             direct,
             [dimensions.width, dimensions.height],
-            self.size,
-            self.scissor,
+            self.state.size,
+            self.state.scissor,
             image.texture().mip_level_count(),
         );
         #[cfg(feature = "profiling")]
@@ -781,12 +794,15 @@ impl Context<'_> {
                         | mesh::DirectPaint::RegionalBc3
                 )
             ) {
-                let scissor = self.scissor.for_vertices(&mesh.vertices, self.size);
+                let scissor = self
+                    .state
+                    .scissor
+                    .for_vertices(&mesh.vertices, self.state.size);
                 let pixels = u64::from(scissor.width) * u64::from(scissor.height);
                 let inner = crate::common::sampling_domain::regional_interior(
                     &mesh,
                     [dimensions.width, dimensions.height],
-                    self.size,
+                    self.state.size,
                     scissor,
                     image.texture().mip_level_count(),
                 );
@@ -820,7 +836,10 @@ impl Context<'_> {
             repeat,
             quality,
             appearance: if direct.is_some() { None } else { appearance },
-            scissor: self.scissor.for_vertices(&mesh.vertices, self.size),
+            scissor: self
+                .state
+                .scissor
+                .for_vertices(&mesh.vertices, self.state.size),
         };
         if let Some(cache) = brush_cache {
             self.reuse_brush(&mut state, cache);
@@ -846,7 +865,7 @@ impl Context<'_> {
             && self.paint_batch.is_none()
             && self.target_writes.pending(target.slot)
             && state.opaque.is_none()
-            && crate::common::target_writes::single_quad(&mesh, self.size)
+            && crate::common::target_writes::single_quad(&mesh, self.state.size)
         {
             crate::profiling::record_paint_domain(crate::profiling::PaintDomain {
                 transparent_quads: 1,

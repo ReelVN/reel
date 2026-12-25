@@ -17,34 +17,25 @@ pub(crate) fn source_scissor(
     source_size: [u32; 2],
     source_storage: [u32; 2],
 ) -> Scissor {
-    let full = Scissor::full(source_size);
-    let Some((context, footprint)) = source_inputs(
+    source_demand(
         drawing,
         group,
         to_output,
         output_size,
+        output,
         source_size,
         source_storage,
-    ) else {
-        return full;
-    };
-    let output = crate::common::effect_resolution::demand(
-        output,
-        output_size,
-        group.effect.as_ref().unwrap().resolution_scale,
-    );
-    required(&context, footprint, output, source_size).unwrap_or(full)
+    )
+    .map_or(Scissor::full(source_size), |demand| demand.draw)
 }
 
 /// Separate logical drawing from all physical texels its sole consumer may read.
 /// The latter includes transparent padding and repeat-addressed filter neighbors.
-#[cfg(all(feature = "gxm", target_os = "vita"))]
 pub(crate) struct SourceDemand {
     pub draw: Scissor,
     pub initialize: Scissor,
 }
 
-#[cfg(all(feature = "gxm", target_os = "vita"))]
 pub(crate) fn source_demand(
     drawing: &FrameDrawing,
     group: &FrameGroup,
@@ -134,7 +125,6 @@ pub(crate) fn required(
 /// physical edge can therefore read the opposite edge; a rectangular write
 /// region must span that complete axis. Keep the untruncated error-bounded
 /// filter range, including logical padding, before rounding to native tiles.
-#[cfg(any(test, all(feature = "gxm", target_os = "vita")))]
 fn initialization(edges: [[f64; 2]; 2], storage: [u32; 2]) -> Option<Scissor> {
     let mut physical = [[0; 2]; 2];
     for axis in 0..2 {

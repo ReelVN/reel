@@ -19,7 +19,7 @@ impl Context<'_> {
         image: &resources::Image,
         coverage: Option<&reel_core::image_coverage::ImageCoverage>,
     ) -> Result<bool, GpuError> {
-        if self.mesh_clip.is_some()
+        if self.state.mesh_clip.is_some()
             || image.yuv.is_some()
             || matches!(
                 target.texture.format(),
@@ -36,7 +36,7 @@ impl Context<'_> {
             image.layout,
             image.uv_transform(),
             coverage,
-            self.size,
+            self.state.size,
             image.backing.is_some(),
             at,
         )?
@@ -82,7 +82,7 @@ impl Context<'_> {
             direct,
             bounded: geometry.bounded_color.paint(direct, image.texture_format),
             opaque: geometry.opaque_paint(direct),
-            scissor: geometry.scissor(self.scissor, self.size),
+            scissor: geometry.scissor(self.state.scissor, self.state.size),
         };
         self.reuse_brush(&mut state, image.brush_cache());
         if let Some(mut pending) = self.instance_batch.take() {
@@ -90,10 +90,10 @@ impl Context<'_> {
                 && pending.state.direct == state.direct
                 && pending.state.bounded == state.bounded
                 && pending.state.opaque == state.opaque
-                && pending.clip == self.scissor
+                && pending.clip == self.state.scissor
                 && pending.geometry.template.same(&geometry.template)
                 && pending.target.slot == target.slot
-                && pending.size == self.size
+                && pending.size == self.state.size
             {
                 if pending.geometry.can_merge(&geometry) {
                     pending.geometry.merge(geometry)?;
@@ -119,8 +119,8 @@ impl Context<'_> {
                 target: target.clone(),
                 geometry,
                 state,
-                size: self.size,
-                clip: self.scissor,
+                size: self.state.size,
+                clip: self.state.scissor,
             });
         }
         Ok(true)

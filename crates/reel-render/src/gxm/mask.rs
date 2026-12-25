@@ -107,7 +107,7 @@ impl Context<'_> {
         definition: &FrameImageMask,
         transform: Affine,
     ) -> Result<Target, GpuError> {
-        let at = self.at;
+        let at = self.state.at;
         let reject = move |record: &'static str| {
             at.map_or_else(
                 || GpuError::Device(record.into()),
@@ -201,13 +201,13 @@ impl Context<'_> {
         values.extend(shader.vec4("u_uv1", [b, d, f, 0.]));
         values.extend(shader.vec4("u_values", definition.parameters[..4].try_into().unwrap()));
         values.extend(shader.vec4("u_flags", [definition.parameters[4], 0., 0., 0.]));
-        values.extend(shader.vec2("u_output_size", self.size.map(|v| v as f32)));
+        values.extend(shader.vec2("u_output_size", self.state.size.map(|v| v as f32)));
         values.extend(shader.int("u_count", definition.program.operations().len() as i32));
         self.programs.quad(
             self.gpu,
             programs::Quad {
                 target: native::Target::Framebuffer(&target.framebuffer),
-                size: self.size,
+                size: self.state.size,
                 shader,
                 textures: &[
                     &images[0].texture,
@@ -271,7 +271,7 @@ impl Context<'_> {
             textures.push(&source.view);
             values.extend(shader.int("u_source", 2));
             values.extend(shader.vec4("u_params", [alpha, 0., 0., 0.]));
-            values.extend(shader.vec4("u_source_uv", source.source_uv(self.size, [0; 2])));
+            values.extend(shader.vec4("u_source_uv", source.source_uv(self.state.size, [0; 2])));
         }
         values.extend(shader.array("u_coordinates[0]", &input.coordinates));
         values.extend(shader.array("u_texels[0]", &texels));
@@ -282,12 +282,12 @@ impl Context<'_> {
         let [a, b, c, d, e, f] = uv.as_coeffs().map(|v| v as f32);
         values.extend(shader.vec4("u_uv0", [a, c, e, 0.]));
         values.extend(shader.vec4("u_uv1", [b, d, f, 0.]));
-        values.extend(shader.vec2("u_output_size", self.size.map(|v| v as f32)));
+        values.extend(shader.vec2("u_output_size", self.state.size.map(|v| v as f32)));
         self.programs.quad(
             self.gpu,
             programs::Quad {
                 target: native::Target::Framebuffer(&target.framebuffer),
-                size: self.size,
+                size: self.state.size,
                 shader,
                 textures: &textures,
                 values: &values,
@@ -369,12 +369,12 @@ impl Context<'_> {
         let [a, b, c, d, e, f] = uv.as_coeffs().map(|v| v as f32);
         values.extend(shader.vec4("u_uv0", [a, c, e, 0.]));
         values.extend(shader.vec4("u_uv1", [b, d, f, 0.]));
-        values.extend(shader.vec2("u_output_size", self.size.map(|v| v as f32)));
+        values.extend(shader.vec2("u_output_size", self.state.size.map(|v| v as f32)));
         self.programs.quad(
             self.gpu,
             programs::Quad {
                 target: native::Target::Framebuffer(&target.framebuffer),
-                size: self.size,
+                size: self.state.size,
                 shader,
                 textures: &images,
                 values: &values,
@@ -396,7 +396,7 @@ impl Context<'_> {
             .images
             .get(&definition.images[simple.image])
             .ok_or_else(|| {
-                self.at.map_or_else(
+                self.state.at.map_or_else(
                     || GpuError::Device("mask image is not resident".into()),
                     |at| GpuError::Unsupported {
                         at,
@@ -416,7 +416,7 @@ impl Context<'_> {
         if let Some((source, alpha)) = composite {
             values.extend(shader.int("u_source", 1));
             values.extend(shader.vec4("u_params", [alpha, 0., 0., 0.]));
-            values.extend(shader.vec4("u_source_uv", source.source_uv(self.size, [0; 2])));
+            values.extend(shader.vec4("u_source_uv", source.source_uv(self.state.size, [0; 2])));
         }
         values.extend(shader.vec4("u_uv0", [a, c, e, 0.]));
         values.extend(shader.vec4("u_uv1", [b, d, f, 0.]));
@@ -438,7 +438,7 @@ impl Context<'_> {
                 image.origin[1] as f32 / image.layout.storage_size[1] as f32,
             ],
         ));
-        values.extend(shader.vec2("u_output_size", self.size.map(|v| v as f32)));
+        values.extend(shader.vec2("u_output_size", self.state.size.map(|v| v as f32)));
         values.extend(shader.vec4("u_texels", image.texture_metadata()[0]));
         for (name, step) in [
             "u_step0", "u_step1", "u_step2", "u_step3", "u_step4", "u_step5", "u_step6", "u_step7",
@@ -456,7 +456,7 @@ impl Context<'_> {
             self.gpu,
             programs::Quad {
                 target: native::Target::Framebuffer(&target.framebuffer),
-                size: self.size,
+                size: self.state.size,
                 shader,
                 textures: &textures[..if composite.is_some() { 2 } else { 1 }],
                 values: &values,

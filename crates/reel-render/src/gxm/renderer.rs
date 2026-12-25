@@ -646,7 +646,7 @@ impl Backend {
                     self.targets.exclude_retained(&prepared.output);
                     self.coverage_targets.exclude_retained(&prepared.output);
                     self.check_native()?;
-                    if let Err(error) = self.submit(frame, prepared, None) {
+                    if let Err(error) = self.submit(frame, prepared) {
                         self.retained.cancel(&frame.key());
                         return Err(error);
                     }
@@ -702,7 +702,6 @@ impl Backend {
         &mut self,
         frame: &RenderFrame,
         prepared: replay::Prepared,
-        presentation: Option<SubmissionId>,
     ) -> Result<(Rc<replay::Prepared>, Rc<native::Fence>), GpuError> {
         let mut queued_frame = frame.clone();
         queued_frame.retain_feedback();
@@ -740,15 +739,12 @@ impl Backend {
             self.effect_results
                 .publish(pending, &self.budgets.transient);
         }
-        for pending in prepared.take_feedback_pending() {
-            self.feedback.publish(pending);
-        }
         self.flights.push_back(Flight {
             fence: fence.clone(),
             frame: queued_frame,
             work: FlightWork::Replay {
                 prepared: prepared.clone(),
-                presentation,
+                presentation: None,
             },
             #[cfg(feature = "profiling")]
             trace: crate::profiling::trace_link(),
@@ -867,11 +863,6 @@ impl RenderBackend for Backend {
     }
     fn configure(&mut self, info: SurfaceInfo) -> Result<(), GpuError> {
         self.check_native()?;
-        if self.info.as_ref().is_some_and(|old| {
-            old.physical_size != info.physical_size || old.surface_epoch != info.surface_epoch
-        }) {
-            self.feedback.reset_live();
-        }
         self.readbacks.cancel_window(None);
         self.images.clear_window();
         self.retained.clear();
@@ -948,7 +939,7 @@ impl RenderBackend for Backend {
             self.next_submission = next;
             #[cfg(feature = "profiling")]
             crate::profiling::trace_submission(id.0);
-            let (_, fence) = self.submit(frame, prepared, Some(id))?;
+            let (prepared, fence) = self.submit(frame, prepared)?;
             #[cfg(feature = "profiling")]
             if let Some(completion) = completion {
                 completion
@@ -962,6 +953,14 @@ impl RenderBackend for Backend {
                 let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Present);
                 self.context.present().map_err(native_error)?;
             }
+            let FlightWork::Replay { presentation, .. } =
+                &mut self.flights.back_mut().unwrap().work
+            else {
+                unreachable!("submitted frame")
+            };
+            *presentation = Some(id);
+            self.feedback
+                .accept(frame.surface_epoch(), prepared.take_feedback_pending());
             Ok(PresentOutcome::PresentAccepted(frame.frame_id()))
         })();
         #[cfg(feature = "profiling")]
@@ -1106,7 +1105,7 @@ impl crate::capture::CaptureBackend for Backend {
         let _feedback = frame.drawing().capture_feedback();
         let mut prepared = self.prepare(frame, size, true)?;
         prepared.readback = Some(self.readbacks.lease(&wake));
-        let (prepared, fence) = self.submit(frame, prepared, None)?;
+        let (prepared, fence) = self.submit(frame, prepared)?;
         wake.wake();
         Ok(Capture {
             prepared: Some(prepared),

@@ -212,7 +212,7 @@ impl Context<'_> {
         coverage: Option<&reel_core::image_coverage::ImageCoverage>,
         at: RecordLocation,
     ) -> Result<bool, GpuError> {
-        if self.mesh_clip.is_some()
+        if self.state.mesh_clip.is_some()
             || image.kind != 0.
             || target.view.format() == native::TextureFormat::Coverage8
             || batch.instances.len() < quad_instances::MIN_INSTANCES
@@ -226,7 +226,7 @@ impl Context<'_> {
             image.layout,
             image.uv_transform(),
             coverage,
-            self.size,
+            self.state.size,
             image._backing.is_some(),
             at,
         )?
@@ -277,7 +277,7 @@ impl Context<'_> {
             sampling,
             bounded,
             opaque,
-            geometry.scissor(self.scissor, self.size),
+            geometry.scissor(self.state.scissor, self.state.size),
         );
         state.monochrome = crate::common::appearance::monochrome_adjustment(
             state.sampling,
@@ -286,10 +286,10 @@ impl Context<'_> {
         );
         if let Some(mut pending) = self.instance_batch.take() {
             if pending.state.same_instance_paint(&state)
-                && pending.clip == self.scissor
+                && pending.clip == self.state.scissor
                 && pending.geometry.template.same(&geometry.template)
                 && pending.target.slot == target.slot
-                && pending.size == self.size
+                && pending.size == self.state.size
             {
                 if pending.geometry.can_merge(&geometry) {
                     pending.geometry.merge(geometry)?;
@@ -316,8 +316,8 @@ impl Context<'_> {
             target: target.clone(),
             geometry,
             state,
-            size: self.size,
-            clip: self.scissor,
+            size: self.state.size,
+            clip: self.state.scissor,
         });
         Ok(true)
     }

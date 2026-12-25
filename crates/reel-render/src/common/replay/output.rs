@@ -5,7 +5,6 @@ use super::{
     FrameEffect, GpuError, GroupEffects, RecordLocation, Scissor, Scope, Stream, TerminalEffect,
 };
 use crate::common::{feedback, offscreen};
-use reel_core::budget::BudgetPool;
 use reel_ui::{core::WidgetId, frame::FrameFeedback, imaging::MaskMode};
 
 pub(crate) struct EffectOptions {
@@ -113,7 +112,7 @@ impl<'a, T> Stream<'a, T> {
             }
             if let Some(last) = group.scheduled {
                 let paint = DeferredPaint::View {
-                    view,
+                    view: Some(view),
                     composite: group.composite,
                     invert: group.invert,
                 };
@@ -254,25 +253,20 @@ impl FeedbackPass<'_> {
         cache: &feedback::Cache<T>,
         plan: &offscreen::Plan,
         quality: [u32; 2],
-        transient: &BudgetPool,
+        surface: reel_core::identity::SurfaceEpoch,
         provenance: &mut feedback::CaptureProvenance,
     ) -> Result<(feedback::Grid, feedback::Request<T>, bool), GpuError> {
         let excluded = provenance.source_excluded(self.checkpoint, self.drawing, self.commands);
         let grid = feedback::Grid::new(
             self.feedback,
+            surface,
             self.size,
             plan.storage_size(self.size),
             quality,
             self.transform,
         );
-        let request = cache.begin_frame(
-            self.owner,
-            self.feedback,
-            grid,
-            self.drawing,
-            self.mode,
-            transient,
-        )?;
+        let request =
+            cache.begin_frame(self.owner, self.feedback, grid, self.drawing, self.mode)?;
         if self.mode == feedback::Mode::Capture && excluded {
             return Err(GpuError::Readback(
                 "capture exclusion inside feedback".into(),

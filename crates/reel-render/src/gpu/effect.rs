@@ -268,8 +268,8 @@ impl GroupEffects for Context<'_> {
         };
         let probe = pass.probe(
             &view,
-            self.size,
-            self.scissor,
+            self.state.size,
+            self.state.scissor,
             &self.offscreen,
             self.effect_quality(),
         )?;
@@ -329,7 +329,7 @@ impl GroupEffects for Context<'_> {
     }
 
     fn effect_raster(&self) -> ([u32; 2], Scissor) {
-        (self.size, self.scissor)
+        (self.state.size, self.state.scissor)
     }
 
     fn encode_effect(
@@ -578,7 +578,7 @@ impl GroupEffects for Context<'_> {
             self.target()?
         };
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::SourceComposite);
-        if self.scissor.empty() {
+        if self.state.scissor.empty() {
             return Ok(output);
         }
         self.ensure_sampled(&low.view);
@@ -601,7 +601,7 @@ impl GroupEffects for Context<'_> {
         ));
         words[8..12].copy_from_slice(&uv.map(f32::to_bits));
         words[12..16].copy_from_slice(
-            &crate::common::source_view::uv_mapping(self.size, mask.storage_size(), [0; 2])
+            &crate::common::source_view::uv_mapping(self.state.size, mask.storage_size(), [0; 2])
                 .map(f32::to_bits),
         );
         words[16..20].copy_from_slice(&bounds.map(f32::to_bits));
@@ -626,9 +626,16 @@ impl GroupEffects for Context<'_> {
             multiview_mask: None,
             occlusion_query_set: None,
         });
-        pass.set_viewport(0., 0., self.size[0] as f32, self.size[1] as f32, 0., 1.);
+        pass.set_viewport(
+            0.,
+            0.,
+            self.state.size[0] as f32,
+            self.state.size[1] as f32,
+            0.,
+            1.,
+        );
         pass.set_pipeline(pipeline);
-        self.scissor.apply(&mut pass);
+        self.state.scissor.apply(&mut pass);
         pass.set_bind_group(0, &group, &[offset]);
         pass.draw(0..3, 0..1);
         drop(pass);

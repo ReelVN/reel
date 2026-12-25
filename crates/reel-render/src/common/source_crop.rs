@@ -37,6 +37,7 @@ impl Crop {
         self.physical.is_some() && self.origin == [0; 2]
     }
 
+    #[cfg(feature = "profiling")]
     pub(crate) fn canonical_storage(self) -> [u32; 2] {
         self.physical.unwrap_or(self.logical)
     }

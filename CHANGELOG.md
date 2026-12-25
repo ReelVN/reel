@@ -4,6 +4,7 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Effect feedback now advances only after a successful presentation or an accepted headless submission. A rejected frame no longer changes the next frame or reports a successful presentation.
 - WGPU now uploads dynamic shader parameters by frame. The profiling field `EffectInputPlans::idle_target_bindings_released` was removed along with the per-effect buffers.
 - Rust hosts now call `source.compile(resources, info, transitions, limits, pool)` to produce a live `RenderFrame`. The `FrameBuild` stepping API has been removed. Frame context text uses `String`.
 - Rust renderers read borrowed `Commands` from drawings and masks. Use `at`, `get`, `slice` or `iter` to resolve payloads. External draws are represented by `FrameDraw::External`.
