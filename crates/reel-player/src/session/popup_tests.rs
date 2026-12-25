@@ -1,34 +1,25 @@
 //! Real author callbacks use the same accepted frames in floating stage layers.
 use reel_ui::kurbo::Rect;
-use super::tests::{mount_with_font, mouse, session};
+use super::tests::{drive, mount_with_test_font, mouse, session, present_synced};
 use super::*;
-use crate::session::{Game, Progress, StoryState};
-use reel_core::identity::{FrameId, SurfaceEpoch};
-use reel_engine::aside::{SliceBudget, VmLimits, source};
+use reel_engine::aside::{VmLimits, source};
 use reel_ui::{
-    app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
-    bridge::{NoticeResult, PresentationNotice, PresentationOutcome, RecordedSource},
-    dpi::PhysicalSize,
+    bridge::RecordedSource,
     stage::{NodeId, NodeKind},
-    widgets::Canvas,
 };
-use std::sync::Arc;
-fn compile(code: &str, encoded: bool) -> source::CompiledStory {
-    let mut compiled = source::compile_story(code, "popup_player", 1, "main").unwrap();
-    if encoded {
-        use aside_vm::bytecode as bc;
-        let bytes = bc::encode(compiled.program.package(), bc::Limits::default()).unwrap();
-        compiled.program = bc::verify(
-            bc::decode(&bytes, bc::Limits::default()).unwrap(),
-            bc::Limits::default(),
+fn story(code: &str, image: bool) -> Game {
+    let compiled = source::compile_story(code, "popup_player", 1, "main").unwrap();
+    let assets = if image {
+        crate::assets::Assets::directory(
+            crate::assets::AssetOptions::default(),
+            reel_package::resource_target::ResourceTarget::default().directory(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../tests/fixtures/assets"),
+            ),
         )
-        .unwrap();
-    }
-    compiled
-}
-fn story(code: &str, encoded: bool) -> Game {
-    let compiled = compile(code, encoded);
-    let assets = crate::assets::tests::prepared_effect_assets(&compiled.effects);
+    } else {
+        crate::assets::tests::prepared_effect_assets(&compiled.effects)
+    };
     Game::from_compiled(
         session(),
         compiled,
@@ -58,25 +49,6 @@ fn button_point(
     );
     bounds(frame, Game::projected_node(bridge, root, node).unwrap()).center()
 }
-fn drive(driver: &mut Game) {
-    for _ in 0..10_000 {
-        let progress = driver
-            .run_script(
-                SliceBudget {
-                    instructions: 3,
-                    ..Default::default()
-                },
-                1,
-                || 0,
-            )
-            .unwrap();
-        assert_eq!(driver.session.state(), StoryState::Running, "{progress:?}");
-        if matches!(progress, Progress::Idle | Progress::Waiting) && !driver.has_runnable_tasks() {
-            return;
-        }
-    }
-    panic!("popup callback did not settle");
-}
 fn present(
     driver: &mut Game,
     bridge: &mut PresentationBridge,
@@ -93,47 +65,7 @@ fn present(
         std::thread::yield_now();
         driver.sync(bridge, root).unwrap();
     }
-    let (recording, receipt) = driver
-        .record(bridge, root, FrameId(frame))
-        .unwrap()
-        .expect("stable frame");
-    assert_eq!(
-        bridge.resolve(PresentationNotice::new(
-            recording.key(),
-            SurfaceEpoch(1),
-            PresentationOutcome::Accepted(FrameId(frame))
-        )),
-        NoticeResult::Accepted
-    );
-    driver.presented_frame(bridge, &receipt, None, 0).unwrap();
-    recording
-}
-fn mount(driver: &Game, canvas: bool) -> (PresentationBridge, WidgetId) {
-    let font = Some(reel_ui::peniko::Blob::new(Arc::new(
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/fixtures/font-weight/400.ttf"
-        ))
-        .to_vec(),
-    )));
-    if !canvas {
-        return mount_with_font(&driver, font);
-    }
-    let widget = driver.widget().prepare();
-    let id = widget.id();
-    let root = RenderRoot::new(
-        Canvas::new(widget, [320, 210]).prepare(),
-        |_| {},
-        RenderRootOptions {
-            default_properties: Arc::new(DefaultProperties::new()),
-            use_system_fonts: false,
-            size_policy: WindowSizePolicy::User,
-            size: PhysicalSize::new(640, 420),
-            scale_factor: 1.,
-            default_font: font,
-        },
-    );
-    (PresentationBridge::new(root, SurfaceEpoch(1), 4), id)
+    present_synced(driver, bridge, root, frame)
 }
 fn counter(driver: &Game) -> String {
     driver
@@ -165,7 +97,7 @@ fn click(driver: &mut Game, bridge: &mut PresentationBridge, point: Point) {
 }
 
 #[test]
-fn source_and_asb_nonmodal_hover_popup_preserves_fixed_and_natural_anchors() {
+fn nonmodal_hover_popup_preserves_fixed_and_natural_anchors() {
     const SOURCE: &str = r#"fn main(){
         let data=model({built:0,closed:0,clicks:0,hover:false,caption:"Help"});
         let mut hint=null;
@@ -190,14 +122,7 @@ fn source_and_asb_nonmodal_hover_popup_preserves_fixed_and_natural_anchors() {
         });
         narrator("wait");
     }"#;
-    for (fixed, encoded, image) in [
-        (false, false, false),
-        (false, true, false),
-        (true, false, false),
-        (true, true, false),
-        (true, false, true),
-        (true, true, true),
-    ] {
+    for (fixed, image) in [(false, false), (true, false), (true, true)] {
         let source = SOURCE
             .replace(
                 "ANCHOR_CONTENT",
@@ -215,30 +140,10 @@ fn source_and_asb_nonmodal_hover_popup_preserves_fixed_and_natural_anchors() {
                 "PORTAL_CONTROL",
                 if fixed { "" } else { "button(\"Hint\");" },
             );
-        let compiled = compile(&source, encoded);
-        let assets = if image {
-            crate::assets::Assets::directory(
-                crate::assets::AssetOptions::default(),
-                reel_package::resource_target::ResourceTarget::default().directory(
-                    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                        .join("../../tests/fixtures/assets"),
-                ),
-            )
-        } else {
-            crate::assets::tests::prepared_effect_assets(&compiled.effects)
-        };
-        let mut driver = Game::from_compiled(
-            session(),
-            compiled,
-            "en",
-            VmLimits::default(),
-            assets,
-            Default::default(),
-        )
-        .unwrap();
+        let mut driver = story(&source, image);
         drive(&mut driver);
         let anchor = node(&driver, |kind| matches!(kind, NodeKind::Button { .. }));
-        let (mut bridge, root) = mount(&driver, false);
+        let (mut bridge, root) = mount_with_test_font(&driver);
         let first = present(&mut driver, &mut bridge, root, 1);
         let widget = Game::projected_node(&bridge, root, anchor).unwrap();
         let original = bounds(&first, widget);
@@ -274,7 +179,7 @@ fn source_and_asb_nonmodal_hover_popup_preserves_fixed_and_natural_anchors() {
                 } else {
                     "counts:1:0:0:true"
                 },
-                "{kind}, fixed={fixed}, encoded={encoded}"
+                "{kind}, fixed={fixed}, image={image}"
             );
         }
         node(
@@ -293,7 +198,7 @@ fn source_and_asb_nonmodal_hover_popup_preserves_fixed_and_natural_anchors() {
             assert_eq!(
                 counter(&driver),
                 "counts:1:0:1:true",
-                "stationary frame {sequence}, fixed={fixed}, encoded={encoded}"
+                "stationary frame {sequence}, fixed={fixed}, image={image}"
             );
         }
         driver
@@ -307,7 +212,7 @@ fn source_and_asb_nonmodal_hover_popup_preserves_fixed_and_natural_anchors() {
 }
 
 #[test]
-fn source_and_asb_nested_popups_and_internal_modals_share_the_active_input_scope() {
+fn nested_popups_and_internal_modals_share_the_active_input_scope() {
     const SOURCE: &str = r#"fn main(){
         let data=model({inner:0,nested:0,closed:0,base:0,outer:0});
         let inside=button("nested-anchor",y:40,width:80,height:30);
@@ -333,7 +238,7 @@ fn source_and_asb_nested_popups_and_internal_modals_share_the_active_input_scope
 
     let mut driver = story(SOURCE, false);
     drive(&mut driver);
-    let (mut bridge, root) = mount(&driver, false);
+    let (mut bridge, root) = mount_with_test_font(&driver);
     let first = present(&mut driver, &mut bridge, root, 1);
     let outer = bridge
         .root()

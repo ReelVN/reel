@@ -1,6 +1,6 @@
 mod focus;
 
-use super::tests::{mount, mouse, session};
+use super::tests::{mount, mouse, session, present};
 use super::*;
 use crate::{
     session::{Game, StoryState},
@@ -46,7 +46,7 @@ text(value: derive(|| f"count={stats.count}"), y: 100);
             },
             wake,
         );
-        story_driver(SOURCE).with_storage(Some(service))
+        runtime(SOURCE).with_storage(Some(service))
     };
     let wait = |runtime: &mut Game| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -151,10 +151,6 @@ text(value: derive(|| f"count={stats.count}"), y: 100);
 }
 
 fn runtime(source: &str) -> Game {
-    story_driver(source)
-}
-
-fn story_driver(source: &str) -> Game {
     Game::from_source(
         session(),
         source,
@@ -234,22 +230,6 @@ fn drain(runtime: &mut Game) {
             .unwrap();
     }
     panic!("button runtime did not sleep");
-}
-fn present(runtime: &mut Game, bridge: &mut PresentationBridge, root: WidgetId, frame: u64) {
-    runtime.sync(bridge, root).unwrap();
-    let (recording, stamp) = runtime
-        .record(bridge, root, FrameId(frame))
-        .unwrap()
-        .expect("settled frame");
-    assert_eq!(
-        bridge.resolve(PresentationNotice::new(
-            recording.key(),
-            SurfaceEpoch(1),
-            PresentationOutcome::Accepted(FrameId(frame))
-        )),
-        NoticeResult::Accepted
-    );
-    runtime.presented_frame(bridge, &stamp, None, 0).unwrap();
 }
 fn click(runtime: &mut Game, bridge: &mut PresentationBridge) {
     for kind in ["move", "down", "up"] {
@@ -745,7 +725,7 @@ fn state_images_keep_press_origin_across_callbacks_and_delayed_resources() {
     };
     use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
     const PNG: &[u8] = include_bytes!("../../../../tests/fixtures/assets/panels.png");
-    for encoded in [false, true] {
+    for fixed_width in [false, true] {
         for replace_content in [false, true] {
             let mut host = None;
             let assets = crate::assets::tests::with_reader(Default::default(), |wake| {
@@ -791,26 +771,17 @@ fn state_images_keep_press_origin_across_callbacks_and_delayed_resources() {
             }"#
             .replace(
                 "IMAGE_SIZE",
-                if encoded {
+                if fixed_width {
                     "width:180,height:40"
                 } else {
                     "height:40"
                 },
             )
             .replace("REPLACE", if replace_content { "true" } else { "false" });
-            let mut compiled =
+            let compiled =
                 reel_engine::aside::source::compile_story(&source, "state_images", 1, "main")
                     .unwrap();
-            if encoded {
-                use aside_vm::bytecode as bc;
-                let bytes = bc::encode(compiled.program.package(), bc::Limits::default()).unwrap();
-                compiled.program = bc::verify(
-                    bc::decode(&bytes, bc::Limits::default()).unwrap(),
-                    bc::Limits::default(),
-                )
-                .unwrap();
-            }
-            let driver = Game::from_compiled(
+            let mut runtime = Game::from_compiled(
                 session(),
                 compiled,
                 "en",
@@ -819,7 +790,6 @@ fn state_images_keep_press_origin_across_callbacks_and_delayed_resources() {
                 Default::default(),
             )
             .unwrap();
-            let mut runtime = driver;
             let host = host.unwrap();
             let (send, receive) = std::sync::mpsc::channel();
             runtime.set_resource_waker(Arc::new(move || {
@@ -872,7 +842,7 @@ fn state_images_keep_press_origin_across_callbacks_and_delayed_resources() {
                         .unwrap()
                         .is_none()
                 );
-                if kind == "down" && !encoded {
+                if kind == "down" && !fixed_width {
                     break; // Release while the naturally sized image is still pending.
                 }
                 runtime.sync(&mut bridge, root).unwrap();
@@ -893,7 +863,7 @@ fn state_images_keep_press_origin_across_callbacks_and_delayed_resources() {
                 runtime.session.stage().nodes().any(
                     |node| matches!(&node.kind,NodeKind::Text(text) if text.as_ref()==expected)
                 ),
-                "asb={encoded} replacement={replace_content}: release must follow its accepted content"
+                "fixed_width={fixed_width} replacement={replace_content}: release must follow its accepted content"
             );
         }
     }

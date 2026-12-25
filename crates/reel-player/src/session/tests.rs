@@ -2,7 +2,7 @@ use super::*;
 use reel_core::identity::{FrameId, SurfaceEpoch};
 use reel_ui::{
     app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
-    bridge::{NoticeResult, PresentationNotice, PresentationOutcome},
+    bridge::{NoticeResult, PresentationNotice, PresentationOutcome, RecordedSource},
     dpi::{PhysicalPosition, PhysicalSize},
 };
 use std::sync::Arc;
@@ -45,6 +45,63 @@ pub(super) fn accept(ui: &mut Game, bridge: &mut PresentationBridge, root: Widge
     );
     ui.accept_view(bridge, &stamp);
 }
+pub(super) fn mount_with_test_font(driver: &Game) -> (PresentationBridge, WidgetId) {
+    let data = include_bytes!("../../../../tests/fixtures/font-weight/400.ttf").to_vec();
+    mount_with_font(driver, Some(data.into()))
+}
+
+pub(super) fn drive(driver: &mut Game) {
+    for _ in 0..10_000 {
+        let progress = driver
+            .run_script(
+                reel_engine::aside::SliceBudget {
+                    instructions: 1,
+                    ..Default::default()
+                },
+                1,
+                || 0,
+            )
+            .unwrap();
+        assert_eq!(driver.session.state(), StoryState::Running, "{progress:?}");
+        if matches!(progress, Progress::Idle | Progress::Waiting) && !driver.has_runnable_tasks() {
+            return;
+        }
+    }
+    panic!("input callback did not settle");
+}
+
+pub(super) fn present(
+    driver: &mut Game,
+    bridge: &mut PresentationBridge,
+    root: WidgetId,
+    frame: u64,
+) -> RecordedSource {
+    driver.sync(bridge, root).unwrap();
+    present_synced(driver, bridge, root, frame)
+}
+
+pub(super) fn present_synced(
+    driver: &mut Game,
+    bridge: &mut PresentationBridge,
+    root: WidgetId,
+    frame: u64,
+) -> RecordedSource {
+    let (recording, receipt) = driver
+        .record(bridge, root, FrameId(frame))
+        .unwrap()
+        .expect("stable frame");
+    assert_eq!(
+        bridge.resolve(PresentationNotice::new(
+            recording.key(),
+            SurfaceEpoch(1),
+            PresentationOutcome::Accepted(FrameId(frame))
+        )),
+        NoticeResult::Accepted
+    );
+    driver.presented_frame(bridge, &receipt, None, 0).unwrap();
+    recording
+}
+
 #[test]
 fn feedback_receipt_permits_controls_but_capture_needs_a_complete_frame() {
     let mut ui = Game::empty(

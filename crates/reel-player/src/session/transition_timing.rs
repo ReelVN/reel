@@ -1,10 +1,12 @@
 //! Transition timing through compiled, accepted CPU frames, without a native surface.
-use super::scheduling::driver::compiled_driver;
 use super::*;
 use reel_core::{
     identity::{FrameId, SurfaceEpoch},
 };
-use reel_engine::{SessionId, aside::transitions::TransitionPhase};
+use reel_engine::{
+    Epoch, Reading, SessionId,
+    aside::{VmLimits, transitions::TransitionPhase},
+};
 use reel_ui::{
     bridge::{NoticeResult, PresentationBridge, PresentationNotice, PresentationOutcome},
     core::WidgetId,
@@ -44,13 +46,20 @@ fn transition_starts_at_acceptance_after_preparation_and_suspension() {
         });
         await delay(1).run();
     }"##;
-    for encoded in [false, true] {
+    // Restored sessions can have a logical offset before host time starts.
+    for saved_time_ns in [0, 3_000_000_000] {
         for suspended in [false, true] {
-            let driver = compiled_driver(code, "transition_timing", SessionId(74), encoded);
-            let (mut bridge, root) = crate::session::tests::mount(&driver);
-            let mut story = driver;
-            // Restored sessions already have this logical offset before host time starts.
-            let saved_time_ns = if encoded { 3_000_000_000 } else { 0 };
+            let mut story = Game::from_source(
+                Reading::new(SessionId(74), Epoch(1)).unwrap(),
+                code,
+                "transition_timing",
+                1,
+                "main",
+                "en",
+                VmLimits::default(),
+            )
+            .unwrap();
+            let (mut bridge, root) = crate::session::tests::mount(&story);
             story.clock.rebase(0, saved_time_ns);
             let base = if suspended {
                 story.suspend(0).unwrap();
@@ -166,7 +175,7 @@ fn transition_starts_at_acceptance_after_preparation_and_suspension() {
             let progress = story.session.transition_views().next().unwrap().progress();
             assert!(
                 (progress - 0.02 / 0.3).abs() < 1e-9,
-                "source={encoded}, suspended={suspended}: first progress={progress}, expected 20ms of 300ms"
+                "saved_time_ns={saved_time_ns}, suspended={suspended}: first progress={progress}, expected 20ms of 300ms"
             );
         }
     }

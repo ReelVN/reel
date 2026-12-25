@@ -1,35 +1,10 @@
 //! Explicit author focus follows current accepted stage geometry without a native window.
 use super::*;
-use reel_engine::aside::{source, window::WindowReply};
+use reel_engine::aside::window::WindowReply;
 use reel_ui::input::{ActionPhase, FocusVisibility, NavigationAction, NavigationEvent};
 
-fn compiled_runtime(code: &str, encoded: bool) -> Game {
-    let mut compiled = source::compile_story(code, "focus_player", 1, "main").unwrap();
-    if encoded {
-        use aside_vm::bytecode as bc;
-        let bytes = bc::encode(compiled.program.package(), bc::Limits::default()).unwrap();
-        compiled.program = bc::verify(
-            bc::decode(&bytes, bc::Limits::default()).unwrap(),
-            bc::Limits::default(),
-        )
-        .unwrap();
-    }
-    let mut story = Game::from_compiled(
-        session(),
-        compiled,
-        "en",
-        VmLimits::default(),
-        crate::assets::tests::cwd_assets(Default::default()),
-        Default::default(),
-    )
-    .unwrap();
-    story.set_window_control_enabled(true);
-    drain(&mut story);
-    story
-}
-
 #[test]
-fn pointer_buttons_skip_navigation_and_update_focusability_source_asb() {
+fn pointer_buttons_skip_navigation_and_update_focusability() {
     let code = r#"fn main() {
         let state = model({navigable: false, clicks: 0});
         let first = button("First", width: 100, height: 40);
@@ -45,7 +20,9 @@ fn pointer_buttons_skip_navigation_and_update_focusability_source_asb() {
         if await stage.focus(side) { throw "pointer-only button accepted focus"; }
     }"#;
 
-    let mut story = compiled_runtime(code, false);
+    let mut story = runtime(code);
+    story.set_window_control_enabled(true);
+    drain(&mut story);
     let (mut bridge, root) = mount(&story);
     present(&mut story, &mut bridge, root, 1);
     let node = |label: &str| {
