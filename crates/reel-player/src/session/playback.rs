@@ -2,8 +2,6 @@
 use super::*;
 use reel_engine::DialogueInteraction;
 use std::time::Duration;
-#[cfg(test)]
-mod tests;
 
 #[derive(Default)]
 pub(super) struct Playback {

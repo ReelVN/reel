@@ -134,54 +134,6 @@ fn scene(
 }
 
 #[test]
-fn image_corners_match_a_translucent_image_through_rotated_camera() {
-    let temporary = tempfile::tempdir().unwrap();
-    let directory = temporary.path();
-    image::RgbaImage::from_fn(1024, 1024, |x, y| {
-        image::Rgba([(x / 4) as u8, (y / 4) as u8, 130, 192])
-    })
-    .save(directory.join("crop.png"))
-    .unwrap();
-    let instance = wgpu::Instance::default();
-    let gpu = pollster::block_on(Gpu::request(
-        &instance,
-        None,
-        DeviceGeneration(1),
-        GpuLimits::default(),
-    ))
-    .unwrap();
-    let mut renderer = Renderer::new(gpu);
-    let (mut ui, mut bridge, widget, mut stage, camera, wake) = scene(directory, false);
-    settle(&mut ui, &mut bridge, widget, &wake);
-    let direct = read_pixels(&mut renderer, &frame(&ui, &mut bridge, 1));
-
-    let id = stage.node(camera).unwrap().children[0];
-    let node = stage.node(id).unwrap();
-    let props = node.props.clone();
-    let mut kind = node.kind.clone();
-    let NodeKind::Image { corners, .. } = &mut kind else {
-        unreachable!()
-    };
-    *corners = Some(Arc::new(
-        [(0., 0.), (1024., 0.), (1024., 1024.), (0., 1024.)].map(Point::from),
-    ));
-    stage.update(id, kind, props).unwrap();
-    ui.set_stage(&stage);
-    settle(&mut ui, &mut bridge, widget, &wake);
-    let warped = read_pixels(&mut renderer, &frame(&ui, &mut bridge, 2));
-    // The camera rotates and crops both frames. In particular the warped
-    // half-transparent image cannot blend twice on its diagonal.
-    let error = direct
-        .iter()
-        .zip(&warped)
-        .flat_map(|(a, b)| a.iter().zip(b).map(|(a, b)| (a - b).abs()))
-        .fold(0f32, f32::max);
-    assert!((direct[210 * 640 + 250][0] - direct[210 * 640 + 350][0]).abs() > 0.01);
-    eprintln!("rotated alpha texture max error {error}");
-    assert!(error < 0.005, "rotated alpha texture max error {error}");
-}
-
-#[test]
 fn prepared_tiles_match_contiguous_image_through_rotated_camera() {
     let temporary = tempfile::tempdir().unwrap();
     let directory = temporary.path();

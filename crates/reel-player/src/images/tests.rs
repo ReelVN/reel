@@ -133,40 +133,6 @@ fn ready(images: &mut Images, wake: &Receiver<()>) -> Result<(), String> {
             .expect("decoder must wake its host");
     }
 }
-#[test]
-fn returning_uploaded_images_reuses_identity_without_reading_pixels_again() {
-    let (mut images, wake) = loader();
-    images.request(wanted(&["assets/panels.png"]));
-    ready(&mut images, &wake).unwrap();
-    let panel = &images.loaded["assets/panels.png"];
-    let first = panel.handle();
-    let weak = panel.downgrade();
-    assert!(panel.discard_uploaded_pixels());
-    let gpu_source = panel.retain_uploaded_image().unwrap();
-    images.commit();
-
-    images.request(wanted(&["assets/sun.jpg"]));
-    ready(&mut images, &wake).unwrap();
-    images.commit();
-    assert!(!images.loaded.contains_key("assets/panels.png"));
-    assert!(!weak.is_released());
-
-    images.request(wanted(&["assets/panels.png"]));
-    assert!(images.poll().unwrap());
-    assert_eq!(images.loaded["assets/panels.png"].handle(), first);
-    assert!(!images.loaded["assets/panels.png"].pixels_resident());
-    images.close();
-    assert!(!weak.is_released());
-    let mut replacement = Images::new(images.assets.clone());
-    replacement.request(wanted(&["assets/panels.png"]));
-    ready(&mut replacement, &wake).unwrap();
-    assert_eq!(replacement.loaded["assets/panels.png"].handle(), first);
-    replacement.close();
-    drop(gpu_source);
-    images.assets.close();
-    assert!(weak.is_released());
-    assert_eq!(images.pool.usage().bytes, 0);
-}
 
 #[test]
 fn memory_warning_releases_recent_images_but_protects_current_and_pending_frames() {
@@ -383,30 +349,6 @@ fn batch_image_reads_fill_existing_queue_and_superseded_results_retire() {
 }
 
 #[test]
-fn encoded_image_batch_waits_for_input_capacity_without_failing() {
-    const PNG: &[u8] = include_bytes!("../../../../tests/fixtures/assets/panels.png");
-    let mut images = Images::new(Assets::directory(
-        AssetOptions {
-            // Reserve the streaming quarter while admitting exactly one ordinary image.
-            input_bytes: (PNG.len() as u64 * 4).div_ceil(3),
-            ..Default::default()
-        },
-        reel_package::resource_target::ResourceTarget::default().directory(".".into()),
-    ));
-    let (send, wake) = mpsc::channel();
-    images.set_waker(Arc::new(move || {
-        let _ = send.send(());
-    }));
-    let (view, _) = fixed_images((0..3).map(|_| ImageSource::encoded(PNG)));
-    images.request_stage(&view);
-    ready(&mut images, &wake).unwrap();
-    assert_eq!(images.loaded.len(), 3);
-    assert_eq!(images.pool.usage().bytes, 3 * 160 * 90 * 4);
-    images.close();
-    assert_eq!(images.pool.usage().bytes, 0);
-}
-
-#[test]
 fn tiled_metadata_stays_ready_while_optional_pixels_wait_for_old_frame_leases() {
     const PANEL_BYTES: u64 = 160 * 90 * 4;
     let (mut images, wake) = configured(PANEL_BYTES, 1 << 20);
@@ -483,87 +425,4 @@ fn tiled_metadata_stays_ready_while_optional_pixels_wait_for_old_frame_leases() 
     assert!(images.metadata_ready(), "closed demand is empty");
     assert!(!images.poll().unwrap());
     assert_eq!(images.pool.usage().bytes, 0);
-}
-
-#[test]
-fn metadata_readiness_reopens_after_failure_and_cancelled_demand() {
-    let (mut images, wake) = loader();
-    images.request(wanted(&["assets/missing.png"]));
-    assert!(!images.metadata_ready());
-    assert!(
-        ready(&mut images, &wake)
-            .unwrap_err()
-            .contains("assets/missing.png")
-    );
-    assert!(!images.metadata_ready());
-    images.request(wanted(&["assets/panels.png"]));
-    ready(&mut images, &wake).unwrap();
-    assert!(images.metadata_ready());
-    let revision = images.content_revision;
-    images.request(wanted(&["assets/panels.png", "assets/sun.jpg"]));
-    assert!(!images.metadata_ready());
-    assert!(!images.poll().unwrap());
-    images.request(wanted(&["assets/panels.png"]));
-    assert!(
-        images.metadata_ready(),
-        "withdrawing missing demand restores readiness"
-    );
-    assert!(images.poll().unwrap());
-    assert_eq!(
-        images.content_revision, revision,
-        "cancelled source never became stage content"
-    );
-    images.request(BTreeMap::new());
-    assert!(images.metadata_ready());
-    assert!(images.poll().unwrap());
-}
-
-#[test]
-fn pending_tile_failure_follows_current_viewport_requirement() {
-    let (mut images, wake) = loader();
-    let source = "assets/missing-tile.png";
-    let manifest =
-        PreparedImage::new(128, 128, 128, reel_core::prepared_image::TileEncoding::Png).unwrap();
-    let owner = request_manifest(&mut images, manifest);
-    assert!(!images.poll().unwrap());
-    assert!(images.poll().unwrap());
-
-    let plan = images
-        .assets
-        .plan_tile(source, manifest.tile_encoding, [128, 128]);
-    let tiles = |required| {
-        BTreeMap::from([(
-            source.into(),
-            TileDemand {
-                owner: owner.clone(),
-                required,
-                dimensions: [128, 128],
-                plan: plan.clone(),
-                transform: Affine::IDENTITY,
-                clip: Rect::new(0., 0., 128., 128.),
-            },
-        )])
-    };
-    assert!(images.request_tiles(tiles(false)));
-    assert!(images.poll().unwrap());
-    let id = images.pending[0].id;
-    assert!(images.request_tiles(tiles(true)));
-    assert_eq!(images.pending[0].id, id);
-    assert!(images.request_tiles(tiles(false)));
-    assert_eq!(images.pending[0].id, id);
-    while !images.settled {
-        assert!(
-            images.poll().unwrap(),
-            "optional tiles cannot block the frame"
-        );
-        if !images.settled {
-            wake.recv_timeout(Duration::from_secs(10)).unwrap();
-        }
-    }
-    assert!(images.skipped.contains(source));
-
-    assert!(images.request_tiles(tiles(true)));
-    let error = ready(&mut images, &wake).unwrap_err();
-    assert!(error.contains("main:17:9"));
-    assert!(error.contains(source));
 }

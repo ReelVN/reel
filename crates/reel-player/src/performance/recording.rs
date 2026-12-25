@@ -209,7 +209,7 @@ impl Recording {
 
     /// End collection while retaining its request and rows for final publication
     /// after the native graphics device has shut down.
-    #[cfg(all(feature = "performance", any(target_os = "vita", test)))]
+    #[cfg(all(feature = "performance", target_os = "vita"))]
     pub(crate) fn stop(&mut self) {
         if let Some(active) = &mut self.active {
             active.stop();

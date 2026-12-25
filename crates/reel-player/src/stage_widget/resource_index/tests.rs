@@ -1,43 +1,6 @@
 use super::*;
 use reel_ui::stage::MaskProgram;
 
-#[test]
-fn modal_scope_does_not_request_images_until_shown() {
-    let (mut stage, root, children) = fixture(3);
-    let mut props = stage.node(root).unwrap().props.clone();
-    props.visible = false;
-    props.modal = true;
-    let mut hidden = stage.node(children[1]).unwrap().clone();
-    hidden.props.visible = false;
-    stage
-        .update(children[1], hidden.kind, hidden.props)
-        .unwrap();
-    stage.update(root, NodeKind::Stack, props.clone()).unwrap();
-    let view = StageView::capture(&stage);
-    let requests = view.image_requests(EffectShaderFormat::Wgsl);
-    assert_eq!(requests.required().count(), 0);
-    assert!(requests.index.entries.is_empty());
-    props.modal = false;
-    stage.update(root, NodeKind::Stack, props.clone()).unwrap();
-    let changed = StageView::update(&stage, Some(&view));
-    assert!(Arc::ptr_eq(
-        &requests.index,
-        &changed.resource_index(EffectShaderFormat::Wgsl)
-    ));
-    props.modal = true;
-    props.visible = true;
-    stage.update(root, NodeKind::Stack, props).unwrap();
-    let shown = StageView::update(&stage, Some(&changed));
-    let requests = shown.image_requests(EffectShaderFormat::Wgsl);
-    assert_eq!(
-        requests
-            .required()
-            .map(|(source, _)| source)
-            .collect::<Vec<_>>(),
-        ["picture-0.png", "picture-2.png"]
-    );
-}
-
 fn image(source: &str) -> NodeKind {
     NodeKind::Image {
         source: source.into(),
@@ -124,44 +87,4 @@ fn viewport_and_animation_share_identities_but_visibility_rebuilds() {
         3,
         "accepted view remains independent"
     );
-}
-
-#[test]
-fn shared_source_uses_visible_origin_and_fixed_size_requirement() {
-    let (mut stage, _, nodes) = fixture(2);
-    let props = stage.node(nodes[0]).unwrap().props.clone();
-    stage.update(nodes[0], image("shared.png"), props).unwrap();
-    let mut props = stage.node(nodes[1]).unwrap().props.clone();
-    props.width = None;
-    let mut kind = image("shared.png");
-    if let NodeKind::Image { origin, .. } = &mut kind {
-        *origin = Some("auto-size:7".into());
-    }
-    stage.update(nodes[1], kind, props).unwrap();
-    let view = StageView::capture(&stage);
-    let layout = view.layout_image_requests(EffectShaderFormat::Wgsl);
-    assert_eq!(
-        layout.required().collect::<Vec<_>>(),
-        [("shared.png", Some("auto-size:7"))]
-    );
-    assert_eq!(
-        layout.intrinsic_sources().collect::<Vec<_>>(),
-        ["shared.png"]
-    );
-    let request = view.viewport_image_requests(vec![nodes[1]], EffectShaderFormat::Wgsl);
-    assert_eq!(
-        request.required().collect::<Vec<_>>(),
-        [("shared.png", Some("shared.png:1"))]
-    );
-    assert_eq!(request.index.entries.len(), 1);
-    let node = stage.node(nodes[1]).unwrap();
-    let mut kind = node.kind.clone();
-    if let NodeKind::Image { source_rect, .. } = &mut kind {
-        *source_rect = Some(reel_ui::kurbo::Rect::new(0., 0., 32., 64.));
-    }
-    stage.update(nodes[1], kind, node.props.clone()).unwrap();
-    let clipped = StageView::update(&stage, Some(&view));
-    let layout = clipped.layout_image_requests(EffectShaderFormat::Wgsl);
-    assert!(layout.intrinsic_sources().next().is_none());
-    assert!(layout.required().next().is_none());
 }

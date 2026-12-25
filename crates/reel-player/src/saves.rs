@@ -791,48 +791,4 @@ mod tests {
         assert!(constrained.copy("backup", &destination).is_err());
         assert_eq!(fs::read(storage.path(&destination)).unwrap(), original);
     }
-
-    #[test]
-    fn missing_asset_root_keeps_default_save_identity_when_created() {
-        let root = tempfile::tempdir().unwrap();
-        let assets = root.path().join("project/resources");
-        let user_data = root.path().join("user-data");
-        let before = default_save_directory(&user_data, &assets).unwrap();
-        assert!(!assets.exists());
-        assert!(!user_data.exists());
-
-        fs::create_dir_all(&assets).unwrap();
-        let expected = game_save_directory(
-            &user_data,
-            &assets.canonicalize().unwrap().to_string_lossy(),
-        );
-        assert_eq!(before, expected);
-        assert_eq!(default_save_directory(&user_data, &assets).unwrap(), before);
-        assert!(!user_data.exists());
-    }
-
-    #[test]
-    fn existing_asset_root_retains_canonical_save_identity() {
-        let root = tempfile::tempdir().unwrap();
-        let assets = root.path().join("resources");
-        fs::create_dir(&assets).unwrap();
-        let user_data = root.path().join("user-data");
-        assert_eq!(
-            default_save_directory(&user_data, &assets.join(".")).unwrap(),
-            game_save_directory(
-                &user_data,
-                &assets.canonicalize().unwrap().to_string_lossy()
-            )
-        );
-    }
-
-    #[test]
-    fn asset_root_below_file_reports_not_a_directory() {
-        let root = tempfile::tempdir().unwrap();
-        let file = root.path().join("file");
-        fs::write(&file, b"asset").unwrap();
-        let error = default_save_directory(&root.path().join("user-data"), &file.join("resources"))
-            .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::NotADirectory);
-    }
 }

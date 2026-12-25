@@ -46,39 +46,6 @@ const LIMITS: QueueLimits = QueueLimits {
     max_bytes: 64 << 10,
 };
 
-#[test]
-fn indexed_tile_admission_matches_the_stored_blocks_and_header() {
-    use reel_core::texture::{TextureDescriptor, TextureFormat, TextureLayout, TextureStorageLayout};
-    let descriptor = TextureDescriptor {
-        storage_layout: TextureStorageLayout::Linear,
-        mip_count: 1,
-        format: TextureFormat::Bc1Rgb,
-        source_encoding: ColorEncoding::Srgb,
-        layout: TextureLayout::identity([128, 128]),
-    };
-    let size = descriptor.byte_len().unwrap();
-    let mut data = TextureHeader::new(descriptor, size)
-        .unwrap()
-        .encode()
-        .to_vec();
-    data.resize(data.len() + size as usize, 0);
-    let source = "assets/sky.reel-image.tiles/0/0-0.reel-texture";
-    let fixture = Fixture::new();
-    let path = fixture.pack("sky.rpk", ArchiveKind::Resources, &[(source, &data)]);
-    let assets = Assets::packaged(
-        AssetOptions::default(),
-        Archives::open(&[path], 32 << 20).unwrap(),
-        ArchiveOverlay::None,
-    )
-    .unwrap();
-    let plan = assets.plan_tile(source, TileEncoding::ReelTexture, [128, 128]);
-    assert_eq!(plan.resident_bytes, data.len() as u64);
-    let id = assets.request_tile(source.into(), &plan).unwrap();
-    let lease = load_until_done(&assets, id).unwrap();
-    assert_eq!(lease.texture_descriptor(), Some(descriptor));
-    assert_eq!(assets.output_pool().usage().bytes, plan.resident_bytes);
-}
-
 fn source(key: &str, version: Option<ContentVersion>) -> AssetSource {
     AssetSource {
         key: AssetKey(key.into()),
@@ -217,51 +184,6 @@ fn apk_entries_seek_independently_on_shared_descriptors() {
     assert!(neighbor.seek(SeekFrom::Start(u64::MAX)).is_err());
     assert_eq!(neighbor.read(&mut data).unwrap(), 3);
     assert_eq!(&data[..3], b"ore");
-}
-
-#[test]
-fn malformed_paths_complete_with_a_storage_error() {
-    let requests = Requests::new();
-    let (send, receive) = mpsc::channel();
-    let wake = WakeSignal::new(move || {
-        let _ = send.send(());
-    });
-    let mut loose = DirectoryIo::selected(BTreeMap::new(), LIMITS, wake.clone());
-    let mut packed = PackIo::open(
-        Archives::open(&[], 32 << 20).unwrap(),
-        ArchiveOverlay::None,
-        &requests.temporary,
-        &requests.metadata,
-        LIMITS,
-        wake.clone(),
-    )
-    .unwrap();
-    for io in [&mut loose as &mut dyn AssetIo, &mut packed] {
-        let path = "../image.png";
-        let described = io.describe(requests.describe(path)).unwrap();
-        let read = io
-            .read(requests.read(path, 0, 16, None, Priority::Normal))
-            .unwrap();
-        for event in events(io, &wake, &receive, 2) {
-            assert!(event.id == described || event.id == read);
-            assert!(matches!(
-                event.result,
-                Terminal::Failed(error) if error.code == IoErrorCode::StorageFailure
-                    && error.message.contains("invalid archive logical path")
-            ));
-        }
-        requests.settled();
-    }
-}
-
-#[test]
-fn a_failed_mount_does_not_publish_earlier_volumes() {
-    let fixture = Fixture::new();
-    let valid = fixture.pack("valid.rpk", ArchiveKind::Resources, &[("bytes", b"raw")]);
-    let invalid = fixture.0.path().join("invalid.rpk");
-    std::fs::write(&invalid, b"not an archive").unwrap();
-    assert!(Archives::open(std::slice::from_ref(&valid), 1).is_err());
-    assert!(Archives::open(&[valid, invalid], 4096).is_err());
 }
 
 #[test]

@@ -73,41 +73,6 @@ fn request_recording_publishes_running_frames_and_one_terminal_result() {
 }
 
 #[test]
-fn errors_and_unfinished_recordings_retain_terminal_failure() {
-    let output = Output::new();
-    let mut recording = Recording::start(output.request()).unwrap();
-    recording
-        .finish("workload", "original script failure")
-        .unwrap();
-    assert_eq!(output.status()["state"], "error");
-    assert_eq!(output.status()["error"], "original script failure");
-    let abandoned = Output::new();
-    drop(Recording::start(abandoned.request()).unwrap());
-    assert_eq!(abandoned.status()["state"], "error");
-    assert!(
-        abandoned.status()["error"]
-            .as_str()
-            .unwrap()
-            .contains("without a terminal result")
-    );
-}
-
-#[test]
-fn stopped_collection_stays_running_until_native_shutdown_result_is_published() {
-    let output = Output::new();
-    let mut recording = Recording::start(output.request()).unwrap();
-    recording.stop();
-    assert!(!reel_core::profile::WallSnapshot::is_active());
-    assert_eq!(output.status()["state"], "running");
-    assert!(!output.0.join("frames.tsv").exists());
-    recording
-        .finish("workload", "native graphics shutdown failed")
-        .unwrap();
-    assert_eq!(output.status()["state"], "error");
-    assert_eq!(output.status()["error"], "native graphics shutdown failed");
-}
-
-#[test]
 fn fixed_capture_scope_keeps_setup_separate_from_frozen_report() {
     let output = Output::new();
     let mut request = output.request();

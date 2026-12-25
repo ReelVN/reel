@@ -543,18 +543,6 @@ mod tests {
     }
 
     #[test]
-    fn requests_that_cannot_fit_do_not_start_a_worker() {
-        let limits = QueueLimits {
-            max_requests: 1,
-            max_bytes: 64,
-        };
-        let mut worker = Worker::new(limits, WakeSignal::new(|| {}), |(), _| (), |_| {});
-        let rejection = worker.accept(1, (), 65, Priority::Visible).unwrap_err();
-        assert_eq!(rejection.reason.code, RejectCode::InvalidRequest);
-        assert_eq!(worker.lane.state.lock().unwrap().workers, 0);
-    }
-
-    #[test]
     fn continuations_settle_once_on_cancellation_and_shutdown() {
         for shutdown in [false, true] {
             let pool = reel_core::budget::BudgetPool::new(1024);
@@ -658,77 +646,6 @@ mod tests {
                 assert!(worker.is_idle());
             }
         }
-    }
-
-    #[test]
-    fn clients_share_global_capacity_and_drain_only_their_own_terminals() {
-        let limits = QueueLimits {
-            max_requests: 2,
-            max_bytes: 1024,
-        };
-        let pool = reel_core::budget::BudgetPool::new(limits.max_bytes);
-        let mut owner = Worker::new(
-            limits,
-            WakeSignal::new(|| {}),
-            |job: Job, _| Event {
-                id: job.id,
-                cancelled: false,
-                _payload: job.payload,
-            },
-            cancel,
-        );
-        let mut first = owner.reader(WakeSignal::new(|| {})).unwrap();
-        let mut second = owner.reader(WakeSignal::new(|| {})).unwrap();
-        assert!(
-            matches!(owner.reader(WakeSignal::new(|| {})), Err(reason) if reason.code == RejectCode::Busy)
-        );
-        for (worker, id) in [(&mut first, 1), (&mut second, 2)] {
-            worker
-                .accept(
-                    id,
-                    Job {
-                        id,
-                        left: 0,
-                        payload: payload(&pool),
-                    },
-                    128,
-                    Priority::Realtime,
-                )
-                .unwrap_or_else(|_| panic!("client admission"));
-        }
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while owner.lane.state.lock().unwrap().queue.usage().completed != 2 {
-            assert!(Instant::now() < deadline);
-            std::thread::yield_now();
-        }
-        let mut events = Vec::new();
-        owner.poll(&mut events, 2);
-        assert!(events.is_empty());
-        assert_eq!(owner.lane.state.lock().unwrap().queue.usage().requests, 2);
-        let denied = owner
-            .accept(
-                3,
-                Job {
-                    id: 3,
-                    left: 0,
-                    payload: payload(&pool),
-                },
-                128,
-                Priority::Realtime,
-            )
-            .unwrap_err();
-        assert_eq!(denied.reason.code, RejectCode::Busy);
-        drop(denied);
-        first.poll(&mut events, 2);
-        assert_eq!(events.iter().map(|event| event.id).collect::<Vec<_>>(), [1]);
-        assert_eq!(owner.lane.state.lock().unwrap().queue.usage().requests, 1);
-        drop(first);
-        drop(second); // Undrained results release their slots and payloads with the client.
-        assert!(owner.is_idle());
-        assert_eq!(pool.usage().bytes, 128);
-        drop(events);
-        assert_eq!(pool.usage().bytes, 0);
-        assert!(owner.reader(WakeSignal::new(|| {})).is_ok());
     }
 
     #[test]

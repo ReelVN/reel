@@ -45,8 +45,6 @@ mod text_editing_tests;
 use reel_engine::{InputAction, InteractionId, InteractionView, OwnerHandle, Reading, Session};
 #[cfg(test)]
 use reel_engine::{Epoch, SessionId};
-#[cfg(test)]
-use reel_ui::widgets::Label;
 use reel_ui::{
     accesskit::{Node, Role},
     app::LayerStack,

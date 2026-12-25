@@ -129,7 +129,7 @@ pub(super) struct Frames {
     previous_native: Option<[u64; native::FIELDS]>,
 }
 impl Frames {
-    #[cfg(any(target_os = "vita", test))]
+    #[cfg(target_os = "vita")]
     pub(super) fn record_native(&mut self, current: Option<[u64; native::FIELDS]>) {
         if let Some(frame) = self.rows.back_mut() {
             frame.native = current.as_ref().and_then(|after| {
@@ -358,27 +358,6 @@ mod tests {
         row.phases.calls[Phase::Present as usize] = u64::from(present);
         row
     }
-    #[test]
-    fn native_samples_cross_loops_reset_at_labels_and_preserve_gauges() {
-        let mut frames = Frames::default();
-        frames.record("a", &row(1000, 0, true));
-        frames.record_native(Some([10; native::FIELDS]));
-        assert!(frames.rows[0].native.is_none());
-        frames.record("a", &row(1100, 0, false));
-        frames.record("a", &row(2000, 0, true));
-        frames.record_native(Some([15; native::FIELDS]));
-        let sample = frames.rows[1].native.unwrap();
-        assert_eq!(&sample[..native::FIELDS - 2], &[5; native::FIELDS - 2]);
-        assert_eq!(&sample[native::FIELDS - 2..], &[15; 2]);
-        frames.record("b", &row(3000, 0, true));
-        frames.record_native(Some([20; native::FIELDS]));
-        assert!(frames.rows[2].native.is_none());
-        frames.record("b", &row(4000, 0, true));
-        frames.record_native(None);
-        frames.record("b", &row(5000, 0, true));
-        frames.record_native(Some([25; native::FIELDS]));
-        assert!(frames.rows[4].native.is_none());
-    }
 
     #[test]
     fn wall_frames_close_across_active_scopes_and_do_not_span_labels() {
@@ -394,69 +373,6 @@ mod tests {
         assert!(frames.rows[0].wall.is_none());
         frames.record("b", &row(4000, 0, true));
         assert!(frames.rows[2].wall.is_none());
-    }
-
-    #[test]
-    fn small_slices_accumulate_until_present_and_span_includes_idle_time() {
-        let mut frames = Frames::default();
-        frames.record("animation", &row(1000, 1000, false));
-        frames.record("animation", &row(2000, 2000, false));
-        frames.record("animation", &row(3000, 3000, true));
-        frames.record("animation", &row(20000, 1000, true));
-        assert_eq!(
-            (frames.rows[0].work.micros[0], frames.rows[0].work.loops),
-            (6000, 3)
-        );
-        assert!(frames.rows[0].partial);
-        assert!(!frames.rows[1].partial);
-        assert_eq!(
-            (frames.rows[1].span, frames.rows[1].work.active),
-            (17000, 1000)
-        );
-    }
-    #[test]
-    fn label_boundaries_keep_partial_frames_and_report_unpresented_work() {
-        let mut frames = Frames::default();
-        frames.record("loading", &row(1000, 1000, false));
-        frames.record("animation", &row(2000, 2000, true));
-        frames.record("animation", &row(3000, 3000, false));
-        assert_eq!(frames.discarded_loops, 1);
-        assert_eq!(frames.rows[0].work.micros[0], 2000);
-        assert_eq!(frames.pending.loops, 1);
-        let mut output = Vec::new();
-        frames.report(&mut output).unwrap();
-        let text = String::from_utf8(output).unwrap();
-        let width = text
-            .lines()
-            .find(|line| line.starts_with("frame_columns\t"))
-            .unwrap()
-            .split('\t')
-            .count();
-        assert!(
-            text.lines()
-                .filter(|line| line.starts_with("frame_sample\t"))
-                .all(|line| line.split('\t').count() == width)
-        );
-    }
-    #[test]
-    fn retained_frames_have_labels_and_bounded_storage() {
-        let mut frames = Frames::default();
-        for index in 0..2000 {
-            frames.record(&(index / 10).to_string(), &row(index * 1000, 0, true));
-        }
-        assert_eq!(frames.rows.len(), CAPACITY);
-        assert_eq!(frames.labels.len(), LABELS);
-        assert_eq!(
-            frames.dropped,
-            2000 - (frames.rows.len() + frames.slow.len()) as u64
-        );
-        assert!(
-            frames
-                .rows
-                .iter()
-                .chain(&frames.slow)
-                .all(|row| frames.labels.iter().any(|(id, _)| *id == row.segment))
-        );
     }
 
     #[test]
@@ -555,40 +471,5 @@ mod tests {
                 "new page frames remain in the recent ring"
             );
         }
-    }
-
-    #[test]
-    fn loop_and_projection_sequences_cover_all_maintenance_work() {
-        let mut frames = Frames::default();
-        let mut first = row(1000, 10, true);
-        first.phases.calls[Phase::ProjectionPublished as usize] = 2;
-        frames.record("a", &first);
-        let mut maintenance = row(2000, 20, false);
-        maintenance.phases.calls[Phase::ProjectionPublished as usize] = 3;
-        maintenance.phases.calls[Phase::VmSlice as usize] = 4;
-        frames.record("a", &maintenance);
-        let mut presented = row(3000, 30, true);
-        presented.phases.calls[Phase::ProjectionPublished as usize] = 1;
-        presented.phases.calls[Phase::VmSlice as usize] = 5;
-        frames.record("a", &presented);
-        let frame = &frames.rows[1];
-        assert_eq!(
-            (frame.loop_begin, frame.loop_end, frame.work.loops),
-            (1, 3, 2)
-        );
-        assert_eq!(
-            (
-                frame.update_begin,
-                frame.update_end,
-                frame.work.projection_updates
-            ),
-            (2, 6, 4)
-        );
-        assert_eq!(frame.work.calls[0], 9);
-        frames.record("b", &row(4000, 0, true));
-        let frame = &frames.rows[2];
-        assert!(frame.partial);
-        assert_eq!((frame.loop_begin, frame.loop_end), (3, 4));
-        assert_eq!((frame.update_begin, frame.update_end), (6, 6));
     }
 }

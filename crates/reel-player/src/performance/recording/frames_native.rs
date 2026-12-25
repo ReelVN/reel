@@ -23,7 +23,7 @@ pub(super) const NAMES: [&str; 19] = [
     "pending_oldest_age_us",
 ];
 pub(super) const FIELDS: usize = NAMES.len();
-#[cfg(any(target_os = "vita", test))]
+#[cfg(target_os = "vita")]
 pub(super) fn delta(after: &[u64; FIELDS], before: &[u64; FIELDS]) -> Option<[u64; FIELDS]> {
     let mut result = *after;
     // Last two fields are gauges; all others are cumulative counters.

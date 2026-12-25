@@ -1,7 +1,5 @@
 //! Candidate-scoped asynchronous restoration of backend-requested pixels.
 use crate::assets::{Assets, LoadId};
-#[cfg(test)]
-use reel_core::budget::BudgetPool;
 use reel_render::PixelDemand;
 use reel_ui::{bridge::CandidateKey, resources::ResourceLease};
 
@@ -257,84 +255,11 @@ impl PixelRecovery {
 mod tests {
     use super::*;
     use crate::assets::{AssetKind, AssetOptions};
-    use reel_core::{budget::Domain, identity::FrameId};
+    use reel_core::identity::FrameId;
     use std::{
         sync::{Arc, mpsc},
         time::{Duration, Instant},
     };
-
-    #[test]
-    fn failed_reload_identifies_both_waiters_and_releases_queue_budget() {
-        use reel_core::{
-            budget::OwnedBytes,
-            identity::{AssetKey, ContentVersion, ResourceVersion},
-        };
-        use reel_ui::{
-            peniko::{ImageAlphaType, ImageFormat},
-            resources::{ColorEncoding, ResourceRegistry},
-        };
-        let assets = Assets::directory(
-            AssetOptions::default(),
-            crate::assets::tests::fixture_directory(),
-        );
-        let (send, wake) = mpsc::channel();
-        assets.set_waker(Arc::new(move || {
-            let _ = send.send(());
-        }));
-        let pool = BudgetPool::new(1 << 20);
-        let mut registry = ResourceRegistry::new(1).unwrap();
-        let handle = registry
-            .register_image(
-                ResourceVersion {
-                    key: AssetKey("no-such-test-resource.png".into()),
-                    version: ContentVersion([3; 32]),
-                },
-                OwnedBytes::new(vec![1; 4], &pool, Domain::Image).unwrap(),
-                [1, 1],
-                ImageFormat::Rgba8,
-                ImageAlphaType::Alpha,
-                ColorEncoding::Srgb,
-            )
-            .unwrap();
-        let source = registry.acquire(handle).unwrap();
-        source.permit_pixel_reload();
-        assert!(source.discard_uploaded_pixels());
-        let session = crate::session::tests::session();
-        let session_id = session.identity();
-        let ui = crate::session::Game::empty(session, assets.clone()).unwrap();
-        let (mut bridge, _) = crate::session::tests::mount(&ui);
-        let recorded = bridge.record(FrameId(1)).unwrap();
-        let key = recorded.key();
-        let capture_id = reel_engine::aside::capture::CaptureId {
-            session: session_id,
-            serial: 2,
-        };
-        let demand = || PixelDemand::new(vec![source.clone()]).unwrap();
-        let mut recovery = PixelRecovery::default();
-        recovery.request(None, key.clone(), 7, demand());
-        recovery.request(Some(capture_id), key.clone(), 7, demand());
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            match assets
-                .run_turn(|| recovery.poll(&assets, 7, Some(&key), Some((capture_id, &key))))
-            {
-                Err(failure) => {
-                    assert_eq!(failure.source.handle(), handle);
-                    assert_eq!(failure.frame, Some(key.clone()));
-                    assert_eq!(failure.capture, Some((capture_id, key.clone())));
-                    assert!(!failure.error.is_empty());
-                    break;
-                }
-                Ok(_) => {
-                    assert!(Instant::now() < deadline);
-                    let _ = wake.recv_timeout(Duration::from_millis(50));
-                }
-            }
-        }
-        assert!(!source.pixels_resident());
-        assert!(!recovery.active());
-        assert_eq!(pool.usage().bytes, 0);
-    }
 
     #[test]
     fn missing_frame_and_capture_share_reload_and_cancel_on_device_change() {

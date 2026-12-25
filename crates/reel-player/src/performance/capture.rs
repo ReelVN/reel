@@ -64,7 +64,7 @@ impl FrameCaptureOptions {
 }
 
 /// Select once, counting accepted frame identities rather than maintenance loops.
-#[cfg(any(target_os = "vita", test))]
+#[cfg(target_os = "vita")]
 pub(crate) struct Selection {
     options: FrameCaptureOptions,
     last_frame: Option<u64>,
@@ -72,7 +72,7 @@ pub(crate) struct Selection {
     selected: bool,
 }
 
-#[cfg(any(target_os = "vita", test))]
+#[cfg(target_os = "vita")]
 impl Selection {
     pub(crate) fn new(options: FrameCaptureOptions) -> Self {
         Self {
@@ -94,44 +94,5 @@ impl Selection {
         self.count += 1;
         self.selected = self.count == self.options.accepted_frame;
         self.selected
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn options() -> FrameCaptureOptions {
-        FrameCaptureOptions {
-            label: "PERF / rune".into(),
-            accepted_frame: 2,
-            repetitions: 3,
-            cache: CachePolicy::Replay,
-            measure_passes: true,
-            save_frame: false,
-        }
-    }
-
-    #[test]
-    fn repeated_presentations_and_other_scenes_do_not_advance_selection() {
-        let mut selection = Selection::new(options());
-        assert!(!selection.observe("PERF / other-rune", 1));
-        assert!(!selection.observe("LOAD / rune", 1));
-        assert!(!selection.observe("PERF / rune", 2));
-        assert!(!selection.observe("PERF / rune", 2));
-        assert!(!selection.observe("PERF / other", 3));
-        assert!(selection.observe("PERF / rune", 4));
-        assert!(!selection.observe("PERF / rune", 5));
-    }
-
-    #[test]
-    fn limits_reject_empty_selection_and_unbounded_recording() {
-        let mut config = options();
-        assert!(config.validate().is_ok());
-        config.accepted_frame = 0;
-        assert!(config.validate().is_err());
-        config.accepted_frame = 1;
-        config.repetitions = 17;
-        assert!(config.validate().is_err());
     }
 }

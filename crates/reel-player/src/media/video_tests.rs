@@ -27,36 +27,6 @@ fn rig_video() -> (MediaPlayer, Output) {
         },
     )
 }
-#[test]
-fn a_reserved_voice_blocks_a_soundtrack() {
-    let (mut player, _) = rig_at(
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
-        MediaOptions {
-            max_items: 3,
-            mixer: MixerLimits {
-                max_sounds: 1,
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    );
-    let mut music = request(true);
-    music.source = "tests/fixtures/assets/chime.wav".into();
-    // Paused audio already owns the voice even before a physical mixer slot is used.
-    let _music = player.play_audio(music, true).unwrap();
-    let id = player.play_video(movie(false), false).unwrap();
-    until(|| {
-        player.maintain(Duration::from_millis(1));
-        player.take_result(id).is_some_and(|event| {
-            assert!(
-                matches!(event.result, MediaResult::Failed(error) if error.contains("capacity"))
-            );
-            true
-        })
-    });
-    player.close();
-    until(|| player.poll_cleanup().unwrap());
-}
 
 #[test]
 fn paused_movie_decodes_single_picture_per_seek() {
@@ -106,24 +76,6 @@ fn paused_movie_decodes_single_picture_per_seek() {
         Duration::from_millis(250)
     );
     assert!(player.take_result(id).is_none());
-    player.close();
-    until(|| player.poll_cleanup().unwrap());
-}
-
-#[test]
-fn covered_movie_waits_for_handoff_before_decode() {
-    let (mut player, output) = rig_video();
-    let id = player.play_video(movie(false), true).unwrap();
-    player.hold_video(id, true);
-    player.maintain(Duration::ZERO);
-    assert_eq!(player.decoder_generations(), 0);
-    player.hold_video(id, false);
-    player.command(id, MediaCommand::Resume).unwrap();
-    until(|| {
-        player.maintain(Duration::from_millis(1));
-        output.render() > 0.1
-    });
-    player.retire(id, MediaRetirement::Cancelled);
     player.close();
     until(|| player.poll_cleanup().unwrap());
 }

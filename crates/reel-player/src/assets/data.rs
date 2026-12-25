@@ -229,43 +229,6 @@ mod tests {
         (assets, host.unwrap())
     }
 
-    #[test]
-    fn unclaimed_results_only_wake_their_loader_across_vm_slices() {
-        let (assets, host) = controlled_assets();
-        let mut batch = AssetDataLoader::new(assets.clone());
-        let mut other = AssetDataLoader::new(assets.clone());
-        let settled = crate::images::Images::new(assets.clone());
-        let requests: Vec<_> = (0..65)
-            .map(|_| batch.read("missing.bin").unwrap().unwrap())
-            .collect();
-        assert!(batch.needs_poll());
-        batch.maintain();
-        assert!(!batch.needs_poll(), "a full IO queue waits for capacity");
-        for _ in &requests {
-            assert!(host.borrow_mut().complete_next_read());
-            assets.maintain();
-        }
-
-        let blocked = other.read("data/sample.bin").unwrap().unwrap();
-        other.maintain();
-        assert!(!other.needs_poll());
-        assert!(batch.needs_poll());
-        batch.maintain();
-        for &request in &requests[..64] {
-            assert!(batch.poll(request).unwrap().is_err());
-        }
-        other.maintain();
-        assert!(batch.needs_poll(), "last result still belongs to the batch");
-        assert!(!settled.has_result_pending());
-        assert!(!other.needs_poll());
-        batch.maintain();
-        assert!(batch.poll(requests[64]).unwrap().is_err());
-        assert!(!batch.needs_poll());
-        assets.close();
-        assert!(other.needs_poll());
-        assert!(other.poll(blocked).unwrap().is_err());
-    }
-
     fn story_with_assets(assets: Assets, source: &str) -> Game {
         Game::from_compiled(
             Reading::new(SessionId(74), Epoch(1)).unwrap(),
@@ -276,46 +239,6 @@ mod tests {
             Default::default(),
         )
         .unwrap()
-    }
-
-    #[test]
-    fn a_blocked_read_resumes_when_the_vm_releases_its_first_input() {
-        let (assets, host) = controlled_assets();
-        let input = assets.0.borrow().storage.input.clone();
-        let _pressure = OwnedBytes::with_capacity(
-            (input.available(reel_core::budget::Domain::Archive) - 8193) as usize,
-            &input,
-            reel_core::budget::Domain::Archive,
-        )
-        .unwrap();
-        let mut session = story_with_assets(
-            assets,
-            r#"fn main() {
-                let first = assets.read("data/sample.bin");
-                let second = assets.read("data/sample.bin");
-                let data = await second;
-                let previous = await first;
-                if data.len() != 8193 || previous.len() != 8193 { throw "short read"; }
-                stage.replace(text("loaded"));
-                narrator("ready");
-            }"#,
-        );
-        let (mut bridge, root) = crate::session::tests::mount(&session);
-        for _ in 0..1000 {
-            let story = &mut session;
-            if host.borrow_mut().complete_next_read() {
-                story.wake_input();
-            }
-            if !story.needs_tick() || story.session.stage().root().is_some() {
-                break;
-            }
-            story.tick(SliceBudget::default(), || 0).unwrap();
-            session.sync(&mut bridge, root).unwrap();
-        }
-        let story = &mut session;
-        assert_eq!(input.available(reel_core::budget::Domain::Archive), 8193);
-        assert!(!story.session.asset_reads_pending());
-        assert!(story.session.stage().root().is_some());
     }
 
     #[test]

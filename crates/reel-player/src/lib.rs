@@ -34,6 +34,3 @@ mod worker;
 pub(crate) const TEST_LATIN_FONT: &[u8] = include_bytes!(
     "../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
 );
-#[cfg(test)]
-pub(crate) const TEST_SHAPING_FONT: &[u8] =
-    include_bytes!("../../../tests/fixtures/fonts/reel-shaping/ReelShaping-Regular.ttf");

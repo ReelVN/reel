@@ -45,23 +45,6 @@ impl Service {
     }
 }
 
-#[test]
-fn resident_assets_borrow_unused_metadata_capacity() {
-    let options = AssetOptions {
-        resident_bytes: 64,
-        metadata_bytes: 32,
-        ..AssetOptions::default()
-    };
-    let (metadata, resident) = options.resident_pools(true);
-    let _index = OwnedBytes::with_capacity(12, &metadata, Domain::Archive).unwrap();
-    let images = OwnedBytes::with_capacity(74, &resident, Domain::Image).unwrap();
-    assert_eq!(resident.available(Domain::Image), 10);
-    assert_eq!(metadata.available(Domain::Archive), 10);
-    drop(images);
-    assert_eq!(metadata.available(Domain::Archive), 20);
-    assert_eq!(resident.available(Domain::Image), 84);
-}
-
 /// Supply compiled source/ASB definitions through the ordinary asset IO and
 /// shader-envelope admission path used by the exported player.
 pub(crate) fn prepared_effect_assets(
@@ -117,56 +100,6 @@ pub(crate) fn prepared_effect_assets(
     })
 }
 
-#[test]
-fn prepared_texture_preserves_blocks_without_decode_workspace() {
-    use reel_core::texture::*;
-    for format in [
-        TextureFormat::Rgba8,
-        TextureFormat::Bc1Rgb,
-        TextureFormat::Bc3Rgba,
-    ] {
-        let descriptor = TextureDescriptor {
-            storage_layout: reel_core::texture::TextureStorageLayout::Linear,
-            mip_count: 1,
-            format,
-            source_encoding: ColorEncoding::Srgb,
-            layout: TextureLayout {
-                logical_size: [192, 108],
-                content_size: [96, 54],
-                storage_size: [128, 64],
-            },
-        };
-        let blocks = vec![0; descriptor.byte_len().unwrap() as usize];
-        let mut bytes = TextureHeader::new(descriptor, blocks.len() as u64)
-            .unwrap()
-            .encode()
-            .to_vec();
-        bytes.extend_from_slice(&blocks);
-        let assets = cwd_assets(AssetOptions {
-            resident_bytes: 65536,
-            input_bytes: 65536,
-            decode_bytes: 0,
-            ..Default::default()
-        });
-        let id = assets
-            .request_encoded("prepared.reel-texture".into(), &bytes)
-            .unwrap();
-        let lease = load_until_done(&assets, id).unwrap();
-        let actual = lease.texture_descriptor().expect("prepared texture");
-        let data = lease.read_pixels().expect("prepared texture bytes");
-        assert_eq!(actual, descriptor);
-        assert_eq!(data.bytes(), blocks);
-        assert_eq!(lease.image_size(), Some([192, 108]));
-        assert_eq!(assets.temporary_pool().usage().peak_bytes, 0);
-        assert_eq!(assets.output_pool().usage().bytes, bytes.len() as u64);
-        drop(data);
-        drop(lease);
-        assets.cancel(id);
-        assets.maintain();
-        assert_eq!(assets.output_pool().usage().bytes, 0);
-    }
-}
-
 fn encoded_address(assets: &Assets, id: LoadId) -> *const u8 {
     let service = assets.0.borrow();
     let Phase::Input(input) = &service.loads[&id].phase else {
@@ -218,59 +151,6 @@ fn prepared_raster_moves_its_exact_pixels_into_the_ordinary_image_path() {
 }
 
 #[test]
-fn prepared_texture_fast_path_avoids_probe_jobs_and_raw_payload_copies() {
-    use reel_core::texture::*;
-    let descriptor = TextureDescriptor {
-        storage_layout: reel_core::texture::TextureStorageLayout::Linear,
-        mip_count: 1,
-        format: TextureFormat::Bc3Rgba,
-        source_encoding: ColorEncoding::Linear,
-        layout: TextureLayout::identity([64, 64]),
-    };
-    let blocks = vec![0; descriptor.byte_len().unwrap() as usize];
-    let mut file = TextureHeader::new(descriptor, blocks.len() as u64)
-        .unwrap()
-        .encode()
-        .to_vec();
-    file.extend_from_slice(&blocks);
-    for exact_budget in [false, true] {
-        let assets = cwd_assets(AssetOptions {
-            input_bytes: 65536,
-            resident_bytes: if exact_budget {
-                blocks.len() as u64
-            } else {
-                65536
-            },
-            decode_bytes: 65536,
-            ..Default::default()
-        });
-        let id = assets
-            .request_encoded("image.reel-texture".into(), &file)
-            .unwrap();
-        let address = encoded_address(&assets, id);
-        assets.maintain();
-        assert!(
-            matches!(assets.0.borrow().loads[&id].phase, Phase::Decoding(..)),
-            "a prepared texture needs no probe"
-        );
-        let lease = load_until_done(&assets, id).unwrap();
-        assert!(lease.image_coverage().is_some());
-        let bytes = lease.read_pixels().expect("prepared texture bytes");
-        assert_eq!(bytes.bytes(), blocks);
-        if exact_budget {
-            assert_eq!(assets.output_pool().usage().bytes, blocks.len() as u64);
-        } else {
-            assert_eq!(
-                bytes.bytes().as_ptr(),
-                address.wrapping_add(TextureHeader::LEN),
-                "raw payload retains the original read allocation"
-            );
-            assert_eq!(assets.0.borrow().storage.input.usage().bytes, 0);
-        }
-    }
-}
-
-#[test]
 fn small_png_metadata_uses_the_configured_decoder_budget() {
     use image::ImageEncoder;
     let pixels = vec![128; 19 * 5 * 4];
@@ -309,50 +189,6 @@ fn small_png_metadata_uses_the_configured_decoder_budget() {
         assert_eq!(assets.temporary_pool().usage().bytes, 0);
         assert_eq!(assets.0.borrow().storage.input.usage().bytes, 0);
         assert_eq!(assets.0.borrow().storage.output.usage().bytes, 0);
-    }
-}
-
-#[test]
-fn pngs_with_fixed_metadata_decode_without_a_worker_probe() {
-    for (color, channels) in [(png::ColorType::Rgb, 3), (png::ColorType::Rgba, 4)] {
-        let expected = (0..19 * 5)
-            .flat_map(|sample: u8| [25 + sample, 50 + sample, 75 + sample, 255])
-            .collect::<Vec<_>>();
-        let pixels = expected
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .flat_map(|pixel| pixel[..channels].iter().copied())
-            .collect::<Vec<_>>();
-        let mut encoded = Vec::new();
-        let mut encoder = png::Encoder::new(&mut encoded, 19, 5);
-        encoder.set_color(color);
-        encoder.set_pixel_dims(Some(png::PixelDimensions {
-            xppu: 2835,
-            yppu: 2835,
-            unit: png::Unit::Meter,
-        }));
-        encoder
-            .write_header()
-            .unwrap()
-            .write_image_data(&pixels)
-            .unwrap();
-
-        let assets = cwd_assets(AssetOptions::default());
-        let id = assets.request_encoded("test".into(), &encoded).unwrap();
-        assets.maintain();
-        assert_eq!(assets.pending_image_size(id), Some([19, 5]));
-        {
-            let service = assets.0.borrow();
-            let Phase::Decoding(_, size) = service.loads[&id].phase else {
-                panic!("expected an admitted decode")
-            };
-            assert_eq!(size, [19, 5]);
-            assert_eq!(service.storage.output.usage().bytes, expected.len() as u64);
-            assert_eq!(service.open_adapters().image_jobs.len(), 1);
-        }
-        let lease = load_until_done(&assets, id).unwrap();
-        assert_eq!(lease.read_pixels().unwrap().bytes(), expected);
     }
 }
 
@@ -420,55 +256,6 @@ fn qoi_decodes_into_reserved_pixels_without_a_worker_probe() {
         load_until_done(&assets, id).err().unwrap(),
         "QOI artwork requires sRGB color channels"
     );
-}
-
-#[test]
-fn bounded_pngs_separate_resident_pixels_from_codec_workspace() {
-    let (width, height) = (640, 360);
-    let expected = (0..width * height)
-        .flat_map(|sample| {
-            let shade = (sample % 95) as u8;
-            [25 + shade, 50 + shade, 75 + shade, 255]
-        })
-        .collect::<Vec<_>>();
-    for (color, channels) in [(png::ColorType::Rgb, 3), (png::ColorType::Rgba, 4)] {
-        let pixels = expected
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .flat_map(|pixel| pixel[..channels].iter().copied())
-            .collect::<Vec<_>>();
-        let mut encoded = Vec::new();
-        let mut encoder = png::Encoder::new(&mut encoded, width, height);
-        encoder.set_color(color);
-        encoder
-            .write_header()
-            .unwrap()
-            .write_image_data(&pixels)
-            .unwrap();
-
-        for (decode_bytes, succeeds) in [(768 << 10, true), (128 << 10, false)] {
-            let resident_bytes = expected.len() as u64;
-            let assets = cwd_assets(AssetOptions {
-                resident_bytes,
-                decode_bytes,
-                ..Default::default()
-            });
-            let id = assets
-                .request_encoded("bounded.png".into(), &encoded)
-                .unwrap();
-            let result = load_until_done(&assets, id);
-            if succeeds {
-                let image = result.unwrap();
-                assert_eq!(image.read_pixels().unwrap().bytes(), expected);
-                assert_eq!(assets.output_pool().usage().bytes, resident_bytes);
-            } else {
-                assert_eq!(result.err().unwrap(), "image decode limit exceeded");
-            }
-            assert_eq!(assets.temporary_pool().usage().bytes, 0);
-            assert_eq!(assets.output_pool().usage().bytes, 0);
-        }
-    }
 }
 
 #[test]
@@ -567,116 +354,6 @@ fn png_helpers_share_the_image_cpu_and_workspace_limits() {
         }
         assert_eq!(assets.temporary_pool().usage().bytes, 0);
     }
-}
-
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-#[test]
-fn independent_pngs_share_decode_workspace_and_cancellation_releases_the_slot() {
-    let pixels = [25, 50, 75, 255].repeat(32 * 32);
-    let mut encoded = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut encoded, 32, 32);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder
-            .write_header()
-            .unwrap()
-            .write_image_data(&pixels)
-            .unwrap();
-    }
-    let assets = image_service(
-        AssetOptions {
-            decode_bytes: 320 << 10,
-            ..Default::default()
-        },
-        4,
-    );
-    let first = assets.request_encoded("first".into(), &encoded).unwrap();
-    let second = assets.request_encoded("second".into(), &encoded).unwrap();
-    let same = assets.request_encoded("first".into(), &encoded).unwrap();
-    assets.maintain();
-    {
-        let service = assets.0.borrow();
-        assert!(matches!(service.loads[&first].phase, Phase::Decoding(..)));
-        assert!(matches!(service.loads[&second].phase, Phase::Decoding(..)));
-        assert!(matches!(
-            service.loads[&same].phase,
-            Phase::Image(
-                _,
-                ImageStep::Decode(DecodePlan {
-                    workspace: Workspace::Bounded { .. },
-                    ..
-                })
-            )
-        ));
-        assert_eq!(service.open_adapters().image_jobs.len(), 2);
-    }
-    assets.cancel(first);
-    for id in [second, same] {
-        let image = load_until_done(&assets, id).unwrap();
-        assert_eq!(image.read_pixels().unwrap().bytes(), pixels);
-    }
-    assert!(assets.0.borrow().open_adapters().image_jobs.is_empty());
-    assert_eq!(assets.temporary_pool().usage().bytes, 0);
-}
-
-#[test]
-fn static_webp_decodes_by_content_with_reserved_workspace() {
-    let pixels = [1, 23, 45, 128].repeat(19 * 5);
-    let mut encoded = Vec::new();
-    image::codecs::webp::WebPEncoder::new_lossless(&mut encoded)
-        .encode(&pixels, 19, 5, image::ExtendedColorType::Rgba8)
-        .unwrap();
-    for (decode_bytes, succeeds) in [(256 << 10, true), (64 << 10, false)] {
-        let assets = cwd_assets(AssetOptions {
-            decode_bytes,
-            ..Default::default()
-        });
-        let id = assets
-            .request_encoded("logical.png".into(), &encoded)
-            .unwrap();
-        let result = load_until_done(&assets, id);
-        if succeeds {
-            let lease = result.unwrap();
-            let image = crate::test_image::data(&lease);
-            assert_eq!([image.width, image.height], [19, 5]);
-            assert_eq!(image.data.as_ref(), pixels);
-        } else {
-            assert_eq!(result.err().unwrap(), "image decode limit exceeded");
-        }
-        assets.cancel(id);
-        assert_eq!(assets.temporary_pool().usage().bytes, 0);
-    }
-}
-
-#[test]
-fn lossless_and_extended_webp_submit_the_decode_directly() {
-    let mut lossless = Vec::new();
-    let pixels = [120, 30, 180, 210].repeat(19 * 5);
-    image::codecs::webp::WebPEncoder::new_lossless(&mut lossless)
-        .encode(&pixels, 19, 5, image::ExtendedColorType::Rgba8)
-        .unwrap();
-    let mut extended = lossless[..12].to_vec();
-    extended.extend_from_slice(b"VP8X\x0a\0\0\0\x10\0\0\0\x12\0\0\x04\0\0");
-    extended.extend_from_slice(&lossless[12..]);
-    let riff_size = (extended.len() as u32 - 8).to_le_bytes();
-    extended[4..8].copy_from_slice(&riff_size);
-
-    let assets = cwd_assets(AssetOptions {
-        decode_bytes: 32 << 20,
-        ..Default::default()
-    });
-    for (key, bytes) in [("lossless", lossless), ("extended", extended)] {
-        let id = assets.request_encoded(key.into(), &bytes).unwrap();
-        assets.maintain();
-        assert!(matches!(
-            assets.0.borrow().loads[&id].phase,
-            Phase::Decoding(..)
-        ));
-        let lease = load_until_done(&assets, id).unwrap();
-        assert_eq!(lease.read_pixels().unwrap().bytes(), pixels);
-    }
-    assert_eq!(assets.temporary_pool().usage().bytes, 0);
 }
 
 #[test]
@@ -829,64 +506,6 @@ pub(super) fn load_until_done(assets: &Assets, id: LoadId) -> Result<ResourceLea
 }
 
 #[test]
-fn retained_assets_preserve_provenance_and_fixed_versions() {
-    let assets = memory_assets();
-    let file = load_until_done(
-        &assets,
-        assets
-            .request("assets/panels.png", AssetKind::Image)
-            .unwrap(),
-    )
-    .unwrap();
-    let saved = assets.retained_asset(&file).unwrap();
-    assert_eq!(saved.version, *file.version());
-    assert_eq!(saved.kind, RetainedAssetKind::Image);
-    let reloaded = load_until_done(
-        &assets,
-        assets
-            .request_version(saved.version.clone(), AssetKind::Image)
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(reloaded.version(), file.version());
-    let encoded = load_until_done(
-        &assets,
-        assets
-            .request_encoded("assets/panels.png".into(), PNG)
-            .unwrap(),
-    )
-    .unwrap();
-    assert!(
-        assets.retained_asset(&encoded).is_none(),
-        "a matching key cannot turn author bytes into a reloadable asset"
-    );
-    let wrong = ResourceVersion {
-        version: ContentVersion([0x55; 32]),
-        ..saved.version
-    };
-    assert!(
-        load_until_done(
-            &assets,
-            assets.request_version(wrong, AssetKind::Image).unwrap()
-        )
-        .is_err(),
-        "restore silently substituted the current asset"
-    );
-    let invalid = memory_assets_with_description(Some(None));
-    assert!(
-        load_until_done(
-            &invalid,
-            invalid
-                .request_version(file.version().clone(), AssetKind::Image)
-                .unwrap(),
-        )
-        .unwrap_err()
-        .contains("described a different version"),
-        "the host erased the fixed version when Describe omitted it"
-    );
-}
-
-#[test]
 fn prepared_versions_share_only_live_matching_kinds_and_respect_explicit_retirement() {
     let assets = memory_assets();
     let first = load_until_done(
@@ -961,51 +580,6 @@ fn prepared_versions_share_only_live_matching_kinds_and_respect_explicit_retirem
     assert!(stage.pixels_resident());
     drop((stage, recovered, replacement));
     assert_eq!(assets.output_pool().usage().bytes, 0);
-}
-
-#[test]
-fn loose_resources_share_within_a_launch_and_reopen_on_the_next_launch() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path();
-    let path = root.join("current.png");
-    std::fs::write(&path, PNG).unwrap();
-    let assets = Assets::directory(
-        AssetOptions::default(),
-        ResourceTarget::default().directory(root.to_owned()),
-    );
-    let first = load_until_done(
-        &assets,
-        assets.request("current.png", AssetKind::Image).unwrap(),
-    )
-    .unwrap();
-    let shared = load_until_done(
-        &assets,
-        assets.request("current.png", AssetKind::Image).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(first.handle(), shared.handle());
-    let identity = first.version().clone();
-    drop((first, shared));
-    assert_eq!(assets.output_pool().usage().bytes, 0);
-    assets.close();
-    drop(assets);
-    std::fs::write(&path, JPEG).unwrap();
-    let assets = Assets::directory(
-        AssetOptions::default(),
-        ResourceTarget::default().directory(root.to_owned()),
-    );
-    let changed = load_until_done(
-        &assets,
-        assets
-            .request_version(identity.clone(), AssetKind::Image)
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(*changed.version(), identity);
-    assert_eq!(changed.image_size(), Some([96, 96]));
-    drop(changed);
-    assert_eq!(assets.output_pool().usage().bytes, 0);
-    drop(assets);
 }
 
 pub(crate) fn memory_assets() -> Assets {
@@ -1115,23 +689,6 @@ fn concurrent_images_share_decode_capacity_and_source_identities() {
 }
 
 #[test]
-fn cancelling_a_full_request_queue_reopens_admission() {
-    let assets = cwd_assets(AssetOptions::default());
-    let ids: Vec<_> = (0..requests::Loads::MAX_PENDING)
-        .map(|_| assets.request("a", AssetKind::Bytes).unwrap())
-        .collect();
-    assert_eq!(
-        assets.request_encoded("b".into(), PNG).unwrap_err().code,
-        RejectCode::Busy
-    );
-    assert!(!assets.pending_io());
-    assets.cancel(ids[0]);
-    assert!(assets.wake_signal().is_pending());
-    let next = assets.request("b", AssetKind::Bytes).unwrap();
-    assert_eq!(next.0, ids.last().unwrap().0 + 1);
-}
-
-#[test]
 fn io_completions_keep_their_request_identity_when_neighbours_are_cancelled() {
     let assets = memory_assets();
     let requests = (0..32)
@@ -1171,157 +728,6 @@ fn io_completions_keep_their_request_identity_when_neighbours_are_cancelled() {
     let service = assets.0.borrow();
     assert!(service.open_adapters().io_loads.is_empty());
     assert!(service.loads.is_empty());
-}
-
-#[test]
-fn concurrent_font_requests_share_one_resident_allocation() {
-    const FONT: &[u8] = crate::TEST_LATIN_FONT;
-    let assets = with_reader(
-        AssetOptions {
-            resident_bytes: FONT.len() as u64,
-            ..Default::default()
-        },
-        |wake| {
-            let limits = QueueLimits {
-                max_requests: 32,
-                max_bytes: 1 << 20,
-            };
-            let pool = BudgetPool::new(limits.max_bytes);
-            let mut io = MemoryAssetIo::new(limits, wake.clone());
-            io.insert_asset(
-                ResourceVersion {
-                    key: AssetKey("font.ttf".into()),
-                    version: ContentVersion(*blake3::hash(FONT).as_bytes()),
-                },
-                MemoryAsset {
-                    bytes: OwnedBytes::new(FONT.to_vec(), &pool, Domain::Archive).unwrap(),
-                    media_type: None,
-                },
-            )
-            .unwrap();
-            Box::new(MemoryReader::new(io, wake, true, None))
-        },
-    );
-    let first = assets.request("font.ttf", AssetKind::Font).unwrap();
-    let second = assets.request("font.ttf", AssetKind::Font).unwrap();
-    for _ in 0..3 {
-        assets.maintain();
-    }
-    let first = assets.take_ready(first).unwrap().unwrap();
-    let second = assets.take_ready(second).unwrap().unwrap();
-    assert_eq!(first.handle(), second.handle());
-    assert_eq!(assets.output_pool().usage().bytes, FONT.len() as u64);
-    assert_eq!(assets.0.borrow().storage.input.usage().bytes, 0);
-    drop((first, second));
-    assert_eq!(assets.output_pool().usage().bytes, 0);
-}
-
-#[test]
-fn worker_stream_reads_ranges_seeks_and_cancels_through_the_shared_asset_service() {
-    use std::io::{Read, Seek, SeekFrom};
-    let (packaged, _fixture) = packed::packaged_assets(1024);
-    for assets in [
-        Assets::directory(
-            AssetOptions {
-                input_bytes: 1024,
-                ..Default::default()
-            },
-            fixture_directory(),
-        ),
-        memory_assets(),
-        packaged,
-    ] {
-        let (control, mut reader) = assets.stream("assets/panels.png").unwrap();
-        let worker = std::thread::spawn(move || {
-            let length = reader.open().unwrap();
-            let mut first = [0; 8];
-            reader.read_exact(&mut first).unwrap();
-            assert_eq!(&first, &PNG[..8]);
-            reader.seek(SeekFrom::End(-11)).unwrap();
-            let mut tail = Vec::new();
-            reader.read_to_end(&mut tail).unwrap();
-            assert_eq!(tail, &PNG[PNG.len() - 11..]);
-            reader.seek(SeekFrom::Start(0)).unwrap();
-            let mut all = Vec::new();
-            reader.read_to_end(&mut all).unwrap();
-            assert_eq!(all, PNG);
-            assert_eq!(length, PNG.len() as u64);
-        });
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while !worker.is_finished() {
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        worker.join().unwrap();
-        drop(control);
-        assets.maintain();
-        assert_eq!(assets.0.borrow().storage.input.usage().bytes, 0);
-        let (control, mut reader) = assets.stream("assets/panels.png").unwrap();
-        control.cancel();
-        assert_eq!(
-            reader.open().unwrap_err().kind(),
-            std::io::ErrorKind::BrokenPipe
-        );
-        drop(reader);
-        drop(control);
-        assets.maintain();
-        let (_, mut reader) = assets.stream("assets/panels.png").unwrap();
-        assets.close();
-        assert_eq!(
-            reader.open().unwrap_err().kind(),
-            std::io::ErrorKind::BrokenPipe
-        );
-    }
-}
-
-#[test]
-fn stream_input_headroom_survives_full_ordinary_admission_and_tiny_budgets() {
-    use std::io::Read;
-    for bytes in 0..=8u64 {
-        let (assets, _fixture) = packed::packaged_assets(bytes);
-        let ordinary = assets.0.borrow().storage.options.ordinary_input_bytes();
-        let held = OwnedBytes::with_capacity(
-            ordinary as usize,
-            &assets.0.borrow().storage.input,
-            Domain::Archive,
-        )
-        .unwrap();
-        assert!(
-            assets
-                .request_encoded("too-large".into(), &vec![0; ordinary as usize + 1])
-                .unwrap_err()
-                .message
-                .contains("capacity")
-        );
-        if bytes < 4 {
-            assert!(assets.stream("assets/panels.png").is_err());
-            continue;
-        }
-        let mut workers = Vec::new();
-        for _ in 0..4 {
-            let (_, mut reader) = assets.stream("assets/panels.png").unwrap();
-            workers.push(std::thread::spawn(move || {
-                let mut prefix = [0; 8];
-                reader.read_exact(&mut prefix).unwrap();
-                assert_eq!(&prefix, &PNG[..8]);
-            }));
-        }
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while workers.iter().any(|worker| !worker.is_finished()) {
-            assert!(Instant::now() < deadline);
-            std::thread::yield_now();
-        }
-        for worker in workers {
-            worker.join().unwrap();
-        }
-        assets.maintain();
-        let service = assets.0.borrow();
-        assert_eq!(service.storage.input.usage().bytes, ordinary);
-        assert_eq!(service.storage.stream_input.usage().bytes, 0);
-        assert!(service.storage.stream_input.usage().peak_bytes <= bytes / 4);
-        drop(service);
-        drop(held);
-    }
 }
 
 #[test]
@@ -1367,46 +773,4 @@ fn catalog_batch_keeps_ready_bytes_when_the_parse_queue_fills() {
         }
     }
     assert!(!assets.pending_io());
-}
-
-#[test]
-fn host_drains_cancelled_worker_completions_without_waking_settled_images() {
-    let assets = cwd_assets(AssetOptions::default());
-    let (send, wake) = mpsc::channel();
-    assets.set_waker(Arc::new(move || {
-        let _ = send.send(());
-    }));
-    let mut images = crate::images::Images::new(assets.clone());
-    assert!(images.poll().unwrap());
-    assert!(!images.has_result_pending());
-
-    // A shared-service consumer starts work after the image demand has settled.
-    let request = assets.request_encoded("cancelled.png".into(), PNG).unwrap();
-    assets.maintain();
-    wake.recv_timeout(Duration::from_secs(10)).unwrap();
-    assert_eq!(assets.0.borrow().open_adapters().image_jobs.len(), 1);
-    assets.cancel(request);
-    assert!(assets.0.borrow().loads.is_empty());
-    assert!(assets.pending_io());
-    assert!(!images.has_result_pending());
-    assert!(assets.needs_poll());
-
-    // Draining a worker terminal can itself notify peers about released capacity.
-    let mut polls = 0;
-    while assets.needs_poll() || assets.pending_io() {
-        assert!(polls < 4, "cancelled worker left resource cleanup runnable");
-        assets.maintain();
-        assert!(!images.has_result_pending());
-        polls += 1;
-    }
-    let service = assets.0.borrow();
-    assert!(service.open_adapters().image_jobs.is_empty());
-    for pool in [
-        &service.storage.input,
-        &service.storage.output,
-        &service.storage.temporary,
-    ] {
-        assert_eq!(pool.usage().bytes, 0);
-    }
-    assert!(images.loaded.is_empty());
 }

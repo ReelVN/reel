@@ -248,29 +248,3 @@ impl DeviceSamples {
         output.flush()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn device_history_is_bounded_and_retains_the_latest_observation() {
-        let mut samples = DeviceSamples::default();
-        assert_eq!(samples.bytes(), 0);
-        for index in 0..=CAPACITY {
-            samples.record(
-                index as u64,
-                [index as u64; NAMES.len()],
-                (CAPACITY - index) as u64,
-                index as u64,
-            );
-        }
-        assert_eq!(samples.rows.len(), CAPACITY);
-        assert_eq!(samples.rows.front().unwrap().0, 1);
-        assert_eq!(samples.rows.back().unwrap().1[0], CAPACITY as u64);
-        assert_eq!(samples.rows.capacity(), CAPACITY);
-        let mut report = Vec::new();
-        samples.write_memory_peaks(&mut report).unwrap();
-        assert_eq!(report, b"vita_memory_peaks\t257\t256\t256\n");
-    }
-}

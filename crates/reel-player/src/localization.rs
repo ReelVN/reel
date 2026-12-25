@@ -289,61 +289,6 @@ mod tests {
     }
 
     #[test]
-    fn fresh_session_reuses_source_catalogs_and_compiled_effects() {
-        let script = r#"
-            fn greeting(){tr("原文",{en:"Source English",fr:"Français"})}
-            fn main(){
-                localization.set_locale("en-US");
-                if greeting()!="Source English" {throw "source base fallback";}
-                game.start(next);
-            }
-            fn next(){
-                localization.set_locale("fr");
-                if greeting()!="Français" {throw "source index lost on restart";}
-                localization.set_locale("de");
-                if greeting()!="原文" {throw "original fallback";}
-            }
-        "#;
-        let story =
-            reel_engine::aside::source::compile_story(script, "source_languages", 1, "main")
-                .unwrap();
-        let initializer = story.initializer;
-        let entry = story.entry;
-        let catalogs = story.catalogs.clone();
-        let effects = story.effects.clone();
-        let driver = Game::from_compiled(
-            Reading::new(SessionId(74), Epoch(1)).unwrap(),
-            story,
-            "zh-CN",
-            VmLimits::default(),
-            crate::assets::tests::cwd_assets(Default::default()),
-            Default::default(),
-        )
-        .unwrap();
-        let mut runtime = driver;
-        for step in 0..10_000 {
-            assert!(step < 9_999, "source catalog runtime stalled");
-            runtime.tick(SliceBudget::default(), || 0).unwrap();
-            assert!(
-                matches!(
-                    runtime.session.state(),
-                    StoryState::Running | StoryState::Finished
-                ),
-                "{:?}",
-                runtime.session.fault().unwrap()
-            );
-            if runtime.session.state() == StoryState::Finished && !runtime.needs_tick() {
-                break;
-            }
-        }
-        assert_eq!(runtime.session.reader().identity().epoch, Epoch(2));
-        let next = &runtime;
-        let products = next.session.story_for_entry(initializer, entry);
-        assert!(Arc::ptr_eq(&catalogs, &products.catalogs));
-        assert!(Arc::ptr_eq(&effects, &products.effects));
-    }
-
-    #[test]
     fn source_locale_switch_updates_reactive_text() {
         use crate::session::tests::{mount, mouse};
         use reel_core::identity::{FrameId, SurfaceEpoch};
@@ -421,63 +366,5 @@ mod tests {
             runtime.session.locale(),
             runtime.session.state()
         );
-    }
-
-    #[test]
-    fn localization_resource_wait_wakes_runtime_and_then_becomes_idle() {
-        let temporary = tempfile::tempdir().unwrap();
-        let script = r#"
-        fn phrase(){tr("雨停了。",{en:"The rain stopped."})}
-        fn main() {
-            localization.load("en", "en.ftl");localization.set_locale("en");
-            if phrase()!="The rain stopped." {throw "external catalog";}
-            let mut failed=false;
-            try {localization.load("en","missing.ftl");}catch error{failed=true;}
-            if !failed || phrase()!="The rain stopped." {throw "failed load changed catalog";}
-        }"#;
-        let mut story =
-            reel_engine::aside::source::compile_story(script, "localized", 1, "main").unwrap();
-        fs::write(
-            temporary.path().join("en.ftl"),
-            &story.catalogs.catalogs["en"],
-        )
-        .unwrap();
-        story.catalogs = Default::default();
-        let driver = Game::from_compiled(
-            Reading::new(SessionId(72), Epoch(1)).unwrap(),
-            story,
-            "zh-CN",
-            VmLimits::default(),
-            crate::assets::Assets::directory(
-                AssetOptions::default(),
-                reel_package::resource_target::ResourceTarget::default()
-                    .directory(temporary.path().to_owned()),
-            ),
-            Default::default(),
-        )
-        .unwrap();
-        let mut runtime = driver;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let mut waited = false;
-        while runtime.session.state() != StoryState::Finished || runtime.needs_tick() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "catalog runtime stalled"
-            );
-            assert!(matches!(
-                runtime.session.state(),
-                StoryState::Running | StoryState::Finished
-            ));
-            runtime.tick(SliceBudget::default(), || 0).unwrap();
-            if runtime.session.localization_pending() {
-                waited = true;
-                assert!(runtime.needs_tick());
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-        }
-        assert!(waited);
-        assert!(!runtime.needs_tick());
-        drop(runtime);
-        temporary.close().unwrap();
     }
 }

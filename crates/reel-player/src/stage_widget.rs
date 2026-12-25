@@ -21,8 +21,6 @@ use reel_ui::{
         TextInputEvent,
     },
 };
-#[cfg(test)]
-use reel_ui::{peniko::ImageData, resources::ResourceData};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
 

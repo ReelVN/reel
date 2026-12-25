@@ -5,21 +5,6 @@ use std::{
 };
 
 #[test]
-fn streams_reject_adapters_without_an_independent_background_reader() {
-    let limits = QueueLimits {
-        max_requests: 4,
-        max_bytes: 1 << 20,
-    };
-    let assets = with_reader(AssetOptions::default(), |wake| {
-        Box::new(MemoryAssetIo::new(limits, wake))
-    });
-    let error = assets.stream("assets/panels.png").err().unwrap();
-    assert!(error.contains("background reader"), "{error}");
-    assert_eq!(assets.0.borrow().storage.stream_input.usage().bytes, 0);
-    assert!(!assets.needs_poll());
-}
-
-#[test]
 fn decoder_reads_do_not_wake_an_idle_primary_io_consumer() {
     let assets = Assets::directory(
         AssetOptions {

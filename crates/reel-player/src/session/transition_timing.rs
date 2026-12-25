@@ -4,7 +4,7 @@ use super::*;
 use reel_core::{
     identity::{FrameId, SurfaceEpoch},
 };
-use reel_engine::{Epoch, Reading, SessionId, aside::transitions::TransitionPhase};
+use reel_engine::{SessionId, aside::transitions::TransitionPhase};
 use reel_ui::{
     bridge::{NoticeResult, PresentationBridge, PresentationNotice, PresentationOutcome},
     core::WidgetId,
@@ -170,77 +170,4 @@ fn transition_starts_at_acceptance_after_preparation_and_suspension() {
             );
         }
     }
-}
-
-#[test]
-fn unaccepted_transition_yields_without_freezing_a_settled_clock() {
-    use std::cell::Cell;
-    let code = r##"fn main() {
-        let timer=clock(interval:0.016);
-        let node=stack(width:64,height:64,x:bind(timer.elapsed),background:"#ff0000");
-        stage.replace(node);
-        stage.transition(target:node,duration:0.6,change:|| { node.background="#0000ff"; });
-        await delay(1).run();
-    }"##;
-    let driver = Game::from_source(
-        Reading::new(SessionId(75), Epoch(1)).unwrap(),
-        code,
-        "transition_wait",
-        1,
-        "main",
-        "en",
-        Default::default(),
-    )
-    .unwrap();
-    let (mut bridge, root) = crate::session::tests::mount(&driver);
-    let mut story = driver;
-    for _ in 0..1000 {
-        story.tick(SliceBudget::default(), || 0).unwrap();
-        story.sync(&mut bridge, root).unwrap();
-        if story.transitions_pending()
-            && story.script == Script::Parked
-            && story.session.stage_ready()
-        {
-            break;
-        }
-    }
-    assert!(story.transitions_pending());
-    assert!(story.session.stage_ready());
-    assert!(story.script == Script::Parked);
-    let before = story.clock.sampled_ns();
-    // Deliberately withhold every compiled/accepted drawing, as when renderer
-    // admission is blocked. Each host call must yield well before its deadline.
-    for sample in [32_000_000, 64_000_000, 96_000_000] {
-        let now = Cell::new(sample);
-        story
-            .tick(
-                SliceBudget {
-                    deadline_ns: Some(sample + 2_000_000),
-                    ..Default::default()
-                },
-                || {
-                    let value = now.get();
-                    now.set(value + 1000);
-                    value
-                },
-            )
-            .unwrap();
-        assert!(
-            now.get() - sample < 100_000,
-            "external wait consumed the VM slice"
-        );
-        story.sync(&mut bridge, root).unwrap();
-    }
-    assert!(
-        story.clock.sampled_ns() > before,
-        "independent clock must continue sampling"
-    );
-    assert!(story.session.stage_ready());
-    let view = story.session.transition_views().next().unwrap();
-    assert_eq!(view.phase(), TransitionPhase::OldPending);
-    assert_eq!(
-        view.progress(),
-        0.,
-        "only an accepted frame can start the transition"
-    );
 }

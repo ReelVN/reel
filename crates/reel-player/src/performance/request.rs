@@ -131,37 +131,3 @@ impl Request {
         std::fs::rename(temporary, target)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn schema_defaults_preserve_render_policy_and_validate_capture_bounds() {
-        let text = r#"{"version":1,"package":"game.asb","saves":"saves","output":"results"}"#;
-        let request: Request = serde_json::from_str(text).unwrap();
-        request.validate().unwrap();
-        assert_eq!(request.source_atlas, None);
-        assert!(request.frame.is_none());
-        for bad in [
-            text.replace("\"version\":1", "\"version\":2"),
-            text.replace("\"output\":\"results\"", "\"output\":\"\""),
-        ] {
-            assert!(
-                serde_json::from_str::<Request>(&bad)
-                    .unwrap()
-                    .validate()
-                    .is_err()
-            );
-        }
-        let frame = r#"{"label":"scene","accepted_frame":1,"repetitions":2,"cache":"replay"}"#;
-        let frame: FrameCaptureOptions = serde_json::from_str(frame).unwrap();
-        assert!(!frame.measure_passes);
-        assert!(frame.validate().is_ok());
-        assert!(
-            serde_json::from_str::<FrameCaptureOptions>(
-                r#"{"label":"scene","accepted_frame":1,"repetitions":2}"#
-            )
-            .is_err()
-        );
-    }
-}

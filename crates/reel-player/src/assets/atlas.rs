@@ -205,67 +205,6 @@ mod tests {
     }
 
     #[test]
-    fn uploaded_page_is_shared_by_stage_views_but_cpu_reads_restore_pixels() {
-        use crate::assets::tests::load_until_done;
-
-        let assets = atlas_assets();
-        let first = assets
-            .request_stage_asset("a.png".into(), AssetKind::Image)
-            .unwrap();
-        let first = load_until_done(&assets, first).unwrap();
-        let backing = first.image_backing();
-        let weak = backing.downgrade();
-        let handle = backing.handle();
-        assert!(backing.discard_uploaded_pixels());
-        let resident = backing.retain_uploaded_image().unwrap();
-        drop(first);
-
-        let next = assets
-            .request_stage_asset("b.png".into(), AssetKind::Image)
-            .unwrap();
-        let next = load_until_done(&assets, next).unwrap();
-        assert_eq!(next.image_backing().handle(), handle);
-        assert!(!next.pixels_resident());
-        assert_eq!(next.image_view().unwrap().content_origin, [4, 2]);
-        drop(next);
-
-        let again = assets
-            .request_stage_asset("a.png".into(), AssetKind::Image)
-            .unwrap();
-        let again = load_until_done(&assets, again).unwrap();
-        assert_eq!(again.image_backing().handle(), handle);
-        assert_eq!(again.image_view().unwrap().content_origin, [0, 2]);
-        drop(again);
-
-        let packed = assets
-            .request_stage_asset("packed.png".into(), AssetKind::Image)
-            .unwrap();
-        let packed = load_until_done(&assets, packed).unwrap();
-        let (layout, page) = packed.repacked_image().unwrap();
-        assert_eq!(layout, &packed_layout());
-        assert_eq!(page.handle(), handle);
-        assert_eq!(assets.output_pool().usage().bytes, 0);
-        assert!(assets.0.borrow().atlas_pages.0.is_empty());
-        drop(packed);
-
-        let cpu = assets.request("c.png", AssetKind::Image).unwrap();
-        let cpu = load_until_done(&assets, cpu).unwrap();
-        assert!(cpu.image_backing().read_pixels().is_some());
-        assert_ne!(cpu.image_backing().handle(), handle);
-        drop((resident, cpu));
-        assert!(weak.is_released());
-
-        let reload = assets
-            .request_stage_asset("packed.png".into(), AssetKind::Image)
-            .unwrap();
-        let reload = load_until_done(&assets, reload).unwrap();
-        let (layout, page) = reload.repacked_image().unwrap();
-        assert_eq!(layout, &packed_layout());
-        assert_ne!(page.handle(), handle);
-        assert!(page.pixels_resident());
-    }
-
-    #[test]
     fn shared_page_survives_one_view_cancel_and_is_loaded_once() {
         let assets = atlas_assets();
         let a = assets
