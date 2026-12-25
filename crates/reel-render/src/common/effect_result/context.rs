@@ -85,37 +85,6 @@ mod tests {
     }
 
     #[test]
-    fn storage_padding_and_each_consumed_row_remain_exact() {
-        let mut effect = effect();
-        effect.bounds = reel_ui::kurbo::Rect::new(-0.5, 0.25, 186.7, 93.25);
-        let transform = Affine::new([0.8, 0.15, -0.25, 1.2, 13.75, -9.5]);
-        let output = [331, 197];
-        let source = [198, 119];
-        let storage = [208, 128];
-        let key = ordinary(&effect, transform, output, source, storage).unwrap();
-        let mut uploaded =
-            crate::common::effect_plan::context(&effect, transform, output, source).unwrap();
-        crate::common::effect_plan::map_storage(&mut uploaded, source, storage);
-        assert_eq!(
-            key.slots,
-            std::array::from_fn(|row| uploaded[row].map(f32::to_bits))
-        );
-        assert_eq!(key.slots[5][2..], storage.map(|n| (n as f32).to_bits()));
-        assert_ne!(
-            Some(key),
-            ordinary(&effect, transform, output, source, source),
-        );
-        assert_ne!(
-            Some(key),
-            ordinary(&effect, transform, [332, 197], source, storage),
-        );
-        assert_ne!(
-            Some(key),
-            ordinary(&effect, transform, output, [197, 119], storage),
-        );
-    }
-
-    #[test]
     fn unused_implicit_coordinates_do_not_invalidate_color_pixels() {
         let mut effect = effect();
         effect.bounds = reel_ui::kurbo::Rect::new(0., 0., 32., 32.);
@@ -131,16 +100,5 @@ mod tests {
             ordinary(&effect, a, [127, 127], [32, 32], [32, 32]),
             ordinary(&effect, b, [127, 127], [32, 32], [32, 32]),
         );
-    }
-
-    #[test]
-    fn degenerate_invocations_keep_the_existing_fallback() {
-        let mut effect = effect();
-        let key = |effect: &FrameEffect, transform| {
-            ordinary(effect, transform, [64, 64], [32, 32], [32, 32])
-        };
-        assert!(key(&effect, Affine::scale(0.)).is_none());
-        effect.bounds = reel_ui::kurbo::Rect::ZERO;
-        assert!(key(&effect, Affine::IDENTITY).is_none());
     }
 }

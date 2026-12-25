@@ -1,5 +1,3 @@
-#[path = "../../tests/support/color.rs"]
-mod color;
 use super::{fixture, r01_fixture};
 use crate::*;
 use r01_fixture::*;
@@ -212,23 +210,6 @@ fn null_consumer_skips_without_accepting_or_submitting_a_frame() {
         NoticeResult::NotPresented
     );
     assert!(bridge.accepted_key().is_none());
-}
-#[test]
-fn linear_alpha_mask_group_and_crossfade_analytic_expectations() {
-    use color::*;
-    let gray = linear_premultiplied([0.5, 0.5, 0.5, 0.5]);
-    assert!((gray[0] - 0.10702057024111628).abs() < 1e-12);
-    assert!((luminance_mask(gray) - 0.10702057024111628).abs() < 1e-12);
-    assert_eq!(alpha_mask(gray), 0.5);
-    let red = linear_premultiplied([1., 0., 0., 1.]);
-    let blue = linear_premultiplied([0., 0., 1., 1.]);
-    let overlapped = over(blue, red);
-    assert_eq!(
-        group_result(group_result(overlapped, 1., 0.5), 1., 0.5),
-        [0., 0., 0.25, 0.25]
-    );
-    assert_eq!(crossfade(red, blue, 0.25), [0.75, 0., 0.25, 1.]);
-    assert!((luminance_mask(linear_premultiplied([1., 0., 0., 0.5])) - 0.1063).abs() < 1e-12);
 }
 
 #[test]

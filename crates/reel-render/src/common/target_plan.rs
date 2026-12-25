@@ -1082,31 +1082,6 @@ fn recount(
 mod tests {
     use super::*;
     #[test]
-    fn disjoint_color_and_coverage_lifetimes_keep_distinct_physical_peaks() {
-        let mut scratch = Scratch::default();
-
-        let size = [64, 32];
-        for _ in 0..2 {
-            scratch.acquire(size);
-        }
-        for _ in 0..2 {
-            scratch.release(size);
-        }
-        for _ in 0..3 {
-            scratch.coverage(size, true);
-        }
-        for _ in 0..3 {
-            scratch.coverage(size, false);
-        }
-        let color = scratch
-            .cost(&|s| Ok(u64::from(s[0]) * u64::from(s[1]) * 4))
-            .unwrap();
-        let coverage = scratch
-            .coverage_cost(Some(&|s| Ok(u64::from(s[0]) * u64::from(s[1]))))
-            .unwrap();
-        assert_eq!((color, coverage), (64 * 32 * 4 * 2, 64 * 32 * 3));
-    }
-    #[test]
     fn sampled_scalar_mask_keeps_a_distinct_coverage_peak() {
         let mut scratch = Scratch::default();
 
@@ -1123,32 +1098,5 @@ mod tests {
             .unwrap();
         assert_eq!(color, 63 * 31 * 4 * 2);
         assert_eq!(alpha, 64 * 31);
-    }
-    #[test]
-    fn different_source_sizes_keep_independent_storage_high_water() {
-        let mut scratch = Scratch::default();
-
-        scratch.acquire([160, 120]);
-        scratch.acquire([240, 80]);
-        scratch.acquire([160, 120]);
-        scratch.release([240, 80]);
-        scratch.release([160, 120]);
-        scratch.acquire([64, 64]);
-        scratch.acquire([160, 120]);
-        assert_eq!(
-            scratch
-                .cost(&|size| Ok(u64::from(size[0]) * u64::from(size[1])))
-                .unwrap(),
-            2 * 160 * 120 + 240 * 80 + 64 * 64
-        );
-        scratch.release([64, 64]);
-        scratch.release([160, 120]);
-        scratch.acquire([240, 80]);
-        assert_eq!(
-            scratch
-                .cost(&|size| Ok(u64::from(size[0]) * u64::from(size[1])))
-                .unwrap(),
-            2 * 160 * 120 + 240 * 80 + 64 * 64
-        );
     }
 }

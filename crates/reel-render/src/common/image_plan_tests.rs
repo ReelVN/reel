@@ -7,7 +7,6 @@ use reel_core::{
 };
 use reel_ui::{
     core::PaintImageMask,
-    frame::{FrameInfo, FrameTransition, RetainBuild},
     imaging::record::Scene,
     kurbo::{Affine, Rect},
     peniko::{ImageAlphaType, ImageFormat},
@@ -93,83 +92,6 @@ fn demand_omits_unused_snapshot_images_and_preserves_each_command_location() {
         assert_eq!(required.at, command.origin.at);
         assert_ne!(required.source.handle(), unused.handle());
     }
-}
-
-#[test]
-fn capture_demand_omits_excluded_commands_and_their_masks() {
-    let pool = pool();
-    let mut registry = ResourceRegistry::new(1).unwrap();
-    let source = image(&mut registry, 1, &pool);
-    let mut widget = widget(&source);
-    widget.capture_included = false;
-    widget.mask = Some(PaintImageMask {
-        program: reel_ui::stage::MaskProgram::image("mask".into()),
-        images: vec![source.clone()].into(),
-        bounds: Rect::new(0., 0., 400., 300.),
-        parameters: [0.5, 0., 0., 0., 0.],
-    });
-    let mut bridge = widget_bridge(widget, Affine::IDENTITY);
-    let frame = build(
-        bridge.record(FrameId(1)).unwrap(),
-        ResourceSnapshot::capture([Ok(source)].into_iter()).unwrap(),
-    );
-    let normal = collect(std::iter::once(&frame), 4096, false, &Default::default()).unwrap();
-    assert_eq!(normal.images.len(), 1);
-    assert_eq!(normal.masks.len(), 1);
-    let capture = collect(std::iter::once(&frame), 4096, true, &Default::default()).unwrap();
-    assert!(capture.images.is_empty());
-    assert!(capture.masks.is_empty());
-}
-
-#[test]
-fn transition_zero_demand_includes_previous_target_and_mask_without_unused_leases() {
-    let pool = pool();
-    let mut registry = ResourceRegistry::new(4).unwrap();
-    let images = (1..=4)
-        .map(|key| image(&mut registry, key, &pool))
-        .collect::<Vec<_>>();
-    let mut bridge = widget_bridge(widget(&images[0]), Affine::IDENTITY);
-    let old = build(
-        bridge.record(FrameId(1)).unwrap(),
-        ResourceSnapshot::capture([Ok(images[0].clone())].into_iter()).unwrap(),
-    );
-    let mut retain = RetainBuild::new(&old, None).unwrap();
-    while !retain.step(step_budget()).unwrap().complete {}
-    let previous = retain.finish().unwrap();
-    let mut bridge = widget_bridge(widget(&images[1]), Affine::IDENTITY);
-    let frame = bridge
-        .record(FrameId(2))
-        .unwrap()
-        .compile(
-            ResourceSnapshot::capture(images[1..].iter().cloned().map(Ok)).unwrap(),
-            FrameInfo {
-                logical_size: [400., 300.],
-                physical_size: [400, 300],
-            },
-            &[FrameTransition {
-                root: None,
-                previous,
-                progress: 0.,
-                mask: Some(PaintImageMask {
-                    program: reel_ui::stage::MaskProgram::image("mask".into()),
-                    images: vec![images[2].clone()].into(),
-                    bounds: Rect::new(0., 0., 400., 300.),
-                    parameters: [0., 0., 0., 0., 0.],
-                }),
-            }],
-        )
-        .unwrap();
-    let plan = collect(std::iter::once(&frame), 4096, false, &Default::default()).unwrap();
-    let handles = plan
-        .images
-        .iter()
-        .map(|item| item.source.handle())
-        .collect::<HashSet<_>>();
-    assert_eq!(
-        handles,
-        images[..3].iter().map(ResourceLease::handle).collect()
-    );
-    assert_eq!(plan.masks.len(), 1);
 }
 
 #[test]

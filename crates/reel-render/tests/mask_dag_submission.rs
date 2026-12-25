@@ -27,10 +27,6 @@ use mask_dag::operations;
 
 #[test]
 fn split_masks_submit_parameter_updates_with_wgpu() {
-    submit_masks();
-}
-
-fn submit_masks() {
     let pool = pool();
     let mut registry = ResourceRegistry::new(4).unwrap();
     let handles: Vec<_> = (0..4)
@@ -91,7 +87,6 @@ fn submit_masks() {
         alpha_only,
     ];
     for (case, operations) in cases.into_iter().enumerate() {
-        #[cfg(feature = "wgpu")]
         let mut wgpu_resident = None;
         let program = MaskProgram::new(
             operations,
@@ -126,25 +121,27 @@ fn submit_masks() {
             let source = bridge.record(id).unwrap();
             let snapshot = registry.freeze(&handles).unwrap();
             let frame = build(source, snapshot);
-            #[cfg(feature = "wgpu")]
-            {
-                let prepared = wgpu_renderer.prepare(&frame).unwrap();
-                wgpu_renderer.submit(prepared).unwrap();
-                wgpu_renderer
-                    .gpu()
-                    .device
-                    .poll(wgpu::PollType::wait_indefinitely())
-                    .unwrap();
-                wgpu_renderer.poll().unwrap();
-                let bytes = wgpu_renderer.usage().resources;
-                if let Some(previous) = wgpu_resident {
-                    assert_eq!(
-                        bytes, previous,
-                        "split parameters reuse pipeline and CPU plan storage"
-                    );
-                }
-                wgpu_resident = Some(bytes);
+            let prepared = wgpu_renderer.prepare(&frame).unwrap();
+            let pixels = wgpu_renderer.readback(prepared).unwrap();
+            if case == 0 && step == 1 {
+                // The offset wraps the second lookup into the transparent texel.
+                // The first lookup is fully inside the upper-right texel.
+                let expected = (192. / 255.) * progress;
+                let actual = pixels[3 * 400 + 25];
+                assert!(
+                    actual.iter().all(|v| (*v - expected).abs() < 0.002),
+                    "{actual:?}"
+                );
             }
+            wgpu_renderer.poll().unwrap();
+            let bytes = wgpu_renderer.usage().resources;
+            if let Some(previous) = wgpu_resident {
+                assert_eq!(
+                    bytes, previous,
+                    "split parameters reuse pipeline and CPU plan storage"
+                );
+            }
+            wgpu_resident = Some(bytes);
         }
     }
 }

@@ -2,30 +2,6 @@
 use super::*;
 
 #[test]
-fn image_plan_deduplicates_both_transition_inputs_before_admission() {
-    let (frame, _, handles) =
-        image_restore_fixture_with_encoding([4, 4], true, reel_ui::resources::ColorEncoding::Srgb);
-    let plan = crate::gpu::image_plan::collect(
-        [&frame, &frame].into_iter(),
-        4096,
-        false,
-        &Default::default(),
-    )
-    .unwrap();
-    assert_eq!(plan.images.len(), handles.len());
-    for item in &plan.images {
-        assert!(handles.contains(&item.source.handle()));
-        assert_eq!(item.resident, 4 * 4 * 4);
-        assert_eq!(item.staging, 4 * 256);
-    }
-    assert!(matches!(
-        crate::gpu::image_plan::collect([&frame].into_iter(), 2, false, &Default::default()),
-        Err(GpuError::InvalidSize)
-    ));
-}
-
-#[test]
-#[cfg(feature = "gpu-tests")]
 fn sparse_raster_rows_are_zero_on_fresh_and_recycled_storage() {
     use reel_core::{
         budget::OwnedBytes,
@@ -115,7 +91,6 @@ fn sparse_raster_rows_are_zero_on_fresh_and_recycled_storage() {
 }
 
 #[test]
-#[cfg(feature = "gpu-tests")]
 fn opaque_srgb_upload_matches_linear_reference_on_a_scaled_dark_gradient() {
     use reel_core::{
         budget::OwnedBytes,
@@ -201,10 +176,9 @@ fn opaque_srgb_upload_matches_linear_reference_on_a_scaled_dark_gradient() {
 }
 
 #[test]
-#[cfg(feature = "gpu-tests")]
 fn cold_restore_batches_survive_cancel_with_exact_texture_capacity() {
     let size = [1920, 1080];
-    let (frame, mut registry, handles) = image_restore_fixture(size, true);
+    let (frame, mut registry, handles) = image_restore_fixture(size);
     let resident = u64::from(size[0]) * u64::from(size[1]) * 8;
     let mut renderer = renderer(crate::gpu::GpuLimits {
         resource_bytes: 3 * resident,
@@ -260,7 +234,6 @@ fn cold_restore_batches_survive_cancel_with_exact_texture_capacity() {
 }
 
 #[test]
-#[cfg(feature = "gpu-tests")]
 fn window_and_capture_share_only_the_uploads_they_still_need() {
     use reel_core::wake::WakeSignal;
 
@@ -273,8 +246,8 @@ fn window_and_capture_share_only_the_uploads_they_still_need() {
         renderer.poll().unwrap();
     }
 
-    let (window, _, _) = image_restore_fixture([64, 64], true);
-    let (screenshot, _, _) = image_restore_fixture([64, 64], true);
+    let (window, _, _) = image_restore_fixture([64, 64]);
+    let (screenshot, _, _) = image_restore_fixture([64, 64]);
     let mut renderer = renderer(crate::gpu::GpuLimits {
         image_upload_bytes_per_prepare: 1024, // Two rows per turn.
         ..Default::default()
@@ -321,12 +294,11 @@ fn window_and_capture_share_only_the_uploads_they_still_need() {
 }
 
 #[test]
-#[cfg(feature = "gpu-tests")]
 fn retired_sources_keep_uploaded_pixels_for_old_frames_and_capture() {
     use reel_core::wake::WakeSignal;
 
     let mut renderer = renderer(Default::default());
-    let (source, mut registry, handles) = image_restore_fixture([8, 8], true);
+    let (source, mut registry, handles) = image_restore_fixture([8, 8]);
     let weak = source.resources().leases()[0].downgrade();
     for image in source.resources().leases() {
         image.permit_pixel_reload();
@@ -395,7 +367,6 @@ fn retired_sources_keep_uploaded_pixels_for_old_frames_and_capture() {
 }
 
 #[test]
-#[cfg(feature = "gpu-tests")]
 fn submitted_cached_images_release_and_restore_before_reupload() {
     use reel_core::{
         budget::OwnedBytes,

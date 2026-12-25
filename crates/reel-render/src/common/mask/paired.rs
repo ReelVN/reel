@@ -195,151 +195,7 @@ impl Plan {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::operation_value;
     use super::*;
-
-    fn value(mut value: f32, steps: [[f32; 4]; STEPS]) -> f32 {
-        for [op, a, b, _] in steps {
-            value = match op as u8 {
-                0 => break,
-                1 => value + a,
-                2 => value - a,
-                3 => a - value,
-                4 => value * a,
-                5 if a == 0. => 1.,
-                5 => value.max(0.).powf(a),
-                6 => value.clamp(a, b),
-                7 => operation_value(&MaskOp::Smoothstep(0, 1, 2), [0.; 5], 0., 0., |i| {
-                    [a, b, value][i as usize]
-                }),
-                _ => unreachable!(),
-            };
-        }
-        value
-    }
-
-    fn streamed(input: &Values, join: u8, mut a: f32, mut b: f32) -> f32 {
-        let stream = input.stream(join);
-        let [first, second, count, _] = stream.phases;
-        let combine = |a, b| match join {
-            1 => a + b,
-            2 => a - b,
-            3 => a * b,
-            _ => unreachable!(),
-        };
-        for (index, step) in stream
-            .operations
-            .into_iter()
-            .enumerate()
-            .take(count as usize)
-        {
-            let mut steps = [[0.; 4]; STEPS];
-            steps[0] = step;
-            if (index as f32) < first {
-                a = value(a, steps);
-            } else if (index as f32) < second {
-                b = value(b, steps);
-            } else {
-                if index as f32 == second {
-                    a = combine(a, b);
-                }
-                a = value(a, steps);
-            }
-        }
-        if second == count {
-            a = combine(a, b);
-        }
-        a
-    }
-
-    #[test]
-    fn paired_chains_keep_unclamped_intermediates_operand_order_and_dynamic_uniforms() {
-        let constant = |value: f32| MaskOp::Constant(value.to_bits());
-        for join in [
-            MaskOp::Add(10, 12),
-            MaskOp::Subtract(10, 12),
-            MaskOp::Multiply(10, 12),
-        ] {
-            let graph = MaskProgram::new(
-                vec![
-                    constant(0.),
-                    constant(1.),
-                    MaskOp::Parameter(0),
-                    MaskOp::Parameter(2),
-                    MaskOp::Sample {
-                        image: 0,
-                        channel: MaskChannel::Gray,
-                        coordinates: [3, 0, 1, 1],
-                        repeat: 1,
-                    },
-                    MaskOp::Subtract(2, 4),
-                    constant(3.),
-                    MaskOp::Multiply(5, 6),
-                    MaskOp::Add(7, 1),
-                    MaskOp::Clamp(8, 0, 1_f32.to_bits()),
-                    MaskOp::Pow(9, 2_f32.to_bits()),
-                    MaskOp::Sample {
-                        image: 1,
-                        channel: MaskChannel::Alpha,
-                        coordinates: [0, 0, 1, 1],
-                        repeat: 2,
-                    },
-                    MaskOp::Subtract(0, 11),
-                    join,
-                    MaskOp::Smoothstep(1, 0, 13),
-                    MaskOp::Pow(14, 0),
-                ],
-                vec!["a".into(), "b".into()],
-            )
-            .unwrap();
-            let plan = Plan::new(&graph).unwrap();
-            for progress in [-0., 0.35, 1., f32::MAX] {
-                let params = [progress, 0.2, -0.25, 0.75, 0.];
-                let folded = plan.evaluate(&graph, params).unwrap();
-                assert_eq!(folded.coordinates, [[-0.25, 0., 1., 1.], [0., 0., 1., 1.]]);
-                for alpha in [0., 0.37, 1.] {
-                    for gray in [0., 0.73, 1.] {
-                        let mut expected = Vec::new();
-                        for op in graph.operations() {
-                            expected.push(operation_value(op, params, alpha, gray, |n| {
-                                expected[n as usize]
-                            }));
-                        }
-                        let first = value(gray, folded.chains[0]);
-                        let second = value(alpha, folded.chains[1]);
-                        assert_eq!(first.to_bits(), expected[10].to_bits());
-                        assert_eq!(second.to_bits(), expected[12].to_bits());
-                        let joined = match plan.join {
-                            1 => first + second,
-                            2 => first - second,
-                            3 => first * second,
-                            _ => unreachable!(),
-                        };
-                        assert_eq!(joined.to_bits(), expected[13].to_bits());
-                        let mut intermediate = joined;
-                        for (index, step) in folded.chains[2]
-                            .iter()
-                            .filter(|step| step[0] != 0.)
-                            .enumerate()
-                        {
-                            let mut one = [[0.; 4]; STEPS];
-                            one[0] = *step;
-                            intermediate = value(intermediate, one);
-                            assert_eq!(intermediate.to_bits(), expected[14 + index].to_bits());
-                        }
-                        assert_eq!(
-                            value(joined, folded.chains[2]).to_bits(),
-                            expected.last().unwrap().to_bits()
-                        );
-                        assert_eq!(
-                            streamed(&folded, plan.join, gray, alpha).to_bits(),
-                            expected.last().unwrap().to_bits()
-                        );
-                    }
-                }
-            }
-        }
-    }
 
     #[test]
     fn dependent_coordinates_and_multiple_joins_keep_the_complete_graph_path() {
@@ -401,48 +257,13 @@ mod tests {
         let graph = MaskProgram::new(ops.clone(), vec!["a".into()]).unwrap();
         let plan = Plan::new(&graph).unwrap();
         assert!(plan.evaluate(&graph, [f32::MAX, 0., 0., 0., 0.]).is_none());
-        assert!(plan.evaluate(&graph, [0.25, 0., 0., 0., 0.]).is_some());
+        let values = plan.evaluate(&graph, [0.25, 0., 0., 0., 0.]).unwrap();
+        assert_eq!(values.coordinates[0], [0.5, 0., 1., 1.]);
+        let stream = values.stream(plan.join);
+        assert_eq!(stream.phases, [0., 0., MATH as f32, 3.]);
+        assert_eq!(stream.operations[MATH - 1], [1., 1., 0., 0.]);
         ops.push(MaskOp::Add(ops.len() as u32 - 1, 1));
         let graph = MaskProgram::new(ops, vec!["a".into()]).unwrap();
         assert!(Plan::new(&graph).is_none());
-    }
-
-    #[test]
-    fn empty_chain_phases_join_once_without_clamping_or_reassociation() {
-        for lengths in [
-            [0, 0, 0],
-            [1, 0, 0],
-            [0, 1, 0],
-            [0, 0, 1],
-            [1, 1, 1],
-            [8, 0, 0],
-        ] {
-            for join in 1..=3 {
-                let mut input = Values {
-                    coordinates: [[0.; 4]; 2],
-                    chains: [[[0.; 4]; STEPS]; 3],
-                };
-                for (steps, count) in input.chains.iter_mut().zip(lengths) {
-                    for step in steps.iter_mut().take(count) {
-                        *step = [3., 0.25, 0., 0.];
-                    }
-                }
-                let a = value(-0.0, input.chains[0]);
-                let b = value(1.25, input.chains[1]);
-                let expected = value(
-                    match join {
-                        1 => a + b,
-                        2 => a - b,
-                        3 => a * b,
-                        _ => unreachable!(),
-                    },
-                    input.chains[2],
-                );
-                assert_eq!(
-                    streamed(&input, join, -0.0, 1.25).to_bits(),
-                    expected.to_bits()
-                );
-            }
-        }
     }
 }

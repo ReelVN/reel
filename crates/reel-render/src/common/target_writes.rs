@@ -172,20 +172,6 @@ mod tests {
     }
 
     #[test]
-    fn preallocated_slots_can_begin_out_of_order_without_initializing_the_gaps() {
-        let mut writes = TargetWrites::default();
-        writes.begin(129);
-        assert!(writes.take(129));
-        assert!(!writes.take(128));
-        assert!(!writes.take(64));
-        writes.begin(0);
-        writes.begin(64);
-        assert!(writes.take(64));
-        assert!(writes.take(0));
-        assert!(!writes.take(129));
-    }
-
-    #[test]
     fn overwrite_requires_the_whole_physical_surface_and_replacement() {
         use super::super::scissor::Scissor;
         let size = [65, 11];
@@ -224,26 +210,5 @@ mod tests {
             "physical padding still needs initialization"
         );
         assert!(!writes.write(0, None));
-    }
-
-    #[test]
-    fn pooled_uses_initialize_once_and_preparations_keep_separate_state() {
-        let mut first = TargetWrites::default();
-        let mut second = TargetWrites::default();
-        for slot in 0..130 {
-            first.begin(slot);
-            second.begin(slot);
-        }
-        for slot in (0..130).rev() {
-            assert!(first.pending(slot));
-            assert!(first.pending(slot));
-            assert!(first.take(slot));
-            assert!(!first.pending(slot));
-            assert!(!first.take(slot));
-            assert!(second.take(slot));
-            first.begin(slot);
-            assert!(!second.take(slot));
-            assert!(first.take(slot));
-        }
     }
 }

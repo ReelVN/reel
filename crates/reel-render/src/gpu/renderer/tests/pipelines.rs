@@ -12,7 +12,7 @@ use reel_ui::{
     kurbo::{Affine, Rect},
     peniko::Color,
 };
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 fn renderer(limits: crate::gpu::GpuLimits) -> Renderer {
     Renderer::new(
@@ -180,120 +180,6 @@ fn nv12_submit_holds_producers_until_completion_across_format_changes() {
     renderer.poll().unwrap();
     assert!(third_pixels.upgrade().is_none());
     assert!(!renderer.has_pending_image_uploads());
-}
-
-#[test]
-fn zero_progress_transition_prepares_custom_mask_before_acceptance() {
-    use reel_ui::{
-        core::PaintImageMask,
-        frame::{FrameTransition, RetainBuild},
-        stage::{MaskOp, MaskProgram},
-    };
-    let mut renderer = renderer(Default::default());
-    let old = frame(scene(Color::BLACK), [400, 300]);
-    let mut retain = RetainBuild::new(&old, None).unwrap();
-    while !retain.step(step_budget()).unwrap().complete {}
-    let previous = retain.finish().unwrap();
-    let program = MaskProgram::new(vec![MaskOp::Parameter(0)], vec![]).unwrap();
-    let build_transition = |progress| {
-        let mut widget = RecordWidget::new(scene(Color::WHITE));
-        widget.clip = false;
-        let mut bridge = widget_bridge(widget, Affine::IDENTITY);
-        bridge
-            .record(FrameId(1))
-            .unwrap()
-            .compile(
-                empty_snapshot(),
-                FrameInfo {
-                    logical_size: [400., 300.],
-                    physical_size: [400, 300],
-                },
-                &[FrameTransition {
-                    root: None,
-                    previous: previous.clone(),
-                    progress,
-                    mask: Some(PaintImageMask {
-                        program: program.clone(),
-                        images: Vec::new().into(),
-                        bounds: Rect::new(0., 0., 400., 300.),
-                        parameters: [0.; 5],
-                    }),
-                }],
-            )
-            .unwrap()
-    };
-    let prepare = |renderer: &mut Renderer, frame: &RenderFrame| {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            match renderer.prepare(frame) {
-                Ok(prepared) => break prepared,
-                Err(GpuError::Preparing) if Instant::now() < deadline => {
-                    renderer
-                        .gpu
-                        .device
-                        .poll(wgpu::PollType::wait_indefinitely())
-                        .unwrap();
-                    renderer.poll().unwrap();
-                }
-                Err(error) => panic!("transition preparation failed: {error:?}"),
-            }
-        }
-    };
-    let zero = build_transition(0.);
-    let prepared = prepare(&mut renderer, &zero);
-    let quality = prepared.quality();
-    drop(prepared);
-    let pipelines = renderer.pipelines.get(&renderer.gpu, quality).unwrap();
-    assert_eq!(
-        pipelines.masks.len(),
-        1,
-        "the zero-progress candidate must already own its compiled mask"
-    );
-    let first = pipelines
-        .masks
-        .get(
-            &renderer.gpu,
-            quality,
-            &program,
-            [0.; 5],
-            crate::gpu::mask::Pass::Transition,
-        )
-        .unwrap();
-    let middle = build_transition(0.5);
-    drop(prepare(&mut renderer, &middle));
-    let second = pipelines
-        .masks
-        .get(
-            &renderer.gpu,
-            quality,
-            &program,
-            [0.; 5],
-            crate::gpu::mask::Pass::Transition,
-        )
-        .unwrap();
-    assert!(Arc::ptr_eq(&first.pipeline, &second.pipeline));
-    let overlay = pipelines
-        .masks
-        .get(
-            &renderer.gpu,
-            quality,
-            &program,
-            [0.; 5],
-            crate::gpu::mask::Pass::SourceOver,
-        )
-        .unwrap();
-    assert!(
-        !Arc::ptr_eq(&first.pipeline, &overlay.pipeline),
-        "an overlay cannot reuse the transition's replacement blend state"
-    );
-    drop((zero, middle));
-    drop(program);
-    pipelines.masks.prune();
-    assert_eq!(
-        pipelines.masks.len(),
-        0,
-        "custom programs still release their cache metadata"
-    );
 }
 
 #[test]

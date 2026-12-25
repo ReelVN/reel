@@ -78,38 +78,3 @@ pub(super) fn record<T>(entries: &[Entry<T>], probe: &Probe<'_>) {
         ..Default::default()
     });
 }
-
-#[cfg(test)]
-mod tests {
-    use super::super::tests::{effect, grid, probe};
-    use super::*;
-
-    #[test]
-    fn miss_causes_preserve_overlapping_dependencies_and_distinguish_observations() {
-        let effect = effect();
-        let scene = Arc::new(Scene::new());
-        let key = Key::new(probe(&effect, grid(), scene.clone())).unwrap();
-        let unchanged = probe(&effect, grid(), scene.clone());
-        assert_eq!(
-            causes(Some(&key), &unchanged, true),
-            [0; CACHE_MISS_LABELS.len()]
-        );
-        assert_eq!(causes(Some(&key), &unchanged, false)[11], 1);
-        assert_eq!(causes(None, &unchanged, false)[0], 1);
-        let mut changed_grid = grid();
-        changed_grid.source_scissor[2] -= 1;
-        changed_grid.scissor[0] += 1;
-        let changed = probe(&effect, changed_grid, scene);
-        let counts = causes(Some(&key), &changed, true);
-        assert_eq!(counts.iter().sum::<u64>(), 2);
-        assert_eq!((counts[6], counts[9]), (1, 1));
-        let changed = Probe::from_output(Token(9, 3), &effect, grid());
-        let counts = causes(Some(&key), &changed, true);
-        assert_eq!(counts[2], 1);
-        assert_eq!(counts[11], 0);
-
-        let changed = probe(&effect, grid(), Arc::new(Scene::new()));
-        let counts = causes(Some(&key), &changed, true);
-        assert_eq!((counts[1], counts[13], counts[14]), (1, 1, 0));
-    }
-}

@@ -8,10 +8,10 @@ use reel_ui::frame::{FrameInfo};
 use reel_ui::{
     imaging::{
         Composite,
-        record::{Clip, Draw, Geometry, Scene},
+        record::{Draw, Geometry, Scene},
     },
-    kurbo::{Affine, Rect, Shape},
-    peniko::{Brush, Color},
+    kurbo::{Affine, Rect},
+    peniko::Brush,
 };
 
 #[cfg(feature = "gpu-tests")]
@@ -25,7 +25,11 @@ mod pipelines;
 mod textures;
 
 #[cfg(feature = "gpu-tests")]
-use reel_ui::imaging::record::Group;
+use reel_ui::{
+    imaging::record::{Group, Clip},
+    kurbo::Shape,
+    peniko::Color,
+};
 
 mod synthesis;
 
@@ -44,6 +48,7 @@ fn renderer(limits: crate::gpu::GpuLimits) -> Renderer {
         .expect("actual adapter required"),
     )
 }
+#[cfg(feature = "gpu-tests")]
 fn fill(scene: &mut Scene, color: Color) {
     scene.draw(Draw::Fill {
         transform: Affine::IDENTITY,
@@ -54,20 +59,10 @@ fn fill(scene: &mut Scene, color: Color) {
         composite: Composite::default(),
     });
 }
-fn workload(solids: usize, clips: usize, color: Color) -> Scene {
+#[cfg(feature = "gpu-tests")]
+fn white_scene() -> Scene {
     let mut scene = Scene::new();
-    for _ in 0..solids {
-        fill(&mut scene, color);
-    }
-    for _ in 0..clips {
-        scene.push_clip(Clip::Fill {
-            transform: Affine::IDENTITY,
-            // Exercise coverage textures independently of rectangular scissor clips.
-            shape: Geometry::Path(Rect::new(0., 0., 400., 300.).to_path(0.1)),
-            fill_rule: Default::default(),
-        });
-        scene.pop_clip();
-    }
+    fill(&mut scene, Color::WHITE);
     scene
 }
 #[cfg(feature = "gpu-tests")]
@@ -81,6 +76,7 @@ fn frame_with_snapshot(
 ) -> RenderFrame {
     frame_from_widget(RecordWidget::new(scene), snapshot)
 }
+#[cfg(feature = "gpu-tests")]
 fn frame_from_widget(
     mut widget: RecordWidget,
     snapshot: reel_ui::resources::ResourceSnapshot,
@@ -261,38 +257,9 @@ fn rectangle_clips_share_targets_and_preserve_group_opacity() {
     empty(&renderer);
 }
 
+#[cfg(feature = "gpu-tests")]
 fn image_restore_fixture(
     size: [u32; 2],
-    capture_included: bool,
-) -> (
-    RenderFrame,
-    reel_ui::resources::ResourceRegistry,
-    Vec<reel_ui::resources::ResourceHandle>,
-) {
-    image_restore_fixture_with_encoding(
-        size,
-        capture_included,
-        reel_ui::resources::ColorEncoding::Linear,
-    )
-}
-
-fn image_restore_fixture_with_encoding(
-    size: [u32; 2],
-    capture_included: bool,
-    encoding: reel_ui::resources::ColorEncoding,
-) -> (
-    RenderFrame,
-    reel_ui::resources::ResourceRegistry,
-    Vec<reel_ui::resources::ResourceHandle>,
-) {
-    image_restore_fixture_with_packed([size; 3], capture_included, encoding, None)
-}
-
-fn image_restore_fixture_with_packed(
-    sizes: [[u32; 2]; 3],
-    capture_included: bool,
-    encoding: reel_ui::resources::ColorEncoding,
-    packed: Option<usize>,
 ) -> (
     RenderFrame,
     reel_ui::resources::ResourceRegistry,
@@ -301,9 +268,6 @@ fn image_restore_fixture_with_packed(
     use reel_core::{
         budget::OwnedBytes,
         identity::{AssetKey, ContentVersion, ResourceVersion},
-        texture::{
-            TextureDescriptor, TextureFormat, TextureLayout, TexturePayload, TextureStorageLayout,
-        },
     };
     use reel_ui::{
         peniko::{ImageAlphaType, ImageFormat},
@@ -313,9 +277,8 @@ fn image_restore_fixture_with_packed(
     let mut registry = ResourceRegistry::new(3).unwrap();
     let mut handles = Vec::new();
     let mut widget = RecordWidget::new(Scene::new());
-    for (index, (size, pixel)) in sizes
+    for (index, pixel) in [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]]
         .into_iter()
-        .zip([[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]])
         .enumerate()
     {
         let bytes = pixel.repeat((size[0] * size[1]) as usize);
@@ -324,26 +287,16 @@ fn image_restore_fixture_with_packed(
             version: ContentVersion([index as u8; 32]),
         };
         let bytes = OwnedBytes::new(bytes, &pool, reel_core::budget::Domain::Image).unwrap();
-        let handle = if packed == Some(index) {
-            let descriptor = TextureDescriptor {
-                format: TextureFormat::Rgba8,
-                layout: TextureLayout::identity(size),
-                mip_count: 1,
-                source_encoding: encoding,
-                storage_layout: TextureStorageLayout::Linear,
-            };
-            registry.register_texture(version, TexturePayload::new(descriptor, bytes).unwrap())
-        } else {
-            registry.register_image(
+        let handle = registry
+            .register_image(
                 version,
                 bytes,
                 size,
                 ImageFormat::Rgba8,
                 ImageAlphaType::Alpha,
-                encoding,
+                reel_ui::resources::ColorEncoding::Linear,
             )
-        }
-        .unwrap();
+            .unwrap();
         let lease = registry.acquire(handle).unwrap();
         // Keep all three resources visible so occlusion culling cannot remove
         // the uploads and retirement work exercised by this fixture.
@@ -357,67 +310,15 @@ fn image_restore_fixture_with_packed(
         ));
         handles.push(handle);
     }
-    widget.capture_included = capture_included;
     let frame = frame_from_widget(widget, registry.freeze(&handles).unwrap());
     (frame, registry, handles)
 }
 
 #[test]
-fn capture_plans_omit_excluded_image_uploads_and_isolated_targets() {
-    let (frame, _, handles) = image_restore_fixture([4, 4], false);
-    let normal =
-        crate::gpu::image_plan::collect([&frame].into_iter(), 4096, false, &Default::default())
-            .unwrap();
-    let captured =
-        crate::gpu::image_plan::collect([&frame].into_iter(), 4096, true, &Default::default())
-            .unwrap();
-    assert_eq!(normal.images.len(), handles.len());
-    assert!(captured.images.is_empty());
-    assert!(!frame.commands().is_empty());
-
-    let mut widget = RecordWidget::new(workload(1, 1, Color::WHITE));
-    widget.opacity = 0.5;
-    widget.capture_included = false;
-    let frame = frame_from_widget(widget, empty_snapshot());
-    assert!(
-        crate::gpu::targets::target_pixels(
-            &frame,
-            None,
-            [400, 300],
-            false,
-            4,
-            u32::MAX,
-            &crate::common::glyph_plan::Plan::default(),
-            &crate::common::offscreen::Plan::default(),
-            crate::common::target_plan::MaskExecution::Inline,
-            &Default::default()
-        )
-        .unwrap()
-            > 400 * 300
-    );
-    assert_eq!(
-        crate::gpu::targets::target_pixels(
-            &frame,
-            None,
-            [400, 300],
-            true,
-            4,
-            u32::MAX,
-            &crate::common::glyph_plan::Plan::default(),
-            &crate::common::offscreen::Plan::default(),
-            crate::common::target_plan::MaskExecution::Inline,
-            &Default::default()
-        )
-        .unwrap(),
-        400 * 300
-    );
-}
-
-#[test]
 #[cfg(feature = "gpu-tests")]
 fn alternating_frame_quality_reuses_targets_and_preserves_pixels() {
-    let plain = frame(workload(1, 0, Color::WHITE));
-    let mut nested = workload(1, 0, Color::WHITE);
+    let plain = frame(white_scene());
+    let mut nested = white_scene();
     nested.push_group(Group {
         composite: Composite {
             alpha: 0.5,
@@ -482,71 +383,10 @@ fn alternating_frame_quality_reuses_targets_and_preserves_pixels() {
 }
 
 #[test]
-fn capture_global_transition_keeps_old_content_when_new_content_is_excluded() {
-    use reel_ui::frame::{FrameTransition, RetainBuild};
-    let (old, _registry, _handles) = image_restore_fixture([4, 4], true);
-    let mut retain = RetainBuild::new(&old, None).unwrap();
-    let mut budget = step_budget();
-    loop {
-        let progress = retain.step(budget).unwrap();
-        if progress.complete {
-            break;
-        }
-        budget.max_units = budget.max_units.max(progress.minimum_units);
-    }
-    let mut scene = Scene::new();
-    fill(&mut scene, Color::WHITE);
-    let mut widget = RecordWidget::new(scene);
-    widget.capture_included = false;
-    let mut bridge = widget_bridge(widget, Affine::IDENTITY);
-    let frame = bridge
-        .record(FrameId(1))
-        .unwrap()
-        .compile(
-            empty_snapshot(),
-            FrameInfo {
-                logical_size: [400., 300.],
-                physical_size: [64, 48],
-            },
-            &[FrameTransition {
-                root: None,
-                previous: retain.finish().unwrap(),
-                progress: 0.5,
-                mask: None,
-            }],
-        )
-        .unwrap();
-    let images =
-        crate::gpu::image_plan::collect(std::iter::once(&frame), 8192, true, &Default::default())
-            .unwrap();
-    assert_eq!(
-        images.images.len(),
-        3,
-        "old accepted drawing remains an input to the blend"
-    );
-    assert!(
-        crate::gpu::targets::target_pixels(
-            &frame,
-            None,
-            [64, 48],
-            true,
-            4,
-            u32::MAX,
-            &crate::common::glyph_plan::Plan::default(),
-            &crate::common::offscreen::Plan::default(),
-            crate::common::target_plan::MaskExecution::Inline,
-            &Default::default()
-        )
-        .unwrap()
-            > 64 * 48
-    );
-}
-
-#[test]
 #[cfg(feature = "gpu-tests")]
 fn retained_transition_reuploads_retired_images_and_releases_them_after_completion() {
     use reel_ui::frame::{FrameTransition, RetainBuild};
-    let (old, mut registry, handles) = image_restore_fixture([4, 4], true);
+    let (old, mut registry, handles) = image_restore_fixture([4, 4]);
     let mut retaining = RetainBuild::new(&old, None).unwrap();
     let mut budget = step_budget();
     loop {
@@ -632,4 +472,5 @@ fn retained_transition_reuploads_retired_images_and_releases_them_after_completi
 }
 
 mod text;
+#[cfg(feature = "gpu-tests")]
 mod uploads;

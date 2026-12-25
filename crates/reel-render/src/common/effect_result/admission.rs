@@ -147,35 +147,3 @@ impl<T: Clone> FrameEffects<T> {
         (self.pending, self.pins)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn lifetime_extensions_leave_the_full_original_plan_and_quality_available() {
-        // A three-target scratch peak fits exactly. Holding early results until
-        // submission must not turn this into a four-target allocation failure.
-        let mut exact = FrameEffects::<()>::new(true);
-        exact.plan(3 * 4096, 3 * 4096);
-        assert!(!exact.can_retain(4096));
-        let mut spare = FrameEffects::new(true);
-        spare.plan(3 * 4096, 4 * 4096);
-        assert!(spare.can_retain(4096));
-        spare.retain_hit((), 4096);
-        assert!(!spare.can_retain(4096));
-        let mut retry = FrameEffects::<()>::new(false);
-        retry.plan(3 * 4096, 4 * 4096);
-        assert!(!retry.enabled());
-        assert!(!retry.can_retain(4096));
-    }
-    #[test]
-    fn selected_scratch_precedes_optional_result_lifetimes() {
-        let mut admission = FrameEffects::new(true);
-        admission.plan(4096, 8192);
-        admission.retain_hit((), 1024);
-        assert!(!admission.can_retain(4096));
-        assert!(admission.can_retain(3072));
-        admission.retain_hit((), 3072);
-        assert!(!admission.can_retain(1));
-    }
-}

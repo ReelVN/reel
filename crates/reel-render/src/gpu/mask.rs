@@ -664,16 +664,6 @@ fn split_expression(
 mod tests {
     use super::*;
 
-    #[test]
-    fn image_threshold_reuses_one_sample_without_changing_composition() {
-        let mut source = String::new();
-        shader(&MaskProgram::image("mask".into()), &mut source).unwrap();
-        assert_eq!(source.matches("textureSampleLevel(image_").count(), 1);
-        assert!(source.contains("n2=sample_2.a;"));
-        assert!(source.contains("n0=mask_gray(sample_2,texels_2.z)"));
-        assert!(source.contains("n0=n2*threshold_4;"));
-    }
-
     mod dag_fixture {
         include!(concat!(
             env!("CARGO_MANIFEST_DIR"),

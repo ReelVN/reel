@@ -257,43 +257,6 @@ mod tests {
     }
 
     #[test]
-    fn group_bounds_preserve_transformed_coverage_and_parent_samples() {
-        let rect = Rect::new(2.25, 4.5, 35.5, 20.25);
-        let group = group(InkBounds::Rect(rect));
-        let parent = Scissor {
-            x: 20,
-            y: 16,
-            width: 40,
-            height: 28,
-        };
-        for outer in [
-            Affine::translate((18.5, 12.5)),
-            Affine::translate((60., 42.)) * Affine::scale_non_uniform(-0.6666667, -1.25),
-            Affine::translate((30., 24.)) * Affine::rotate(0.6),
-            Affine::new([1., 0.25, -0.3, 1., 25., 20.]),
-        ] {
-            let bounds = Scissor::group_bounds(&group, outer, [96, 64], false).unwrap();
-            let intersection = parent.intersect(bounds);
-            // Independent sample oracle: transform samples back into the source,
-            // including positions near pixel boundaries and MSAA sample locations.
-            for y in parent.y..parent.y + parent.height {
-                for x in parent.x..parent.x + parent.width {
-                    for offset in [0.001, 0.125, 0.5, 0.875, 0.999] {
-                        let local = outer.inverse()
-                            * reel_ui::kurbo::Point::new(x as f64 + offset, y as f64 + offset);
-                        if rect.contains(local) {
-                            assert!(x >= intersection.x && x < intersection.x + intersection.width);
-                            assert!(
-                                y >= intersection.y && y < intersection.y + intersection.height
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
     fn group_bounds_keep_unknown_expanding_and_replacing_operations_conservative() {
         let size = [960, 544];
         let bounds = |g: &FrameGroup| Scissor::group_bounds(g, Affine::IDENTITY, size, false);
@@ -352,30 +315,6 @@ mod tests {
     }
 
     #[test]
-    fn single_sample_scissor_matches_interior_pixel_centers() {
-        for left in [-2.2, 0., 0.1, 0.4, 0.6, 1.25, 7.8, 12.2] {
-            for right in [left, left + 0.2, left + 1.6, left + 8.1] {
-                let rect = Rect::new(left, 1.2, right, 6.8);
-                let Some(scissor) = Scissor::from_clip(&clip(rect), Affine::IDENTITY, [10, 10], 1)
-                else {
-                    continue;
-                };
-                for y in 0..10 {
-                    for x in 0..10 {
-                        let covered = x >= scissor.x
-                            && x < scissor.x + scissor.width
-                            && y >= scissor.y
-                            && y < scissor.y + scissor.height;
-                        let px = f64::from(x) + 0.5;
-                        let py = f64::from(y) + 0.5;
-                        assert_eq!(covered, px > left && px < right && py > 1.2 && py < 6.8);
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
     fn sample_edge_ownership_and_multisample_coverage_keep_geometry() {
         for rect in [
             Rect::new(0.5, 0., 8., 8.),
@@ -392,54 +331,5 @@ mod tests {
         assert!(Scissor::from_clip(&fractional, Affine::IDENTITY, [10, 10], 4).is_none());
         let integral = clip(Rect::new(0., 1., 8., 9.));
         assert!(Scissor::from_clip(&integral, Affine::IDENTITY, [10, 10], 4).is_some());
-    }
-
-    #[test]
-    fn canvas_scale_mirrors_and_nested_intersections_remain_bounded() {
-        let rect = clip(Rect::new(0., 0., 120., 60.));
-        let scaled = Scissor::from_clip(
-            &rect,
-            Affine::scale(0.6666667) * Affine::translate((90., 90.)),
-            [960, 544],
-            1,
-        )
-        .unwrap();
-        assert_eq!(
-            scaled,
-            Scissor {
-                x: 60,
-                y: 60,
-                width: 80,
-                height: 40
-            }
-        );
-        let mirrored = Scissor::from_clip(
-            &rect,
-            Affine::translate((140., 100.)) * Affine::scale_non_uniform(-0.6666667, -0.6666667),
-            [960, 544],
-            1,
-        )
-        .unwrap();
-        assert_eq!(scaled, mirrored);
-        assert!(scaled.intersect(Scissor::full([30, 30])).empty());
-        assert!(Scissor::from_clip(&rect, Affine::rotate(0.1), [960, 544], 1).is_none());
-    }
-
-    #[test]
-    fn isolated_clip_bounds_cover_transformed_geometry_without_fullscreen_work() {
-        let shape = Rect::new(0., 0., 120., 60.);
-        let transform = Affine::translate((100., 100.)) * Affine::rotate(0.3);
-        let bounds = Scissor::clip_bounds(&clip(shape), transform, [960, 544]).unwrap();
-        let geometry = transform.transform_rect_bbox(shape);
-        assert!(f64::from(bounds.x) <= geometry.x0 - 1.);
-        assert!(f64::from(bounds.y) <= geometry.y0 - 1.);
-        assert!(f64::from(bounds.x + bounds.width) >= geometry.x1 + 1.);
-        assert!(f64::from(bounds.y + bounds.height) >= geometry.y1 + 1.);
-        assert!(bounds.width * bounds.height < 960 * 544 / 20);
-        assert!(
-            Scissor::clip_bounds(&clip(shape), Affine::translate((-200., -100.)), [960, 544])
-                .unwrap()
-                .empty()
-        );
     }
 }

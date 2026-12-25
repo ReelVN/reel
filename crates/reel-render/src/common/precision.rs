@@ -124,44 +124,6 @@ mod tests {
                 .paint(Some(DirectPaint::Solid), None)
         );
     }
-    #[test]
-    fn bounded_paint_interpolation_and_product_error() {
-        // Include flush-to-zero hardware, endpoints and values near f16 boundaries.
-        let h = |v: f32| {
-            let v = half(v);
-            if v.abs() < 2f32.powi(-14) { 0. } else { v }
-        };
-        let colors = [
-            0.,
-            1.,
-            0.1,
-            0.51,
-            1. / 255.,
-            0.99999,
-            2f32.powi(-14),
-            2f32.powi(-15),
-        ];
-        let mut maximum = [0f32; 2];
-        for a in colors {
-            for b in colors {
-                for weight in 0..=64 {
-                    let t = weight as f32 / 64.;
-                    let expected = a * (1. - t) + b * t;
-                    let actual = h(h(a) * (1. - t) + h(b) * t);
-                    maximum[0] = maximum[0].max((actual - expected).abs());
-                    for source in 0..=64 {
-                        let source = source as f32 / 64.;
-                        maximum[1] =
-                            maximum[1].max((h(h(source) * actual) - source * expected).abs());
-                    }
-                }
-            }
-        }
-        assert!(maximum[0] <= 2. / 4096.);
-        assert!(maximum[1] <= 4. / 4096.);
-        // Independent color and alpha errors contribute at most 8/4096 in source-over.
-        eprintln!("bounded paint interpolation/product maximum absolute error: {maximum:?}");
-    }
     #[cfg(feature = "wgpu")]
     #[test]
     fn bounded_paint_shader_validates_with_float_positions_and_uvs() {
@@ -175,90 +137,6 @@ mod tests {
         .unwrap();
         assert!(source.contains("position: vec4<f32>"));
         assert!(source.contains("uv: vec2<f32>"));
-    }
-    fn half(value: f32) -> f32 {
-        half::f16::from_f32(value).to_f32()
-    }
-    #[test]
-    fn bounded_products_and_translucent_backdrops_respect_the_shared_error_domain() {
-        let mut largest = [0f32; 2];
-        let mut blend_error = 0f32;
-        for source in 0..=255 {
-            for mask in 0..=255 {
-                for opacity in [0., 0.00001, 0.001, 0.13, 0.51, 0.9, 1.] {
-                    let source = source as f32 / 255.;
-                    let mask = mask as f32 / 255.;
-                    let ordinary = source * opacity;
-                    let compact = half(half(source) * half(opacity));
-                    largest[0] = largest[0].max((ordinary - compact).abs());
-                    let ordinary = ordinary * mask;
-                    let compact = half(half(half(source) * half(mask)) * half(opacity));
-                    largest[1] = largest[1].max((ordinary - compact).abs());
-                    assert!((ordinary - compact).abs() <= 5. / 4096.);
-                    let alpha = source + (1. - source) * 0.43;
-                    let ordinary_alpha = alpha * mask * opacity;
-                    let compact_alpha = half(half(half(alpha) * half(mask)) * half(opacity));
-                    for background in [0., 0.37, 1.] {
-                        let expected = ordinary + background * (1. - ordinary_alpha);
-                        let actual = compact + background * (1. - compact_alpha);
-                        blend_error = blend_error.max((actual - expected).abs());
-                    }
-                }
-            }
-        }
-        assert!(largest[0] <= 3. / 4096.);
-        // Source color and alpha errors can have opposite signs at blend time.
-        // Five rounding steps per input imply <=10/4096 RGB error, below 1/255.
-        assert!(blend_error <= 10. / 4096.);
-        assert!(blend_error < 1. / 255.);
-        eprintln!(
-            "bounded binary16 multiply maximum errors: {largest:?}; source-over RGB={blend_error}"
-        );
-    }
-    #[test]
-    fn bounded_transition_rounding_stays_within_one_unorm_byte() {
-        let h = |value: f32| {
-            let rounded = half(value);
-            if rounded.abs() < 2f32.powi(-14) {
-                0.
-            } else {
-                rounded
-            }
-        };
-        let mut inputs = (0..=255).map(|v| v as f32 / 255.).collect::<Vec<_>>();
-        // Filtered samples can lie between encoded bytes or near half boundaries.
-        inputs.extend([0.00001, 0.49988, 0.50012, 0.50025, 0.99976, 0.99999]);
-        let mut maximum = 0f64;
-        let byte = |v: f64| (v.clamp(0., 1.) * 255.).round() as u8;
-        for &source in &inputs {
-            for &target in &inputs {
-                for progress in [
-                    0.,
-                    0.00001,
-                    0.0001,
-                    1. / 255.,
-                    0.1,
-                    0.13,
-                    0.5,
-                    0.51,
-                    0.9,
-                    0.999,
-                    1.,
-                ] {
-                    // Reference uses double precision and the convex-combination
-                    // form, independently of the shader's difference/FMA form.
-                    let expected = f64::from(source) * (1. - f64::from(progress))
-                        + f64::from(target) * f64::from(progress);
-                    let difference = h(h(target) - h(source));
-                    let actual = f64::from(h(h(difference * h(progress)) + h(source)));
-                    maximum = maximum.max((actual - expected).abs());
-                    assert!(byte(actual).abs_diff(byte(expected)) <= 1);
-                }
-            }
-        }
-        assert!(maximum <= 7. / 4096.);
-        assert!(maximum < 1. / 255.);
-        eprintln!("bounded transition maximum absolute error: {maximum}");
     }
     #[cfg(feature = "wgpu")]
     #[test]

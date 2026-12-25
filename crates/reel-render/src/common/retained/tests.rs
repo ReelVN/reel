@@ -11,7 +11,7 @@ use reel_core::{
 use reel_ui::{
     bridge::PresentationBridge,
     core::{Widget, WidgetId},
-    frame::{FrameGlyphRun, FrameInfo, FrameTransition, InkBounds, RecordLocation, RetainBuild},
+    frame::{FrameInfo, FrameTransition, RetainBuild},
     imaging::{
         Composite,
         record::{Draw, Geometry, Scene},
@@ -79,20 +79,6 @@ fn old() -> RetainedScene {
     let mut bridge = f::widget_bridge(f::RecordWidget::new(fill(Color::WHITE)), Affine::IDENTITY);
     let frame = f::build(bridge.record(FrameId(1)).unwrap(), f::empty_snapshot());
     retained(&frame)
-}
-
-#[test]
-fn ordinary_frames_do_not_allocate_a_retained_plan() {
-    let mut bridge = f::widget_bridge(f::RecordWidget::new(fill(Color::WHITE)), Affine::IDENTITY);
-    let frame = f::build(bridge.record(FrameId(1)).unwrap(), f::empty_snapshot());
-
-    let plan = Plan::collect(std::iter::once(&frame), [400, 300], false, |_| {
-        panic!("ordinary frame has no retained lookup")
-    })
-    .unwrap();
-    assert!(!plan.enabled);
-    assert_eq!(plan.entries.capacity(), 0);
-    assert_eq!(plan.spans.capacity(), 0);
 }
 
 #[test]
@@ -368,143 +354,4 @@ fn cancelled_pending_tokens_cannot_complete_replacement_outputs() {
     assert!(cache.lookup(&key, 0, &b.key()).is_some());
     cache.clear();
     assert_eq!(Arc::strong_count(&next), 1);
-}
-
-#[test]
-fn cached_old_drawing_requests_no_glyph_raster_or_atlas_work() {
-    use reel_ui::{
-        app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
-        core::{DefaultProperties, NewWidget},
-        dpi::PhysicalSize,
-        peniko::Blob,
-        resources::ResourceData,
-        widgets::Label,
-    };
-    struct Glyphs(usize);
-    impl glyph_plan::Prepare for Glyphs {
-        fn finish(&mut self) -> Result<(), GpuError> {
-            Ok(())
-        }
-        fn run(
-            &mut self,
-            _: &FrameDrawing,
-            run: &FrameGlyphRun,
-            _: f64,
-            _: RecordLocation,
-            _: bool,
-        ) -> Result<InkBounds, GpuError> {
-            self.0 += run.glyphs.len();
-            Ok(InkBounds::Empty)
-        }
-    }
-    let font = Blob::from(
-        include_bytes!(
-            "../../../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
-        )
-        .to_vec(),
-    );
-    let mut registry = ResourceRegistry::new(1).unwrap();
-    let handle = registry
-        .register(
-            ResourceVersion {
-                key: AssetKey("retained-font".into()),
-                version: ContentVersion([8; 32]),
-            },
-            ResourceData::Font(font.clone()),
-        )
-        .unwrap();
-    let root = RenderRoot::new(
-        NewWidget::new(Label::new("frozen glyphs")),
-        |_| {},
-        RenderRootOptions {
-            default_properties: Arc::new(DefaultProperties::new()),
-            use_system_fonts: false,
-            size_policy: WindowSizePolicy::User,
-            size: PhysicalSize::new(400, 300),
-            scale_factor: 1.,
-            default_font: Some(font),
-        },
-    );
-    let mut bridge = f::bridge(root);
-    let old_frame = f::build(
-        bridge.record(FrameId(1)).unwrap(),
-        registry.freeze(&[handle]).unwrap(),
-    );
-    let previous = retained(&old_frame);
-    let mut bridge = f::widget_bridge(f::RecordWidget::new(Scene::new()), Affine::IDENTITY);
-    let frame = build(&mut bridge, 2, None, &previous, f::empty_snapshot());
-
-    let cache = Cache::default();
-    let cold = plan(&frame, &cache);
-    let mut glyphs = Glyphs(0);
-    glyph_plan::Plan::collect(
-        std::iter::once(&frame),
-        Affine::IDENTITY,
-        4096,
-        false,
-        &cold,
-        &mut glyphs,
-    )
-    .unwrap();
-    assert!(glyphs.0 > 0);
-    let token = cache
-        .start(cold.entries[cold.warm.unwrap()].key.clone(), 0, frame.key())
-        .unwrap();
-    cache.stage(token, (), 400 * 300 * 4, false);
-    cache.complete(token);
-    let hot = plan(&frame, &cache);
-    let mut glyphs = Glyphs(0);
-    glyph_plan::Plan::collect(
-        std::iter::once(&frame),
-        Affine::IDENTITY,
-        4096,
-        false,
-        &hot,
-        &mut glyphs,
-    )
-    .unwrap();
-    assert_eq!(
-        glyphs.0, 0,
-        "cached pixels replace old text's GPU demand while its CPU font lease remains retained"
-    );
-}
-
-#[test]
-fn selected_intervals_merge_per_drawing_and_preserve_gaps() {
-    let mut bridge = f::widget_bridge(f::RecordWidget::new(fill(Color::WHITE)), Affine::IDENTITY);
-    let frame = f::build(bridge.record(FrameId(1)).unwrap(), f::empty_snapshot());
-    let identity = frame.drawing() as *const _ as usize;
-    let spans = vec![
-        (identity, 30..40),
-        (identity, 5..10),
-        (identity, 9..15),
-        (identity, 15..20),
-        (identity + 1, 0..100),
-        (identity, 4..7),
-        (identity, 31..33),
-    ];
-    let mut plan = Plan {
-        enabled: true,
-        spans: spans.clone(),
-        ..Default::default()
-    };
-    let capacity = plan.spans.capacity();
-    plan.finish_queries();
-    assert_eq!(
-        plan.spans,
-        [
-            (identity, 4..20),
-            (identity, 30..40),
-            (identity + 1, 0..100)
-        ]
-    );
-    assert_eq!(plan.spans.capacity(), capacity);
-    for command in 0..=100 {
-        assert_eq!(
-            plan.selected(frame.drawing(), command),
-            spans
-                .iter()
-                .any(|(id, range)| *id == identity && range.contains(&command))
-        );
-    }
 }

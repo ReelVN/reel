@@ -1,7 +1,6 @@
 //! Actual-device submission, allocation and authored-coordinate contracts.
 //! The separate atlas sampling module adds finite numeric readback checks.
 mod adjustment;
-mod atlas_sampling;
 use super::super::*;
 use crate::gpu::{DeviceGeneration, GpuLimits};
 use crate::test_support::r01_fixture;

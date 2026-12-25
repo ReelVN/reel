@@ -60,7 +60,7 @@ fn thumbnail_keeps_live_targets_during_and_after_readback() {
 #[test]
 fn capture_fits_readback_and_scene_by_reclaiming_idle_targets_and_lowering_quality() {
     let pool = pool();
-    let frame = frame(workload(1, 0, Color::WHITE));
+    let frame = frame(white_scene());
     let mut subject = renderer(crate::gpu::GpuLimits {
         target_bytes: 64 * 48 * 8 * 5,
         ..Default::default()

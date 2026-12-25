@@ -1,4 +1,4 @@
-// Shared by the scalar-storage oracle, shader validation and native submission.
+// Shared by mask planning, WGSL validation and pixel readback.
 pub fn operations() -> Vec<reel_ui::stage::MaskOp> {
     use reel_ui::stage::{
         MaskChannel::{Alpha, Gray},

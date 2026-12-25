@@ -109,14 +109,6 @@ impl ImageSampling {
     pub(crate) fn window(self) -> [f32; 4] {
         self.window
     }
-    #[cfg(test)]
-    pub(crate) fn with_layout(
-        rect: Option<Rect>,
-        layout: reel_core::texture::TextureLayout,
-        repeat: [bool; 2],
-    ) -> Self {
-        Self::with_origin(rect, layout, [0.; 2], repeat)
-    }
     /// `origin` is the normalized page origin; source rectangles remain logical.
     pub(crate) fn with_origin(
         rect: Option<Rect>,
@@ -145,20 +137,6 @@ impl ImageSampling {
                 (origin[1] + rect.y0 * scale[1]) as f32,
                 (rect.width() * scale[0]) as f32 * if repeat[0] { -1. } else { 1. },
                 (rect.height() * scale[1]) as f32 * if repeat[1] { -1. } else { 1. },
-            ],
-        }
-    }
-    #[cfg(test)]
-    pub(crate) fn new(rect: Option<Rect>, size: [u32; 2], repeat: [bool; 2]) -> Self {
-        let Some(rect) = rect else {
-            return Self::default();
-        };
-        Self {
-            window: [
-                (rect.x0 / f64::from(size[0])) as f32,
-                (rect.y0 / f64::from(size[1])) as f32,
-                (rect.width() / f64::from(size[0])) as f32 * if repeat[0] { -1. } else { 1. },
-                (rect.height() / f64::from(size[1])) as f32 * if repeat[1] { -1. } else { 1. },
             ],
         }
     }

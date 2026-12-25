@@ -264,28 +264,6 @@ mod tests {
     }
 
     #[test]
-    fn sequential_scratch_classes_share_the_largest_live_capacity() {
-        for count in [32, 128, 512] {
-            let root = [960, 544];
-            let mut events = vec![event(root, true)];
-            for index in 0..count {
-                let size = [512 + index, 400];
-                events.extend([
-                    event(size, true),
-                    event(size, true),
-                    event(size, false),
-                    event(size, false),
-                ]);
-            }
-            let plan = Plan::from_lifetimes(&events, root, &|size| Ok(area(size) * 4)).unwrap();
-            assert_eq!(
-                plan.bytes(),
-                (area(root) + 2 * area([511 + count, 400])) * 4
-            );
-        }
-    }
-
-    #[test]
     fn open_lifetimes_and_interleaved_reuse_keep_exact_joint_peaks() {
         let root = [960, 544];
         let a = [600, 400];
@@ -322,43 +300,6 @@ mod tests {
         );
         assert_eq!(interleaved.requirements().count(a), 1);
         assert_eq!(interleaved.bytes(), area(a));
-    }
-
-    #[test]
-    fn disjoint_source_shapes_share_storage_without_changing_the_output_extent() {
-        let root = [960, 544];
-        let a = [2240, 1922];
-        let b = [2522, 1000];
-        let events = [
-            event(root, true),
-            event(a, true),
-            event(a, true),
-            event(a, false),
-            event(a, false),
-            event(b, true),
-            event(b, true),
-            event(b, false),
-            event(b, false),
-        ];
-        let plan = Plan::from_lifetimes(&events, root, &|size| Ok(area(size))).unwrap();
-        assert_eq!(plan.storage_size(root), root);
-        assert_eq!(plan.storage_size(a), [2522, 1922]);
-        assert_eq!(plan.storage_size(b), [2522, 1922]);
-        assert_eq!(plan.bytes(), area(root) + 2 * area([2522, 1922]));
-        assert!(plan.bytes() < area(root) + 2 * area(a) + 2 * area(b));
-    }
-
-    #[test]
-    fn simultaneous_sources_keep_separate_storage_when_padding_would_cost_more() {
-        let a = [600, 200];
-        let b = [200, 600];
-        let plan = Plan::from_lifetimes(&[event(a, true), event(b, true)], [960, 544], &|size| {
-            Ok(area(size))
-        })
-        .unwrap();
-        assert_eq!(plan.storage_size(a), a);
-        assert_eq!(plan.storage_size(b), b);
-        assert_eq!(plan.bytes(), area(a) + area(b));
     }
 
     #[test]

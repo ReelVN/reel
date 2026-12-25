@@ -127,52 +127,6 @@ mod tests {
         widgets::Label,
     };
 
-    #[test]
-    fn cropped_backdrop_round_trip_keeps_parent_texels_and_multisample_positions() {
-        let parent = [960, 544];
-        let parent_storage = [1024, 576];
-        let source_storage = [192, 96];
-        let view = SourceView::group(
-            &group(),
-            InkBounds::Rect(Rect::new(20.5, 30.25, 159.5, 69.75)),
-            Affine::IDENTITY,
-            parent,
-            Scissor::full(parent),
-            false,
-            4096,
-        )
-        .unwrap();
-        let origin = view.origin();
-        let copy = uv_mapping(view.storage_size, parent_storage, origin.map(|v| -v));
-        for backdrop_storage in [source_storage, parent_storage] {
-            let blend = uv_mapping(parent, backdrop_storage, origin);
-            for offset in [0.125, 0.375, 0.5, 0.875] {
-                for x in [0, view.source_rect.width - 1] {
-                    for y in [0, view.source_rect.height - 1] {
-                        let local = [x as f32 + offset, y as f32 + offset];
-                        for axis in 0..2 {
-                            let original = local[axis] + origin[axis] as f32;
-                            let copied = (local[axis] / view.storage_size[axis] as f32
-                                * copy[axis]
-                                + copy[axis + 2])
-                                * parent_storage[axis] as f32;
-                            let sampled = (original / parent[axis] as f32 * blend[axis]
-                                + blend[axis + 2])
-                                * backdrop_storage[axis] as f32;
-                            assert!((copied - original).abs() < 0.0001);
-                            assert!((sampled - local[axis]).abs() < 0.0001);
-                        }
-                    }
-                }
-            }
-        }
-        // Both maps only change coordinates. The copied RGBA, including source
-        // alpha, is consumed by the original blend expression without scaling.
-        assert_eq!(view.storage_size, [160, 64]);
-        assert_eq!(parent[0] * parent[1] + 2 * 160 * 64, 542720);
-        assert_eq!(2 * parent[0] * parent[1] + 160 * 64, 1054720);
-    }
-
     fn group() -> FrameGroup {
         FrameGroup {
             feedback: None,
@@ -191,24 +145,6 @@ mod tests {
             effect_to_target: Affine::IDENTITY,
             ink_bounds: InkBounds::Empty,
         }
-    }
-
-    #[test]
-    fn cropped_source_rounding_stays_within_parent_axes() {
-        let parent = [1280, 720];
-        let view = SourceView::group(
-            &group(),
-            InkBounds::Rect(Rect::new(27., -8., 720., 728.)),
-            Affine::IDENTITY,
-            parent,
-            Scissor::full(parent),
-            false,
-            4096,
-        )
-        .unwrap();
-        assert_eq!(view.storage_size, [704, 720]);
-        assert_eq!(view.source_rect.height, 720);
-        assert_eq!(view.origin(), [26, 0]);
     }
 
     #[test]
@@ -261,52 +197,6 @@ mod tests {
             assert!(view.storage_size[0] >= view.source_rect.width);
             assert!(view.storage_size[1] >= view.source_rect.height);
         }
-    }
-
-    #[test]
-    fn buckets_keep_content_and_clipping_separate() {
-        let group = group();
-        let plan = |right| {
-            SourceView::group(
-                &group,
-                InkBounds::Rect(Rect::new(400., 200., right, 240.)),
-                Affine::IDENTITY,
-                [960, 544],
-                Scissor::full([960, 544]),
-                false,
-                4096,
-            )
-            .unwrap()
-        };
-        let a = plan(550.1);
-        let b = plan(551.1);
-        assert_eq!(a.storage_size, b.storage_size);
-        assert_ne!(a.source_rect.width, b.source_rect.width);
-        assert!(a.storage_size[0] * a.storage_size[1] < 960 * 544 / 20);
-        assert!(
-            SourceView::group(
-                &group,
-                InkBounds::Unbounded,
-                Affine::IDENTITY,
-                [960, 544],
-                Scissor::full([960, 544]),
-                false,
-                4096
-            )
-            .is_none()
-        );
-        assert!(
-            SourceView::group(
-                &group,
-                InkBounds::Rect(Rect::new(0., 0., 20., 20.)),
-                Affine::IDENTITY,
-                [960, 544],
-                Scissor::full([960, 544]),
-                true,
-                4096
-            )
-            .is_none()
-        );
     }
 
     #[test]

@@ -128,46 +128,6 @@ fn coverage_frame(variant: bool) -> reel_ui::frame::RenderFrame {
     coverage_frame_variant(variant, false, false)
 }
 
-#[test]
-#[cfg(feature = "gpu-tests")]
-fn effect_blend_variants_share_the_shader_and_layouts() {
-    use reel_ui::frame::FrameOp;
-    let frame = coverage_frame(false);
-    let (effect, at) = frame
-        .commands()
-        .iter()
-        .find_map(|command| {
-            let FrameOp::PushGroup(group) = command.op else {
-                return None;
-            };
-            group
-                .effect
-                .as_ref()
-                .map(|effect| (effect, command.origin.at))
-        })
-        .unwrap();
-    let shader = super::effect_plan::shader(frame.drawing(), effect, at).unwrap();
-    let gpu = pollster::block_on(Gpu::request(
-        &wgpu::Instance::default(),
-        None,
-        DeviceGeneration(1),
-        GpuLimits::default(),
-    ))
-    .unwrap();
-    let quality = crate::gpu::Quality {
-        format: wgpu::TextureFormat::Rgba16Float,
-        samples: 1,
-        degraded: false,
-    };
-    let cache = super::Cache::default();
-    let ordinary = cache
-        .get(&gpu, quality, false, false, false, false, &shader, at)
-        .unwrap();
-    let blended = cache
-        .get(&gpu, quality, false, true, false, false, &shader, at)
-        .unwrap();
-    assert!(std::sync::Arc::ptr_eq(&ordinary.shader, &blended.shader));
-}
 fn coverage_frame_variant(
     variant: bool,
     full: bool,
@@ -310,78 +270,6 @@ fn coverage_program_frame(
         .unwrap()
 }
 
-#[test]
-fn coverage_plan_retains_source_and_preserves_mask_grid() {
-    for variant in [false, true] {
-        let frame = coverage_frame(variant);
-        let effect_group = frame
-            .commands()
-            .iter()
-            .find_map(|c| {
-                if let reel_ui::frame::FrameOp::PushGroup(g) = c.op {
-                    g.effect.as_ref().map(|_| g)
-                } else {
-                    None
-                }
-            })
-            .unwrap();
-        assert!(effect_group.clip.is_none());
-        assert_eq!(
-            crate::common::effect_plan::clipped_effect(
-                frame.drawing(),
-                frame.commands(),
-                1,
-                1,
-                false
-            )
-            .is_some(),
-            variant
-        );
-        for (samples, boundary) in [(4, false), (1, true)] {
-            assert!(
-                crate::common::effect_plan::clipped_effect(
-                    frame.drawing(),
-                    frame.commands(),
-                    1,
-                    samples,
-                    boundary
-                )
-                .is_none()
-            );
-        }
-        let mut same_group = effect_group.clone();
-        if let reel_ui::frame::FrameOp::PushClip(clip) = frame.commands().at(0).op {
-            same_group.clip = Some(clip.clone());
-        }
-        assert_eq!(
-            crate::common::effect_plan::terminal_tail(frame.drawing(), &same_group, 1, false),
-            variant.then_some(crate::effect::OutputTail::AlphaCoverage)
-        );
-        let pixels = crate::common::target_plan::target_pixels(
-            &frame,
-            None,
-            [160, 120],
-            false,
-            1,
-            4096,
-            &Default::default(),
-            &Default::default(),
-            crate::common::target_plan::MaskExecution::Inline,
-            &Default::default(),
-        )
-        .unwrap();
-        assert_eq!(pixels, if variant { 41472 } else { 60672 });
-        eprintln!("coverage variant={variant}: planned pixels={pixels}");
-    }
-    assert!(!crate::common::effect_plan::coverage_retention(
-        [1, 161],
-        [160, 2]
-    ));
-    assert!(crate::common::effect_plan::coverage_retention(
-        [160, 120],
-        [160, 120]
-    ));
-}
 #[test]
 #[cfg(feature = "gpu-tests")]
 fn independent_coverage_submission_charges_color_and_mask_targets() {

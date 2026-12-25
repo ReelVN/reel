@@ -1,5 +1,4 @@
 #![cfg(feature = "gpu-tests")]
-#[allow(dead_code, reason = "independent reference shared with contract tests")]
 #[path = "support/color.rs"]
 mod color;
 #[allow(dead_code, reason = "shared actual Masonry fixture")]

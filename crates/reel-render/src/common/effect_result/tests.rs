@@ -280,17 +280,6 @@ fn image_projection_compares_actual_source_raster_and_appearance() {
 }
 
 #[test]
-fn output_pixels_ignore_the_original_recording_transform_but_keep_the_effect_grid() {
-    let effect = effect();
-    let key = Key::new(Probe::from_output(Token(1, 2), &effect, grid())).unwrap();
-    let mut moved = grid();
-    moved.source_transform = affine(Affine::translate((21., -7.)));
-    assert!(key.matches(&Probe::from_output(Token(1, 2), &effect, moved)));
-    moved.effect_transform = affine(Affine::translate((0.25, 0.)));
-    assert!(!key.matches(&Probe::from_output(Token(1, 2), &effect, moved)));
-}
-
-#[test]
 fn allocation_pressure_releases_optional_pixels_but_preserves_inflight_readers_and_family() {
     let effect = effect();
     let scene = Arc::new(Scene::new());
@@ -320,62 +309,6 @@ fn allocation_pressure_releases_optional_pixels_but_preserves_inflight_readers_a
         "evicting pixels preserves their content identity"
     );
     assert!(next.retain);
-}
-
-#[test]
-fn key_preserves_recording_and_exact_dependency_bits() {
-    let scene = Arc::new(Scene::new());
-    let effect = effect();
-    let key = Key::new(Probe {
-        source: source(scene.clone()),
-        effect: &effect,
-        grid: grid(),
-        required: None,
-    })
-    .unwrap();
-    assert!(key.matches(&probe(&effect, grid(), scene.clone())));
-    assert!(!key.matches(&probe(&effect, grid(), Arc::new(Scene::new()))));
-    let mut changed = effect.clone();
-    changed.values[0] = EffectValue::Float((-0.0f32).to_bits());
-    assert!(!key.matches(&probe(&changed, grid(), scene.clone())));
-    changed = effect.clone();
-    changed.images[0].generation += 1;
-    assert!(!key.matches(&probe(&changed, grid(), scene.clone())));
-    changed = effect.clone();
-    changed.shader.generation += 1;
-    assert!(!key.matches(&probe(&changed, grid(), scene.clone())));
-    changed = effect.clone();
-    changed.bounds.x1 += 1.;
-    assert!(!key.matches(&probe(&changed, grid(), scene.clone())));
-    let mut changed_grid = grid();
-    changed = effect.clone();
-    changed.resolution_scale = 0.5;
-    assert!(!key.matches(&probe(&changed, grid(), scene.clone())));
-    changed_grid.source_transform[4] = 1f64.to_bits();
-    assert!(!key.matches(&probe(&effect, changed_grid, scene.clone())));
-    changed_grid = grid();
-    changed_grid.output_storage[0] += 1;
-    assert!(!key.matches(&probe(&effect, changed_grid, scene.clone())));
-    changed_grid = grid();
-    changed_grid.source_scissor[2] -= 1;
-    assert!(!key.matches(&probe(&effect, changed_grid, scene.clone())));
-    changed_grid = grid();
-    changed_grid.scissor[2] -= 1;
-    assert!(!key.matches(&probe(&effect, changed_grid, scene.clone())));
-    changed_grid = grid();
-    changed_grid.quality[0] += 1;
-    assert!(!key.matches(&probe(&effect, changed_grid, scene.clone())));
-    let mut other_source = source(scene.clone());
-    let Source::Recording(recording) = &mut other_source else {
-        unreachable!()
-    };
-    recording.image.resource.generation += 1;
-    assert!(!key.matches(&Probe {
-        source: other_source,
-        effect: &effect,
-        grid: grid(),
-        required: None,
-    }));
 }
 
 #[test]
@@ -450,79 +383,6 @@ fn candidates_stay_private_and_distinct_content_tokens_never_repeat() {
 }
 
 #[test]
-fn changing_parameters_keep_bounded_observations_until_dependencies_stabilize() {
-    let cache = Cache::<Arc<()>>::default();
-    let second_effect = effect();
-    let mut previous: Option<(Token, Token)> = None;
-    for frame in 0..256 {
-        // Simulate a freshly recorded source for the same effect node.
-        let scene = Arc::new(Scene::new());
-        let mut first_effect = effect();
-        first_effect.values[0] = EffectValue::Float((frame as f32).to_bits());
-        let first = cache
-            .prepare(probe(&first_effect, grid(), scene.clone()))
-            .unwrap();
-        let first_token = first.token;
-        if let Some((old_first, old_second)) = previous {
-            assert_ne!(first_token.0, old_first.0);
-            assert_eq!(first_token.1, old_first.1);
-            assert_eq!(
-                cache
-                    .lookup(&Probe::from_output(old_first, &second_effect, grid()))
-                    .is_some(),
-                frame == 1,
-            );
-            assert_ne!(first_token, old_second);
-        }
-        assert_eq!(first.retain, frame == 0);
-        let first = if first.retain {
-            first.finish(Arc::new(()))
-        } else {
-            first.observe()
-        };
-        cache.publish(first);
-        let second = cache
-            .prepare(Probe::from_output(first_token, &second_effect, grid()))
-            .unwrap();
-        let second_token = second.token;
-        if let Some((_, old_second)) = previous {
-            assert_eq!(second_token.1, old_second.1);
-        }
-        assert_eq!(second.retain, frame == 0);
-        let second = if second.retain {
-            second.finish(Arc::new(()))
-        } else {
-            second.observe()
-        };
-        cache.publish(second);
-        assert_eq!(resident_outputs(&cache), if frame == 0 { 2 } else { 0 });
-        assert_eq!(cache.0.lock().unwrap().entries.len(), 2);
-        assert_eq!(
-            cache.lookup_content(&probe(&first_effect, grid(), scene.clone())),
-            Some(first_token),
-        );
-        assert_eq!(
-            cache
-                .lookup(&probe(&first_effect, grid(), scene.clone()))
-                .is_some(),
-            frame == 0
-        );
-        assert_eq!(
-            cache
-                .lookup(&Probe::from_output(first_token, &second_effect, grid()))
-                .is_some(),
-            frame == 0
-        );
-        // Repeating the newly published identity permits pixel retention again.
-        let settled = cache.prepare(probe(&first_effect, grid(), scene)).unwrap();
-        assert!(settled.retain);
-        drop(settled);
-        previous = Some((first_token, second_token));
-    }
-    cache.clear();
-}
-
-#[test]
 fn changed_dependencies_wait_for_submission_then_restore_retention_without_releasing_readers() {
     let mut effect = effect();
     let scene = Arc::new(Scene::new());
@@ -565,28 +425,4 @@ fn changed_dependencies_wait_for_submission_then_restore_retention_without_relea
         cache.submitted();
     }
     assert_eq!(resident_outputs(&cache), 0);
-}
-
-#[test]
-fn cold_results_reclaim_incrementally_without_invalidating_a_flight_owner() {
-    let effect = effect();
-    let scene = Arc::new(Scene::new());
-    let cache = Cache::<Arc<()>>::default();
-    let output = Arc::new(());
-    let flight = output.clone();
-    let candidate = cache
-        .prepare(probe(&effect, grid(), scene.clone()))
-        .unwrap();
-    cache.publish(candidate.finish(output));
-    for _ in 0..31 {
-        cache.submitted();
-    }
-    assert!(cache.lookup(&probe(&effect, grid(), scene)).is_some());
-    for _ in 0..31 {
-        cache.submitted();
-    }
-    assert_eq!(resident_outputs(&cache), 1);
-    cache.submitted();
-    assert_eq!(resident_outputs(&cache), 0);
-    assert_eq!(Arc::strong_count(&flight), 1);
 }

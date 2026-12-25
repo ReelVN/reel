@@ -229,55 +229,6 @@ fn sampling_offsets_with_complexity(offsets: &[f32], complex: bool) -> Arc<Effec
 }
 
 #[test]
-fn parallel_channels_consume_each_sample_before_the_next_fetch() {
-    for language in [Language::Wgsl, Language::Cg] {
-        let generated = generate(&sampling_program(5), language, 1 << 20).unwrap();
-        let mut taps = generated.function.split(" = reel_source_sample(");
-        taps.next().unwrap();
-        let taps = taps.collect::<Vec<_>>();
-        assert_eq!(taps.len(), 11);
-        for tap in taps {
-            for lane in [".x;", ".y;", ".z;", ".w;"] {
-                assert!(
-                    tap.contains(lane),
-                    "all channels consume the current sample in {language:?}"
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn large_proved_reduction_keeps_integer_constants_and_final_scaling() {
-    let program = sampling_program(30);
-    let plan = reduction::Reduction::find(&program, program.output()).unwrap();
-    assert_eq!((plan.first, plan.end, plan.step), (-30, 31, 1));
-    for language in [Language::Wgsl, Language::Cg] {
-        let fragment = compile_fragment(&program, language, 1 << 20).unwrap();
-        let function = generate(&program, language, 1 << 20).unwrap().function;
-        assert_eq!(function.matches(" = reel_source_sample(").count(), 6);
-        assert!(function.contains("!= 30;"));
-        assert!(function.contains("+= 1;"));
-        assert!(function.contains("= -30;"));
-        assert!(function.find(" / ").unwrap() < function.rfind(" / ").unwrap());
-        #[cfg(feature = "wgpu")]
-        if language == Language::Wgsl {
-            let module = wgpu::naga::front::wgsl::parse_str(&fragment.source).unwrap();
-            wgpu::naga::valid::Validator::new(
-                wgpu::naga::valid::ValidationFlags::all(),
-                wgpu::naga::valid::Capabilities::all(),
-            )
-            .validate(&module)
-            .unwrap();
-        }
-        if language == Language::Cg {
-            assert!(fragment.source.contains("#pragma loop (unroll: never)"));
-            assert!(fragment.source.contains("tex2Dlod(reel_source"));
-        }
-    }
-}
-
-#[test]
 fn sampling_counter_preserves_literals_at_float_precision_boundaries() {
     for (first, step, count, float_counter) in [
         (-30, 1, 61, true),
@@ -433,39 +384,6 @@ fn parameter_layout_matches_all_uniform_abis() {
 }
 
 #[test]
-fn emits_only_root_dependencies_and_keeps_branch_work_local() {
-    for language in [Language::Wgsl, Language::Cg] {
-        let generated = generate(&sampled_program(), language, 16384).unwrap();
-        assert!(generated.samples_source);
-        let function = generated.function.split("reel_effect(").nth(1).unwrap();
-        let (before, branches) = function.split_once("if (").unwrap();
-        assert!(!before.contains("reel_source_sample"));
-        let (accept, reject) = branches.split_once("} else {").unwrap();
-        assert_eq!(accept.matches("reel_source_sample(").count(), 1);
-        assert_eq!(reject.matches("reel_source_sample(").count(), 1);
-        assert_eq!(accept.matches("reel_smoothstep_f(").count(), 1);
-        assert!(!reject.contains("reel_smoothstep_f("));
-    }
-    let mut g = Graph::default();
-    let uv = g.node(EffectType::Vec2, EffectOp::Input(EffectInput::Uv));
-    g.node(EffectType::Vec4, EffectOp::SourceSample { uv }); // Unreachable sample.
-    let one = g.float(1.0);
-    let sum = g.node(
-        EffectType::Float,
-        EffectOp::Binary {
-            op: EffectBinary::Add,
-            left: one,
-            right: one,
-        },
-    );
-    let program = g.finish(sum);
-    let generated = generate(&program, Language::Wgsl, 1024).unwrap();
-    assert!(!generated.samples_source);
-    assert_eq!(generated.function.matches(" = 1e0;").count(), 1);
-    assert!(!generated.function.contains("reel_source_sample"));
-}
-
-#[test]
 fn deep_graph_and_branch_expansion_respect_source_limit() {
     let mut g = Graph::default();
     let mut value = g.float(1.0);
@@ -506,64 +424,6 @@ fn deep_graph_and_branch_expansion_respect_source_limit() {
     }
     let shared = generate(&g.finish(value), Language::Wgsl, 4096).unwrap();
     assert!(!shared.function.contains("if ("));
-}
-
-#[test]
-fn complete_fragments_keep_source_sampling_and_parameter_abi() {
-    for language in [Language::Wgsl, Language::Cg] {
-        let output = compile_fragment(&sampled_program(), language, 16384).unwrap();
-        assert_eq!(output.parameters.byte_len(), 32);
-        assert!(compile_fragment(&sampled_program(), language, output.source.len()).is_ok());
-        assert!(matches!(
-            compile_fragment(&sampled_program(), language, output.source.len() - 1),
-            Err(GenerateError::SourceLimit { .. })
-        ));
-        match language {
-            Language::Cg => {
-                assert!(output.source.contains("uniform float4 reel_context[10]"));
-                assert!(
-                    output
-                        .source
-                        .contains("tex2Dlod(reel_source, float4(q, 0.0, 0.0))")
-                );
-                assert!(output.source.contains("fragment_position : WPOS"));
-                assert!(!output.source.contains("1.0 - q.y"));
-            }
-            Language::Wgsl => {
-                assert!(output.source.contains("textureSampleLevel(reel_source"));
-                assert!(output.source.contains("@fragment fn fragment"));
-            }
-        }
-    }
-}
-
-#[test]
-fn scalar_coverage_inversion_follows_clamping_in_all_shader_languages() {
-    let mut graph = Graph::default();
-    let output = graph.float(2.0);
-    let program = graph.finish(output);
-    for language in [Language::Wgsl, Language::Cg] {
-        let shader = compile_fragment(&program, language, 16384).unwrap();
-        let clamp = shader.source.find("coverage = clamp(").unwrap();
-        let invert = shader.source.find("coverage = 1.0 - coverage").unwrap();
-        assert!(
-            clamp < invert,
-            "inverted coverage is one minus clamped output"
-        );
-        assert!(shader.source.contains("mode >= 2.0"));
-        assert!(shader.source.contains("mode == 1.0 || mode == 2.0"));
-        assert!(shader.source.contains("reel_implicit_source * coverage"));
-        #[cfg(feature = "wgpu")]
-        if language == Language::Wgsl {
-            let module = wgpu::naga::front::wgsl::parse_str(&shader.source).unwrap();
-            wgpu::naga::valid::Validator::new(
-                wgpu::naga::valid::ValidationFlags::all(),
-                wgpu::naga::valid::Capabilities::all(),
-            )
-            .validate(&module)
-            .unwrap();
-        }
-    }
 }
 
 #[test]

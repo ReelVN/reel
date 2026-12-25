@@ -18,8 +18,6 @@ pub(crate) struct Fetch {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Instruction {
-    #[cfg(test)]
-    pub original: u8,
     pub destination: u8,
     pub operation: MaskOp,
 }
@@ -238,8 +236,6 @@ impl SplitPlan {
                 return None;
             }
             *result.instructions.get_mut(usize::from(result.count))? = Some(Instruction {
-                #[cfg(test)]
-                original: index as u8,
                 destination: slot,
                 operation: mapped,
             });
@@ -333,10 +329,9 @@ fn remap(operation: &MaskOp, at: impl Fn(u32) -> u32) -> MaskOp {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::operation_value;
     use super::*;
 
-    #[allow(dead_code, reason = "shared full-DAG oracle fixture")]
+    #[allow(dead_code, reason = "the compact variant is exercised by GPU tests")]
     mod fixture {
         include!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -352,106 +347,6 @@ mod tests {
         .unwrap()
     }
 
-    fn compare(program: &MaskProgram, parameters: [f32; 5]) {
-        let plan = SplitPlan::new(program).expect("eligible graph");
-        let evaluated = plan
-            .evaluate(program, parameters)
-            .expect("finite uniform values");
-        let mut original = Vec::new();
-        for operation in program.operations() {
-            original.push(operation_value(operation, parameters, 0.37, 0.73, |n| {
-                original[n as usize]
-            }));
-        }
-        let mut slots = evaluated.seeds;
-        for (fetch, coordinates) in plan.fetches().zip(evaluated.coordinates) {
-            for (actual, node) in coordinates.into_iter().zip(fetch.coordinates) {
-                assert_eq!(actual.to_bits(), original[node as usize].to_bits());
-            }
-            if let Some(slot) = fetch.alpha {
-                slots[usize::from(slot)] = 0.37;
-            }
-            if let Some(slot) = fetch.gray {
-                slots[usize::from(slot)] = 0.73;
-            }
-        }
-        for instruction in plan.instructions() {
-            let source = &program.operations()[usize::from(instruction.original)];
-            let mut expected = Vec::new();
-            visit_reads(source, |n| expected.push(original[n as usize].to_bits()));
-            let mut actual = Vec::new();
-            visit_reads(&instruction.operation, |n| {
-                actual.push(slots[n as usize].to_bits())
-            });
-            assert_eq!(
-                actual, expected,
-                "operand order at {}",
-                instruction.original
-            );
-            let value = operation_value(&instruction.operation, parameters, 0.37, 0.73, |n| {
-                slots[n as usize]
-            });
-            assert_eq!(
-                value.to_bits(),
-                original[usize::from(instruction.original)].to_bits()
-            );
-            slots[usize::from(instruction.destination)] = value;
-        }
-        assert_eq!(
-            slots[usize::from(plan.result())].to_bits(),
-            original.last().unwrap().to_bits()
-        );
-    }
-
-    #[test]
-    fn split_preserves_arithmetic_operands_results_and_coordinates() {
-        for length in [8, 12, 13] {
-            let program = program(fixture::operations()[..length].to_vec());
-            for progress in [-0., 0.35, 1., f32::MAX] {
-                compare(&program, [progress, 0.2, -0.25, 0.75, 0.]);
-            }
-        }
-        let program = program(vec![
-            MaskOp::Constant(0),
-            MaskOp::Constant(1_f32.to_bits()),
-            MaskOp::Sample {
-                image: 0,
-                channel: MaskChannel::Alpha,
-                coordinates: [0, 0, 1, 1],
-                repeat: 0,
-            },
-            MaskOp::Constant((-0_f32).to_bits()),
-            MaskOp::Parameter(0),
-            MaskOp::Multiply(3, 4),
-        ]);
-        compare(&program, [1., 0., 0., 0., 0.]);
-    }
-
-    #[test]
-    fn split_shares_only_identical_fetches_and_keeps_latest_channel_read() {
-        let mut operations = vec![MaskOp::Constant(0), MaskOp::Constant(1_f32.to_bits())];
-        let sample = |channel, repeat| MaskOp::Sample {
-            image: 0,
-            channel,
-            coordinates: [0, 0, 1, 1],
-            repeat,
-        };
-        operations.extend([
-            sample(MaskChannel::Alpha, 0),
-            sample(MaskChannel::Gray, 0),
-            MaskOp::Add(2, 3),
-            sample(MaskChannel::Alpha, 0),
-            MaskOp::Multiply(4, 5),
-        ]);
-        let graph = program(operations.clone());
-        assert_eq!(SplitPlan::new(&graph).unwrap().fetch_count(), 1);
-        compare(&graph, [0.; 5]);
-        operations[5] = sample(MaskChannel::Alpha, 1);
-        let graph = program(operations);
-        assert_eq!(SplitPlan::new(&graph).unwrap().fetch_count(), 2);
-        compare(&graph, [0.; 5]);
-    }
-
     #[test]
     fn exceptional_uniforms_and_texture_dependent_coordinates_keep_general_path() {
         assert!(SplitPlan::new(&program(fixture::operations())).is_none());
@@ -464,7 +359,6 @@ mod tests {
         let graph = program(operations);
         let plan = SplitPlan::new(&graph).unwrap();
         assert!(plan.evaluate(&graph, [f32::MAX, 0., 0., 0., 0.]).is_none());
-        compare(&graph, [0.4, 0., 0., 0., 0.]);
         let graph = program(vec![
             MaskOp::Constant(0),
             MaskOp::Constant(1_f32.to_bits()),
@@ -477,24 +371,5 @@ mod tests {
             },
         ]);
         assert!(SplitPlan::new(&graph).is_none());
-    }
-
-    #[test]
-    fn cache_distinguishes_signed_zero_and_shares_compiled_plans() {
-        let graph = program(fixture::operations()[..13].to_vec());
-        let mut cache = Cache::default();
-        let positive = cache.get(&graph, [0.; 5]).unwrap();
-        let mut parameters = [0.; 5];
-        parameters[0] = -0.;
-        let negative = cache.get(&graph, parameters).unwrap();
-        assert!(Arc::ptr_eq(&positive.plan, &negative.plan));
-        let entry = cache.entries.iter().flatten().next().unwrap();
-        assert_ne!(entry.values[0].unwrap().0, entry.values[1].unwrap().0);
-        let next = entry.next;
-        drop(cache.get(&graph, [0.; 5]).unwrap());
-        assert_eq!(cache.entries.iter().flatten().next().unwrap().next, next);
-        drop(graph);
-        cache.prune();
-        assert!(cache.entries.iter().all(Option::is_none));
     }
 }

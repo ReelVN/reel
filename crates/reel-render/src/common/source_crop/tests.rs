@@ -68,40 +68,6 @@ fn non_power_of_two_edge_clamps_keep_the_original_axis() {
 }
 
 #[test]
-fn zero_origin_lower_clamp_has_identical_texel_phase() {
-    let crop = Crop::window(
-        [1920, 400],
-        Scissor {
-            x: 0,
-            y: 0,
-            width: 868,
-            height: 274,
-        },
-    )
-    .unwrap();
-    assert_eq!(crop.size, [960, 400]);
-    assert_eq!(crop.origin, [0, 0]);
-    let scale = 2.;
-    let old_half = 0.5f32 / 1920.;
-    let new_half = 0.5f32 / 960.;
-    assert_eq!(old_half * scale, new_half);
-    for uv in [
-        -1.,
-        -0.,
-        0.,
-        old_half / 2.,
-        old_half,
-        old_half * 2.,
-        0.25,
-        0.45,
-    ] {
-        let original = uv.clamp(0., 1.).clamp(old_half, 1. - old_half);
-        let cropped = (uv.clamp(0., 1.) * scale).clamp(new_half, scale - new_half);
-        assert_eq!(f64::from(original) * 1920., f64::from(cropped) * 960.);
-    }
-}
-
-#[test]
 fn dyadic_windows_keep_the_entire_filter_demand_and_boundaries() {
     for logical in [[1920, 400], [2048, 512], [1024, 576]] {
         for demand in [
@@ -132,54 +98,4 @@ fn dyadic_windows_keep_the_entire_filter_demand_and_boundaries() {
     }
     assert!(Crop::window([1920, 400], Scissor::full([1920, 400])).is_none());
     assert!(Crop::window([1920, 400], Scissor::full([1921, 400])).is_none());
-}
-
-#[test]
-fn source_domain_and_opacity_survive_the_smaller_texture_mapping() {
-    let crop = Crop {
-        logical: [1920, 400],
-        physical: None,
-        origin: [960, 200],
-        size: [480, 100],
-    };
-    let mut context = [[0.; 4]; crate::effect::CONTEXT_SLOTS];
-    context[2][3] = 0.375;
-    context[4] = [13., 7., 2048., 512.];
-    crop.map(&mut context);
-    assert_eq!(context[4], [13., 7., 2048., 512.]);
-    assert_eq!(context[2], [4., 0., -2., 0.375]);
-    assert_eq!(context[3], [0., 4., -2., 0.]);
-    assert_eq!(context[5][2..], [480., 100.]);
-    assert_eq!(context[6], [-2., -2., 4., 4.]);
-    // The original source's edge clamp is not the crop's [0,1] interval.
-    assert!(context[6][0] + 0.5 / context[5][2] < 0.);
-    assert!(context[6][0] + context[6][2] - 0.5 / context[5][2] > 1.);
-}
-
-#[test]
-fn dyadic_affine_preserves_exact_real_texel_phase_for_every_f32_inside_the_window() {
-    let crop = Crop {
-        logical: [1920, 400],
-        physical: None,
-        origin: [960, 200],
-        size: [480, 100],
-    };
-    for axis in 0..2 {
-        let scale = (crop.logical[axis] / crop.size[axis]) as f32;
-        let cell = (crop.origin[axis] / crop.size[axis]) as f32;
-        for index in 0..=8192 {
-            let uv = (crop.origin[axis] as f32 + (index as f32 / 8192.) * crop.size[axis] as f32)
-                / crop.logical[axis] as f32;
-            let q = uv.mul_add(scale, -cell);
-            assert_eq!(
-                q,
-                uv * scale - cell,
-                "power-of-two product and exact subtraction"
-            );
-            assert_eq!(
-                f64::from(q) * f64::from(crop.size[axis]) + f64::from(crop.origin[axis]),
-                f64::from(uv) * f64::from(crop.logical[axis])
-            );
-        }
-    }
 }

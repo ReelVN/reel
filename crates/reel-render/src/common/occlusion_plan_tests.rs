@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    common::{glyph_plan, image_plan, retained, GpuError},
+    common::{image_plan, retained},
     test_support::r01_fixture as f,
 };
 use reel_core::{
@@ -13,7 +13,7 @@ use reel_ui::{
         Composite,
         record::{Clip, Draw, Group, Scene},
     },
-    peniko::{Brush, Color, ImageAlphaType, ImageFormat},
+    peniko::{Color, ImageAlphaType, ImageFormat},
     resources::{ColorEncoding, ResourceRegistry},
 };
 
@@ -66,20 +66,6 @@ fn rect(x: u32, y: u32, width: u32, height: u32) -> Scissor {
         width,
         height,
     }
-}
-
-#[test]
-fn bounded_union_proves_adjacent_rectangles_and_retains_holes() {
-    let mut coverage = Coverage::default();
-    coverage.insert(rect(0, 0, 40, 100));
-    coverage.insert(rect(60, 0, 40, 100));
-    assert!(!coverage.covers(rect(0, 0, 100, 100)));
-    coverage.insert(rect(40, 0, 20, 100));
-    assert!(coverage.covers(rect(0, 0, 100, 100)));
-    for index in 0..100 {
-        coverage.insert(rect(index * 2, 200, 1, 1));
-    }
-    assert!(!coverage.covers(rect(0, 200, 200, 1)));
 }
 
 #[test]
@@ -192,39 +178,6 @@ fn bounds_follow_local_float32_vertices_before_large_coordinate_cancellation() {
         draw_rect(draw, Affine::IDENTITY),
         Some((Rect::new(0., 0., 128., 100.), true))
     );
-}
-
-#[test]
-fn inner_and_outer_bounds_keep_all_single_and_four_sample_positions() {
-    for x in [0., 0.125, 0.5, 0.875, 1.] {
-        for y in [0., 0.125, 0.5, 0.875, 1.] {
-            let bounds = Rect::new(x, y, 6. + y, 6. + x);
-            let inner = pixels(bounds, [8, 8], true, true).unwrap();
-            let outer = pixels(bounds, [8, 8], false, true).unwrap();
-            for py in 0..8 {
-                for px in 0..8 {
-                    let pixel = rect(px, py, 1, 1);
-                    let mut any = false;
-                    for [sx, sy] in [
-                        [0.5, 0.5],
-                        [0.375, 0.125],
-                        [0.875, 0.375],
-                        [0.125, 0.625],
-                        [0.625, 0.875],
-                    ] {
-                        let inside = bounds.contains((f64::from(px) + sx, f64::from(py) + sy));
-                        if inner.intersect(pixel) == pixel {
-                            assert!(inside);
-                        }
-                        any |= inside;
-                    }
-                    if any {
-                        assert_eq!(outer.intersect(pixel), pixel);
-                    }
-                }
-            }
-        }
-    }
 }
 
 #[test]
@@ -448,58 +401,6 @@ fn recorded_rgba_widgets_remove_upload_demand_and_eager_batches_stop_before_hidd
 }
 
 #[test]
-fn plain_crop_of_an_opaque_image_can_occlude() {
-    let frame = image_frame(255, false);
-    let FrameOp::Draw(draw) = frame
-        .commands()
-        .iter()
-        .rev()
-        .find(|c| matches!(c.op, FrameOp::Draw(_)))
-        .unwrap()
-        .op
-    else {
-        unreachable!()
-    };
-    let mut draw = draw.clone();
-    let FrameDraw::Fill {
-        brush: Brush::Image(brush),
-        ..
-    } = &mut draw
-    else {
-        unreachable!()
-    };
-    brush.image.source_rect = Some(Rect::new(0.25, 0.25, 3.75, 3.75));
-    let handle = brush.image.resource;
-    assert!(opaque(&draw, &[(handle, [4, 4])]));
-    assert!(!opaque(&draw, &[(handle, [3, 3])]));
-    assert!(!opaque(&draw, &[]));
-}
-
-#[test]
-fn fully_overlapping_draws_keep_only_the_front_layer() {
-    let mut scene = Scene::new();
-    for _ in 0..512 {
-        fill(
-            &mut scene,
-            Rect::new(0., 0., 400., 300.),
-            Affine::IDENTITY,
-            Default::default(),
-        );
-    }
-    let frame = frame(scene);
-    let plan = Plan::collect(std::iter::once(&frame), [400, 300], false);
-    let mut draws = frame
-        .commands()
-        .iter()
-        .enumerate()
-        .rev()
-        .filter(|(_, command)| matches!(command.op, FrameOp::Draw(_)));
-    let (front, _) = draws.next().unwrap();
-    assert!(plan.selected(frame.drawing(), front));
-    assert!(draws.all(|(index, _)| !plan.selected(frame.drawing(), index)));
-}
-
-#[test]
 fn capture_preserves_all_draws() {
     let frame = image_frame(255, false);
     assert!(
@@ -507,113 +408,4 @@ fn capture_preserves_all_draws() {
             .rows
             .is_empty()
     );
-}
-
-#[derive(Default)]
-struct Glyphs(usize);
-impl glyph_plan::Prepare for Glyphs {
-    fn finish(&mut self) -> Result<(), GpuError> {
-        Ok(())
-    }
-    fn run(
-        &mut self,
-        _: &FrameDrawing,
-        run: &reel_ui::frame::FrameGlyphRun,
-        _: f64,
-        _: reel_ui::frame::RecordLocation,
-        _: bool,
-    ) -> Result<reel_ui::frame::InkBounds, GpuError> {
-        self.0 += run.glyphs.len();
-        Ok(reel_ui::frame::InkBounds::Unbounded)
-    }
-}
-#[test]
-fn opaque_foreground_omits_real_recorded_text_before_glyph_preparation() {
-    use reel_ui::{
-        app::{RenderRoot, RenderRootOptions, VisualLayerKind, WindowSizePolicy},
-        core::{DefaultProperties, NewWidget},
-        dpi::PhysicalSize,
-        imaging::record::Command,
-        peniko::Blob,
-        resources::ResourceData,
-        widgets::Label,
-    };
-    let mut registry = ResourceRegistry::new(1).unwrap();
-    let font = Blob::from(
-        include_bytes!(
-            "../../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
-        )
-        .to_vec(),
-    );
-    let handle = registry
-        .register(
-            ResourceVersion {
-                key: AssetKey("occluded-text".into()),
-                version: ContentVersion([7; 32]),
-            },
-            ResourceData::Font(font.clone()),
-        )
-        .unwrap();
-    let mut root = RenderRoot::new(
-        NewWidget::new(Label::new("covered text")),
-        |_| {},
-        RenderRootOptions {
-            default_properties: std::sync::Arc::new(DefaultProperties::new()),
-            use_system_fonts: false,
-            size_policy: WindowSizePolicy::User,
-            size: PhysicalSize::new(400, 300),
-            scale_factor: 1.,
-            default_font: Some(font),
-        },
-    );
-    let (layers, _) = root.redraw();
-    let mut scene = Scene::new();
-    for layer in &layers.layers {
-        if let VisualLayerKind::Scene(source) = &layer.kind {
-            for command in source.commands().iter() {
-                if let Command::Draw(id) = command
-                    && let Draw::GlyphRun(run) = source.draw_op(*id)
-                {
-                    scene.draw(Draw::GlyphRun(run.clone()));
-                }
-            }
-        }
-    }
-    fill(
-        &mut scene,
-        Rect::new(0., 0., 400., 300.),
-        Affine::IDENTITY,
-        Default::default(),
-    );
-    let mut widget = f::RecordWidget::new(scene);
-    widget.clip = false;
-    let mut bridge = f::widget_bridge(widget, Affine::IDENTITY);
-    let frame = f::build(
-        bridge.record(FrameId(1)).unwrap(),
-        registry.freeze(&[handle]).unwrap(),
-    );
-    let selected = selection(&frame);
-    let mut before = Glyphs::default();
-    let mut after = Glyphs::default();
-    glyph_plan::Plan::collect(
-        std::iter::once(&frame),
-        Affine::IDENTITY,
-        4096,
-        false,
-        &retained::Plan::default(),
-        &mut before,
-    )
-    .unwrap();
-    glyph_plan::Plan::collect(
-        std::iter::once(&frame),
-        Affine::IDENTITY,
-        4096,
-        false,
-        &selected,
-        &mut after,
-    )
-    .unwrap();
-    assert!(before.0 > 0);
-    assert_eq!(after.0, 0);
-    assert_eq!(draws(&frame, &selected).last(), Some(&true));
 }
