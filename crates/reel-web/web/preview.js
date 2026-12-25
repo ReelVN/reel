@@ -270,7 +270,7 @@ function mediaSession(document, code, files, signal, options) {
 }
 
 async function archiveIndexes(code, names, ranges, limit, signal) {
-    if (!Array.isArray(ranges) || ranges.length !== names.length) throw new Error("Expected Web index v2");
+    if (!Array.isArray(ranges) || ranges.length !== names.length) throw new Error("Expected Web index v3");
     let remaining = limit;
     for (const [size, length] of ranges) {
         remaining -= 32 + length;
@@ -312,12 +312,11 @@ export async function mountGame(canvas, options = {}) {
         const progress = { loaded: 0, notify: onProgress };
         const limit = WebGame.bootFileLimit();
         game = new WebGame(await downloadGameFile(url, signal, limit, progress));
-        const [text, ...volumes] = game.archiveNames();
-        const rtp = await downloadGameFile(gameFile(url, text), signal, limit, progress);
+        const volumes = game.archiveNames();
         const index = await downloadGameFile(gameFile(url, "game.web.json"), signal, WebGame.manifestLimit(), progress);
         const json = new TextDecoder("utf-8", { fatal: true }).decode(index);
         const indexes = await archiveIndexes(url, volumes, JSON.parse(json).ranges, WebGame.manifestLimit(), signal);
-        game.setResources(rtp, json, indexes, rangeLoader(url, signal));
+        game.setResources(json, indexes, rangeLoader(url, signal));
         const media = mediaSession(canvas.ownerDocument, url, game.mediaFiles(), signal, options);
         await mountPlayer(canvas, {
             locale, signal,

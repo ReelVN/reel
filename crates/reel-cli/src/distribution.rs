@@ -269,22 +269,16 @@ fn volume_name(number: usize) -> String {
     }
 }
 
-fn finish_volume(writer: ArchiveWriter<File>, manifest: &mut Distribution) -> io::Result<()> {
-    let (file, id) = writer.finish()?;
-    file.sync_all()?;
-    manifest.volumes.push(id);
-    Ok(())
-}
-
-fn finish_resources(
+fn finish_volume(
     writer: ArchiveWriter<File>,
     manifest: &mut Distribution,
     web: &mut Option<reel_package::distribution::WebManifest>,
 ) -> io::Result<()> {
     let len = writer.index_len();
-    finish_volume(writer, manifest)?;
+    let (file, id) = writer.finish()?;
+    file.sync_all()?;
+    manifest.volumes.push(id);
     if let Some(web) = web {
-        let id = manifest.volumes.last().unwrap();
         web.ranges
             .push([u64::from_le_bytes(id[1..9].try_into().unwrap()), len]);
     }
@@ -296,7 +290,7 @@ fn resource_volumes(
     files: &BTreeMap<String, PathBuf>,
     staging: &Path,
     target: u64,
-    web: bool,
+    mut index: Option<reel_package::distribution::WebManifest>,
 ) -> io::Result<u64> {
     manifest.resources.push(volume_name(1));
     let mut writer = ArchiveWriter::new_lz4hc(
@@ -304,11 +298,7 @@ fn resource_volumes(
         ArchiveKind::Resources,
     )?;
     let mut bytes = 0;
-    let mut index = web.then(|| reel_package::distribution::WebManifest {
-        version: 2,
-        media: BTreeMap::new(),
-        ranges: Vec::new(),
-    });
+
     for (name, path) in files {
         if let Some(index) = &mut index
             && let Some(length) = web::stage_media(index, staging, name, path)?
@@ -318,7 +308,7 @@ fn resource_volumes(
         }
         let mut file = File::open(path)?;
         if !writer.is_empty() && writer.encoded_len_after(name, file.metadata()?.len())? > target {
-            finish_resources(writer, manifest, &mut index)?;
+            finish_volume(writer, manifest, &mut index)?;
             let volume = volume_name(manifest.resources.len() + 1);
             writer = ArchiveWriter::new_lz4hc(
                 File::create(staging.join(&volume))?,
@@ -326,7 +316,7 @@ fn resource_volumes(
             )?;
             manifest.resources.push(volume);
         }
-        let entry = if web
+        let entry = if index.is_some()
             || (resource_conversion::has_mp4_extension(path)
                 && resource_conversion::has_mp4_header(&mut file)?)
         {
@@ -337,7 +327,7 @@ fn resource_volumes(
         };
         bytes += entry.length;
     }
-    finish_resources(writer, manifest, &mut index)?;
+    finish_volume(writer, manifest, &mut index)?;
     if let Some(index) = index {
         bytes += web::write_index(index, staging)?;
     }
@@ -803,6 +793,11 @@ fn stage_export(
             vita_script_memory_mib,
         };
         let mut asset_bytes = 0;
+        let mut index = web_resources.then(|| reel_package::distribution::WebManifest {
+            version: 3,
+            media: BTreeMap::new(),
+            ranges: Vec::new(),
+        });
         let release = artifact.profile == BuildProfile::Release;
         if release || !catalogs.files.is_empty() {
             let mut writer = ArchiveWriter::new(
@@ -814,15 +809,17 @@ fn stage_export(
                     .text_pool
                     .as_ref()
                     .ok_or_else(|| io::Error::other("release export requires external text"))?;
-                asset_bytes += writer.add(TEXT_POOL_ENTRY, &mut pool.as_bytes())?.length;
+                asset_bytes += writer
+                    .add_raw(TEXT_POOL_ENTRY, &mut pool.as_slice())?
+                    .length;
                 for (name, file) in &text {
-                    asset_bytes += writer.add(name, &mut File::open(file)?)?.length;
+                    asset_bytes += writer.add_raw(name, &mut File::open(file)?)?.length;
                 }
             }
             for (name, text) in &catalogs.files {
-                asset_bytes += writer.add(name, &mut text.as_bytes())?.length;
+                asset_bytes += writer.add_raw(name, &mut text.as_bytes())?.length;
             }
-            finish_volume(writer, &mut manifest)?;
+            finish_volume(writer, &mut manifest, &mut index)?;
             manifest.text = Some("game.rtp".into());
         }
         if release {
@@ -831,7 +828,7 @@ fn stage_export(
                 &resources,
                 staging,
                 options.pack_bytes.get().min(volume_cap.unwrap_or(u64::MAX)),
-                web_resources,
+                index,
             )?;
         } else {
             fs::create_dir_all(staging.join("resources"))?;

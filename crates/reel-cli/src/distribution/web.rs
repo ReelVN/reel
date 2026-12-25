@@ -58,7 +58,7 @@ pub(super) fn write_index(index: WebManifest, staging: &Path) -> io::Result<u64>
     Ok(file.get_ref().metadata()?.len())
 }
 
-const STARTUP: [&str; 3] = [MAIN_PACKAGE, "game.rtp", WEB_MANIFEST];
+const STARTUP: [&str; 2] = [MAIN_PACKAGE, WEB_MANIFEST];
 
 pub(super) fn check_startup(staging: &Path) -> io::Result<()> {
     for name in STARTUP {

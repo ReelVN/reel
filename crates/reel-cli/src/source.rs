@@ -408,7 +408,7 @@ fn export_report(
         report_json(
             &json!({"status":"exported", "profile":artifact.profile.name(), "output":output,
             "resources":result.files,"payload_bytes":result.bytes,
-            "text_pool_bytes":artifact.text_pool.as_ref().map_or(0, |pool| pool.as_bytes().len())}),
+            "text_pool_bytes":artifact.text_pool.as_ref().map_or(0, Vec::len)}),
         )?;
     } else {
         writeln!(

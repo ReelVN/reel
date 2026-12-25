@@ -8,12 +8,12 @@ use reel_package::archive::{self, ArchiveIndex, EntryStorage, ReadScratch};
 use std::{
     io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 /// An ordered set of open files with the indexes parsed from exactly those handles.
 pub struct Archives {
-    pub(crate) files: Vec<File>,
+    pub(crate) files: Vec<Arc<Mutex<File>>>,
     pub(crate) volumes: Vec<ArchiveIndex>,
     bytes: u64,
 }
@@ -54,7 +54,7 @@ impl Archives {
             })
             .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
             bytes += index.capacity_bytes();
-            files.push(file);
+            files.push(Arc::new(Mutex::new(file)));
             volumes.push(index);
         }
         Ok(Self {
@@ -75,7 +75,7 @@ struct Workspace {
     source: Option<usize>,
 }
 pub(super) struct Files {
-    files: Vec<File>,
+    files: Vec<Arc<Mutex<File>>>,
     indexes: Arc<MountedIndexes>,
     overlay: Option<directory::Files>,
     workspace: Option<Box<Workspace>>,
@@ -177,7 +177,7 @@ impl Files {
             }
         };
         Ok(ReadFile {
-            file: ReadHandle::File(&mut self.files[location.archive]),
+            file: ReadHandle::Archive(self.files[location.archive].lock().unwrap()),
             offset: descriptor.offset,
             length: descriptor.length,
             version: ContentVersion(descriptor.version),

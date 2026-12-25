@@ -40,10 +40,14 @@ impl Vm {
                 return Ok(true);
             }
         };
-        if !m.take(1, work, allocation) {
+        if !m.admits(1, work, allocation) {
             self.publish_body_frame(top, s);
             return Ok(false);
         }
+        if let InstructionPlan::Constant(load) = plan {
+            plan = InstructionPlan::Constant(load.fetch(self)?);
+        }
+        m.commit(1, work, allocation);
         s.instruction = None;
         let step = match plan {
             InstructionPlan::Constant(load) => {

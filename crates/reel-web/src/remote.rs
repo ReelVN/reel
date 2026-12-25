@@ -1,4 +1,4 @@
-//! AssetIO for downloaded text and range-addressable Web release payloads.
+//! AssetIO for range-addressable Web release payloads.
 //! The browser owns fetch and cache policy. Rust admits one terminal result per
 //! request and verifies complete assets before passing them to the decoder.
 use js_sys::{Object, Promise, Reflect, Uint8Array};
@@ -15,11 +15,16 @@ use reel_core::{
     wake::WakeSignal,
 };
 use reel_package::{
-    archive::{self, ArchiveIndex, ReadScratch},
-    distribution::{WEB_BOOT_FILE_BYTES, WEB_MANIFEST_BYTES, WebManifest, web_media_type},
+    archive::{self, ArchiveIndex},
+    distribution::{WEB_MANIFEST_BYTES, WebManifest, web_media_type},
 };
 use reel_player::assets::{AssetOptions, Assets};
-use std::{cell::Cell, io::Cursor, rc::Rc};
+use std::{
+    cell::Cell,
+    io,
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{AbortController, AbortSignal};
@@ -43,6 +48,7 @@ export interface RangeLoader {
 extern "C" {
     /// Browser transport for validated byte ranges and best-effort cache eviction.
     #[wasm_bindgen(typescript_type = "RangeLoader")]
+    #[derive(Clone)]
     pub type RangeLoader;
 
     #[wasm_bindgen(method, catch)]
@@ -53,8 +59,7 @@ extern "C" {
 }
 
 pub(super) struct Resources {
-    pub text: Vec<u8>,
-    pub index: ArchiveIndex,
+    text: Option<ArchiveIndex>,
     assets: Vec<RemoteAsset>,
     loader: RangeLoader,
     metadata_bytes: u64,
@@ -63,7 +68,7 @@ pub(super) struct Resources {
 // A single sorted table covers packed assets and direct media URLs.
 struct RemoteAsset {
     key: String,
-    file: Rc<str>,
+    file: Arc<str>,
     hash: blake3::Hash,
     offset: u64,
     length: u64,
@@ -99,25 +104,74 @@ impl RemoteAsset {
         let promise = loader.load(&range, &controller.signal())?.dyn_into()?;
         Ok((controller, promise))
     }
+    // One outstanding request per admitted program file. A late reply cannot
+    // outlive a cancelled request or satisfy a newer read of the same range.
+    fn reader(
+        self,
+        loader: RangeLoader,
+    ) -> impl Fn(u64, usize) -> io::Result<Vec<u8>> + Send + Sync {
+        struct Request {
+            key: (u64, usize),
+            abort: AbortController,
+            reply: Arc<Mutex<Option<Reply>>>,
+        }
+        impl Drop for Request {
+            fn drop(&mut self) {
+                self.abort.abort();
+            }
+        }
+        let pending = Mutex::new(None::<Request>);
+        move |offset, len| {
+            let key = (offset, len);
+            let mut slot = pending.lock().unwrap();
+            if let Some(request) = slot.as_ref().filter(|r| r.key == key) {
+                let reply = request.reply.lock().unwrap().take();
+                let Some(reply) = reply else {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                };
+                *slot = None;
+                let data = reply.map_err(|e| io::Error::other(e.message))?;
+                if data.length() as usize != len {
+                    return Err(io::Error::other("incorrect program range length"));
+                }
+                return Ok(data.to_vec());
+            }
+            let (abort, promise) = self
+                .download(&loader, offset, len)
+                .map_err(|e| io::Error::other(crate::browser_message(e)))?;
+            let reply = Arc::new(Mutex::new(None));
+            let weak = Arc::downgrade(&reply);
+            *slot = Some(Request { key, abort, reply });
+            spawn_local(async move {
+                let result = JsFuture::from(promise)
+                    .await
+                    .and_then(|v| v.dyn_into())
+                    .map_err(fetch_error);
+                if let Some(reply) = weak.upgrade() {
+                    *reply.lock().unwrap() = Some(result);
+                }
+            });
+            Err(io::ErrorKind::WouldBlock.into())
+        }
+    }
 }
 
 impl Resources {
     pub fn new(
-        text: Vec<u8>,
         json: &str,
         indexes: js_sys::Array,
         distribution: &reel_package::distribution::Distribution,
         loader: RangeLoader,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        if text.len() > WEB_BOOT_FILE_BYTES || json.len() > WEB_MANIFEST_BYTES {
-            return Err("Web text archive or index exceeds its startup limit".into());
+        if json.len() > WEB_MANIFEST_BYTES {
+            return Err("Web index exceeds its startup limit".into());
         }
         let manifest: WebManifest = serde_json::from_str(json)?;
-        if manifest.version != 2
-            || manifest.ranges.len() != distribution.resources.len()
+        if manifest.version != 3
+            || manifest.ranges.len() != distribution.volumes.len()
             || indexes.length() as usize != manifest.ranges.len()
         {
-            return Err("Expected Web resource manifest v2 for this ASB".into());
+            return Err("Expected Web resource manifest v3 for this ASB".into());
         }
         let mut assets = Vec::with_capacity(manifest.media.len());
         for (key, asset) in manifest.media {
@@ -144,7 +198,9 @@ impl Resources {
         }
         let mut file_bytes = assets.iter().map(|a| a.file.len()).sum::<usize>();
         let mut remaining = WEB_MANIFEST_BYTES;
-        for (i, raw) in indexes.iter().enumerate() {
+        let mut text = None;
+        let names = distribution.text.iter().chain(&distribution.resources);
+        for (i, (raw, name)) in indexes.iter().zip(names).enumerate() {
             let [total, len] = manifest.ranges[i];
             let bytes = raw
                 .dyn_into::<Uint8Array>()
@@ -160,12 +216,12 @@ impl Resources {
                 total,
                 AssetOptions::default().metadata_bytes,
             )?;
-            if index.identity != distribution.volumes[i + 1] || index.has_block_entries() {
+            if index.identity != distribution.volumes[i] || index.has_block_entries() {
                 return Err(
                     "Web resource archive does not match ASB or requires decompression".into(),
                 );
             }
-            let file: Rc<str> = distribution.resources[i].as_str().into();
+            let file: Arc<str> = name.as_str().into();
             file_bytes += file.len();
             assets.try_reserve_exact(index.entries().len())?;
             for entry in index.entries() {
@@ -178,40 +234,50 @@ impl Resources {
                     total,
                 });
             }
+            if i == 0 {
+                text = Some(index);
+            }
         }
         assets.sort_unstable_by(|a, b| a.key.cmp(&b.key));
         if assets.windows(2).any(|pair| pair[0].key == pair[1].key) {
             return Err("Duplicate Web asset".into());
         }
-        let mut metadata_bytes = (assets.capacity() * size_of::<RemoteAsset>()) as u64
+        let metadata_bytes = (assets.capacity() * size_of::<RemoteAsset>()) as u64
             + file_bytes as u64
             + assets.iter().map(|a| a.key.capacity() as u64).sum::<u64>();
-        let index = ArchiveIndex::read_with_admission(&mut Cursor::new(&text), |bytes| {
-            if metadata_bytes.saturating_add(bytes) > AssetOptions::default().metadata_bytes {
-                return Err(std::io::Error::other(
-                    "Text archive index exceeds metadata budget",
-                ));
-            }
-            Ok(())
-        })?;
-        if index.identity != distribution.volumes[0] {
-            return Err("Web text archive does not match ASB".into());
-        }
-        if let Some(entry) = index.entries().find(|entry| {
-            assets
-                .binary_search_by(|asset| asset.key.as_str().cmp(entry.path))
-                .is_ok()
-        }) {
-            return Err(format!("Web resource conflicts with text archive: {}", entry.path).into());
-        }
-        metadata_bytes += index.capacity_bytes();
         Ok(Self {
             text,
-            index,
             assets,
             loader,
             metadata_bytes,
         })
+    }
+
+    pub fn bind_text(
+        &mut self,
+        package: reel_package::CodePackage,
+    ) -> io::Result<reel_package::CodePackage> {
+        let index = self.text.take().unwrap();
+        let total = u64::from_le_bytes(index.identity[1..9].try_into().unwrap());
+        let archive = RemoteAsset {
+            key: String::new(),
+            file: package
+                .distribution()
+                .unwrap()
+                .text
+                .as_deref()
+                .unwrap()
+                .into(),
+            hash: blake3::hash(&index.identity),
+            offset: 0,
+            length: total,
+            total,
+        };
+        reel_player::distribution::bind_text_archive(
+            package,
+            &index,
+            archive.reader(self.loader.clone()),
+        )
     }
 
     pub fn media_files(&self) -> impl Iterator<Item = (&str, &str)> {
@@ -237,7 +303,6 @@ impl Resources {
                 ids: RequestIds::default(),
                 queue: Queue::with_realtime_reserve(limits, 2),
                 active: Vec::with_capacity(MAX_IN_FLIGHT),
-                scratch: ReadScratch::new(),
                 metadata: metadata.clone(),
                 temporary: temporary.clone(),
             }))
@@ -251,14 +316,7 @@ impl Resources {
             Asset {
                 version: ContentVersion(*resource.hash.as_bytes()),
                 length: resource.length,
-                location: Location::Remote(index),
-            }
-        } else if let Some(index) = self.index.index_of(key) {
-            let entry = self.index.entry_at(index).expect("indexed text entry");
-            Asset {
-                version: ContentVersion(entry.version),
-                length: entry.length,
-                location: Location::Text(index),
+                location: index,
             }
         } else {
             return Err(IoError {
@@ -281,16 +339,10 @@ impl Resources {
 
 // Both indexes are immutable for the lifetime of this mount. A read keeps its
 // ordinal across queue turns and HTTP replies, without retaining a JS object.
-#[derive(Clone, Copy)]
-enum Location {
-    Text(usize),
-    Remote(usize),
-}
-
 struct Asset {
     length: u64,
     version: ContentVersion,
-    location: Location,
+    location: usize,
 }
 
 impl Asset {
@@ -327,7 +379,7 @@ struct Reading {
 
 #[derive(Clone, Copy)]
 struct ReadPlan {
-    location: Location,
+    location: usize,
     version: ContentVersion,
     length: usize,
     eof: bool,
@@ -362,7 +414,6 @@ impl Reading {
     fn step(
         &mut self,
         resources: &Resources,
-        scratch: &mut ReadScratch,
         incoming: Option<Uint8Array>,
     ) -> Result<Next, IoError> {
         let plan = match self.plan {
@@ -373,32 +424,17 @@ impl Reading {
         let count = CHUNK.min(plan.length - start);
         let offset = self.request.offset + start as u64;
         if count != 0 {
-            match plan.location {
-                Location::Text(index) => {
-                    let entry = resources.index.entry_at(index).expect("indexed text entry");
-                    entry
-                        .read_range(
-                            &mut Cursor::new(&resources.text),
-                            offset,
-                            self.request.output.append_zeroed(count),
-                            scratch,
-                            || false,
-                        )
-                        .map_err(storage_error)?;
-                }
-                Location::Remote(index) => {
-                    let Some(bytes) = incoming else {
-                        let (abort, promise) = resources.assets[index]
-                            .download(&resources.loader, offset, count)
-                            .map_err(fetch_error)?;
-                        return Ok(Next::Download(abort, promise));
-                    };
-                    if bytes.length() as usize != count {
-                        return Err(storage_error("Web range response has the wrong length"));
-                    }
-                    bytes.copy_to(self.request.output.append_zeroed(count));
-                }
+            let index = plan.location;
+            let Some(bytes) = incoming else {
+                let (abort, promise) = resources.assets[index]
+                    .download(&resources.loader, offset, count)
+                    .map_err(fetch_error)?;
+                return Ok(Next::Download(abort, promise));
+            };
+            if bytes.length() as usize != count {
+                return Err(storage_error("Web range response has the wrong length"));
             }
+            bytes.copy_to(self.request.output.append_zeroed(count));
         }
         let entire_asset = self.request.offset == 0 && plan.eof;
         if entire_asset {
@@ -408,11 +444,8 @@ impl Reading {
             return Ok(Next::More);
         }
         if entire_asset && self.hash.finalize().as_bytes() != &plan.version.0 {
-            if let Location::Remote(index) = plan.location {
-                // Cache eviction must not mask the integrity error.
-                let remote = &resources.assets[index];
-                let _ = resources.loader.invalidate(remote.hash.to_hex().as_str());
-            }
+            let remote = &resources.assets[plan.location];
+            let _ = resources.loader.invalidate(remote.hash.to_hex().as_str());
             return Err(storage_error(format!(
                 "Web asset hash mismatch: {}",
                 self.request.resource.key.0
@@ -477,7 +510,7 @@ impl Flight {
     }
 }
 
-const WORKSPACE_BYTES: u64 = (archive::SCRATCH_BYTES + CHUNK * MAX_IN_FLIGHT) as u64;
+const WORKSPACE_BYTES: u64 = (CHUNK * MAX_IN_FLIGHT) as u64;
 struct RemoteIo {
     resources: Resources,
     limits: QueueLimits,
@@ -485,7 +518,6 @@ struct RemoteIo {
     ids: RequestIds<IoId>,
     queue: Queue<Job, IoEvent>,
     active: Vec<Flight>,
-    scratch: ReadScratch,
     metadata: BudgetPool,
     temporary: BudgetPool,
 }
@@ -541,7 +573,7 @@ impl RemoteIo {
         };
         let next = response
             .transpose()
-            .and_then(|incoming| read.step(&self.resources, &mut self.scratch, incoming));
+            .and_then(|incoming| read.step(&self.resources, incoming));
         let result = match next {
             Ok(Next::Download(controller, promise)) => {
                 entry.request = Job::Read(read);

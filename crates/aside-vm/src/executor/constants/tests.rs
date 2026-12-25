@@ -50,115 +50,102 @@ fn finish(vm: &mut Vm, task: TaskId) -> DeliveryId {
     panic!("constant construction did not finish")
 }
 
-#[test]
-fn resident_text_is_shared_on_demand_and_unrooted_literals_are_collected() {
-    for external in [false, true] {
-        let constants = (0..4096)
-            .map(|i| Const::Utf8(format!("{i}:{}", "正文😀".repeat(32)).into()))
-            .collect();
-        let mut package = package(constants, 4095);
-        let pool = external.then(|| externalize_text(&mut package).unwrap());
-        let body_bytes = pool.as_ref().map_or_else(
-            || {
-                package
-                    .constants
-                    .iter()
-                    .map(|c| if let Const::Utf8(s) = c { s.len() } else { 0 })
-                    .sum()
-            },
-            TextPool::len,
-        );
-        let encoded_bytes = encode(&package, Limits::default()).unwrap().len();
-        let mut program = verify(package, Limits::default()).unwrap();
-        if let Some(pool) = pool {
-            program = program.bind_text_pool(pool).unwrap();
-        }
-        let mut vm = Vm::load(
-            program,
-            RuntimeSupport::default(),
-            VmLimits::default(),
-            SessionEpoch(1),
-        )
-        .unwrap();
-        assert_eq!(vm.heap.stats().live_objects, 0);
-        assert_eq!(vm.heap.stats().payload_bytes, 0);
-        let task = vm
-            .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
-            .unwrap();
-        let chunks = vm.heap.stats().chunk_allocations;
-        let delivery = finish(&mut vm, task);
-        let value = vm.delivery_value(delivery).unwrap();
-        assert_eq!(vm.heap.info(value).unwrap().kind, ObjectKind::String);
-        assert_eq!(
-            vm.heap.stats().chunk_allocations,
-            chunks,
-            "literal copied into byte chunks"
-        );
-        assert_eq!(
-            vm.heap.byte_segment(value, 0).unwrap(),
-            format!("4095:{}", "正文😀".repeat(32)).as_bytes()
-        );
-        println!(
-            "external={external} text_bytes={body_bytes} asb_bytes={encoded_bytes} heap_payload={} weak_cache_bytes={}",
-            vm.heap.stats().payload_bytes,
-            vm.constant_cache.data.capacity() * std::mem::size_of::<Option<crate::slots::ObjRef>>()
-        );
-        vm.discard_delivery(delivery).unwrap();
-        collect(&mut vm);
-        assert_eq!(
-            vm.heap.stats().live_objects,
-            0,
-            "weak literal cache retained heap objects"
-        );
-        assert!(vm.heap.info(value).is_err());
-        let task = vm
-            .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
-            .unwrap();
-        let delivery = finish(&mut vm, task);
-        let again = vm.delivery_value(delivery).unwrap();
-        assert!(
-            !again.same_bits(value),
-            "stale full-generation cache handle reused"
-        );
-        assert_eq!(vm.heap.info(again).unwrap().len, 325);
-    }
+fn external(package: &mut BytecodePackage) -> TextPool {
+    let bytes = externalize_text(package).unwrap();
+    TextPool::new(package.text_pool.unwrap(), move |at, out| {
+        Ok(bytes[at as usize..][..out].to_vec())
+    })
 }
 
 #[test]
-fn external_text_binding_checks_identity_range_and_code_point_boundaries() {
-    let mut package = package(vec![Const::Utf8("正文😀".into())], 0);
-    let pool = externalize_text(&mut package).unwrap();
-    assert_eq!(pool.as_bytes(), "正文😀".as_bytes());
-    let encoded = encode(&package, Limits::default()).unwrap();
+fn text_read_retries_across_a_page_and_the_value_outlives_eviction_until_gc() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let page = 32 * 1024;
+    let mut package = package(
+        vec![
+            Const::Utf8("a".repeat(page - 1).into()),
+            Const::Utf8("😀正文".into()),
+            Const::Utf8("x".repeat(page * 6).into()),
+        ],
+        1,
+    );
+    let bytes = externalize_text(&mut package).unwrap();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let count = reads.clone();
+    let pool = TextPool::new(package.text_pool.unwrap(), move |at, out| {
+        if count.fetch_add(1, Ordering::Relaxed) == 1 {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        assert!(out <= 32 * 1024);
+        Ok(bytes[at as usize..][..out].to_vec())
+    });
+    let program = verify(package, Limits::default())
+        .unwrap()
+        .bind_text_pool(pool.clone())
+        .unwrap();
+    let mut vm = Vm::load(
+        program,
+        RuntimeSupport::default(),
+        VmLimits::default(),
+        SessionEpoch(1),
+    )
+    .unwrap();
+    assert_eq!(reads.load(Ordering::Relaxed), 0);
+    let task = vm
+        .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
+        .unwrap();
+    loop {
+        match tick(&mut vm, task) {
+            RunOutcome::BudgetYield(_) => continue,
+            RunOutcome::ResourceBlocked(b) if b.resource == BlockedResource::Program => break,
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(vm.last_usage.instructions, 0);
+    assert_eq!(reads.load(Ordering::Relaxed), 2);
+    let delivery = finish(&mut vm, task);
+    assert_eq!(reads.load(Ordering::Relaxed), 3);
+    let value = vm.delivery_value(delivery).unwrap();
+    for i in 2..7 {
+        assert_eq!(pool.text((i * page) as u32, 1).unwrap(), "x");
+    }
+    assert_eq!(vm.heap.byte_segment(value, 0).unwrap(), "😀正文".as_bytes());
+    assert_eq!(vm.heap.stats().payload_bytes, "😀正文".len() as u64);
+    vm.discard_delivery(delivery).unwrap();
+    collect(&mut vm);
+    assert_eq!(vm.heap.stats().payload_bytes, 0);
+}
+
+#[test]
+fn text_checks_identity_at_bind_and_encoding_on_read() {
+    let long = "😀".repeat(32 * 1024);
+    let mut package = package(vec![Const::Utf8(long.clone().into())], 0);
+    let pool = external(&mut package);
+    assert_eq!(pool.text(0, long.len() as u32).unwrap(), long);
+    let broken = TextPool::new(package.text_pool.unwrap(), |_, _| {
+        Err(std::io::ErrorKind::UnexpectedEof.into())
+    });
     assert_eq!(
-        decode(&encoded, Limits::default())
-            .unwrap()
-            .to_unpacked()
-            .unwrap(),
-        package
+        broken.text(0, 1).unwrap_err().kind(),
+        std::io::ErrorKind::UnexpectedEof
     );
-    let program = VerifiedProgram::decode(&encoded, Limits::default()).unwrap();
-    assert!(
-        matches!(Vm::load(program.clone(), RuntimeSupport::default(), VmLimits::default(), SessionEpoch(1)), Err(VmError::Format(error)) if error.detail.contains("external text pool"))
-    );
-    let wrong = TextPool::from_bytes("違う😀".as_bytes().to_vec()).unwrap();
+    let program = verify(package.clone(), Limits::default()).unwrap();
+    let mut wrong = package.text_pool.unwrap();
+    wrong.digest[0] ^= 1;
     assert!(
         program
             .clone()
-            .bind_text_pool(wrong)
-            .unwrap_err()
-            .detail
-            .contains("identity")
+            .bind_text_pool(TextPool::new(wrong, |_, _| unreachable!()))
+            .is_err()
     );
+    assert!(program.require_text_pool().is_err());
     assert!(program.bind_text_pool(pool.clone()).is_ok());
-    package.constants[0] = Const::Text { offset: 1, len: 2 };
     assert_eq!(
-        verify(package.clone(), Limits::default())
-            .unwrap()
-            .bind_text_pool(pool)
-            .unwrap_err()
-            .kind,
-        ErrorKind::Encoding
+        pool.text(1, 2).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
     );
     package.constants[0] = Const::Text {
         offset: u32::MAX,
@@ -167,85 +154,6 @@ fn external_text_binding_checks_identity_range_and_code_point_boundaries() {
     assert_eq!(
         verify(package, Limits::default()).unwrap_err().kind,
         ErrorKind::Index
-    );
-    assert!(TextPool::from_bytes(vec![0xff]).is_err());
-}
-
-#[test]
-fn external_text_pool_preserves_backing_and_accounts_retained_capacity() {
-    let mut retained = None;
-    let mut expected = 0;
-    let allocation = allocation_counter::measure(|| {
-        // Pool binding is a retained-capacity boundary; keep its spare backing
-        // larger than the independent debug-source compression workspace.
-        let mut bytes = Vec::with_capacity(512 * 1024);
-        bytes.extend_from_slice("正文😀".as_bytes());
-        let pointer = bytes.as_ptr();
-        expected =
-            bytes.capacity() + std::mem::size_of::<Vec<u8>>() + 2 * std::mem::size_of::<usize>();
-        let pool = TextPool::from_bytes(bytes).unwrap();
-        assert_eq!(pool.as_bytes().as_ptr(), pointer);
-        assert_eq!(pool.capacity_bytes(), expected);
-        retained = Some(pool);
-    });
-    assert_eq!(allocation.count_total, 2);
-    assert_eq!(allocation.bytes_total, expected as u64);
-    assert_eq!(allocation.bytes_current, expected as i64);
-    assert_eq!(allocation.bytes_max, expected as u64);
-
-    let pool = retained.unwrap();
-    let allocation = allocation_counter::measure(|| {
-        let shared = pool.clone();
-        assert_eq!(shared.as_bytes().as_ptr(), pool.as_bytes().as_ptr());
-    });
-    assert_eq!(allocation.count_total, 0);
-
-    let mut package = package(
-        vec![Const::Text {
-            offset: 0,
-            len: pool.len() as u32,
-        }],
-        0,
-    );
-    package.text_pool = Some(pool.descriptor());
-    let program = verify(package.clone(), Limits::default()).unwrap();
-    let base_capacity = program.stats().owned_capacity_bytes;
-    let execution_capacity = program.execution_capacity_bytes();
-    let bound = program.bind_text_pool(pool.clone()).unwrap();
-    assert_eq!(bound.stats().owned_capacity_bytes, base_capacity + expected);
-    assert_eq!(
-        bound.execution_capacity_bytes(),
-        execution_capacity + expected
-    );
-    assert_eq!(
-        bound
-            .bind_text_pool(pool.clone())
-            .unwrap()
-            .execution_capacity_bytes(),
-        execution_capacity + expected
-    );
-
-    let limits = Limits {
-        max_allocation_bytes: execution_capacity + expected - 1,
-        ..Limits::default()
-    };
-    assert_eq!(
-        verify(package.clone(), limits)
-            .unwrap()
-            .bind_text_pool(pool.clone())
-            .unwrap_err()
-            .kind,
-        ErrorKind::Limit
-    );
-    let limits = Limits {
-        max_allocation_bytes: execution_capacity + expected,
-        ..limits
-    };
-    assert!(
-        verify(package.clone(), limits)
-            .unwrap()
-            .bind_text_pool(pool)
-            .is_ok()
     );
 }
 
@@ -322,7 +230,14 @@ fn default_tuple_materialization_shares_the_cursor_through_asb_gc_and_cancel() {
         constants.push(Const::Tuple(vec![ConstId(id), ConstId(id)].into()));
     }
     let (mut package, support) = default_package(constants, 60);
-    let pool = externalize_text(&mut package).unwrap();
+    let text = externalize_text(&mut package).unwrap();
+    let pending = std::sync::atomic::AtomicBool::new(true);
+    let pool = TextPool::new(package.text_pool.unwrap(), move |at, n| {
+        if pending.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        Ok(text[at as usize..][..n].to_vec())
+    });
     let bytes = encode(&package, Limits::default()).unwrap();
     let program = VerifiedProgram::decode(&bytes, Limits::default())
         .unwrap()
@@ -338,6 +253,11 @@ fn default_tuple_materialization_shares_the_cursor_through_asb_gc_and_cancel() {
     let task = live
         .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
         .unwrap();
+    let blocked = live.run_slice(task, SliceBudget::default(), || 0).unwrap();
+    assert!(
+        matches!(blocked,RunOutcome::ResourceBlocked(b) if b.resource==BlockedResource::Program)
+    );
+    collect(&mut live);
     let delivery = finish_default(&mut live, task);
     assert_default_tuple_dag(&live, live.delivery_value(delivery).unwrap());
     live.discard_delivery(delivery).unwrap();

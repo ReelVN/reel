@@ -396,8 +396,7 @@ impl Game {
                 self.stage_profile =
                     Some((std::time::Instant::now(), self.session.reader().identity()));
             }
-            self.step(budget, &mut now)?;
-            if self.cleanup_pending() {
+            if self.step(budget, &mut now)? || self.cleanup_pending() {
                 return Ok(());
             }
             let stage_ready = self.session.stage_ready();
@@ -551,17 +550,18 @@ impl Game {
         Ok(result)
     }
 
+    // Yield the host turn while a browser range request is in flight.
     pub(super) fn step(
         &mut self,
         budget: SliceBudget,
         now: impl FnMut() -> u64,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         if self.cleanup_pending() {
             self.cleanup(budget, now)?;
-            return Ok(());
+            return Ok(false);
         }
         if !self.script.active() {
-            return Ok(());
+            return Ok(false);
         }
         if self.session.activities_pending() {
             if matches!(
@@ -576,13 +576,14 @@ impl Game {
             ) {
                 self.script.wake();
             }
-            return Ok(());
+            return Ok(false);
         }
         if self.collection_due_this_turn() {
-            return self.advance_collection();
+            self.advance_collection()?;
+            return Ok(false);
         }
         if self.script != Script::Ready {
-            return Ok(());
+            return Ok(false);
         }
         let settled = self.session.stage_ready();
         let progress = self.run_script(budget, 256, now)?;
@@ -596,11 +597,11 @@ impl Game {
             Progress::StartRequested(entry) => {
                 self.script = Script::Starting(entry);
                 self.gc_turn = None;
-                return Ok(());
+                return Ok(false);
             }
             Progress::ExitRequested => {
                 self.close()?;
-                return Ok(());
+                return Ok(false);
             }
             Progress::Interaction(_)
             | Progress::Waiting
@@ -620,6 +621,11 @@ impl Game {
                 let value = self.session.format_fault_value(fault)?;
                 return Err(format!("{location}: story fault {:?}: {value}", fault.kind).into());
             }
+            Progress::ResourceBlocked(blocked)
+                if blocked.resource == aside_vm::executor::BlockedResource::Program =>
+            {
+                return Ok(true);
+            }
             Progress::ResourceBlocked(blocked) => {
                 self.script = Script::Parked;
                 if self.session.begin_collection_for_block(blocked)? == CollectionRetry::Exhausted {
@@ -634,14 +640,14 @@ impl Game {
                     ).into());
                 }
                 self.gc_turn = Some(CollectionTurn::BeforeRetry);
-                return Ok(());
+                return Ok(false);
             }
             _ => {}
         }
         if self.session.state() == StoryState::Running {
             self.schedule_collection_if_due(CollectionTurn::Collector)?;
         }
-        Ok(())
+        Ok(false)
     }
 
     fn collection_due_this_turn(&self) -> bool {

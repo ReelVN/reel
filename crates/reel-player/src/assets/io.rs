@@ -232,6 +232,7 @@ struct ReadFile<'a> {
     )>,
 }
 enum ReadHandle<'a> {
+    Archive(std::sync::MutexGuard<'a, File>),
     File(&'a mut File),
     #[cfg(target_arch = "wasm32")]
     Memory(&'a [u8]),
@@ -258,6 +259,7 @@ impl<'a> ReadFile<'a> {
         let _timing = Scope::new(Phase::ReadPayload);
         let file = match &mut self.file {
             ReadHandle::File(file) => &mut **file,
+            ReadHandle::Archive(file) => &mut **file,
             #[cfg(target_arch = "wasm32")]
             ReadHandle::Memory(bytes) => {
                 let start = offset as usize;

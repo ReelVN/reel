@@ -4,6 +4,7 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Players read dialogue from `game.rtp` on demand through a 128 KiB page cache. Re-export packages with the raw text pool.
 - Large dictionaries with literal keys no longer reserve two registers per entry. Integer and string keys keep their types in constant tables. Rebuild bytecode and re-export game packages for B02 revision 3.
 
 - Story jumps now wait for the requested audio position and queued segments before switching music. Rust hosts can check a held voice with `AudioActivityService::prepared`. Pausing or changing speed during a stream read wakes the next eligible decoder.

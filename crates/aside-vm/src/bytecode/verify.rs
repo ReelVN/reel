@@ -259,15 +259,7 @@ impl VerifiedProgram {
         let (package, source_extent) = super::codec::decode_with_source_extent(input, limits)?;
         verify_runtime(package, limits, Some(source_extent))
     }
-    pub fn decode_with_text_pool(
-        input: &[u8],
-        limits: Limits,
-        pool: TextPool,
-    ) -> Result<Self, Error> {
-        Self::decode(input, limits)?.bind_text_pool(pool)
-    }
-    /// Binds the exact backing identified by the package. This validates every
-    /// span once; normal string reads do not hash or revalidate the pool.
+    /// Match the admitted archive identity without reading text at startup.
     pub fn bind_text_pool(mut self, pool: TextPool) -> Result<Self, Error> {
         check(
             self.package().text_pool == Some(pool.descriptor()),
@@ -279,11 +271,7 @@ impl VerifiedProgram {
             unbound_capacity.checked_add(pool.capacity_bytes()),
             "package/text pool allocation",
         )?;
-        for constant in &self.package().constants {
-            if let Const::Text { offset, len } = constant {
-                pool.text(*offset, *len)?;
-            }
-        }
+
         self.1 = Some(pool);
         Ok(self)
     }
@@ -294,15 +282,15 @@ impl VerifiedProgram {
             "bytecode requires an external text pool",
         )
     }
-    /// Borrow an inline or bound byte/string constant without copying it.
-    /// Returns None for other constant kinds or an unbound external text pool.
+    pub(crate) fn read_text(&self, offset: u32, len: u32) -> std::io::Result<String> {
+        self.1.as_ref().expect("bound text pool").text(offset, len)
+    }
+    /// Borrow an inline byte or string constant.
     pub fn constant_bytes(&self, id: ConstId) -> Option<&[u8]> {
         Some(match self.package().constants.get(id.index())? {
             Const::Utf8(text) => text.as_bytes(),
             Const::Bytes(bytes) => bytes,
-            Const::Text { offset, len } => {
-                &self.1.as_ref()?.as_bytes()[*offset as usize..*offset as usize + *len as usize]
-            }
+
             _ => return None,
         })
     }

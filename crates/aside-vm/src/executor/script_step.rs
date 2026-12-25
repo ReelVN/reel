@@ -166,8 +166,9 @@ impl Vm {
         Ok(match op {
             Opcode::LoadConst => {
                 let load = self.plan_constant(ConstId(b));
+                let bytes = load.allocation_bytes(&self.heap);
                 *plan = InstructionPlan::Constant(load);
-                (1, load.allocation_bytes(&self.heap))
+                (1, bytes)
             }
             Opcode::CellWrite => {
                 let contract = self.heap.cell_info(self.value(s.regs, _a)?)?.contract;

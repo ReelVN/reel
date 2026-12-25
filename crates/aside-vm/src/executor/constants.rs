@@ -21,23 +21,44 @@ pub(super) enum ConstantStep {
 
 /// Constant admission and execution share one weak-cache resolution. A plan
 /// stays within its current VM step, which cannot run the collector.
-#[derive(Clone, Copy)]
 pub(super) enum ConstantLoad {
     Ready(Value),
     BigInt(i64),
     Bytes(ConstId, ObjectKind),
+    Text(ConstId, u32, u32),
+    Loaded(ConstId, Result<String, HeapError>),
     Tuple(ConstId),
 }
 
 impl ConstantLoad {
-    pub(super) fn allocation_bytes(self, heap: &Heap) -> u64 {
-        heap.object_allocation_bytes(self.objects())
+    pub(super) fn allocation_bytes(&self, heap: &Heap) -> u64 {
+        heap.object_allocation_bytes(self.objects()) + self.payload()
     }
 
-    fn objects(self) -> usize {
+    fn payload(&self) -> u64 {
+        if let Self::Text(_, _, len) = self {
+            u64::from(*len)
+        } else {
+            0
+        }
+    }
+
+    // Fetch before committing either half of a table entry or advancing any cursor.
+    pub(super) fn fetch(self, vm: &Vm) -> Result<Self, VmError> {
+        if let Self::Text(id, offset, len) = self {
+            let text = match vm.heap.ensure_bytes(u64::from(len)) {
+                Ok(()) => Ok(vm.program.read_text(offset, len).map_err(VmError::Source)?),
+                Err(error) => Err(error),
+            };
+            return Ok(Self::Loaded(id, text));
+        }
+        Ok(self)
+    }
+
+    fn objects(&self) -> usize {
         match self {
             Self::Ready(_) => 0,
-            Self::BigInt(_) | Self::Bytes(..) => 1,
+            Self::BigInt(_) | Self::Bytes(..) | Self::Text(..) | Self::Loaded(..) => 1,
             Self::Tuple(_) => 2,
         }
     }
@@ -61,23 +82,17 @@ impl Vm {
         }
         let (slot, missing) = match constant {
             Const::Int(value) => return ConstantLoad::BigInt(*value),
-            Const::Utf8(_) | Const::Text { .. } => {
-                (id.byte_slot(), ConstantLoad::Bytes(id, ObjectKind::String))
-            }
+            Const::Text { offset, len } => (id.byte_slot(), ConstantLoad::Text(id, *offset, *len)),
+            Const::Utf8(_) => (id.byte_slot(), ConstantLoad::Bytes(id, ObjectKind::String)),
             Const::Bytes(_) => (id.byte_slot(), ConstantLoad::Bytes(id, ObjectKind::Bytes)),
             Const::Tuple(_) => (self.program.tuple_slot(id), ConstantLoad::Tuple(id)),
             _ => unreachable!("immediate constants return above"),
         };
         // Object lookup checks both generation and liveness after the GC cutoff.
-        let Some(key) = self.constant_cache.data[slot] else {
+        let Some((cached, key)) = self.constant_cache.data[slot] else {
             return missing;
         };
-        let Ok(object) = self.heap.object(key) else {
-            return missing;
-        };
-        if let crate::payload::Payload::Bytes(bytes) = &object.payload
-            && bytes.constant_id() != Some(id)
-        {
+        if cached != id || self.heap.object(key).is_err() {
             return missing;
         }
         ConstantLoad::Ready(Value::object(key.data().as_ffi()))
@@ -87,11 +102,20 @@ impl Vm {
         match load {
             ConstantLoad::Ready(value) => Ok(Some(value)),
             ConstantLoad::BigInt(n) => self.heap.int(n).map(Some),
+            ConstantLoad::Text(..) => unreachable!("fetched before committing the step"),
+            ConstantLoad::Loaded(id, text) => {
+                let value = self.heap.adopt_immutable(
+                    ObjectKind::String,
+                    crate::payload::Bytes::Owned(text?.into_bytes()),
+                )?;
+                self.constant_cache.data[id.byte_slot()] = Some((id, self.heap.key(value)?));
+                Ok(Some(value))
+            }
             ConstantLoad::Bytes(id, kind) => {
                 let value = self
                     .heap
                     .alloc_constant_bytes(kind, self.program.clone(), id)?;
-                self.constant_cache.data[id.byte_slot()] = Some(self.heap.key(value)?);
+                self.constant_cache.data[id.byte_slot()] = Some((id, self.heap.key(value)?));
                 Ok(Some(value))
             }
             ConstantLoad::Tuple(_) => Ok(None),
@@ -114,7 +138,7 @@ impl Vm {
             .map(|&child| self.plan_constant(child));
         let parents = self.value(roots, slots[1])?;
         let depth = self.heap.info(parents)?.len;
-        let allocation = match next {
+        let allocation = match &next {
             Some(ConstantLoad::Tuple(_)) => {
                 self.heap.append_growth(parents, 3)? + self.heap.object_allocation_bytes(1)
             }
@@ -128,9 +152,11 @@ impl Vm {
             }
             None => 0,
         };
-        if !meter.take(0, 8, allocation) {
+        if !meter.admits(0, 8, allocation) {
             return Ok(ConstantStep::Blocked);
         }
+        let next = next.map(|load| load.fetch(self)).transpose()?;
+        meter.commit(0, 8, allocation);
         Ok(match self.constant_step_inner(roots, slots, work, next) {
             Ok(Some(value)) => ConstantStep::Ready(value),
             Ok(None) => ConstantStep::Pending,
@@ -180,7 +206,7 @@ impl Vm {
         }
         self.heap.seal_tuple(builder).map_err(heap_fault)?;
         self.constant_cache.data[self.program.tuple_slot(id)] =
-            Some(self.heap.key(builder).map_err(heap_fault)?);
+            Some((id, self.heap.key(builder).map_err(heap_fault)?));
         if self.heap.info(parents).map_err(heap_fault)?.len == 0 {
             return Ok(Some(builder));
         } else {
@@ -237,7 +263,7 @@ impl Vm {
         Ok(None)
     }
 
-    /// Only the unpublished builder needs a root between entries.
+    /// The builder stays private until all entries have been written.
     pub(super) fn literal_step(
         &mut self,
         s: &mut ScriptFrame,
@@ -263,7 +289,12 @@ impl Vm {
             s.pending = None;
             return Ok(true);
         };
-        let load = self.plan_constant(id);
+        let saved = self.is_initialized(s.env, 2);
+        let load = if saved {
+            ConstantLoad::Ready(self.value(s.env, 2)?)
+        } else {
+            self.plan_constant(id)
+        };
         let key_id = keys.get(index as usize);
         let key = key_id.map(|&k| self.plan_constant(k));
         let (work, growth) = if let Some(id) = key_id {
@@ -279,9 +310,42 @@ impl Vm {
                 self.heap.append_growth(builder, 1)?,
             )
         };
-        let objects = load.objects() + key.map_or(0, ConstantLoad::objects);
-        if !meter.take(0, work, growth + self.heap.object_allocation_bytes(objects)) {
+        let objects = load.objects() + key.as_ref().map_or(0, ConstantLoad::objects);
+        let bytes = load.payload() + key.as_ref().map_or(0, ConstantLoad::payload);
+        let allocation = growth + self.heap.object_allocation_bytes(objects) + bytes;
+        if !meter.admits(0, work, allocation) {
             return Ok(false);
+        }
+        if bytes > 0
+            && let Err(error) = self.heap.ensure_bytes(bytes)
+        {
+            meter.commit(0, work, allocation);
+            self.collection_fault(s, heap_fault(error))?;
+            return Ok(true);
+        }
+        let first = load.allocation_bytes(&self.heap);
+        let load = load.fetch(self)?;
+        let key = match key.map(|k| k.fetch(self)).transpose() {
+            Ok(key) => key,
+            Err(error) => {
+                // An uncached long string must survive a suspended key read.
+                if matches!(load, ConstantLoad::Loaded(..)) {
+                    meter.commit(0, 0, first);
+                    match self.materialize_constant(load) {
+                        Ok(Some(value)) => self.put(s.env, 2, value)?,
+                        Ok(None) => unreachable!(),
+                        Err(e) => {
+                            self.collection_fault(s, heap_fault(e))?;
+                            return Ok(true);
+                        }
+                    }
+                }
+                return Err(error);
+            }
+        };
+        meter.commit(0, work, allocation);
+        if saved {
+            self.clear(s.env, 2)?;
         }
         let result = self.materialize_constant(load).and_then(|value| {
             let value = value.expect("verified scalar");

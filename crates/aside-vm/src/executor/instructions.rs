@@ -217,6 +217,7 @@ impl Vm {
                 }
                 .map_err(heap_fault)?;
                 self.put(s.env, 1, builder).map_err(vm_fault)?;
+                self.clear(s.env, 2).map_err(vm_fault)?;
                 s.pending = Some(Pending::Literal {
                     dest: r(a),
                     descriptor: DescriptorId(b),

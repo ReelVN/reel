@@ -494,7 +494,7 @@ pub struct Vm {
     init_symbol: Option<SymbolId>,
     globals: Vec<Value>,
     constants: Vec<Value>,
-    constant_cache: ChargedVec<Option<crate::slots::ObjRef>>,
+    constant_cache: ChargedVec<Option<(ConstId, crate::slots::ObjRef)>>,
     member_hints: member_hints::MemberHints,
     dict_queries: collections::query_cache::Queries,
     class_member_hints: member_hints::MemberHints<{ member_hints::CLASS_SLOTS }>,
@@ -771,7 +771,18 @@ impl Vm {
         self.select_task(task)?;
         self.slices += 1;
         let mut meter = Meter::new(budget);
-        let result = self.run(&mut meter, &mut now);
+        let result = match self.run(&mut meter, &mut now) {
+            Err(VmError::Source(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                Ok(RunOutcome::ResourceBlocked(ResourceBlocked {
+                    task,
+                    resource: BlockedResource::Program,
+                    current: 0,
+                    required: 1,
+                    progressed: meter.usage.consumed_budget(),
+                }))
+            }
+            result => result,
+        };
         self.cumulative_instructions += u64::from(meter.usage.instructions);
         self.cumulative_work += meter.usage.work;
         self.last_usage = meter.usage;

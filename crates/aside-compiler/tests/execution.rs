@@ -94,11 +94,17 @@ fn value_contracts_run_through_bytecode_and_mutable_aliases() {
     let bytes = bc::encode(package, bc::Limits::default()).unwrap();
     let mut release = package.clone();
     let pool = bc::externalize_text(&mut release).unwrap();
+    let pool = bc::TextPool::new(release.text_pool.unwrap(), move |pos, len| {
+        Ok(pool[pos as usize..][..len].to_vec())
+    });
     let release = bc::encode(&release, bc::Limits::default()).unwrap();
     for program in [
         compiled.program,
         bc::VerifiedProgram::decode(&bytes, bc::Limits::default()).unwrap(),
-        bc::VerifiedProgram::decode_with_text_pool(&release, bc::Limits::default(), pool).unwrap(),
+        bc::VerifiedProgram::decode(&release, bc::Limits::default())
+            .unwrap()
+            .bind_text_pool(pool)
+            .unwrap(),
     ] {
         let mut vm = load_initialized(program, compiled.entry, false);
         let task = vm

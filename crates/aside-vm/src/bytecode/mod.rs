@@ -26,7 +26,7 @@ pub use encoded::EncodedProgram;
 pub use model::*;
 pub use source_map::{CompactSourceMap, SourceMapIter, SourceMapSequence};
 pub use spec::*;
-pub use text_pool::{TextPool, externalize_text};
+pub use text_pool::{ReadAt, TextPool, externalize_text};
 pub use verify::{
     CleanupDestination, EditableCloneCost, GlobalBinding, HandlerKind, HandlerTarget, PackageStats,
     VerifiablePackage, VerifiedProgram, disassemble, verify,

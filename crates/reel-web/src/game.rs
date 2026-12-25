@@ -9,12 +9,7 @@ use reel_package::{
     CodePackage,
     distribution::{WEB_BOOT_FILE_BYTES, WEB_MANIFEST_BYTES},
 };
-use reel_player::{
-    assets::Assets,
-    distribution::{bind_text_archive, story_from_package},
-    player::PlayerOptions,
-};
-use std::io::Cursor;
+use reel_player::{assets::Assets, distribution::story_from_package, player::PlayerOptions};
 use wasm_bindgen::prelude::*;
 
 /// A verified ASB and the browser services that supply its assets.
@@ -26,7 +21,7 @@ pub struct WebGame {
 
 #[wasm_bindgen]
 impl WebGame {
-    /// Maximum size in bytes for each code or text download at startup.
+    /// Maximum size in bytes for the code download at startup.
     #[wasm_bindgen(js_name = bootFileLimit)]
     pub fn boot_file_limit() -> usize {
         WEB_BOOT_FILE_BYTES
@@ -72,18 +67,17 @@ impl WebGame {
             .collect()
     }
 
-    /// Validate the downloaded RTP and Web index, then retain the page's range loader.
+    /// Validate all archive indexes, then retain the page's range loader.
     #[wasm_bindgen(js_name = setResources)]
     pub fn set_resources(
         &mut self,
-        text_rtp: Vec<u8>,
         manifest_json: &str,
         indexes: js_sys::Array,
         loader: RangeLoader,
     ) -> Result<(), JsValue> {
         let distribution = self.package.distribution().unwrap();
-        let resources = Resources::new(text_rtp, manifest_json, indexes, distribution, loader)
-            .map_err(js_error)?;
+        let resources =
+            Resources::new(manifest_json, indexes, distribution, loader).map_err(js_error)?;
         self.resources = Some(resources);
         Ok(())
     }
@@ -106,13 +100,9 @@ impl WebGame {
         self,
         options: &mut PlayerOptions,
     ) -> Result<(CompiledStory, Assets), Box<dyn std::error::Error>> {
-        let resources = self.resources.ok_or("Missing Web game resources")?;
+        let mut resources = self.resources.ok_or("Missing Web game resources")?;
         options.catalogs = self.package.distribution().unwrap().catalogs.clone().into();
-        let package = bind_text_archive(
-            self.package,
-            &resources.index,
-            &mut Cursor::new(&resources.text),
-        )?;
+        let package = resources.bind_text(self.package)?;
         let compiled = story_from_package(package)?;
         let assets = resources.mount(Default::default())?;
         Ok((compiled, assets))

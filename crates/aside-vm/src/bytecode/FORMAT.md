@@ -168,7 +168,7 @@ Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b
 - `MakeConstTable` and `MakeConstArray` read a flat vector of scalar pool entries incrementally. The table stores a constant ID for each string or integer key in source order. The key format requires B02 revision 3. The array omits keys. Each execution owns its mutable container. Dictionary entries keep source order and normal overwrite semantics.
 ## Literals and collection capture
 
-- **Text pools**: Release builds externalize UTF-8 constants via `Text{offset, len}`. `VerifiedProgram::bind_text_pool` verifies the descriptor digest, UTF-8, and character boundaries, sharing one immutable `Arc<Vec<u8>>` across sessions under each VM's allocation ledger.
+- **Text pools**. `Text{offset, len}` addresses raw UTF-8 bytes. Binding matches the index identity against the descriptor. Verification bounds the ranges and loading checks UTF-8 on the complete string, including across page boundaries. The VM heap owns the result. Native parameter defaults stay inline.
 - **Spreads**: `ArraySpread` and `DictSpread` capture at source position across slices under content-version checks. `MakeDict` preserves first-seen key insertion order across overwrites; self-array spread duplicates its initial prefix once, and self-dictionary spread preserves its entries.
 - **Generators**: Return `(false, value)` per `Yield` and `(true, final_value)` once on completion, then `(true, null)`. `IterClose` runs entered `finally` blocks (unstarted generators close immediately). Generators execute in `NoWait` under the caller's budget.
 

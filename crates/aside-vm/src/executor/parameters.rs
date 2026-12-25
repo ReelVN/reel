@@ -62,7 +62,16 @@ impl Vm {
         let top = self.active.frames.data.len() - 1;
         let mut frame = self.active.frames.data[top];
         let result = loop {
-            let step = self.bind_call(&frame, &mut cursor, meter)?;
+            let step = match self.bind_call(&frame, &mut cursor, meter) {
+                Ok(step) => step,
+                Err(error) => {
+                    match &mut self.active.frames.data[top] {
+                        Frame::Script(s) => s.pending = Some(Pending::Arguments(cursor)),
+                        Frame::Native(n) => n.action = NativeAction::Arguments(cursor),
+                    }
+                    return Err(error);
+                }
+            };
             if !matches!(step, ArgumentStep::More) || !meter.next_short_step() {
                 break step;
             }
@@ -258,9 +267,12 @@ impl Vm {
                         }
                     }
                     let load = self.plan_constant(id);
-                    if !m.take(0, 2, load.allocation_bytes(&self.heap)) {
+                    let bytes = load.allocation_bytes(&self.heap);
+                    if !m.admits(0, 2, bytes) {
                         return Ok(Blocked);
                     }
+                    let load = load.fetch(self)?;
+                    m.commit(0, 2, bytes);
                     match self.start_constant(load, roots, slots) {
                         Ok(Some(value)) => {
                             self.put(bound, i, value)?;

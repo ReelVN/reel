@@ -1,82 +1,94 @@
-use super::{BytecodePackage, Const, Error, ErrorKind, TextPoolDescriptor};
-use std::sync::Arc;
+use super::{BytecodePackage, Const, Error, ErrorKind, ParameterDefault, TextPoolDescriptor};
+use std::{
+    io,
+    sync::{Arc, Mutex},
+};
 
-/// Resident UTF-8 text with shared immutable ownership of its byte allocation.
-/// Construction takes the host's vector; binding and cloning retain its backing.
-/// File IO, decompression and storage policy remain outside Aside.
-#[derive(Clone, Debug)]
+/// An admitted, immutable source. Return the exact range or signal WouldBlock to retry.
+pub type ReadAt = dyn Fn(u64, usize) -> io::Result<Vec<u8>> + Send + Sync;
+const PAGE: usize = 32 * 1024;
+const SLOTS: usize = 4;
+
+struct Pages {
+    read: Box<ReadAt>,
+    recent: [(usize, Box<[u8]>); SLOTS],
+}
+
+/// Raw UTF-8 source with a bounded LRU shared by clones of one program.
+#[derive(Clone)]
 pub struct TextPool {
-    bytes: Arc<Vec<u8>>,
     descriptor: TextPoolDescriptor,
+    pages: Arc<Mutex<Pages>>,
+}
+
+impl std::fmt::Debug for TextPool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.descriptor.fmt(f)
+    }
 }
 
 impl TextPool {
-    /// Takes ownership of the vector without copying or shrinking its backing.
-    /// The package allocation ledger includes its full capacity and shared header.
-    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, Error> {
-        std::str::from_utf8(&bytes)
-            .map_err(|_| Error::new(ErrorKind::Encoding, "text pool is not UTF-8"))?;
-        let descriptor = TextPoolDescriptor {
-            byte_len: u32::try_from(bytes.len())
-                .map_err(|_| Error::new(ErrorKind::Limit, "text pool exceeds u32"))?,
-            digest: *blake3::hash(&bytes).as_bytes(),
-        };
-        Ok(Self {
-            bytes: Arc::new(bytes),
+    /// Bind the identity from the archive index and a reader relative to the pool.
+    pub fn new(
+        descriptor: TextPoolDescriptor,
+        read: impl Fn(u64, usize) -> io::Result<Vec<u8>> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
             descriptor,
-        })
+            pages: Arc::new(Mutex::new(Pages {
+                read: Box::new(read),
+                recent: std::array::from_fn(|_| (usize::MAX, Box::default())),
+            })),
+        }
     }
 
-    pub fn descriptor(&self) -> TextPoolDescriptor {
+    pub(crate) fn descriptor(&self) -> TextPoolDescriptor {
         self.descriptor
     }
 
-    pub fn as_bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-    pub fn len(&self) -> usize {
-        self.bytes.len()
-    }
-    pub fn is_empty(&self) -> bool {
-        self.bytes.is_empty()
-    }
-
     pub(crate) fn capacity_bytes(&self) -> usize {
-        self.bytes.capacity() + std::mem::size_of::<Vec<u8>>() + 2 * std::mem::size_of::<usize>()
+        (SLOTS * PAGE).min(self.descriptor.byte_len as usize)
+            + std::mem::size_of::<Mutex<Pages>>()
+            + 2 * std::mem::size_of::<usize>()
     }
 
-    pub(crate) fn text(&self, offset: u32, len: u32) -> Result<&[u8], Error> {
-        let start = offset as usize;
-        let end = start
-            .checked_add(len as usize)
-            .ok_or_else(|| Error::new(ErrorKind::Index, "text pool range overflow"))?;
-        let bytes = self
-            .bytes
-            .get(start..end)
-            .ok_or_else(|| Error::new(ErrorKind::Index, "text constant outside its pool"))?;
-        // The entire backing was already validated. Only the two UTF-8
-        // boundaries need checking; do not rescan each referenced paragraph.
-        if (start != self.bytes.len() && self.bytes[start] & 0xc0 == 0x80)
-            || (end != self.bytes.len() && self.bytes[end] & 0xc0 == 0x80)
-        {
-            return Err(Error::new(
-                ErrorKind::Encoding,
-                "text constant splits a UTF-8 code point",
-            ));
+    pub(crate) fn text(&self, offset: u32, len: u32) -> io::Result<String> {
+        let pages = &mut *self.pages.lock().unwrap();
+        let mut bytes;
+        if len as usize > PAGE {
+            bytes = (pages.read)(offset.into(), len as usize)?;
+        } else {
+            bytes = Vec::with_capacity(len as usize);
+            let mut pos = offset as usize;
+            while bytes.len() < len as usize {
+                let base = pos / PAGE * PAGE;
+                if let Some(i) = pages.recent.iter().position(|(start, _)| *start == base) {
+                    pages.recent[..=i].rotate_right(1);
+                } else {
+                    let n = PAGE.min(self.descriptor.byte_len as usize - base);
+                    let data = (pages.read)(base as u64, n)?;
+                    pages.recent[SLOTS - 1] = (base, data.into_boxed_slice());
+                    pages.recent.rotate_right(1);
+                }
+                let n = (len as usize - bytes.len()).min(PAGE - pos % PAGE);
+                bytes.extend_from_slice(&pages.recent[0].1[pos - base..pos - base + n]);
+                pos += n;
+            }
         }
-        Ok(bytes)
+        String::from_utf8(bytes).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidData, "invalid UTF-8 in text constant")
+        })
     }
 }
 
-/// Moves all UTF-8 constants into one external backing. Symbols and debug
-/// source records are unchanged; the authoring host selects its build profile.
+/// Move executable strings to a raw pool. Native defaults are part of the host ABI.
 pub fn externalize_text(
     package: &mut BytecodePackage<
         impl super::InstructionSequence,
         impl super::SourceMapSequence,
         impl super::DescriptorSequence,
     >,
-) -> Result<TextPool, Error> {
+) -> Result<Vec<u8>, Error> {
     if package.text_pool.is_some()
         || package
             .constants
@@ -88,33 +100,32 @@ pub fn externalize_text(
             "package already uses an external text pool",
         ));
     }
-    let mut len = 0u32;
-    for constant in &package.constants {
-        if let Const::Utf8(text) = constant {
-            len = u32::try_from(text.len())
-                .ok()
-                .and_then(|n| len.checked_add(n))
-                .ok_or_else(|| Error::new(ErrorKind::Limit, "text pool exceeds u32"))?;
+    let mut inline = hashbrown::HashSet::new();
+    for native in &package.natives {
+        let signature = &package.signatures[native.signature.index()];
+        for param in &signature.parameters {
+            if let Some(ParameterDefault::Constant(id)) = param.default {
+                inline.insert(id.index());
+            }
         }
     }
     let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(len as usize)
-        .map_err(|_| Error::new(ErrorKind::Allocation, "text pool reservation"))?;
-    for constant in &package.constants {
-        if let Const::Utf8(text) = constant {
+    for (i, constant) in package.constants.iter_mut().enumerate() {
+        if let Const::Utf8(text) = constant
+            && !inline.contains(&i)
+        {
+            let offset = bytes.len() as u32;
+            let len = u32::try_from(text.len())
+                .ok()
+                .filter(|n| offset.checked_add(*n).is_some())
+                .ok_or_else(|| Error::new(ErrorKind::Limit, "text pool exceeds u32"))?;
             bytes.extend_from_slice(text.as_bytes());
-        }
-    }
-    let pool = TextPool::from_bytes(bytes)?;
-    let mut offset = 0;
-    for constant in &mut package.constants {
-        if let Const::Utf8(text) = constant {
-            let len = text.len() as u32;
             *constant = Const::Text { offset, len };
-            offset += len;
         }
     }
-    package.text_pool = Some(pool.descriptor());
-    Ok(pool)
+    package.text_pool = Some(TextPoolDescriptor {
+        byte_len: bytes.len() as u32,
+        digest: *blake3::hash(&bytes).as_bytes(),
+    });
+    Ok(bytes)
 }

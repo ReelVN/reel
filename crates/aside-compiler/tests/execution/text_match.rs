@@ -27,9 +27,14 @@ fn typed_short_text_patterns_keep_order_in_a_packed_program() {
     let main = function_id(package, "main");
     let mut release = package.clone();
     let pool = bc::externalize_text(&mut release).unwrap();
+    let pool = bc::TextPool::new(release.text_pool.unwrap(), move |pos, len| {
+        Ok(pool[pos as usize..][..len].to_vec())
+    });
     let bytes = bc::encode(&release, bc::Limits::default()).unwrap();
-    let program =
-        bc::VerifiedProgram::decode_with_text_pool(&bytes, bc::Limits::default(), pool).unwrap();
+    let program = bc::VerifiedProgram::decode(&bytes, bc::Limits::default())
+        .unwrap()
+        .bind_text_pool(pool)
+        .unwrap();
     let mut vm = load_initialized(program, compiled.entry, false);
     let task = vm
         .start(main, &[], RootOwner(1), bc::Context::Ordinary)

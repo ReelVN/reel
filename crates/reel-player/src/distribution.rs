@@ -7,7 +7,7 @@ use crate::{
 use aside_vm::bytecode::{self as bc, TextPool};
 use reel_engine::aside::source::{CompiledStory, EffectProducts, EncodedEffectBinding};
 use reel_package::{
-    archive::{ArchiveIndex, ArchiveKind, EntryStorage, ReadScratch},
+    archive::{ArchiveIndex, ArchiveKind, EntryStorage},
     distribution::{Distribution, LooseResources, TEXT_POOL_ENTRY},
     resource_target::{ResourceDirectory, ResourceTarget},
 };
@@ -268,7 +268,7 @@ pub(crate) fn load_from(
     let ids = std::mem::take(&mut manifest.volumes);
     let has_text = manifest.text.is_some();
     let context = resource_context(&root, manifest, project_resources);
-    let mut archives = Archives::read(
+    let archives = Archives::read(
         &context.packages,
         AssetOptions::default().metadata_bytes,
         open,
@@ -277,7 +277,14 @@ pub(crate) fn load_from(
         return Err(io::Error::other("archive volume does not match ASB"));
     }
     if has_text {
-        package = bind_text_archive(package, &archives.volumes[0], &mut archives.files[0])?;
+        let file = archives.files[0].clone();
+        package = bind_text_archive(package, &archives.volumes[0], move |at, len| {
+            let mut bytes = vec![0; len];
+            let mut file = file.lock().unwrap();
+            file.seek(SeekFrom::Start(at))?;
+            file.read_exact(&mut bytes)?;
+            Ok(bytes)
+        })?;
     } else if package.program().package().text_pool.is_some() {
         return Err(io::Error::other("ASB requires a text package"));
     }
@@ -291,12 +298,11 @@ pub(crate) fn load_from(
     })
 }
 
-/// Check the declared language index and bind the original text pool from a
-/// native file or a downloaded RTP. Catalog payloads remain in the archive.
+/// Check the language index and bind a reader on the same admitted raw archive.
 pub fn bind_text_archive(
     mut package: reel_package::CodePackage,
     index: &ArchiveIndex,
-    file: &mut (impl Read + Seek),
+    read: impl Fn(u64, usize) -> io::Result<Vec<u8>> + Send + Sync + 'static,
 ) -> io::Result<reel_package::CodePackage> {
     let manifest = package
         .distribution()
@@ -311,27 +317,21 @@ pub fn bind_text_archive(
             )));
         }
     }
-    if let Some(descriptor) = package.program().package().text_pool {
+    if package.program().package().text_pool.is_some() {
         let entry = index
             .get(TEXT_POOL_ENTRY)
             .ok_or_else(|| io::Error::other("text package has no original text pool"))?;
-        if u64::from(descriptor.byte_len) != entry.length || descriptor.digest != entry.version {
-            return Err(io::Error::other("text pool does not match ASB"));
+        if !matches!(entry.storage, EntryStorage::Raw) {
+            return Err(io::Error::other("expected raw text pool"));
         }
-        let len = descriptor.byte_len as usize;
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(len).map_err(io::Error::other)?;
-        bytes.resize(len, 0);
-        match entry.storage {
-            EntryStorage::Raw => {
-                file.seek(SeekFrom::Start(entry.offset))?;
-                file.read_exact(&mut bytes)?;
-            }
-            EntryStorage::Blocks { .. } => {
-                entry.read_range(file, 0, &mut bytes, &mut ReadScratch::new(), || false)?;
-            }
-        }
-        let pool = TextPool::from_bytes(bytes).map_err(io::Error::other)?;
+        let offset = entry.offset;
+        let pool = TextPool::new(
+            bc::TextPoolDescriptor {
+                byte_len: u32::try_from(entry.length).map_err(io::Error::other)?,
+                digest: entry.version,
+            },
+            move |at, len| read(offset + at, len),
+        );
         package = package.bind_text_pool(pool).map_err(io::Error::other)?;
     }
     Ok(package)

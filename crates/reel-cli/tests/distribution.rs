@@ -372,12 +372,27 @@ fn development_and_release_relocate_and_release_uses_only_declared_packages() {
             let decoded = reel_player::distribution::load(&asb, None).unwrap();
             let program = decoded.package.program();
             assert!(program.package().sources.is_empty());
+            let code = program.package();
+            let defaults = code
+                .natives
+                .iter()
+                .flat_map(|n| &code.signatures[n.signature.index()].parameters)
+                .filter_map(|p| match p.default {
+                    Some(aside_vm::bytecode::ParameterDefault::Constant(id)) => Some(id.index()),
+                    _ => None,
+                })
+                .collect::<std::collections::HashSet<_>>();
             assert!(
-                program
-                    .package()
-                    .constants
+                code.constants
                     .iter()
-                    .all(|value| !matches!(value, aside_vm::bytecode::Const::Utf8(_)))
+                    .enumerate()
+                    .all(|(i, c)| !matches!(c, aside_vm::bytecode::Const::Utf8(_))
+                        || defaults.contains(&i))
+            );
+            assert!(
+                code.constants
+                    .iter()
+                    .any(|c| matches!(c, aside_vm::bytecode::Const::Text { .. }))
             );
             let identity = decoded.package.metadata().bytecode_blake3.clone();
             // Stray files must not silently override a published translation.
@@ -407,9 +422,9 @@ fn development_and_release_relocate_and_release_uses_only_declared_packages() {
             )
             .unwrap();
             writer
-                .add(
+                .add_raw(
                     TEXT_POOL_ENTRY,
-                    &mut artifact.text_pool.as_ref().unwrap().as_bytes(),
+                    &mut artifact.text_pool.as_ref().unwrap().as_slice(),
                 )
                 .unwrap();
             writer
@@ -519,14 +534,23 @@ fn web_release_separates_player_game_and_save_identity() {
     let first = publish();
     let index: reel_package::distribution::WebManifest =
         serde_json::from_slice(&fs::read(output.join("game.web.json")).unwrap()).unwrap();
-    assert_eq!(index.version, 2);
+    assert_eq!(index.version, 3);
     let media = &index.media["intro.MP4"];
     assert_eq!(media.file, index.media["alias.mp4"].file);
     assert_eq!(media.file, format!("media/{}.mp4", blake3::hash(clip)));
     assert_eq!(fs::read(output.join(&media.file)).unwrap(), clip);
     let manifest = reel_player::distribution::read_manifest(&output.join("game.asb")).unwrap();
     let volume = fs::read(output.join(&manifest.resources[0])).unwrap();
-    let [len, tail] = index.ranges[0];
+    let rtp = fs::read(output.join(manifest.text.as_ref().unwrap())).unwrap();
+    let [size, tail] = index.ranges[0];
+    let spans = [&rtp[..32], &rtp[rtp.len() - tail as usize..]].concat();
+    let text = ArchiveIndex::read_ranges(&spans, size, 32 << 20).unwrap();
+    assert_eq!(text.identity, manifest.volumes[0]);
+    assert!(matches!(
+        text.get(TEXT_POOL_ENTRY).unwrap().storage,
+        reel_package::archive::EntryStorage::Raw
+    ));
+    let [len, tail] = index.ranges[1];
     assert_eq!(len, volume.len() as u64);
     let ranges = [&volume[..32], &volume[volume.len() - tail as usize..]].concat();
     let directory = ArchiveIndex::read_ranges(&ranges, len, 32 << 20).unwrap();

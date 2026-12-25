@@ -187,14 +187,6 @@ impl Bytes {
     }
 
     #[inline]
-    pub fn constant_id(&self) -> Option<crate::bytecode::ConstId> {
-        match self {
-            Self::Shared(_, id) => Some(*id),
-            _ => None,
-        }
-    }
-
-    #[inline]
     pub fn as_slice(&self) -> &[u8] {
         match self {
             Self::Inline(buf, len) => &buf[..*len as usize],

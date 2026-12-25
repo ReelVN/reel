@@ -46,7 +46,7 @@ impl DesktopIdentity {
     }
 }
 
-/// Maximum encoded size of each startup file (code or text) on the Web.
+/// Maximum encoded size of code at startup on the Web.
 pub const WEB_BOOT_FILE_BYTES: usize = 256 << 20;
 /// Maximum encoded size of the browser's resource directory.
 pub const WEB_MANIFEST_BYTES: usize = 32 << 20;
@@ -57,9 +57,9 @@ pub const WEB_MANIFEST: &str = "game.web.json";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WebManifest {
-    /// Format revision, currently 2.
+    /// Format revision, currently 3.
     pub version: u32,
-    /// [File length, trailing index length] in ASB resource order.
+    /// [File length, trailing index length] in ASB volume order, including the text archive.
     pub ranges: Vec<[u64; 2]>,
     /// Content-addressed media files outside the RPK volumes.
     pub media: BTreeMap<String, WebAsset>,

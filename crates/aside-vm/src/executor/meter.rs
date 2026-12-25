@@ -66,6 +66,11 @@ impl Meter {
         if !self.admits(instructions, work, allocation) {
             return false;
         }
+        self.commit(instructions, work, allocation);
+        true
+    }
+
+    pub(super) fn commit(&mut self, instructions: u32, work: u64, allocation: u64) {
         self.usage.instructions += instructions;
         self.usage.work += work;
         self.usage.allocation_bytes += allocation;
@@ -75,6 +80,5 @@ impl Meter {
         }
         self.usage.required_work = 0;
         self.usage.required_allocation = 0;
-        true
     }
 }

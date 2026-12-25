@@ -152,7 +152,9 @@ impl TaskSlice {
                     self.capacity = Capacity::Clear;
                 }
             }
-            Ok(RunOutcome::ResourceBlocked(blocked)) => {
+            Ok(RunOutcome::ResourceBlocked(blocked))
+                if blocked.resource != aside_vm::executor::BlockedResource::Program =>
+            {
                 self.minimum = SliceMinimum::default();
                 if blocked.progressed || self.capacity != Capacity::RetryRequested {
                     self.capacity = Capacity::Blocked;

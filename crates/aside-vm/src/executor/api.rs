@@ -229,10 +229,14 @@ pub enum RunOutcome {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockedResource {
+    /// The program source needs the host to complete a range read.
+    Program,
     HeapObjects,
     CatchRecords,
     UnwindRecords,
-    NativeFaultSlots { frame: FrameId },
+    NativeFaultSlots {
+        frame: FrameId,
+    },
     WindowValues,
     HeapBytes,
 }
@@ -279,6 +283,8 @@ pub use crate::{FaultCode, FaultId, FaultInfo, FaultRoot, NewFault};
 #[derive(Debug)]
 pub enum VmError {
     Format(bytecode::Error),
+    /// An external bytecode or text range could not be read.
+    Source(std::io::Error),
     Heap(HeapError),
     UnknownTask,
     InvalidTicket,
@@ -305,6 +311,7 @@ impl std::fmt::Display for VmError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Format(error) => write!(f, "{error}"),
+            Self::Source(error) => write!(f, "program read failed: {error}"),
             Self::Heap(error) => write!(f, "{error}"),
             Self::Contract(message) => f.write_str(message),
             _ => write!(f, "{self:?}"),
