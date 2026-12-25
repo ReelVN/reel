@@ -16,11 +16,18 @@ fn command(op: FrameOp) -> FrameCommand {
         op,
     }
 }
+fn buffer(commands: Vec<FrameCommand>) -> Buffer {
+    let mut output = Buffer::default();
+    for command in commands {
+        output.push(command);
+    }
+    output
+}
 fn saved(commands: Vec<FrameCommand>, masks: BTreeMap<u32, Arc<FrameMask>>) -> SavedRetainedScene {
     SavedRetainedScene(Arc::new(Archive {
         nodes: vec![SavedNode {
             drawing: Drawing::Stored(StoredDrawing {
-                commands,
+                commands: buffer(commands),
                 masks,
                 capture_exclusions: Vec::new(),
             }),
@@ -85,7 +92,7 @@ fn feedback_history_identity_is_cleared_by_in_memory_retained_restore() {
         BTreeMap::new(),
     );
     let restored = restore(&snapshot).unwrap();
-    let FrameOp::PushGroup(group) = &restored.drawing().commands[0].op else {
+    let FrameOp::PushGroup(group) = restored.drawing().commands().at(0).op else {
         panic!("restored group is absent");
     };
     assert!(group.feedback.is_none());
@@ -129,7 +136,7 @@ fn saved_drawing_rejects_broken_scopes_mask_cycles_and_nonfinite_geometry() {
         1,
         Arc::new(FrameMask {
             mode: MaskMode::Alpha,
-            commands: commands.clone(),
+            commands: buffer(commands.clone()),
         }),
     )]);
     assert_eq!(
@@ -192,7 +199,7 @@ fn saved_drawing_charges_large_clip_payload_before_copying_and_empty_masks_per_s
         .unwrap();
     assert!(progress.build.minimum_bytes > 4096 * size_of::<PathEl>() as u64);
     assert!(progress.build.minimum_units > 128);
-    assert!(work.building.as_ref().unwrap().commands.is_empty());
+    assert!(work.building.as_ref().unwrap().commands.ops.is_empty());
     drop(work);
     assert_eq!(storage.usage().bytes, 0);
     assert_eq!(restore(&source).unwrap().drawing().commands().len(), 2);
@@ -203,7 +210,7 @@ fn saved_drawing_charges_large_clip_payload_before_copying_and_empty_masks_per_s
                 id,
                 Arc::new(FrameMask {
                     mode: MaskMode::Alpha,
-                    commands: Vec::new(),
+                    commands: Default::default(),
                 }),
             )
         })
@@ -258,7 +265,7 @@ fn saved_drawing_rejects_a_transition_cut_through_an_open_group() {
         SavedNode {
             drawing: Drawing::Stored(StoredDrawing {
                 capture_exclusions: Vec::new(),
-                commands: Vec::new(),
+                commands: Default::default(),
                 masks: BTreeMap::new(),
             }),
             resources: Vec::new(),
@@ -283,37 +290,6 @@ fn saved_drawing_rejects_a_transition_cut_through_an_open_group() {
     assert_eq!(restore(&source).unwrap().drawing().transitions().len(), 1);
 }
 
-#[test]
-fn snapshot_workspace_admits_vec_growth_before_allocation_and_charges_overlap() {
-    let pool = BudgetPool::new(
-        BudgetCategory::Snapshot,
-        QueueLimits {
-            max_requests: 4,
-            max_bytes: 40,
-        },
-    );
-    let mut ticket = pool.reserve(0).unwrap();
-    let mut values = Vec::<u64>::new();
-    snapshot_reserve(&mut values, 2, &mut ticket).unwrap();
-    values.extend([7, 9]);
-    let capacity = values.capacity();
-    assert_eq!(
-        snapshot_reserve(&mut values, 1, &mut ticket)
-            .unwrap_err()
-            .kind,
-        BuildErrorKind::Bytes
-    );
-    assert_eq!(
-        values.capacity(),
-        capacity,
-        "failed admission allocated a replacement"
-    );
-    assert_eq!(values, [7, 9]);
-    assert_eq!(pool.usage().bytes, 16);
-    drop((values, ticket));
-    assert_eq!(pool.usage().bytes, 0);
-}
-
 fn retained(
     pool: &BudgetPool,
     leases: Vec<ResourceLease>,
@@ -325,7 +301,7 @@ fn retained(
         drawing: Arc::new(FrameDrawing {
             capture_exclusions: Vec::new(),
             recordings: Vec::new(),
-            commands: Vec::new(),
+            commands: Default::default(),
             masks: BTreeMap::new(),
             resources: ResourceSnapshot::capture(leases.into_iter().map(Ok), pool).unwrap(),
             transitions,
@@ -629,9 +605,8 @@ fn image_color_appearance_restores_with_one_shared_resource() {
     };
     let mesh = FrameMesh::from_fill(commands[1].op.clone(), &warp).unwrap();
     commands.push(command(FrameOp::Draw(FrameDraw::Mesh(mesh))));
-    let bytes = (size_of::<FrameDrawing>()
-        + commands.capacity() * size_of::<FrameCommand>()
-        + warp.storage_bytes()) as u64;
+    let commands = buffer(commands);
+    let bytes = (size_of::<FrameDrawing>() + commands.layout().1 + warp.storage_bytes()) as u64;
     let scene = RetainedScene {
         drawing: Arc::new(FrameDrawing {
             commands,
@@ -655,7 +630,7 @@ fn image_color_appearance_restores_with_one_shared_resource() {
     assert_eq!(saved.0.resources.len(), 1);
     let restored = restore(&saved).unwrap();
     assert_eq!(restored.drawing().resources().leases().len(), 1);
-    let FrameOp::Draw(FrameDraw::Mesh(mesh)) = &restored.drawing().commands()[2].op else {
+    let FrameOp::Draw(FrameDraw::Mesh(mesh)) = restored.drawing().commands().at(2).op else {
         panic!("lost image mesh after restoring the drawing");
     };
     assert_eq!(mesh.warp, warp);

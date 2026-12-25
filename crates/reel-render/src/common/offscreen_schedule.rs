@@ -1,7 +1,7 @@
 //! Replay a bounded source window's parent operations directly from the immutable
 //! command stream. No per-parent-draw queue or copied draw payload is retained.
 use super::{Entry, Plan};
-use reel_ui::frame::{FrameCommand, FrameOp};
+use reel_ui::frame::{FrameOp};
 use std::ops::Range;
 
 pub(crate) enum ParentStep {
@@ -54,7 +54,7 @@ impl Plan {
     }
     pub(crate) fn next_parent(
         &self,
-        commands: &[FrameCommand],
+        commands: reel_ui::frame::Commands<'_>,
         cursor: &mut ParentCursor,
     ) -> Option<ParentStep> {
         let entry = self
@@ -65,7 +65,7 @@ impl Plan {
         if cursor.command < entry.push {
             let start = cursor.command;
             while cursor.command < entry.push
-                && matches!(commands[cursor.command].op, FrameOp::Draw(_))
+                && matches!(commands.at(cursor.command).op, FrameOp::Draw(_))
             {
                 cursor.command += 1;
             }
@@ -90,9 +90,9 @@ impl Plan {
     }
 }
 
-fn skip_metadata(commands: &[FrameCommand], next: &mut usize, end: usize) {
+fn skip_metadata(commands: reel_ui::frame::Commands<'_>, next: &mut usize, end: usize) {
     while *next < end {
-        match commands[*next].op {
+        match commands.at(*next).op {
             FrameOp::Draw(_) => break,
             // Cross only inline metadata or a proved invisible completed group.
             // A parent draw fixes the scope for the rest of this window, so all
@@ -101,7 +101,7 @@ fn skip_metadata(commands: &[FrameCommand], next: &mut usize, end: usize) {
                 let mut depth = 1;
                 let mut close = *next + 1;
                 while depth != 0 {
-                    match commands[close].op {
+                    match commands.at(close).op {
                         FrameOp::PushGroup(_) => depth += 1,
                         FrameOp::PopGroup => depth -= 1,
                         _ => {}

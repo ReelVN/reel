@@ -16,7 +16,7 @@ fn parallel_glyph_batches_preserve_pixels_errors_and_budget_ownership() {
     let mut serial = Rasterizer::default();
     let batch_context = crate::common::glyph::Rasterizers::default();
     let mut glyphs = 0;
-    for command in frame.commands() {
+    for command in frame.commands().iter() {
         let reel_ui::frame::FrameOp::Draw(reel_ui::frame::FrameDraw::GlyphRun(run)) = &command.op
         else {
             continue;
@@ -304,7 +304,7 @@ fn transformed_text_raster_keeps_logical_metrics_and_scales_fill_and_outline() {
     assert_eq!(density(Affine::scale_non_uniform(3., 1.)), 4.);
     let mut fills = 0;
     let mut strokes = 0;
-    for command in frame.commands() {
+    for command in frame.commands().iter() {
         let reel_ui::frame::FrameOp::Draw(reel_ui::frame::FrameDraw::GlyphRun(run)) = &command.op
         else {
             continue;
@@ -420,7 +420,7 @@ fn long_text_reuses_atlas_and_batches_glyphs_across_frames_and_aborted_preparati
         .iter()
         .find(|r| matches!(r.style, reel_ui::peniko::Style::Stroke(_)))
         .unwrap();
-    let at = frame.commands()[0].origin.at;
+    let at = frame.commands().at(0).origin.at;
     let mut raster = crate::gpu::glyph::Rasterizer::default();
     assert!(matches!(
         crate::gpu::glyph::rasterize(

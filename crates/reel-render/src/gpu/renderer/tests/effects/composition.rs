@@ -54,7 +54,7 @@ fn ordered_image_compositions_reuse_exact_pixels_and_release_source_metadata() {
             .iter()
             .rposition(|c| matches!(&c.op, FrameOp::PushGroup(g) if g.effect.is_some()))
             .unwrap();
-        let FrameOp::PushGroup(group) = &frame.commands()[push].op else {
+        let FrameOp::PushGroup(group) = frame.commands().at(push).op else {
             unreachable!()
         };
         let effect = group.effect.as_ref().unwrap();

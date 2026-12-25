@@ -380,13 +380,13 @@ pub(crate) fn context(
 /// sibling, retained transition or capture boundary crosses the delayed output.
 pub(crate) fn clipped_effect<'a>(
     drawing: &FrameDrawing,
-    commands: &'a [reel_ui::frame::FrameCommand],
+    commands: reel_ui::frame::Commands<'a>,
     next: usize,
     samples: u32,
     boundary: bool,
 ) -> Option<&'a reel_ui::frame::FrameGroup> {
     use reel_ui::frame::FrameOp;
-    let FrameOp::PushGroup(group) = &commands.get(next)?.op else {
+    let FrameOp::PushGroup(group) = commands.get(next)?.op else {
         return None;
     };
     if !terminal_composite(group, samples, boundary) || !coverage_variant(drawing, group) {
@@ -403,7 +403,7 @@ pub(crate) fn clipped_effect<'a>(
                         .then_some(())
                         .and_then(|_| {
                             matches!(
-                                commands.get(index + 1).map(|c| &c.op),
+                                commands.get(index + 1).map(|c| c.op),
                                 Some(FrameOp::PopClip)
                             )
                             .then_some(group)

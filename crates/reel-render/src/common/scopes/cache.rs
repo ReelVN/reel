@@ -12,7 +12,7 @@ impl Proof {
     pub(crate) fn for_stream(
         cached: Option<Self>,
         drawing: &FrameDrawing,
-        commands: &[FrameCommand],
+        commands: reel_ui::frame::Commands<'_>,
         offset: Option<usize>,
         transitions_enabled: bool,
         capture: bool,
@@ -160,13 +160,13 @@ fn keys(drawing: &FrameDrawing, capture: bool) -> impl Iterator<Item = u8> + '_ 
     commands.iter().enumerate().map(move |(index, command)| {
         let boundary =
             touches_boundary(&mut transitions, index) | touches_boundary(&mut exclusions, index);
-        let kind = match &command.op {
+        let kind = match command.op {
             FrameOp::PushGroup(group) => {
                 8 | (u8::from(group.feedback.is_some()) << 4)
                     | u8::from(source_over(
                         group,
                         matches!(
-                            commands.get(index + 1).map(|c| &c.op),
+                            commands.get(index + 1).map(|c| c.op),
                             Some(FrameOp::PopGroup)
                         ),
                     ))

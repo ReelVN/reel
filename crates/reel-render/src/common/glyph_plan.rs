@@ -2,8 +2,8 @@
 use super::{GpuError, glyph, scopes::push_stack};
 use reel_ui::{
     frame::{
-        FrameCommand, FrameDraw, FrameDrawing, FrameGlyphRun, FrameGroup, FrameOp, InkBounds,
-        RecordLocation, RenderFrame,
+        FrameDraw, FrameDrawing, FrameGlyphRun, FrameGroup, FrameOp, InkBounds, RecordLocation,
+        RenderFrame,
     },
     imaging::record::Geometry,
     kurbo::{Affine, Rect, Shape},
@@ -33,7 +33,7 @@ pub(crate) struct Plan {
 
 struct Stream<'a> {
     drawing: &'a FrameDrawing,
-    commands: &'a [FrameCommand],
+    commands: reel_ui::frame::Commands<'a>,
     outer: Affine,
     offset: Option<usize>,
     transitions: bool,
@@ -69,7 +69,7 @@ impl Plan {
                 // Visual-only drawings already have finite, compiled ink.
                 if drawing.transitions().is_empty()
                     && drawing.masks().is_empty()
-                    && drawing.commands().iter().all(|command| match &command.op {
+                    && drawing.commands().iter().all(|command| match command.op {
                         FrameOp::Draw(FrameDraw::GlyphRun(_)) => false,
                         FrameOp::PushGroup(group) => {
                             !matches!(group.ink_bounds, InkBounds::Unbounded)
@@ -134,8 +134,10 @@ impl Plan {
                                 &mut streams,
                                 Stream {
                                     drawing: stream.drawing,
-                                    commands: &stream.drawing.commands()
-                                        [definition.commands.clone()],
+                                    commands: stream
+                                        .drawing
+                                        .commands()
+                                        .slice(definition.commands.clone()),
                                     outer,
                                     offset: Some(definition.commands.start),
                                     transitions: false,
@@ -166,7 +168,7 @@ impl Plan {
                 {
                     continue;
                 }
-                match &command.op {
+                match command.op {
                     // Clips leave raster density and the conservative ink union
                     // alone. Only their nesting relative to an effect matters.
                     FrameOp::PushClip(_) => clip_depth += 1,
@@ -247,7 +249,7 @@ impl Plan {
                                 &mut streams,
                                 Stream {
                                     drawing: stream.drawing,
-                                    commands: &definition.commands,
+                                    commands: definition.commands(),
                                     outer: outer * mask.transform,
                                     offset: None,
                                     transitions: false,
@@ -307,17 +309,14 @@ impl Plan {
                             FrameDraw::Mesh(mesh) => {
                                 padding(transformed(mesh.ink_bounds(), mesh.transform), outer)
                             }
-                            FrameDraw::BlurredRoundedRect(_) => InkBounds::Unbounded,
+                            FrameDraw::External(_) | FrameDraw::BlurredRoundedRect(_) => {
+                                InkBounds::Unbounded
+                            }
                         };
                         if let Some(scope) = scopes.last_mut()
                             && scope.measure
                         {
                             scope.ink = union(scope.ink, ink);
-                        }
-                    }
-                    FrameOp::External(_) => {
-                        if let Some(scope) = scopes.last_mut() {
-                            scope.ink = InkBounds::Unbounded;
                         }
                     }
                     FrameOp::PushContext(_) | FrameOp::PopContext => {}

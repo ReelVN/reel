@@ -6,7 +6,7 @@ use super::replay::{
 };
 use super::scissor::Scissor;
 #[cfg(any(feature = "gxm", test))]
-use reel_ui::frame::{FrameCommand, FrameDrawing};
+use reel_ui::frame::{FrameDrawing};
 use reel_ui::frame::{FrameGroup, FrameOp, RenderFrame};
 use reel_ui::kurbo::Affine;
 mod inputs;

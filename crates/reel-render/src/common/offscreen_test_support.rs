@@ -283,7 +283,7 @@ fn capture_keeps_parent_draw_between_sampled_effects() {
     };
     assert!(first.view.is_none() && last.view.is_none());
     let mut draws = (first.end..last.push)
-        .filter(|&index| matches!(frame.commands()[index].op, FrameOp::Draw(_)));
+        .filter(|&index| matches!(frame.commands().at(index).op, FrameOp::Draw(_)));
     let draw = draws.next().expect("interleaved parent draw");
     assert!(draws.next().is_none());
     assert!(normal.defer_draw(draw));
@@ -345,8 +345,8 @@ fn nested_sources_keep_effect_grids_and_all_live_targets_in_the_shared_budget() 
             let view = entry.view.unwrap();
             let ordinary_view = view.placed(entry.source_size, [0; 2]);
             let mut effects = 0;
-            for command in &frame.commands()[entry.push + 1..entry.end - 1] {
-                if let reel_ui::frame::FrameOp::PushGroup(group) = &command.op
+            for command in frame.commands().slice(entry.push + 1..entry.end - 1).iter() {
+                if let reel_ui::frame::FrameOp::PushGroup(group) = command.op
                     && let Some(effect) = &group.effect
                 {
                     let grid = |view: SourceView| {

@@ -97,7 +97,7 @@ fn rotated_images_crop_object_fit_in_geometry_without_clip_layers() {
             let draws: Vec<_> = frame
                 .commands()
                 .iter()
-                .filter_map(|c| match &c.op {
+                .filter_map(|c| match c.op {
                     FrameOp::Draw(FrameDraw::Fill {
                         shape: Geometry::Rect(rect),
                         brush: Brush::Image(_),
@@ -166,7 +166,7 @@ fn transparent_subtrees_keep_geometry_and_resume_painting_when_visible() {
             empty_snapshot(&pool),
             &pool,
         );
-        assert!(frame.commands().iter().any(|c| matches!(&c.op,
+        assert!(frame.commands().iter().any(|c| matches!(c.op,
         FrameOp::PushGroup(group) if group.composite.alpha == 0.5)));
         assert!(
             frame
@@ -366,7 +366,7 @@ fn resource_draws_are_independent_cached_and_owned_until_the_last_recording() {
     let draws: Vec<_> = frame
         .commands()
         .iter()
-        .filter_map(|c| match &c.op {
+        .filter_map(|c| match c.op {
             FrameOp::Draw(FrameDraw::Fill {
                 brush,
                 brush_transform,
@@ -394,7 +394,7 @@ fn resource_draws_are_independent_cached_and_owned_until_the_last_recording() {
     let changed_handles: Vec<_> = changed
         .commands()
         .iter()
-        .filter_map(|c| match &c.op {
+        .filter_map(|c| match c.op {
             FrameOp::Draw(FrameDraw::Fill {
                 brush: Brush::Image(image),
                 ..
@@ -630,7 +630,7 @@ fn debug_bounds_are_drawn_once_in_window_space_even_when_singular() {
         let actual: Vec<_> = frame
             .commands()
             .iter()
-            .filter_map(|c| match &c.op {
+            .filter_map(|c| match c.op {
                 FrameOp::Draw(FrameDraw::Stroke {
                     transform,
                     shape: Geometry::Rect(rect),
@@ -910,12 +910,12 @@ fn cross_fragment_groups_external_order_cache_and_forward_scroll_singular() {
             let ops: Vec<_> = frame
                 .commands()
                 .iter()
-                .map(|c| match &c.op {
+                .map(|c| match c.op {
                     FrameOp::PushGroup(_) => "group",
                     FrameOp::PopGroup => "endgroup",
                     FrameOp::PushClip(_) => "clip",
                     FrameOp::PopClip => "endclip",
-                    FrameOp::External(_) => "external",
+                    FrameOp::Draw(FrameDraw::External(_)) => "external",
                     FrameOp::Draw(_) => "draw",
                     _ => "context",
                 })
@@ -931,7 +931,7 @@ fn cross_fragment_groups_external_order_cache_and_forward_scroll_singular() {
                 .commands()
                 .iter()
                 .find_map(|c| {
-                    if let FrameOp::External(e) = &c.op {
+                    if let FrameOp::Draw(FrameDraw::External(e)) = c.op {
                         Some(e)
                     } else {
                         None
@@ -951,7 +951,7 @@ fn cross_fragment_groups_external_order_cache_and_forward_scroll_singular() {
                         transform,
                         brush: Brush::Solid(color),
                         ..
-                    }) = &c.op
+                    }) = c.op
                     {
                         (*color == Color::from_rgb8(0, 255, 0)).then_some(*transform)
                     } else {
@@ -965,7 +965,7 @@ fn cross_fragment_groups_external_order_cache_and_forward_scroll_singular() {
                 .commands()
                 .iter()
                 .find_map(|c| {
-                    if let FrameOp::PushGroup(g) = &c.op {
+                    if let FrameOp::PushGroup(g) = c.op {
                         Some(g)
                     } else {
                         None
@@ -1004,7 +1004,7 @@ fn cross_fragment_groups_external_order_cache_and_forward_scroll_singular() {
             !frame
                 .commands()
                 .iter()
-                .any(|c| matches!(c.op, FrameOp::External(_)))
+                .any(|c| matches!(c.op, FrameOp::Draw(FrameDraw::External(_))))
         );
     }
 }
@@ -1087,7 +1087,7 @@ fn mask_definitions_reuse_local_id_and_independent_transform_and_stack() {
         .commands()
         .iter()
         .filter_map(|c| {
-            if let FrameOp::PushGroup(g) = &c.op {
+            if let FrameOp::PushGroup(g) = c.op {
                 g.mask
             } else {
                 None
@@ -1099,7 +1099,7 @@ fn mask_definitions_reuse_local_id_and_independent_transform_and_stack() {
     assert_eq!(uses[0].transform, Affine::translate((42., 68.)));
     assert_eq!(uses[1].transform, Affine::translate((70., 68.)));
     assert!(matches!(
-        frame.masks()[&0].commands[0].op,
+        frame.masks()[&0].commands().at(0).op,
         FrameOp::Draw(FrameDraw::Fill {
             transform: Affine::IDENTITY,
             ..
@@ -1114,11 +1114,11 @@ fn mask_definitions_reuse_local_id_and_independent_transform_and_stack() {
     let (root, root_local) = frame.drawing().recording(origin).unwrap();
     let (mask, mask_local) = frame
         .drawing()
-        .recording(frame.masks()[&0].commands[0].origin)
+        .recording(frame.masks()[&0].commands().at(0).origin)
         .unwrap();
     let (nested, nested_local) = frame
         .drawing()
-        .recording(frame.masks()[&1].commands[0].origin)
+        .recording(frame.masks()[&1].commands().at(0).origin)
         .unwrap();
     assert_eq!(root_local, mask_local);
     assert_eq!(mask_local, nested_local);
@@ -1138,7 +1138,7 @@ fn mask_definitions_reuse_local_id_and_independent_transform_and_stack() {
         next.drawing().recording(origin)
     );
     for id in [0, 1] {
-        let origin = frame.masks()[&id].commands[0].origin;
+        let origin = frame.masks()[&id].commands().at(0).origin;
         assert_eq!(
             frame.drawing().recording(origin),
             next.drawing().recording(origin)
@@ -1241,7 +1241,7 @@ fn large_path_gradient_glyph_variation_dash_and_utf8_resume_then_retire() {
         .commands()
         .iter()
         .find_map(|c| {
-            if let FrameOp::PushContext(c) = &c.op {
+            if let FrameOp::PushContext(c) = c.op {
                 Some(c)
             } else {
                 None
@@ -1256,7 +1256,7 @@ fn large_path_gradient_glyph_variation_dash_and_utf8_resume_then_retire() {
         .commands()
         .iter()
         .find_map(|c| {
-            if let FrameOp::Draw(FrameDraw::GlyphRun(g)) = &c.op {
+            if let FrameOp::Draw(FrameDraw::GlyphRun(g)) = c.op {
                 Some(g)
             } else {
                 None
@@ -1390,7 +1390,7 @@ fn large_scene_and_nested_masks_use_growing_stacks_and_small_work_slices() {
     );
     assert_eq!(frame.masks().len(), 96);
     assert_eq!(
-        frame.masks().last_key_value().unwrap().1.commands.len(),
+        frame.masks().last_key_value().unwrap().1.commands().len(),
         4097
     );
     assert_eq!(pool.usage().bytes, frame.accounted_bytes());
@@ -1445,7 +1445,7 @@ fn ink_bounds_cover_stroke_aa_at_dpi_and_finite_overflow_is_unbounded() {
             .commands()
             .iter()
             .find_map(|c| {
-                if let FrameOp::PushGroup(g) = &c.op {
+                if let FrameOp::PushGroup(g) = c.op {
                     Some(g)
                 } else {
                     None
@@ -1566,7 +1566,7 @@ fn actual_parley_label_glyphs_are_copied_without_reshaping() {
         .commands()
         .iter()
         .filter_map(|c| {
-            if let FrameOp::Draw(FrameDraw::GlyphRun(g)) = &c.op {
+            if let FrameOp::Draw(FrameDraw::GlyphRun(g)) = c.op {
                 assert_eq!(g.font, handle);
                 Some((
                     g.glyphs.clone(),
@@ -1673,11 +1673,11 @@ fn retained_subtree_is_balanced_independent_of_candidate_and_sibling_resources()
         "unrelated sibling resource must leave with the candidate"
     );
     let commands = retained.drawing().commands();
+    assert!(matches!(commands.get(0).unwrap().op, FrameOp::PushGroup(_)));
     assert!(matches!(
-        commands.first().unwrap().op,
-        FrameOp::PushGroup(_)
+        commands.iter().next_back().unwrap().op,
+        FrameOp::PopGroup
     ));
-    assert!(matches!(commands.last().unwrap().op, FrameOp::PopGroup));
     assert_eq!(
         commands
             .iter()
@@ -1719,7 +1719,7 @@ fn retained_subtree_is_balanced_independent_of_candidate_and_sibling_resources()
             .iter()
             .all(|command| restored.drawing().recording(command.origin).is_none())
     );
-    let FrameOp::PushGroup(group) = &restored.drawing().commands()[0].op else {
+    let FrameOp::PushGroup(group) = &restored.drawing().commands().at(0).op else {
         panic!("retained subtree must keep its group");
     };
     assert_eq!(group.composite.blend, BlendMode::Subtract);
@@ -1776,7 +1776,7 @@ fn retained_reusable_mask_copies_all_commands_with_tiny_steps() {
     }
     let retained = retaining.finish().unwrap();
     assert_eq!(retained.drawing().masks().len(), 1);
-    assert_eq!(retained.drawing().masks()[&0].commands.len(), 11);
+    assert_eq!(retained.drawing().masks()[&0].commands().len(), 11);
     assert!(
         largest_minimum > 512,
         "mask reference storage must request its allocation before proceeding"
@@ -1935,7 +1935,7 @@ fn retained_large_command_waits_for_payload_budget_then_owns_only_selected_copy(
     let path = frame
         .commands()
         .iter()
-        .find_map(|command| match &command.op {
+        .find_map(|command| match command.op {
             FrameOp::Draw(FrameDraw::Fill {
                 shape: Geometry::Path(path),
                 ..
@@ -1981,7 +1981,7 @@ fn retained_large_command_waits_for_payload_budget_then_owns_only_selected_copy(
     let FrameOp::Draw(FrameDraw::Fill {
         shape: Geometry::Path(path),
         ..
-    }) = &retained.drawing().commands()[1].op
+    }) = &retained.drawing().commands().at(1).op
     else {
         panic!("retained selected path")
     };

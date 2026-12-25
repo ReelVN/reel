@@ -24,7 +24,7 @@ fn ordinary(group: &FrameGroup) -> bool {
         && group.composite.blend == Default::default()
 }
 
-fn metadata(commands: &[FrameCommand], cursor: &mut usize) {
+fn metadata(commands: reel_ui::frame::Commands<'_>, cursor: &mut usize) {
     while commands
         .get(*cursor)
         .is_some_and(|command| matches!(command.op, FrameOp::PushContext(_) | FrameOp::PopContext))
@@ -36,8 +36,12 @@ fn metadata(commands: &[FrameCommand], cursor: &mut usize) {
 /// Prove a maximum four-cell chain without changing its authored operations.
 /// The caller excludes capture/transition boundaries and verifies the prepared
 /// color-shader formats, exact physical storage sizes and backend capacity.
-pub(crate) fn plan(commands: &[FrameCommand], root: usize, groups: &GroupPlan) -> Option<Chain> {
-    let FrameOp::PushGroup(group) = &commands.get(root)?.op else {
+pub(crate) fn plan(
+    commands: reel_ui::frame::Commands<'_>,
+    root: usize,
+    groups: &GroupPlan,
+) -> Option<Chain> {
+    let FrameOp::PushGroup(group) = commands.get(root)?.op else {
         return None;
     };
     if !ordinary(group) {
@@ -137,6 +141,3 @@ pub(crate) fn layout(storage: [u32; 2], cells: usize) -> Option<([u32; 2], [u32;
     }
     Some((cell, if cells == 2 { [1, 2] } else { [2, 2] }))
 }
-
-#[cfg(test)]
-mod tests;

@@ -102,7 +102,7 @@ fn frame() -> RenderFrame {
     let frame = build.finish().unwrap();
     let mut groups = 0;
     let mut pixels = 0;
-    for command in frame.commands() {
+    for command in frame.commands().iter() {
         if let FrameOp::PushGroup(group) = &command.op
             && let InkBounds::Rect(rect) = group.ink_bounds
         {

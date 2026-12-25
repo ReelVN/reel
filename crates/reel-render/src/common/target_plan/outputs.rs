@@ -40,7 +40,7 @@ impl Input<'_> {
             && super::super::effect_plan::shader(
                 current.cursor.drawing,
                 effect,
-                current.cursor.commands[push].origin.at,
+                current.cursor.commands.at(push).origin.at,
             )
             .is_ok_and(|shader| shader.descriptor.output == EffectType::Vec4)
         {

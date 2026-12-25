@@ -54,7 +54,7 @@ impl Plan {
     ) -> bool {
         let commands = drawing.commands();
         // The root is a completed source, not a deferred terminal shader.
-        let root = |entry: Entry| matches!(&commands[entry.push].op, FrameOp::PushGroup(group) if group.effect.is_none());
+        let root = |entry: Entry| matches!(commands.at(entry.push).op, FrameOp::PushGroup(group) if group.effect.is_none());
         if a.end - a.push != b.end - b.push || !root(a) || !root(b) {
             return false;
         }
@@ -65,7 +65,7 @@ impl Plan {
             {
                 return false;
             }
-            match (&commands[a].op, &commands[b].op) {
+            match (commands.at(a).op, commands.at(b).op) {
                 (FrameOp::PushGroup(a), FrameOp::PushGroup(b)) => same_group(a, b),
                 (FrameOp::PopGroup, FrameOp::PopGroup)
                 | (FrameOp::PushContext(_), FrameOp::PushContext(_))

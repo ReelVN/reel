@@ -138,7 +138,7 @@ impl<T> Stream<'_, T> {
         self.cursor.next = entry.resume - offset;
         #[cfg(feature = "profiling")]
         if let reel_ui::frame::FrameOp::PushGroup(producer) =
-            &self.cursor.drawing.commands()[entry.commands.start].op
+            self.cursor.drawing.commands().at(entry.commands.start).op
             && let Some(effect) = &producer.effect
         {
             record_hit(effect, true);
@@ -230,7 +230,7 @@ pub(crate) fn query<'a, T, C: Clone>(
     let Some(grid) = invocation(
         current.cursor.drawing,
         effect,
-        current.cursor.commands[push].origin.at,
+        current.cursor.commands.at(push).origin.at,
         grid,
         crop,
     )?

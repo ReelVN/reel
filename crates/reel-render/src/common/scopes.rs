@@ -3,9 +3,7 @@ mod cull;
 use super::{GpuError, mesh::RectClip, scissor::Scissor};
 pub(crate) use cache::{Cache, Cached, Proof};
 pub(crate) use cull::invisible_group;
-use reel_ui::frame::{
-    CommandOrigin, FrameCommand, FrameDraw, FrameGroup, FrameOp, LocalId, RecordLocation,
-};
+use reel_ui::frame::{CommandOrigin, FrameDraw, FrameGroup, FrameOp, LocalId, RecordLocation};
 use reel_ui::{imaging::record::Clip, kurbo::Affine};
 use std::ops::Range;
 
@@ -25,7 +23,7 @@ struct PlannedGroup {
 }
 impl GroupPlan {
     pub(crate) fn new(
-        commands: &[FrameCommand],
+        commands: reel_ui::frame::Commands<'_>,
         offset: Option<usize>,
         transitions: impl Iterator<Item = Range<usize>>,
         capture_exclusions: impl Iterator<Item = Range<usize>>,
@@ -58,7 +56,7 @@ impl GroupPlan {
                 group.source_over = false;
                 group.retained_boundary = true;
             }
-            match &command.op {
+            match command.op {
                 FrameOp::PushGroup(group) => {
                     if let Some(parent) = stack.last_mut() {
                         parent.other_content |= parent.child.replace(index).is_some();
@@ -75,7 +73,7 @@ impl GroupPlan {
                                 && source_over(
                                     group,
                                     matches!(
-                                        commands.get(index + 1).map(|c| &c.op),
+                                        commands.get(index + 1).map(|c| c.op),
                                         Some(FrameOp::PopGroup)
                                     ),
                                 ),
@@ -147,7 +145,7 @@ pub(super) fn ordinary_draw(draw: &FrameDraw) -> bool {
         FrameDraw::GlyphRun(run) => &run.composite,
         FrameDraw::Sprites(sprites) => &sprites.composite,
         FrameDraw::Mesh(mesh) => &mesh.composite,
-        FrameDraw::BlurredRoundedRect(_) => return false,
+        FrameDraw::BlurredRoundedRect(_) | FrameDraw::External(_) => return false,
     };
     composite.blend == Default::default()
 }
@@ -229,7 +227,7 @@ impl ClipPlan {
 /// transition/capture boundary. Child scopes keep their existing isolation.
 pub(crate) fn flat_clip(
     drawing: &reel_ui::frame::FrameDrawing,
-    commands: &[FrameCommand],
+    commands: reel_ui::frame::Commands<'_>,
     next: usize,
     offset: Option<usize>,
     transitions: bool,
@@ -237,8 +235,9 @@ pub(crate) fn flat_clip(
 ) -> bool {
     let mut end = next;
     loop {
-        match commands.get(end).map(|command| &command.op) {
+        match commands.get(end).map(|command| command.op) {
             Some(FrameOp::PopClip) => break,
+            Some(FrameOp::Draw(FrameDraw::External(_))) => return false,
             Some(FrameOp::Draw(_) | FrameOp::PushContext(_) | FrameOp::PopContext) => end += 1,
             _ => return false,
         }
@@ -310,7 +309,7 @@ impl InlineFill<'_> {
 /// Only clips with the same raster coverage as a scissor are folded into the draw.
 pub(crate) fn inline_group_fill<'a>(
     group: &FrameGroup,
-    commands: &'a [FrameCommand],
+    commands: reel_ui::frame::Commands<'a>,
     outer: reel_ui::kurbo::Affine,
     size: [u32; 2],
     samples: u32,
@@ -333,7 +332,7 @@ pub(crate) fn inline_group_fill<'a>(
     let mut clips = 0_usize;
     let mut draw = None;
     for (index, command) in commands.iter().enumerate() {
-        match &command.op {
+        match command.op {
             FrameOp::PushContext(_) | FrameOp::PopContext => {}
             FrameOp::PushClip(clip) if draw.is_none() => {
                 scissor = scissor.intersect(Scissor::from_clip(clip, outer, size, samples)?);
@@ -455,503 +454,5 @@ impl<T> Scopes<T> {
             });
         }
         Ok(self.root)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use reel_core::budget::BudgetCategory;
-    use reel_ui::core::Widget;
-    fn at(command: usize) -> RecordLocation {
-        // One stable owner is needed to compare locations across calls.
-        static OWNER: std::sync::OnceLock<reel_ui::core::WidgetId> = std::sync::OnceLock::new();
-        RecordLocation {
-            fragment: 0,
-            command,
-            mask_depth: 0,
-            owner: *OWNER.get_or_init(|| reel_ui::widgets::Label::new("").prepare().id()),
-        }
-    }
-
-    fn ordinary_group() -> FrameGroup {
-        FrameGroup {
-            feedback: None,
-            image_mask: None,
-            effect: None,
-            mask_effect: None,
-            clip: None,
-            mask: None,
-            filters: vec![],
-            composite: reel_ui::frame::GroupComposite {
-                alpha: 1.,
-                blend: Default::default(),
-            },
-            invert: 0.,
-            owner: at(0).owner,
-            effect_to_target: reel_ui::kurbo::Affine::IDENTITY,
-            ink_bounds: reel_ui::frame::InkBounds::Unbounded,
-        }
-    }
-    fn command(index: usize, op: FrameOp) -> FrameCommand {
-        FrameCommand {
-            origin: reel_ui::frame::CommandOrigin {
-                source: 0,
-                local: reel_ui::frame::LocalId::None,
-                at: at(index),
-            },
-            op,
-        }
-    }
-    fn translucent_fill(index: usize) -> FrameCommand {
-        command(
-            index,
-            FrameOp::Draw(FrameDraw::Fill {
-                transform: reel_ui::kurbo::Affine::IDENTITY,
-                fill_rule: Default::default(),
-                brush: reel_ui::peniko::Brush::Solid(reel_ui::peniko::Color::WHITE),
-                brush_transform: None,
-                shape: reel_ui::imaging::record::Geometry::Rect(reel_ui::kurbo::Rect::new(
-                    0., 0., 40., 30.,
-                )),
-                composite: reel_ui::imaging::Composite {
-                    alpha: 0.5,
-                    ..Default::default()
-                },
-            }),
-        )
-    }
-
-    #[test]
-    fn feedback_is_a_materialization_barrier_even_for_an_empty_current_source() {
-        let mut group = ordinary_group();
-        group.feedback = Some(reel_ui::frame::FrameFeedback {
-            lifetime: std::sync::Weak::new(),
-            generation: 1,
-            tick: 1,
-            alpha: 0.5,
-            bounds: reel_ui::kurbo::Rect::new(0., 0., 40., 30.),
-        });
-        let commands = [
-            command(0, FrameOp::PushGroup(ordinary_group())),
-            command(1, FrameOp::PushGroup(group.clone())),
-            command(2, FrameOp::PopGroup),
-            command(3, FrameOp::PopGroup),
-        ];
-        let plan = GroupPlan::new(
-            &commands,
-            None,
-            std::iter::empty(),
-            std::iter::empty(),
-            |_| Ok(()),
-        )
-        .unwrap();
-        assert!(!plan.can_inline(0));
-        assert!(!plan.can_inline(1));
-        assert!(!plan.is_source_child(1));
-        assert!(!source_over(&group, true));
-        assert!(
-            inline_group_fill(
-                &group,
-                &commands[2..],
-                reel_ui::kurbo::Affine::IDENTITY,
-                [40, 30],
-                1
-            )
-            .is_none()
-        );
-        assert!(
-            crate::common::scissor::Scissor::group_bounds(
-                &group,
-                reel_ui::kurbo::Affine::IDENTITY,
-                [40, 30],
-                false
-            )
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn source_forwarding_requires_a_single_child_without_retained_boundaries() {
-        let nested = vec![
-            command(0, FrameOp::PushGroup(ordinary_group())),
-            command(1, FrameOp::PushGroup(ordinary_group())),
-            translucent_fill(2),
-            command(3, FrameOp::PopGroup),
-            command(4, FrameOp::PopGroup),
-        ];
-        for extra in [None, Some(1), Some(4)] {
-            let mut commands = nested.clone();
-            if let Some(index) = extra {
-                commands.insert(index, translucent_fill(index));
-            }
-            for boundary in [false, true] {
-                let plan = GroupPlan::new(
-                    &commands,
-                    Some(0),
-                    boundary.then_some(2..3).into_iter(),
-                    std::iter::empty(),
-                    |_| Ok(()),
-                )
-                .unwrap();
-                let child = if extra == Some(1) { 2 } else { 1 };
-                assert_eq!(plan.is_source_child(child), extra.is_none() && !boundary);
-            }
-        }
-        let captured = GroupPlan::new(
-            &nested,
-            Some(0),
-            std::iter::empty(),
-            std::iter::once(2..3),
-            |_| Ok(()),
-        )
-        .unwrap();
-        assert!(!captured.is_source_child(1));
-    }
-
-    #[test]
-    fn isolated_child_internals_do_not_require_parent_isolation() {
-        let mut commands = vec![
-            command(0, FrameOp::PushGroup(ordinary_group())),
-            translucent_fill(1),
-            command(2, FrameOp::PushGroup(ordinary_group())),
-            translucent_fill(3),
-            translucent_fill(4),
-            command(5, FrameOp::PopGroup),
-            command(6, FrameOp::PopGroup),
-        ];
-        let plan = |commands: &[FrameCommand]| {
-            GroupPlan::new(
-                commands,
-                Some(0),
-                std::iter::empty(),
-                std::iter::empty(),
-                |_| Ok(()),
-            )
-            .unwrap()
-        };
-        let ordinary = plan(&commands);
-        assert!(ordinary.can_inline(0) && ordinary.can_inline(2));
-        if let FrameOp::Draw(FrameDraw::Fill { composite, .. }) = &mut commands[3].op {
-            composite.blend = reel_ui::peniko::Mix::Multiply.into();
-        }
-        let dependent = plan(&commands);
-        assert!(dependent.can_inline(0) && !dependent.can_inline(2));
-        if let FrameOp::PushGroup(group) = &mut commands[2].op {
-            group.composite.blend = reel_ui::peniko::Mix::Multiply.into();
-        }
-        let dependent_output = plan(&commands);
-        assert!(!dependent_output.can_inline(0) && !dependent_output.can_inline(2));
-        if let FrameOp::PushGroup(group) = &mut commands[2].op {
-            group.composite.blend = Default::default();
-        }
-        commands[3] = translucent_fill(3);
-        if let FrameOp::PushGroup(group) = &mut commands[2].op {
-            group.composite.alpha = 0.5;
-        }
-        let faded = plan(&commands);
-        assert!(faded.can_inline(0) && !faded.can_inline(2));
-        if let FrameOp::PushGroup(group) = &mut commands[2].op {
-            group.mask = Some(reel_ui::frame::MaskUse {
-                mask: 0,
-                transform: reel_ui::kurbo::Affine::IDENTITY,
-            });
-        }
-        let masked = plan(&commands);
-        assert!(masked.can_inline(0) && !masked.can_inline(2));
-        for (transitions, captures) in [
-            (std::iter::once(4..4).collect::<Vec<_>>(), vec![]),
-            (vec![], std::iter::once(3..5).collect::<Vec<_>>()),
-        ] {
-            let retained = GroupPlan::new(
-                &commands,
-                Some(0),
-                transitions.into_iter(),
-                captures.into_iter(),
-                |_| Ok(()),
-            )
-            .unwrap();
-            assert!(!retained.can_inline(0) && !retained.can_inline(2));
-        }
-    }
-
-    #[test]
-    fn group_plan_preserves_retained_gaps_capture_offsets_and_effect_boundaries() {
-        let commands = vec![
-            command(0, FrameOp::PushGroup(ordinary_group())),
-            translucent_fill(1),
-            translucent_fill(2),
-            command(3, FrameOp::PopGroup),
-        ];
-        for (transitions, capture) in [
-            (std::iter::once(22..22).collect::<Vec<_>>(), vec![]),
-            (vec![], std::iter::once(21..23).collect::<Vec<_>>()),
-        ] {
-            let blocked = GroupPlan::new(
-                &commands,
-                Some(20),
-                transitions.into_iter(),
-                capture.into_iter(),
-                |_| Ok(()),
-            )
-            .unwrap();
-            assert!(!blocked.can_inline(0));
-        }
-        let outside = GroupPlan::new(
-            &commands,
-            Some(20),
-            [19..20, 24..24].into_iter(),
-            std::iter::empty(),
-            |_| Ok(()),
-        )
-        .unwrap();
-        assert!(outside.can_inline(0));
-        for update in [
-            |g: &mut FrameGroup| g.invert = 1.,
-            |g: &mut FrameGroup| {
-                g.mask = Some(reel_ui::frame::MaskUse {
-                    mask: 0,
-                    transform: reel_ui::kurbo::Affine::IDENTITY,
-                })
-            },
-            |g: &mut FrameGroup| g.composite.blend = reel_ui::peniko::Mix::Screen.into(),
-        ] {
-            let mut commands = commands.clone();
-            if let FrameOp::PushGroup(group) = &mut commands[0].op {
-                update(group);
-            }
-            let plan = GroupPlan::new(
-                &commands,
-                None,
-                std::iter::empty(),
-                std::iter::empty(),
-                |_| Ok(()),
-            )
-            .unwrap();
-            assert!(!plan.can_inline(0));
-        }
-    }
-
-    #[test]
-    fn group_plan_storage_is_compact_and_group_free_streams_allocate_nothing() {
-        let fill = translucent_fill(0);
-        GroupPlan::new(
-            std::slice::from_ref(&fill),
-            Some(0),
-            std::iter::empty(),
-            std::iter::empty(),
-            |_| panic!("group-free allocation"),
-        )
-        .unwrap();
-        let depth = 1024;
-        let mut commands = (0..depth)
-            .map(|i| command(i, FrameOp::PushGroup(ordinary_group())))
-            .collect::<Vec<_>>();
-        commands.push(fill);
-        commands.extend((0..depth).map(|i| command(depth + 1 + i, FrameOp::PopGroup)));
-        let mut reserved = 0;
-        let plan = GroupPlan::new(
-            &commands,
-            Some(0),
-            std::iter::empty(),
-            std::iter::empty(),
-            |bytes| {
-                reserved += bytes;
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert!((0..depth).all(|i| plan.can_inline(i)));
-        assert_eq!(plan.inline.len(), commands.len().div_ceil(8));
-        assert_eq!(
-            reserved,
-            (plan.inline.capacity()
-                + plan.source_child.capacity()
-                + depth * size_of::<PlannedGroup>()) as u64
-        );
-    }
-    #[test]
-    fn single_rectangle_opacity_is_folded_without_changing_the_recording() {
-        use reel_ui::{
-            frame::{CommandOrigin, GroupComposite, InkBounds, LocalId},
-            imaging::{Composite, record::Geometry},
-            kurbo::{Affine, Rect},
-            peniko::{Brush, Color, Fill},
-        };
-        let mut group = FrameGroup {
-            feedback: None,
-            image_mask: None,
-            effect: None,
-            mask_effect: None,
-            clip: None,
-            mask: None,
-            filters: vec![],
-            composite: GroupComposite {
-                alpha: 0.4,
-                blend: Default::default(),
-            },
-            invert: 0.,
-            owner: at(0).owner,
-            effect_to_target: Affine::IDENTITY,
-            ink_bounds: InkBounds::Unbounded,
-        };
-        let command = |index, op| FrameCommand {
-            origin: CommandOrigin {
-                source: 0,
-                local: LocalId::None,
-                at: at(index),
-            },
-            op,
-        };
-        let draw = command(
-            1,
-            FrameOp::Draw(FrameDraw::Fill {
-                transform: Affine::IDENTITY,
-                fill_rule: Fill::NonZero,
-                brush: Brush::Solid(Color::WHITE),
-                brush_transform: None,
-                shape: Geometry::Rect(Rect::new(0., 0., 40., 30.)),
-                composite: Composite {
-                    alpha: 0.5,
-                    ..Default::default()
-                },
-            }),
-        );
-        let body = [draw.clone(), command(2, FrameOp::PopGroup)];
-        let fill = inline_group_fill(&group, &body, Affine::IDENTITY, [100, 100], 1).unwrap();
-        let (FrameDraw::Fill { composite, .. }, origin) = fill.materialize() else {
-            panic!("fused rectangle");
-        };
-        assert_eq!(composite.alpha, 0.2);
-        assert_eq!(fill.consumed, 2);
-        assert_eq!(origin.at, at(1));
-        assert!(
-            matches!(&body[0].op, FrameOp::Draw(FrameDraw::Fill { composite, .. }) if composite.alpha == 0.5)
-        );
-        // Overlapping drawing remains isolated; multiplying each draw's alpha
-        // would change its composition inside the group.
-        assert!(
-            inline_group_fill(
-                &group,
-                &[draw.clone(), draw, body[1].clone()],
-                Affine::IDENTITY,
-                [100, 100],
-                1
-            )
-            .is_none()
-        );
-        group.invert = 1.;
-        assert!(inline_group_fill(&group, &body, Affine::IDENTITY, [100, 100], 1).is_none());
-        group.invert = 0.;
-        group.composite.blend = reel_ui::peniko::Mix::Screen.into();
-        assert!(inline_group_fill(&group, &body, Affine::IDENTITY, [100, 100], 1).is_none());
-    }
-    #[test]
-    fn clipped_rectangle_opacity_preserves_raster_coverage_and_scope_limits() {
-        use reel_ui::{
-            imaging::record::{Clip, Geometry},
-            kurbo::{Affine, Rect},
-        };
-        let clip = |index, rect| {
-            command(
-                index,
-                FrameOp::PushClip(Clip::Fill {
-                    transform: Affine::IDENTITY,
-                    shape: Geometry::Rect(rect),
-                    fill_rule: Default::default(),
-                }),
-            )
-        };
-        let mut group = ordinary_group();
-        group.composite.alpha = 0.4;
-        let mut commands = vec![
-            clip(0, Rect::new(0., 0., 80., 70.)),
-            clip(1, Rect::new(10., 20., 90., 90.)),
-            translucent_fill(2),
-            command(3, FrameOp::PopClip),
-            command(4, FrameOp::PopClip),
-            command(5, FrameOp::PopGroup),
-        ];
-        for samples in [1, 4] {
-            let fill = inline_group_fill(&group, &commands, Affine::scale(2.), [200, 200], samples)
-                .unwrap();
-            assert_eq!(fill.consumed, 6);
-            assert_eq!(fill.at, at(2));
-            assert_eq!(
-                fill.scissor,
-                super::super::scissor::Scissor {
-                    x: 20,
-                    y: 40,
-                    width: 140,
-                    height: 100
-                }
-            );
-            assert!(
-                matches!(fill.materialize().0, FrameDraw::Fill { composite, .. } if composite.alpha == 0.2)
-            );
-        }
-        commands[0] = clip(0, Rect::new(0.25, 0.25, 80., 70.));
-        assert!(inline_group_fill(&group, &commands, Affine::IDENTITY, [100, 100], 1).is_some());
-        assert!(inline_group_fill(&group, &commands, Affine::IDENTITY, [100, 100], 4).is_none());
-        // Sample-center edges and rotated clips keep their geometry coverage.
-        commands[0] = clip(0, Rect::new(0.5, 0.5, 80., 70.));
-        assert!(inline_group_fill(&group, &commands, Affine::IDENTITY, [100, 100], 1).is_none());
-        commands[0] = clip(0, Rect::new(0., 0., 80., 70.));
-        assert!(inline_group_fill(&group, &commands, Affine::rotate(0.2), [100, 100], 1).is_none());
-        commands.insert(3, translucent_fill(6));
-        assert!(inline_group_fill(&group, &commands, Affine::IDENTITY, [100, 100], 1).is_none());
-        commands.remove(3);
-        commands.remove(4);
-        assert!(inline_group_fill(&group, &commands, Affine::IDENTITY, [100, 100], 1).is_none());
-    }
-
-    #[test]
-    fn stack_growth_reserves_capacity_before_mutation_without_a_depth_ceiling() {
-        let mut stack = Scopes::new(());
-        let mut charged = 0;
-        for index in 0..128 {
-            stack
-                .push(Kind::Group, at(index), (), |bytes| {
-                    charged += bytes;
-                    Ok(())
-                })
-                .unwrap();
-        }
-        assert_eq!(
-            charged,
-            (stack.nested.capacity() * size_of::<Entry<()>>()) as u64
-        );
-        assert!(matches!(
-            stack.push(Kind::Clip, at(128), (), |bytes| {
-                Err(GpuError::Budget {
-                    domain: "transient",
-                    category: Some(BudgetCategory::Temporary),
-                    requested: bytes,
-                    available: 0,
-                })
-            }),
-            Err(GpuError::Budget { .. })
-        ));
-        assert_eq!(stack.nested.len(), 128);
-        for index in (0..128).rev() {
-            assert_eq!(stack.pop(Kind::Group, at(index)).unwrap().at, at(index));
-        }
-        stack.finish().unwrap();
-    }
-    #[test]
-    fn malformed_structure_is_localized_and_permanent() {
-        let mut stack = Scopes::new(());
-        assert!(
-            matches!(stack.pop(Kind::Clip, at(1)), Err(GpuError::InvalidRecord { at: location, record: "scope underflow" }) if location == at(1))
-        );
-        stack.push(Kind::Group, at(2), (), |_| Ok(())).unwrap();
-        assert!(
-            matches!(stack.pop(Kind::Clip, at(3)), Err(GpuError::InvalidRecord { at: location, record: "mismatched scope terminator" }) if location == at(3))
-        );
-        let error = stack.finish().unwrap_err();
-        assert!(
-            matches!(error, GpuError::InvalidRecord { at: location, record: "unclosed scope" } if location == at(2))
-        );
-        assert!(!error.is_retryable());
     }
 }

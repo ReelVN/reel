@@ -130,14 +130,18 @@ fn early_lookup_requires_complete_ordered_image_sources() {
                                 .is_none()
                         );
                     }
-                    if drawing.commands()[start + 1..index]
+                    if drawing
+                        .commands()
+                        .slice(start + 1..index)
                         .iter()
                         .any(|c| matches!(c.op, FrameOp::PushGroup(_)))
                     {
                         assert!(probe.is_some());
                         assert_eq!(source_end(drawing.commands(), start), Some(index + 1));
                         // A prefix ending at a child's close is not the full source.
-                        let first = drawing.commands()[start + 1..index]
+                        let first = drawing
+                            .commands()
+                            .slice(start + 1..index)
                             .iter()
                             .position(|c| matches!(c.op, FrameOp::PopGroup))
                             .unwrap();
@@ -225,9 +229,7 @@ pub(super) fn probe(effect: &FrameEffect, grid: Grid, scene: Arc<Scene>) -> Prob
 }
 #[test]
 fn image_projection_compares_actual_source_raster_and_appearance() {
-    use reel_ui::frame::{
-        ImageAlphaLayout, ImageAppearance, ImageColorAdjustment, ImageColorGradient,
-    };
+    use reel_ui::frame::{ImageAlphaLayout, ImageAppearance, ImageColorAdjustment, ImageColorGradient};
     let brush = ImageBrush {
         image: FrameImage {
             resource: ResourceHandle {

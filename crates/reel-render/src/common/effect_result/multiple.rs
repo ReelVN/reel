@@ -10,7 +10,7 @@ pub(super) enum Images<'a> {
 #[derive(Clone)]
 pub(super) struct Recipe<'a> {
     drawing: &'a FrameDrawing,
-    commands: &'a [FrameCommand],
+    commands: reel_ui::frame::Commands<'a>,
     owner: u64,
     outer: Affine,
     size: [u32; 2],
@@ -102,7 +102,7 @@ impl Images<'_> {
     }
 }
 impl Recipe<'_> {
-    fn record(&self, command: &FrameCommand) -> Option<Recording> {
+    fn record(&self, command: reel_ui::frame::CommandRef<'_>) -> Option<Recording> {
         let FrameOp::Draw(
             draw @ FrameDraw::Fill {
                 transform,
@@ -139,17 +139,17 @@ pub(super) fn probe<'a>(
     mut grid: Grid,
     uncropped: bool,
 ) -> Option<Probe<'a>> {
-    let commands = drawing.commands().get(range)?;
-    let FrameOp::PushGroup(group) = &commands.first()?.op else {
+    let commands = drawing.commands().slice(range);
+    let FrameOp::PushGroup(group) = &commands.get(0)?.op else {
         return None;
     };
-    if group.mask.is_some() || !matches!(commands.last()?.op, FrameOp::PopGroup) {
+    if group.mask.is_some() || !matches!(commands.iter().next_back()?.op, FrameOp::PopGroup) {
         return None;
     }
     let outer = Affine::new(grid.source_transform.map(f64::from_bits));
     let mut recipe = Recipe {
         drawing,
-        commands: &commands[1..commands.len() - 1],
+        commands: commands.slice(1..commands.len() - 1),
         owner: group.owner.to_raw(),
         outer,
         size: grid.source_size,
@@ -159,7 +159,7 @@ pub(super) fn probe<'a>(
     };
     let mut depth = 1;
     let mut closing = false;
-    for command in recipe.commands {
+    for command in recipe.commands.iter() {
         match &command.op {
             FrameOp::PushContext(_) | FrameOp::PopContext => {}
             FrameOp::PushGroup(group) if recipe.count == 0 && scopes::source_over(group, false) => {

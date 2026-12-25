@@ -1,5 +1,49 @@
 //! Snapshot adapters for portable drawing types supplied by Imaging.
 use super::*;
+
+pub(super) fn save_clip<C: std::borrow::Borrow<Clip>, S: Serializer>(
+    clip: &C,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    ClipDef::serialize(clip.borrow(), serializer)
+}
+
+pub(super) fn load_clip<'de, C: From<Clip>, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<C, D::Error> {
+    ClipDef::deserialize(deserializer).map(C::from)
+}
+
+// Files carry payloads in command order. Payload indices never cross the wire.
+impl Serialize for Buffer {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.view().iter())
+    }
+}
+
+impl<'de> Deserialize<'de> for Buffer {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        use serde::de::{Error, SeqAccess, Visitor};
+        struct Stream;
+        impl<'de> Visitor<'de> for Stream {
+            type Value = Buffer;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a drawing command sequence")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Buffer, A::Error> {
+                let mut commands = Buffer::default();
+                while let Some(command) = seq.next_element()? {
+                    if commands.ops.len() == u32::MAX as usize {
+                        return Err(A::Error::custom("too many drawing commands"));
+                    }
+                    commands.push(command);
+                }
+                Ok(commands)
+            }
+        }
+        de.deserialize_seq(Stream)
+    }
+}
 use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeSeq};
 
 pub(super) fn origin() -> CommandOrigin {

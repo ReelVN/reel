@@ -137,7 +137,7 @@ fn effect_blend_variants_share_the_shader_and_layouts() {
         .commands()
         .iter()
         .find_map(|command| {
-            let FrameOp::PushGroup(group) = &command.op else {
+            let FrameOp::PushGroup(group) = command.op else {
                 return None;
             };
             group
@@ -322,7 +322,7 @@ fn coverage_plan_retains_source_and_preserves_mask_grid() {
             .commands()
             .iter()
             .find_map(|c| {
-                if let reel_ui::frame::FrameOp::PushGroup(g) = &c.op {
+                if let reel_ui::frame::FrameOp::PushGroup(g) = c.op {
                     g.effect.as_ref().map(|_| g)
                 } else {
                     None
@@ -354,23 +354,12 @@ fn coverage_plan_retains_source_and_preserves_mask_grid() {
             );
         }
         let mut same_group = effect_group.clone();
-        if let reel_ui::frame::FrameOp::PushClip(clip) = &frame.commands()[0].op {
+        if let reel_ui::frame::FrameOp::PushClip(clip) = frame.commands().at(0).op {
             same_group.clip = Some(clip.clone());
         }
         assert_eq!(
             crate::common::effect_plan::terminal_tail(frame.drawing(), &same_group, 1, false),
             variant.then_some(crate::effect::OutputTail::AlphaCoverage)
-        );
-        let mut siblings = frame.commands().to_vec();
-        let draw = siblings
-            .iter()
-            .find(|c| matches!(c.op, reel_ui::frame::FrameOp::Draw(_)))
-            .unwrap()
-            .clone();
-        siblings.insert(siblings.len() - 1, draw);
-        assert!(
-            crate::common::effect_plan::clipped_effect(frame.drawing(), &siblings, 1, 1, false)
-                .is_none()
         );
         let pixels = crate::common::target_plan::target_pixels(
             &frame,

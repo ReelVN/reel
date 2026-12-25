@@ -50,7 +50,7 @@ pub(crate) fn collect<'a>(
     let mut drawings = Vec::new();
     let mut visited_drawings = HashSet::new();
     for frame in frames {
-        let at = frame.commands().first().map_or(
+        let at = frame.commands().get(0).map_or(
             RecordLocation {
                 fragment: 0,
                 command: 0,
@@ -120,7 +120,7 @@ pub(crate) fn collect<'a>(
                     index = (end - offset).min(commands.len());
                     continue;
                 }
-                let command = &commands[index];
+                let command = commands.at(index);
                 index += 1;
                 if let Some(offset) = offset
                     && !selection.selected(frame, offset + index - 1)
@@ -128,7 +128,7 @@ pub(crate) fn collect<'a>(
                     continue;
                 }
                 let at = command.origin.at;
-                let handles: &[ResourceHandle] = match &command.op {
+                let handles: &[ResourceHandle] = match command.op {
                     FrameOp::Draw(
                         FrameDraw::Fill {
                             brush: Brush::Image(brush),
@@ -165,7 +165,7 @@ pub(crate) fn collect<'a>(
                                     at,
                                     record: "missing mask",
                                 })?;
-                            push_stack(&mut streams, (&definition.commands, None), &mut reserve)?;
+                            push_stack(&mut streams, (definition.commands(), None), &mut reserve)?;
                         }
                         if let Some(mask) = &group.image_mask {
                             push_stack(

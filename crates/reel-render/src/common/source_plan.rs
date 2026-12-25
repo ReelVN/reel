@@ -165,7 +165,7 @@ fn ordinary(group: &FrameGroup) -> bool {
         || group.composite.blend != Default::default()
         || group.invert != 0.)
 }
-fn scope_end(commands: &[reel_ui::frame::FrameCommand], push: usize) -> Option<usize> {
+fn scope_end(commands: reel_ui::frame::Commands<'_>, push: usize) -> Option<usize> {
     let mut depth = 1;
     for (index, command) in commands.iter().enumerate().skip(push + 1) {
         match command.op {

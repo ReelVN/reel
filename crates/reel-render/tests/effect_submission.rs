@@ -272,7 +272,7 @@ fn frames_with_chain(
         let group = frame
             .commands()
             .iter()
-            .find_map(|command| match &command.op {
+            .find_map(|command| match command.op {
                 FrameOp::PushGroup(group)
                     if group.effect.is_some() || group.mask_effect.is_some() =>
                 {

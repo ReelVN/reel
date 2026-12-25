@@ -43,11 +43,11 @@ impl<'a> Layers<'a> {
 }
 
 fn group<'a>(drawing: &'a FrameDrawing, range: &Range<usize>) -> Option<&'a FrameGroup> {
-    let commands = drawing.commands().get(range.clone())?;
-    let FrameOp::PushGroup(group) = &commands.first()?.op else {
+    let commands = drawing.commands().slice(range.clone());
+    let FrameOp::PushGroup(group) = &commands.get(0)?.op else {
         return None;
     };
-    matches!(commands.last()?.op, FrameOp::PopGroup).then_some(group)
+    matches!(commands.iter().next_back()?.op, FrameOp::PopGroup).then_some(group)
 }
 
 fn sole_child(
@@ -98,7 +98,7 @@ pub(crate) fn source<'a>(
     storage_size: &dyn Fn([u32; 2]) -> [u32; 2],
     pool: &BudgetPool,
 ) -> Option<SourceProof<'a>> {
-    if crate::common::feedback::contains(drawing.commands().get(commands.clone())?)
+    if crate::common::feedback::contains(drawing.commands().slice(commands.clone()))
         || crate::common::scopes::intersects_transition(drawing, commands.clone())
     {
         return None;

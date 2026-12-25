@@ -51,7 +51,7 @@ pub(super) fn macro_source(
     std::iter::once(root)
         .chain(chain.effects[..chain.count].iter().copied())
         .all(|push| {
-            let command = &drawing.commands()[push];
+            let command = drawing.commands().at(push);
             let FrameOp::PushGroup(group) = &command.op else {
                 return false;
             };

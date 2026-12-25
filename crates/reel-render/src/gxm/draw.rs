@@ -582,6 +582,12 @@ impl Context<'_> {
                     brush.sampler.quality,
                 );
             }
+            FrameDraw::External(_) => {
+                return Err(GpuError::Unsupported {
+                    at,
+                    record: "external producer",
+                });
+            }
             FrameDraw::BlurredRoundedRect(_) => {
                 return Err(GpuError::Unsupported {
                     at,
@@ -723,10 +729,10 @@ impl Context<'_> {
     pub fn image_batch(
         &mut self,
         target: &Target,
-        commands: &[reel_ui::frame::FrameCommand],
+        commands: reel_ui::frame::Commands<'_>,
         outer: Affine,
     ) -> Result<usize, GpuError> {
-        let Some(first) = commands.first() else {
+        let Some(first) = commands.get(0) else {
             return Ok(0);
         };
         let FrameOp::Draw(FrameDraw::Fill {
@@ -734,7 +740,7 @@ impl Context<'_> {
             brush: Brush::Image(first_brush),
             composite: first_composite,
             ..
-        }) = &first.op
+        }) = first.op
         else {
             return Ok(0);
         };
@@ -751,7 +757,7 @@ impl Context<'_> {
         ];
         let mut mesh = mesh::Mesh::new(self.mesh_allocation());
         let mut count = 0;
-        for command in commands {
+        for command in commands.iter() {
             let FrameOp::Draw(FrameDraw::Fill {
                 transform,
                 shape: reel_ui::imaging::record::Geometry::Rect(rect),
@@ -759,7 +765,7 @@ impl Context<'_> {
                 brush_transform,
                 composite,
                 ..
-            }) = &command.op
+            }) = command.op
             else {
                 break;
             };

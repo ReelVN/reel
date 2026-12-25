@@ -9,8 +9,8 @@ use super::{
 use reel_core::budget::{BudgetPool, BudgetTicket};
 use reel_ui::bridge::CandidateKey;
 use reel_ui::frame::{
-    FrameCommand, FrameDraw, FrameDrawing, FrameOp, LocalId, RecordingSource, RenderFrame,
-    RetainedScene, SceneTransition,
+    FrameDraw, FrameDrawing, FrameOp, LocalId, RecordingSource, RenderFrame, RetainedScene,
+    SceneTransition,
 };
 use std::{
     ops::Range,
@@ -65,10 +65,10 @@ impl Drop for Key {
 }
 #[derive(serde::Serialize)]
 enum PaintDependency<'a> {
-    Raw(&'a FrameOp),
+    Raw(reel_ui::frame::OpRef<'a>),
     Recording(usize, Projection<'a>),
     Context,
-    Feedback(&'a FrameOp, u64, u64, f32, usize, [f64; 4]),
+    Feedback(reel_ui::frame::OpRef<'a>, u64, u64, f32, usize, [f64; 4]),
 }
 #[derive(serde::Serialize)]
 enum Projection<'a> {
@@ -81,7 +81,7 @@ enum Projection<'a> {
         font: Option<reel_ui::resources::ResourceHandle>,
     },
 }
-fn projection(command: &FrameCommand) -> Option<Projection<'_>> {
+fn projection(command: reel_ui::frame::CommandRef<'_>) -> Option<Projection<'_>> {
     use reel_ui::{imaging::record::Clip, peniko::Brush};
     fn image(
         brush: &reel_ui::frame::FrameBrush,
@@ -92,7 +92,7 @@ fn projection(command: &FrameCommand) -> Option<Projection<'_>> {
             None
         }
     }
-    Some(match &command.op {
+    Some(match command.op {
         FrameOp::PushClip(Clip::Fill { transform, .. } | Clip::Stroke { transform, .. }) => {
             Projection::Clip(transform.as_coeffs())
         }
@@ -176,7 +176,7 @@ impl Key {
             .iter()
             .position(|candidate| std::ptr::eq(candidate, transition))
             .expect("retained dependency belongs to this drawing");
-        let prefix = &drawing.commands()[..transition.commands.start];
+        let prefix = drawing.commands().slice(..transition.commands.start);
         let paths = prefix
             .iter()
             .filter_map(|command| drawing.recording(command.origin))
@@ -208,12 +208,12 @@ impl Key {
                 if matches!(command.op, FrameOp::PushContext(_) | FrameOp::PopContext) {
                     return PaintDependency::Context;
                 }
-                if let FrameOp::PushGroup(group) = &command.op
+                if let FrameOp::PushGroup(group) = command.op
                     && let Some(feedback) = &group.feedback
                 {
                     let b = feedback.bounds;
                     return PaintDependency::Feedback(
-                        &command.op,
+                        command.op,
                         feedback.generation,
                         feedback.tick,
                         feedback.alpha,
@@ -228,7 +228,7 @@ impl Key {
                     recordings.push((source.clone(), local));
                     PaintDependency::Recording(index, projection)
                 } else {
-                    PaintDependency::Raw(&command.op)
+                    PaintDependency::Raw(command.op)
                 }
             })
             .collect::<Vec<_>>();

@@ -336,7 +336,7 @@ fn recorded_two_three_four_effect_chains_keep_only_the_parent_ordinary_target() 
             Key::new(frame.drawing(), frame.commands(), entry.key.root)
         );
         assert!(matches!(
-            frame.commands()[entry.key.root].op,
+            frame.commands().at(entry.key.root).op,
             FrameOp::PushGroup(_)
         ));
         let mut stack = Vec::new();
@@ -349,7 +349,7 @@ fn recorded_two_three_four_effect_chains_keep_only_the_parent_ordinary_target() 
                     if push == entry.key.root {
                         break;
                     }
-                    if matches!(&frame.commands()[push].op, FrameOp::PushGroup(group) if group.effect.is_some())
+                    if matches!(frame.commands().at(push).op, FrameOp::PushGroup(group) if group.effect.is_some())
                     {
                         completed.push(push);
                     }

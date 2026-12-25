@@ -374,7 +374,7 @@ fn scalar_masks_keep_two_local_sources_and_project_plain_groups_into_the_parent(
             let group = frame
                 .commands()
                 .iter()
-                .find_map(|command| match &command.op {
+                .find_map(|command| match command.op {
                     FrameOp::PushGroup(group) if group.mask_effect.is_some() => Some(group),
                     _ => None,
                 })
@@ -602,7 +602,7 @@ fn interleaved_parent_draw_replays_between_sources_and_counts_switch_peak_tradeo
     let parent_draw = entries[0].end..entries[1].push;
     let expected_draws: Vec<_> = parent_draw
         .clone()
-        .filter(|index| matches!(frame.commands()[*index].op, FrameOp::Draw(_)))
+        .filter(|index| matches!(frame.commands().at(*index).op, FrameOp::Draw(_)))
         .collect();
     assert_eq!(expected_draws.len(), 1);
     assert!(expected_draws.iter().all(|&index| plan.defer_draw(index)));
@@ -693,7 +693,7 @@ fn inline_parent_before_the_first_deferred_draw_keeps_its_draw_in_the_tape() {
         .collect();
     assert_eq!(entries.len(), 2);
     let expected: Vec<_> = (entries[0].end..entries[1].push)
-        .filter(|&index| matches!(frame.commands()[index].op, FrameOp::Draw(_)))
+        .filter(|&index| matches!(frame.commands().at(index).op, FrameOp::Draw(_)))
         .collect();
     assert_eq!(expected.len(), 1);
     let mut cursor = plan.parent_cursor(entries[0].push);

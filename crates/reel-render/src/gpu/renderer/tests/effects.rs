@@ -455,7 +455,7 @@ fn prepared_effect_inputs_defer_ancestors_and_replace_exact_budget_scratch() {
     let mut last_input = None;
     let mut first_token = None;
     for &push in nodes.iter().rev() {
-        let FrameOp::PushGroup(group) = &frame.commands()[push].op else {
+        let FrameOp::PushGroup(group) = frame.commands().at(push).op else {
             unreachable!()
         };
         let effect = group.effect.as_ref().unwrap();
@@ -486,7 +486,7 @@ fn prepared_effect_inputs_defer_ancestors_and_replace_exact_budget_scratch() {
     let (tail_source, tail_push, tail_token, tail) = last_input.unwrap();
     subject.effect_results.release_outputs();
     let first_push = *nodes.last().unwrap();
-    let FrameOp::PushGroup(first_group) = &frame.commands()[first_push].op else {
+    let FrameOp::PushGroup(first_group) = frame.commands().at(first_push).op else {
         unreachable!()
     };
     let first_effect = first_group.effect.as_ref().unwrap();
@@ -532,7 +532,7 @@ fn prepared_effect_inputs_defer_ancestors_and_replace_exact_budget_scratch() {
     // Restore only the last early-reusable materialization. The complete
     // original scratch fits exactly; adding its pixels without pruning cannot.
     subject.effect_results.release_outputs();
-    let FrameOp::PushGroup(tail_group) = &frame.commands()[tail_push].op else {
+    let FrameOp::PushGroup(tail_group) = frame.commands().at(tail_push).op else {
         unreachable!()
     };
     let tail_effect = tail_group.effect.as_ref().unwrap();

@@ -80,7 +80,7 @@ impl<'a> Cursor<'a> {
         selection: &retained::Plan,
         schedule: Option<&'plan offscreen::Plan>,
     ) -> GroupStep<'a, 'plan> {
-        let body = &self.commands[self.next..];
+        let body = self.commands.slice(self.next..);
         let push = self.next - 1;
         if let Some(consumed) = scopes::invisible_group(
             group,

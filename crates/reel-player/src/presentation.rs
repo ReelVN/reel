@@ -366,7 +366,9 @@ impl<R> Presentation<R> {
             {
                 self.demand.presented(draw);
                 if accepted {
-                    self.accepted_frame = Some(candidate.frame);
+                    if let Some(previous) = self.accepted_frame.replace(candidate.frame) {
+                        self.bridge.recycle(previous);
+                    }
                     outcome.accepted = candidate.receipt;
                 }
             }

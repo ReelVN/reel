@@ -277,7 +277,7 @@ fn cursor_source_and_asb_use_ordinary_image_resource_leases_after_owner_drop() {
     for story in support::project_and_asb(source, "cursor-images.aside") {
         let frame = render_at(story, &assets, true);
         let mut count = 0;
-        for command in frame.commands() {
+        for command in frame.commands().iter() {
             if let FrameOp::Draw(FrameDraw::Fill {
                 brush: Brush::Image(image),
                 ..

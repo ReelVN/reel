@@ -10,7 +10,7 @@ use reel_ui::kurbo::Affine;
 /// Retained and capture boundaries keep their independent materialization.
 pub(crate) fn invisible_group(
     group: &FrameGroup,
-    body: &[FrameCommand],
+    body: reel_ui::frame::Commands<'_>,
     transform: Affine,
     size: [u32; 2],
     scissor: Scissor,
@@ -92,7 +92,7 @@ mod tests {
             .iter()
             .position(|c| matches!(c.op, FrameOp::PushGroup(_)))
             .unwrap();
-        let body = &commands[first + 1..];
+        let body = commands.slice(first + 1..);
         let call = |group: &FrameGroup, boundary| {
             invisible_group(
                 group,
@@ -105,9 +105,9 @@ mod tests {
         };
         let outside = group(InkBounds::Rect(Rect::new(2000., 0., 2400., 120.)));
         let consumed = call(&outside, false).unwrap();
-        assert!(matches!(body[consumed - 1].op, FrameOp::PopGroup));
+        assert!(matches!(body.at(consumed - 1).op, FrameOp::PopGroup));
         assert!(
-            body[..consumed - 1]
+            body.slice(..consumed - 1)
                 .iter()
                 .any(|c| matches!(c.op, FrameOp::PushGroup(_)))
         );
@@ -132,7 +132,7 @@ mod tests {
         assert_eq!(
             invisible_group(
                 &outside,
-                &body[..consumed - 1],
+                body.slice(..consumed - 1),
                 Affine::IDENTITY,
                 [160, 120],
                 Scissor::full([160, 120]),

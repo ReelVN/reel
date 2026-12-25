@@ -45,7 +45,7 @@ fn feedback_with_empty_current_ink_keeps_ancestor_bounds_conservative() {
     let groups = frame
         .commands()
         .iter()
-        .filter_map(|command| match &command.op {
+        .filter_map(|command| match command.op {
             FrameOp::PushGroup(group) => Some(group),
             _ => None,
         })
@@ -153,7 +153,7 @@ fn retaining_one_subtree_pins_only_its_completed_feedback_sample() {
     let owners = frame
         .commands()
         .iter()
-        .filter_map(|command| match &command.op {
+        .filter_map(|command| match command.op {
             FrameOp::PushGroup(group) if group.feedback.is_some() => Some(group.owner),
             _ => None,
         })

@@ -180,7 +180,7 @@ fn dump_topology(frame: &RenderFrame, error: &GpuError, title: &str) {
             drawing
                 .masks()
                 .iter()
-                .map(|(id, mask)| (format!("mask-{id}"), mask.commands.as_slice())),
+                .map(|(id, mask)| (format!("mask-{id}"), mask.commands())),
         ) {
             writeln!(output, "stream={label}").unwrap();
             for (index, command) in commands.iter().enumerate() {
@@ -196,8 +196,8 @@ fn dump_topology(frame: &RenderFrame, error: &GpuError, title: &str) {
                     FrameOp::PopGroup => writeln!(output, "PopGroup"),
                     FrameOp::PushContext(_) => writeln!(output, "PushContext"),
                     FrameOp::PopContext => writeln!(output, "PopContext"),
+                    FrameOp::Draw(reel_ui::frame::FrameDraw::External(_)) => writeln!(output, "External"),
                     FrameOp::Draw(_) => writeln!(output, "Draw"),
-                    FrameOp::External(_) => writeln!(output, "External"),
                 }.unwrap();
             }
         }

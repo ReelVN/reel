@@ -8,7 +8,7 @@ use super::{
 use reel_core::budget::BudgetCategory;
 use reel_core::texture::TextureFormat;
 use reel_ui::{
-    frame::{FrameCommand, FrameDraw, FrameDrawing, FrameGroup, FrameOp, RenderFrame},
+    frame::{FrameDraw, FrameDrawing, FrameGroup, FrameOp, RenderFrame},
     imaging::record::Geometry,
     kurbo::{Affine, Rect},
     peniko::{Brush, Extend},
@@ -228,8 +228,13 @@ fn plan_drawing(
                 // Replay folds this exact single draw and its scissors into the
                 // parent. Reuse that proof for ordinary clipped image widgets.
                 if group.composite.alpha == 1.
-                    && let Some(fill) =
-                        super::scopes::inline_group_fill(group, &commands[next..], outer, size, 4)
+                    && let Some(fill) = super::scopes::inline_group_fill(
+                        group,
+                        commands.slice(next..),
+                        outer,
+                        size,
+                        4,
+                    )
                 {
                     events.push(Some((next + fill.command, scissor.intersect(fill.scissor))));
                     next += fill.consumed;
@@ -261,7 +266,7 @@ fn plan_drawing(
             coverage.len = 0;
             continue;
         };
-        let FrameOp::Draw(draw) = &commands[index].op else {
+        let FrameOp::Draw(draw) = commands.at(index).op else {
             unreachable!()
         };
         let rect = draw_rect(draw, outer);
@@ -425,7 +430,7 @@ fn pixels(rect: Rect, size: [u32; 2], inner: bool, aligned: bool) -> Option<Scis
         height: y1.saturating_sub(y),
     })
 }
-fn scope_end(commands: &[FrameCommand], start: usize) -> Option<usize> {
+fn scope_end(commands: reel_ui::frame::Commands<'_>, start: usize) -> Option<usize> {
     let mut depth = 1;
     for (index, command) in commands.iter().enumerate().skip(start + 1) {
         match command.op {

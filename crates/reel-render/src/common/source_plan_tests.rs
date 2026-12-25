@@ -172,7 +172,7 @@ fn glyphs(registry: &mut ResourceRegistry, pool: &BudgetPool) -> (Scene, Resourc
     let mut scene = Scene::new();
     for layer in &layers.layers {
         if let VisualLayerKind::Scene(source) = &layer.kind {
-            for command in source.commands() {
+            for command in source.commands().iter() {
                 if let Command::Draw(id) = command
                     && let Draw::GlyphRun(run) = source.draw_op(*id)
                 {
@@ -345,7 +345,7 @@ fn unread_color_source_removes_draw_demand_and_raw_targets_together() {
     let mut dead_draws = 0;
     let mut effect = None;
     for (index, command) in frame.commands().iter().enumerate() {
-        match &command.op {
+        match command.op {
             FrameOp::Draw(FrameDraw::GlyphRun(_) | FrameDraw::Fill { .. }) => {
                 assert!(!selected.selected(frame.drawing(), index));
                 dead_draws += 1;
@@ -453,12 +453,14 @@ fn nested_source_transfer_keeps_the_inherited_grid_and_target_high_water() {
     let selected = selection(&frame, false);
     assert_eq!(selected.sources.entries.len(), 1);
     let entry = selected.sources.entries[0];
-    let FrameOp::PushGroup(child) = &frame.commands()[entry.push].op else {
+    let FrameOp::PushGroup(child) = frame.commands().at(entry.push).op else {
         unreachable!()
     };
-    let parent = frame.commands()[..entry.push]
+    let parent = frame
+        .commands()
+        .slice(..entry.push)
         .iter()
-        .find_map(|command| match &command.op {
+        .find_map(|command| match command.op {
             FrameOp::PushGroup(group) if group.effect.is_some() => Some(group),
             _ => None,
         })
@@ -478,7 +480,7 @@ fn nested_source_transfer_keeps_the_inherited_grid_and_target_high_water() {
         shared_source: false,
     };
     let layout = raster
-        .layout(child, 4096, frame.commands()[entry.push].origin.at)
+        .layout(child, 4096, frame.commands().at(entry.push).origin.at)
         .unwrap()
         .unwrap();
     assert_eq!(layout.size, [133, 86]);

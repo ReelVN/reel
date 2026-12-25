@@ -8,8 +8,8 @@ use super::{
 };
 use reel_ui::{
     frame::{
-        FrameCommand, FrameDrawing, FrameEffect, FrameGroup, FrameImageMask, FrameOp,
-        GroupComposite, InkBounds, MaskUse, RecordLocation, SceneTransition,
+        FrameDrawing, FrameEffect, FrameGroup, FrameImageMask, FrameOp, GroupComposite, InkBounds,
+        MaskUse, RecordLocation, SceneTransition,
     },
     imaging::record::Clip,
     kurbo::Affine,
@@ -18,9 +18,7 @@ use reel_ui::{
 mod composition;
 pub(crate) use composition::{ChildOutput, GroupPaint};
 mod cursor;
-pub(crate) use cursor::{
-    Cursor, Pending, Previous, Step, StreamSource, Transition, TransitionPass,
-};
+pub(crate) use cursor::{Cursor, Pending, Previous, Step, StreamSource, Transition, TransitionPass};
 mod effect;
 pub(crate) use effect::{EffectOutput, EffectPass, GroupEffects};
 pub(crate) mod effect_source;
@@ -318,7 +316,7 @@ impl<'a, T> Stream<'a, T> {
 
     pub(crate) fn pop_scope(
         &mut self,
-        command: &FrameCommand,
+        command: reel_ui::frame::CommandRef<'_>,
     ) -> Result<scopes::Entry<Scope<'a, T>>, GpuError> {
         let kind = match command.op {
             FrameOp::PopClip => scopes::Kind::Clip,
@@ -357,7 +355,7 @@ impl<'a, T> Stream<'a, T> {
 
         let push = self.cursor.next - 1;
         let group = scope.group.expect("group scope");
-        let at = self.cursor.commands[push].origin.at;
+        let at = self.cursor.commands.at(push).origin.at;
         let Some(source) = parent.layout(group, max_dimension, at)? else {
             return Ok(writer);
         };

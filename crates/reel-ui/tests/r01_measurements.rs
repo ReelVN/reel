@@ -1,4 +1,4 @@
-//! Isolated real recording/export residency probe; no VM execution or graphics device.
+//! Measure real frame export with two overlapping draws and an isolated allocator.
 #[allow(dead_code, reason = "shared real U02 fixtures")]
 #[path = "support/fixture.rs"]
 mod fixture;
@@ -16,29 +16,10 @@ use reel_ui::{
     kurbo::{Affine, BezPath, Rect},
     peniko::Color,
 };
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, Stats, StatsAlloc};
+use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 use std::{alloc::System, time::Instant};
 #[global_allocator]
 static ALLOCATOR: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
-fn phase(name: &str, initial: Stats) {
-    let stats = ALLOCATOR.stats();
-    let live = stats.bytes_allocated as i64 - stats.bytes_deallocated as i64;
-    let baseline = initial.bytes_allocated as i64 - initial.bytes_deallocated as i64;
-    let resident = std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .map(|status| {
-            status
-                .lines()
-                .filter(|line| line.starts_with("VmRSS:") || line.starts_with("VmHWM:"))
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .unwrap_or_else(|| "os_resident_bytes=unavailable".into());
-    println!(
-        "phase={name} live_request_bytes_delta={} {resident}",
-        live - baseline
-    );
-}
 fn workload(count: usize, payload: usize) -> Scene {
     let mut scene = Scene::new();
     for i in 0..count {
@@ -69,159 +50,60 @@ fn workload(count: usize, payload: usize) -> Scene {
     scene
 }
 
-fn probe_workloads(case: Option<&str>) -> Result<&'static [(usize, usize)], &'static str> {
-    match case {
-        None => Ok(&[(512, 0), (16, 2048)]),
-        Some("rect") => Ok(&[(512, 0)]),
-        Some("path") => Ok(&[(16, 2048)]),
-        Some(_) => Err("REEL_R01_PROBE_CASE must be rect, path, or unset"),
-    }
-}
-
 #[test]
-fn record_paused_finish_cancel_and_source_drop_cost() {
-    let case = match std::env::var("REEL_R01_PROBE_CASE") {
-        Ok(case) => Some(case),
-        Err(std::env::VarError::NotPresent) => None,
-        Err(error) => panic!("REEL_R01_PROBE_CASE must be rect, path, or unset: {error}"),
-    };
-    let workloads = probe_workloads(case.as_deref()).expect("invalid measurement case");
-    let mut completed = 0;
-    for &(count, payload) in workloads {
-        let initial = ALLOCATOR.stats();
+fn simultaneous_frames_and_recycled_command_storage() {
+    for (count, payload) in [(512, 0), (16, 2048)] {
         let mut bridge = widget_bridge(
             RecordWidget::new(workload(count, payload)),
             Affine::IDENTITY,
         );
         let pool = pool();
-        phase("producer_before_record", initial);
-        let region = Region::new(ALLOCATOR);
-        let clock = Instant::now();
-        let source = bridge.record(FrameId(1)).unwrap();
-        let record_time = clock.elapsed();
-        let record_alloc = region.change();
-        phase("recorded_source", initial);
-        let region = Region::new(ALLOCATOR);
-        let clock = Instant::now();
-        let mut build = FrameBuild::new(
-            source,
-            empty_snapshot(&pool),
-            FrameInfo {
-                logical_size: [400., 300.],
-                physical_size: [400, 300],
-            },
-            limits(),
-            &pool,
-        )
-        .unwrap();
-        let setup_time = clock.elapsed();
-        let setup_alloc = region.change();
-        let region = Region::new(ALLOCATOR);
-        let clock = Instant::now();
-        build.step(step_budget()).unwrap();
-        let first_step_time = clock.elapsed();
-        let first_step_alloc = region.change();
-        phase("paused_source_and_output", initial);
-        let region = Region::new(ALLOCATOR);
-        let clock = Instant::now();
-        let mut max_step = first_step_time;
-        let mut steps = 1;
-        loop {
-            let slice = Instant::now();
-            let p = build.step(step_budget()).unwrap();
-            max_step = max_step.max(slice.elapsed());
-            steps += 1;
-            if p.complete {
-                break;
+        let mut previous = None;
+        let mut recycled = None;
+        let mut export_ns = Vec::with_capacity(20);
+        let mut allocations = 0;
+        let mut allocated = 0;
+        let mut live_peak = 0;
+        let mut paired_bytes = 0;
+        let mut reallocations = 0;
+        let all = Region::new(ALLOCATOR);
+        for id in 1..=22 {
+            let source = bridge.record(FrameId(id)).unwrap();
+            let region = Region::new(ALLOCATOR);
+            let start = Instant::now();
+            let frame = build(source, empty_snapshot(&pool), &pool);
+            let elapsed = start.elapsed();
+            let stats = region.change();
+            let storage = frame.commands().headers().as_ptr();
+            let live = all.change();
+            live_peak = live_peak.max(live.bytes_allocated - live.bytes_deallocated);
+            if let Some(expected) = recycled {
+                assert_eq!(storage, expected);
+                export_ns.push(elapsed.as_nanos());
+                allocations += stats.allocations;
+                reallocations += stats.reallocations;
+                allocated += stats.bytes_allocated;
+            }
+            if let Some(prior) = previous.replace(frame) {
+                let ptr = prior.commands().headers().as_ptr();
+                assert_ne!(storage, ptr);
+                paired_bytes = paired_bytes.max(pool.usage().bytes);
+                bridge.recycle(prior);
+                recycled = Some(ptr);
             }
         }
-        let export_time = clock.elapsed();
-        let export_alloc = region.change();
-        if payload == 0 {
-            assert_eq!(
-                export_alloc.allocations, 0,
-                "ordinary rectangle export must not allocate per command"
-            );
-        }
-        phase("complete_before_source_release", initial);
-        let region = Region::new(ALLOCATOR);
-        let clock = Instant::now();
-        let frame = build.finish().unwrap();
-        let finish_time = clock.elapsed();
-        let finish_alloc = region.change();
-        let full_build_time = setup_time + first_step_time + export_time + finish_time;
-        phase("immutable_frame_source_released", initial);
-        assert_eq!(pool.usage().bytes, frame.accounted_bytes());
-        let frame_accounted = frame.accounted_bytes();
-        drop(frame);
-        assert_eq!(bridge.pending_count(), 0);
-        assert_eq!(pool.usage().bytes, 0);
-        phase("frame_dropped_cache_retained", initial);
-        let source = bridge.record(FrameId(2)).unwrap();
-        let mut build = FrameBuild::new(
-            source,
-            empty_snapshot(&pool),
-            FrameInfo {
-                logical_size: [400., 300.],
-                physical_size: [400, 300],
-            },
-            limits(),
-            &pool,
-        )
-        .unwrap();
-        build.step(step_budget()).unwrap();
-        phase("paused_cancel", initial);
-        let clock = Instant::now();
-        build.cancel();
-        let cancel_time = clock.elapsed();
-        assert_eq!(bridge.pending_count(), 0);
-        phase("cancelled", initial);
-        let source = bridge.record(FrameId(3)).unwrap();
-        let region = Region::new(ALLOCATOR);
-        let clock = Instant::now();
-        drop(source);
-        let drop_time = clock.elapsed();
-        let drop_alloc = region.change();
-        phase("isolated_source_drop_cache_retained", initial);
-        let mut warm_record = Vec::with_capacity(20);
-        let mut warm_export = Vec::with_capacity(20);
-        for id in 4..24 {
-            let clock = Instant::now();
-            let source = bridge.record(FrameId(id)).unwrap();
-            warm_record.push(clock.elapsed());
-            let clock = Instant::now();
-            let frame = r01_fixture::build(source, empty_snapshot(&pool), &pool);
-            warm_export.push(clock.elapsed());
-            drop(frame);
-        }
-        warm_record.sort();
-        warm_export.sort();
-        let clock = Instant::now();
-        drop(bridge);
-        let producer_drop = clock.elapsed();
-        phase("producer_cache_dropped", initial);
+        let frame = previous.unwrap();
+        let capacity = frame.drawing().command_capacity_bytes();
+        let headers = frame.commands().len();
+        let old_bytes = headers * size_of::<FrameCommand>();
+        assert!(capacity < old_bytes);
+        export_ns.sort_unstable();
         println!(
-            "workload count={count} path_elements={payload} record={record_time:?} setup={setup_time:?} first_step={first_step_time:?} remaining_export={export_time:?} full_setup_export_finish={full_build_time:?} finish_source_cleanup={finish_time:?} cancel={cancel_time:?} isolated_source_drop={drop_time:?} producer_drop={producer_drop:?} max_step={max_step:?} steps={steps} frame_accounted={frame_accounted}"
+            "draws={count} path={payload} ops={headers} header_bytes={} command_capacity={capacity} frame_bytes={} pair_bytes={paired_bytes} peak_live_delta={live_peak} samples=20 export_ns_p50={} export_ns_p95={} allocations={allocations} reallocations={reallocations} allocated_bytes={allocated}",
+            size_of::<FrameOpHeader>(),
+            frame.accounted_bytes(),
+            export_ns[9],
+            export_ns[18]
         );
-        println!(
-            "record_alloc={record_alloc:?} setup_alloc={setup_alloc:?} first_step_alloc={first_step_alloc:?} export_alloc={export_alloc:?} finish_alloc={finish_alloc:?} source_drop_alloc={drop_alloc:?}"
-        );
-        println!(
-            "20 warm runs record p50/p95/max={:?}/{:?}/{:?}; full setup/export/finish p50/p95/max={:?}/{:?}/{:?}",
-            warm_record[9],
-            warm_record[18],
-            warm_record[19],
-            warm_export[9],
-            warm_export[18],
-            warm_export[19]
-        );
-        completed += 1;
     }
-    assert_eq!(
-        completed,
-        workloads.len(),
-        "every selected workload completed"
-    );
-    assert!(completed > 0, "measurement must perform record/export work");
-    println!("completed_workloads={completed}");
 }

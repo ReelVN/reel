@@ -5,7 +5,7 @@ use crate::profiling::CropDecision;
 #[cfg(test)]
 mod tests;
 use reel_ui::{
-    frame::{FrameCommand, FrameDraw, FrameDrawing, FrameOp},
+    frame::{FrameDraw, FrameDrawing, FrameOp},
     imaging::record::Geometry,
     kurbo::Affine,
     peniko::Brush,
@@ -201,7 +201,7 @@ impl Crop {
 /// in a deferred batch still owns its source raster, unlike a placed atlas view.
 pub(crate) struct Request<'a> {
     pub drawing: &'a FrameDrawing,
-    pub commands: &'a [FrameCommand],
+    pub commands: reel_ui::frame::Commands<'a>,
     pub root: usize,
     pub groups: &'a GroupPlan,
     pub schedule: &'a super::offscreen::Plan,

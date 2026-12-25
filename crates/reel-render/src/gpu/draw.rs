@@ -1,6 +1,4 @@
-use super::{
-    Gpu, GpuError, mesh, pipeline::Pipelines, replay::Context, resources, targets::Target,
-};
+use super::{Gpu, GpuError, mesh, pipeline::Pipelines, replay::Context, resources, targets::Target};
 use reel_ui::frame::{FrameDraw, FrameDrawing, ImageAppearance, RecordLocation};
 use reel_ui::{
     imaging::record::Clip,
@@ -322,6 +320,12 @@ impl Context<'_> {
                     brush.image.appearance.map(|a| a.transformed(outer)),
                     brush.sampler.quality,
                 );
+            }
+            FrameDraw::External(_) => {
+                return Err(GpuError::Unsupported {
+                    at,
+                    record: "external producer",
+                });
             }
             FrameDraw::BlurredRoundedRect(_) => {
                 return Err(GpuError::Unsupported {

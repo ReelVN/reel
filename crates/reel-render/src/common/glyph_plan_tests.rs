@@ -115,7 +115,7 @@ fn recorded_reveal_prepares_only_visible_glyphs_and_bounds_the_group() {
         let VisualLayerKind::Scene(source) = &layer.kind else {
             continue;
         };
-        for command in source.commands() {
+        for command in source.commands().iter() {
             let Command::Draw(id) = command else {
                 continue;
             };
@@ -150,7 +150,7 @@ fn recorded_reveal_prepares_only_visible_glyphs_and_bounds_the_group() {
     let group = frame
         .commands()
         .iter()
-        .find_map(|command| match &command.op {
+        .find_map(|command| match command.op {
             FrameOp::PushGroup(group) if group.composite.alpha == 0.6 => Some(group),
             _ => None,
         })
@@ -272,8 +272,8 @@ fn finite_visuals_reuse_compiled_ink_without_preparation_storage() {
     .unwrap();
     assert_eq!(probe.glyphs, 0);
     assert_eq!(probe.reserved, 0);
-    for command in frame.commands() {
-        if let FrameOp::PushGroup(group) = &command.op {
+    for command in frame.commands().iter() {
+        if let FrameOp::PushGroup(group) = command.op {
             assert_eq!(plan.group_ink(group), group.ink_bounds);
         }
     }

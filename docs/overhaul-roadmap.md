@@ -119,7 +119,7 @@
 
 范围为 `reel-{ui,render,text,player,core,dev,media,audio,engine}` 与相应平台适配、验证工具和文档。
 
-- [ ] **M5-01 帧命令**　落实 ≤64 B 的 FrameOpHeader 与平面载荷 Vec，存储实现 ≤150 行。验证 Group、Draw、Clip、Context、External、转场与归档保真，统计整帧字节、容量、分配、在途峰值和回放耗时。
+- [x] **M5-01 帧命令**　落实 ≤64 B 的 FrameOpHeader 与平面载荷 Vec，存储实现 ≤150 行。验证 Group、Draw、Clip、Context、External、转场与归档保真，统计整帧字节、容量、分配、在途峰值和回放耗时。
 - [ ] **M5-02 实时帧**　移除同一调用内空转的 FrameBuild::step 循环，保留真实跨帧准备、作用域校验与失败释放。普通 VN 场景由同一计划省略空效果。
 - [ ] **M5-03 后端热点**　实现满足设备对齐的 WGPU 动态 uniform 环形缓冲，复用 Lyon 剖分器和 GXM 字形暂存区，清零有效区域。测常规、遮罩、合成与呈现的实际分配。
 - [ ] **M5-04 共享调度**　gpu 与 gxm 复用高层回放及缓存，trait ≤15 个方法。隔离特效反馈历史，拒帧不污染，设备错误与同步留在各自后端。

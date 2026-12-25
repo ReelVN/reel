@@ -153,7 +153,7 @@ pub(super) struct Balance {
     contexts: usize,
 }
 impl Balance {
-    pub(super) fn command(&mut self, op: &FrameOp) -> Result<(), RetainError> {
+    pub(super) fn command(&mut self, op: &OpRef<'_>) -> Result<(), RetainError> {
         let invalid = || error(BuildErrorKind::InvalidRecord);
         match op {
             FrameOp::PushClip(_) => self.scopes.push(ScopeKind::Clip),
@@ -225,7 +225,7 @@ struct Retaining {
     feedback_capture: Option<FeedbackCapture>,
     range: Range<usize>,
     to_parent: Affine,
-    commands: Vec<FrameCommand>,
+    commands: Buffer,
     recordings: Vec<Option<RecordingSource>>,
     capture_exclusions: Vec<Range<usize>>,
     masks: BTreeMap<u32, Arc<FrameMask>>,
@@ -278,13 +278,29 @@ impl Retaining {
             .iter()
             .filter(|r| r.start < range.end && r.end > range.start)
             .count();
-        let feedback_count = frame.commands()[range.clone()].iter()
-            .filter(|command| matches!(&command.op, FrameOp::PushGroup(group) if group.feedback.is_some()))
-            .count();
+        let selected_commands = frame.commands().slice(range.clone());
+        let mut counts = [selected_commands.len(), 0, 0, 0, 0];
+        let mut feedback_count = 0;
+        for header in selected_commands.headers() {
+            match header.op {
+                FrameOp::PushClip(_) => counts[1] += 1,
+                FrameOp::PushGroup(i) => {
+                    counts[2] += 1;
+                    feedback_count += usize::from(
+                        frame.drawing().commands.groups[i as usize]
+                            .feedback
+                            .is_some(),
+                    );
+                }
+                FrameOp::PushContext(_) => counts[3] += 1,
+                FrameOp::Draw(_) => counts[4] += 1,
+                _ => {}
+            }
+        }
         let bytes = size_of::<RetainBuild>() as u64
             + size_of::<FrameDrawing>() as u64
             + 2 * size_of::<usize>() as u64
-            + (range.len() * size_of::<FrameCommand>()) as u64
+            + storage_bytes(counts).unwrap() as u64
             + (frame.drawing().recordings.len() * size_of::<Option<RecordingSource>>()) as u64
             + frame
                 .drawing()
@@ -310,12 +326,12 @@ impl Retaining {
                 capture_exclusions.push(start - range.start..end - range.start);
             }
         }
-        let commands = Vec::with_capacity(range.len());
+        let commands = Buffer::default().prepare(counts);
         let feedback_snapshots: Option<Arc<[Arc<FeedbackSnapshot>]>> = if feedback_count == 0 {
             None
         } else {
             let mut selected = Vec::with_capacity(feedback_count);
-            for command in &frame.commands()[range.clone()] {
+            for command in selected_commands.iter() {
                 if let FrameOp::PushGroup(group) = &command.op
                     && group.feedback.is_some()
                     && let Some(snapshot) = frame.drawing().feedback_snapshot(group.owner)
@@ -377,15 +393,6 @@ impl Retaining {
             complete: false,
         })
     }
-    fn inspect(&mut self, command: &FrameCommand) -> Result<(), BuildError> {
-        command_resources(command, &mut self.handles, &mut self.mask_queue);
-        self.balance
-            .command(&command.op)
-            .map_err(|error| BuildError {
-                at: command.origin.at,
-                ..error
-            })
-    }
     fn cost(&self, action: &RetainAction) -> Result<RetainCost, BuildError> {
         let overflow = || error(BuildErrorKind::Bytes);
         let mut cost = RetainCost {
@@ -396,7 +403,7 @@ impl Retaining {
         let lookup = u64::from(usize::BITS - self.handles.len().leading_zeros());
         match action {
             RetainAction::Command(mask) => {
-                let command = self.source_command(*mask);
+                let command = self.source_command(&self.source, *mask);
                 cost.units += command_bytes(command).div_ceil(8);
                 cost.bytes = command_payload_bytes(command);
                 for handle in resource_handles(command) {
@@ -418,7 +425,7 @@ impl Retaining {
                 cost.bytes = 1024
                     + (size_of::<FrameMask>()
                         + 2 * size_of::<usize>()
-                        + std::mem::size_of_val(mask.commands.as_slice()))
+                        + storage_bytes(mask.commands.layout().0).unwrap())
                         as u64;
             }
             RetainAction::Transition if self.transition_selection[self.transition_next] => {
@@ -446,16 +453,20 @@ impl Retaining {
         }
         Ok(cost)
     }
-    fn source_command(&self, mask: Option<u32>) -> &FrameCommand {
+    fn source_command<'a>(&self, source: &'a FrameDrawing, mask: Option<u32>) -> CommandRef<'a> {
         match mask {
-            None => &self.source.commands[self.range.start + self.commands.len()],
-            Some(id) => &self.source.masks[&id].commands[self.masks[&id].commands.len()],
+            None => source
+                .commands()
+                .at(self.range.start + self.commands.ops.len()),
+            Some(id) => source.masks[&id]
+                .commands()
+                .at(self.masks[&id].commands.ops.len()),
         }
     }
     fn step(&mut self, b: StepBudget) -> Result<BuildProgress, BuildError> {
         let mut p = BuildProgress::default();
         while !self.complete && p.commands < b.max_commands {
-            let action = if self.commands.len() < self.range.len() {
+            let action = if self.commands.ops.len() < self.range.len() {
                 RetainAction::Command(None)
             } else if !self.main_checked {
                 RetainAction::CheckMain
@@ -468,7 +479,7 @@ impl Retaining {
                     .ok_or_else(|| error(BuildErrorKind::InvalidRecord))?;
                 match self.masks.get(&id) {
                     None => RetainAction::Mask(id, mask.clone()),
-                    Some(target) => match mask.commands.get(target.commands.len()) {
+                    Some(target) => match mask.commands.ops.get(target.commands.ops.len()) {
                         Some(_) => RetainAction::Command(Some(id)),
                         None => RetainAction::NextMask,
                     },
@@ -494,7 +505,7 @@ impl Retaining {
                 RetainAction::Command(mask) => {
                     // Copy only after the payload and its work have been admitted.
                     // Pixel/font/video data remain in shared resource leases.
-                    let command = self.source_command(mask).clone();
+                    let command = self.source_command(&self.source, mask);
                     if let FrameOp::PushGroup(group) = &command.op
                         && group.mask.is_some()
                     {
@@ -507,7 +518,14 @@ impl Retaining {
                             .reserve_slot(&mut self.balance.scopes)
                             .map_err(error)?;
                     }
-                    self.inspect(&command)?;
+                    command_resources(command, &mut self.handles, &mut self.mask_queue);
+                    self.balance
+                        .command(&command.op)
+                        .map_err(|error| BuildError {
+                            at: command.origin.at,
+                            ..error
+                        })?;
+                    let command = command.detached_payload();
                     match mask {
                         None => self.commands.push(command),
                         Some(id) => Arc::get_mut(self.masks.get_mut(&id).unwrap())
@@ -521,7 +539,7 @@ impl Retaining {
                         id,
                         Arc::new(FrameMask {
                             mode: mask.mode,
-                            commands: Vec::with_capacity(mask.commands.len()),
+                            commands: Buffer::default().prepare(mask.commands.layout().0),
                         }),
                     );
                 }
@@ -622,8 +640,8 @@ enum RetainAction {
     Lease,
     Done,
 }
-fn resource_handles(command: &FrameCommand) -> impl Iterator<Item = ResourceHandle> + '_ {
-    let (first, second, images) = match &command.op {
+fn resource_handles(command: CommandRef<'_>) -> impl Iterator<Item = ResourceHandle> + '_ {
+    let (first, second, images) = match command.op {
         FrameOp::Draw(
             FrameDraw::Fill {
                 brush: Brush::Image(brush),
@@ -649,7 +667,7 @@ fn resource_handles(command: &FrameCommand) -> impl Iterator<Item = ResourceHand
             None,
             g.image_mask.as_ref().map_or(&[][..], |mask| &mask.images),
         ),
-        FrameOp::External(e) => (Some(e.resource), None, &[][..]),
+        FrameOp::Draw(FrameDraw::External(e)) => (Some(e.resource), None, &[][..]),
         _ => (None, None, &[][..]),
     };
     [first, second]
@@ -657,7 +675,7 @@ fn resource_handles(command: &FrameCommand) -> impl Iterator<Item = ResourceHand
         .flatten()
         .chain(images.iter().copied())
         .chain(
-            match &command.op {
+            match command.op {
                 FrameOp::PushGroup(group) => Some(group),
                 _ => None,
             }
@@ -667,7 +685,7 @@ fn resource_handles(command: &FrameCommand) -> impl Iterator<Item = ResourceHand
         )
 }
 pub(crate) fn command_resources(
-    command: &FrameCommand,
+    command: CommandRef<'_>,
     handles: &mut BTreeSet<ResourceHandle>,
     masks: &mut Vec<u32>,
 ) {
@@ -678,10 +696,17 @@ pub(crate) fn command_resources(
         masks.push(mask.mask);
     }
 }
-pub(crate) fn command_bytes(command: &FrameCommand) -> u64 {
-    size_of::<FrameCommand>() as u64 + command_payload_bytes(command)
+pub(super) fn command_bytes(command: CommandRef<'_>) -> u64 {
+    let payload = match command.op {
+        FrameOp::PushGroup(_) => size_of::<FrameGroup>(),
+        FrameOp::PushClip(_) => size_of::<Clip>(),
+        FrameOp::PushContext(_) => size_of::<FrameContext>(),
+        FrameOp::Draw(_) => size_of::<FrameDraw>(),
+        _ => 0,
+    };
+    (size_of::<FrameOpHeader>() + payload) as u64 + command_payload_bytes(command)
 }
-pub(crate) fn command_payload_bytes(command: &FrameCommand) -> u64 {
+pub(super) fn command_payload_bytes(command: CommandRef<'_>) -> u64 {
     fn geometry(shape: &Geometry) -> usize {
         // The frame compiler reserves the exact path element count.
         match shape {

@@ -16,10 +16,14 @@ pub(crate) struct Key {
     root: usize,
 }
 impl Key {
-    pub(crate) fn new(drawing: &FrameDrawing, commands: &[FrameCommand], root: usize) -> Self {
+    pub(crate) fn new(
+        drawing: &FrameDrawing,
+        commands: reel_ui::frame::Commands<'_>,
+        root: usize,
+    ) -> Self {
         Self {
             drawing: std::ptr::from_ref(drawing) as usize,
-            commands: commands.as_ptr() as usize,
+            commands: commands.headers().as_ptr() as usize,
             length: commands.len(),
             root,
         }
@@ -90,8 +94,8 @@ pub(super) fn open(
         return Ok(None);
     };
     for &push in std::iter::once(&root).chain(chain.effects[..chain.count].iter()) {
-        let command = &current.cursor.commands[push];
-        let FrameOp::PushGroup(group) = &command.op else {
+        let command = current.cursor.commands.at(push);
+        let FrameOp::PushGroup(group) = command.op else {
             unreachable!("proved effect group")
         };
         let shader = effect_plan::shader(

@@ -73,7 +73,7 @@ fn input(frame: &RenderFrame) -> (&FrameDraw, RecordLocation) {
     frame
         .commands()
         .iter()
-        .find_map(|command| match &command.op {
+        .find_map(|command| match command.op {
             FrameOp::Draw(
                 draw @ FrameDraw::Fill {
                     brush: Brush::Image(_),

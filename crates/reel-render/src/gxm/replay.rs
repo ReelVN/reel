@@ -211,7 +211,7 @@ impl Context<'_> {
             let transform = current.transform;
             self.scissor = current.scopes.last().scissor;
             self.mesh_clip = current.scopes.last().mesh_clip;
-            match &command.op {
+            match command.op {
                 FrameOp::PushContext(_) | FrameOp::PopContext => (),
                 FrameOp::PushClip(clip) => {
                     let scope =
@@ -465,12 +465,6 @@ impl Context<'_> {
                     }
                 }
                 FrameOp::Draw(_) => current.replay_draw(self.capture, self)?,
-                FrameOp::External(_) => {
-                    return Err(GpuError::Unsupported {
-                        at,
-                        record: "external producer",
-                    });
-                }
             }
         }
     }

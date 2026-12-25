@@ -2,7 +2,7 @@
 //! This is part of the ordinary ordered renderer, including authored images.
 use super::{GpuError, mesh, replay::Context, targets::Target};
 use reel_ui::{
-    frame::{FrameCommand, FrameDraw, FrameImage, FrameOp},
+    frame::{FrameDraw, FrameImage, FrameOp},
     imaging::{Composite, record::Geometry},
     kurbo::{Affine, Rect},
     peniko::{Brush, Extend, ImageBrush, ImageQuality},
@@ -15,7 +15,7 @@ struct Quad<'a> {
     brush_transform: Affine,
     alpha: f32,
 }
-fn quad(command: &FrameCommand) -> Option<Quad<'_>> {
+fn quad(command: reel_ui::frame::CommandRef<'_>) -> Option<Quad<'_>> {
     let FrameOp::Draw(FrameDraw::Fill {
         transform,
         shape: Geometry::Rect(bounds),
@@ -47,20 +47,20 @@ impl Context<'_> {
     pub(super) fn image_batch(
         &mut self,
         target: &Target,
-        commands: &[FrameCommand],
+        commands: reel_ui::frame::Commands<'_>,
         outer: Affine,
     ) -> Result<usize, GpuError> {
-        let Some(first) = commands.first().and_then(quad) else {
+        let Some(first) = commands.get(0).and_then(quad) else {
             return Ok(0);
         };
         self.expand_instances()?;
         let handle = first.brush.image.resource;
-        let image = self.image_resource(handle, commands[0].origin.at)?;
+        let image = self.image_resource(handle, commands.at(0).origin.at)?;
         let source = image.source.as_ref().and_then(|source| source.upgrade());
         let coverage = source.as_ref().and_then(|source| source.image_coverage());
         let mut batch = mesh::Mesh::new(self.mesh_allocation());
         let mut count = 0;
-        for command in commands {
+        for command in commands.iter() {
             let Some(quad) = quad(command) else {
                 break;
             };

@@ -91,14 +91,14 @@ impl Plan {
 
     pub(crate) fn groups(
         &self,
-        commands: &[reel_ui::frame::FrameCommand],
+        commands: reel_ui::frame::Commands<'_>,
         transitions_enabled: bool,
     ) -> Option<super::scopes::Proof> {
         self.groups
             .as_ref()
             .filter(|(identity, length, _)| {
                 transitions_enabled
-                    && *identity == commands.as_ptr() as usize
+                    && *identity == commands.headers().as_ptr() as usize
                     && *length == commands.len()
             })
             .map(|(_, _, proof)| super::scopes::Proof::Shared(proof.clone()))
@@ -255,7 +255,7 @@ impl Plan {
             plan.crop_disabled = crop_disabled;
             plan.groups = groups.as_ref().map(|groups| {
                 (
-                    frame.commands().as_ptr() as usize,
+                    frame.commands().headers().as_ptr() as usize,
                     frame.commands().len(),
                     groups.clone(),
                 )
@@ -738,10 +738,10 @@ impl Plan {
                 continue;
             }
             // The build entry guard already excluded active retained/capture boundaries.
-            if let FrameOp::PushGroup(group) = &command.op
+            if let FrameOp::PushGroup(group) = command.op
                 && let Some(consumed) = super::scopes::invisible_group(
                     group,
-                    &commands[next + 1..],
+                    commands.slice(next + 1..),
                     transform,
                     size,
                     scissor,
@@ -751,7 +751,7 @@ impl Plan {
                 next += consumed + 1;
                 continue;
             }
-            match &command.op {
+            match command.op {
                 FrameOp::PushContext(_) | FrameOp::PopContext => {
                     next += 1;
                 }
@@ -780,7 +780,7 @@ impl Plan {
                     let mut depth = 1;
                     let mut independent = true;
                     while let Some(command) = commands.get(end) {
-                        match &command.op {
+                        match command.op {
                             FrameOp::PushGroup(child) => {
                                 depth += 1;
                                 // Every nested target starts inside this isolated
@@ -802,7 +802,6 @@ impl Plan {
                             FrameOp::Draw(draw) => {
                                 independent &= ordinary_draw(draw);
                             }
-                            _ => independent = false,
                         }
                         end += 1;
                     }
@@ -821,9 +820,14 @@ impl Plan {
                         false,
                         max_dimension,
                     );
-                    let folded =
-                        inline_group_fill(group, &commands[next + 1..], transform, size, samples)
-                            .is_some();
+                    let folded = inline_group_fill(
+                        group,
+                        commands.slice(next + 1..),
+                        transform,
+                        size,
+                        samples,
+                    )
+                    .is_some();
                     // Captures composite effects immediately even when no draws are excluded.
                     let terminal = independent
                         && super::effect_plan::terminal_composite(group, samples, capture);
@@ -901,7 +905,7 @@ impl Plan {
                     let mut depth = 1;
                     next += 1;
                     while let Some(command) = commands.get(next) {
-                        match &command.op {
+                        match command.op {
                             FrameOp::PushClip(_) => depth += 1,
                             FrameOp::PopClip => {
                                 depth -= 1;

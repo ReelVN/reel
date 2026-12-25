@@ -141,7 +141,7 @@ fn full_grid(effect: &FrameEffect) -> Grid {
 }
 
 fn effect(drawing: &FrameDrawing, at: usize) -> &FrameEffect {
-    let FrameOp::PushGroup(group) = &drawing.commands()[at].op else {
+    let FrameOp::PushGroup(group) = drawing.commands().at(at).op else {
         unreachable!()
     };
     group.effect.as_ref().unwrap()

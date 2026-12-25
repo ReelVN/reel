@@ -81,6 +81,9 @@ pub(super) fn command(
                 }
                 FrameDraw::BlurredRoundedRect(_) | FrameDraw::Mesh(_) => true,
                 FrameDraw::Sprites(s) => s.instances.iter().copied().all(FrameSprite::is_valid),
+                FrameDraw::External(_) => {
+                    return Err(retained::error(BuildErrorKind::UnsupportedRecord));
+                }
             }
         }
         FrameOp::PushContext(context) => {
@@ -95,7 +98,6 @@ pub(super) fn command(
                 .as_ref()
                 .is_none_or(|value| text(&value.file))
         }
-        FrameOp::External(_) => return Err(retained::error(BuildErrorKind::UnsupportedRecord)),
         _ => true,
     };
     if valid {
@@ -109,7 +111,7 @@ pub(super) fn transition(
     value: &SavedTransition,
     index: usize,
     prior: Option<&SavedTransition>,
-    commands: &[FrameCommand],
+    commands: Commands<'_>,
 ) -> Result<(), RetainError> {
     if value.previous >= index
         || value.commands.start > value.commands.end
@@ -126,7 +128,7 @@ pub(super) fn transition(
     }
     let mut depth = 0_usize;
     let mut contexts = 0_usize;
-    for command in &commands[value.commands.clone()] {
+    for command in commands.slice(value.commands.clone()).iter() {
         match command.op {
             FrameOp::PushClip(_) | FrameOp::PushGroup(_) => depth += 1,
             FrameOp::PopClip | FrameOp::PopGroup => {

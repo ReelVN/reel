@@ -1,13 +1,11 @@
 //! Command boundaries shared by target accounting and device replay.
-use super::{
-    Affine, FrameCommand, FrameDrawing, GpuError, Proof, RecordLocation, SceneTransition, Scissor,
-};
+use super::{Affine, FrameDrawing, GpuError, Proof, RecordLocation, SceneTransition, Scissor};
 use crate::common::retained;
 use reel_ui::{frame::MaskUse, imaging::MaskMode};
 
 pub(crate) struct Cursor<'a> {
     pub drawing: &'a FrameDrawing,
-    pub commands: &'a [FrameCommand],
+    pub commands: reel_ui::frame::Commands<'a>,
     pub next: usize,
     domain: Domain,
 }
@@ -22,7 +20,7 @@ enum Domain {
 }
 
 pub(crate) enum Step<'a> {
-    Command(&'a FrameCommand),
+    Command(reel_ui::frame::CommandRef<'a>),
     Transition(&'a SceneTransition),
     Excluded { command: Option<RecordLocation> },
     End,
@@ -203,7 +201,7 @@ impl<'a> Cursor<'a> {
         let source = StreamSource {
             cursor: Cursor {
                 drawing: self.drawing,
-                commands: &definition.commands,
+                commands: definition.commands(),
                 next: 0,
                 domain: Domain::Mask,
             },
@@ -258,7 +256,7 @@ impl<'a> Cursor<'a> {
             source: StreamSource {
                 cursor: Cursor {
                     drawing: self.drawing,
-                    commands: &self.drawing.commands()[definition.commands.clone()],
+                    commands: self.drawing.commands().slice(definition.commands.clone()),
                     next: 0,
                     domain: Domain::Incoming {
                         offset: definition.commands.start,

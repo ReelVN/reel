@@ -364,12 +364,6 @@ impl Context<'_> {
                     }
                 }
                 FrameOp::Draw(_) => current.replay_draw(self.capture, self)?,
-                FrameOp::External(_) => {
-                    return Err(GpuError::Unsupported {
-                        at,
-                        record: "external producer",
-                    });
-                }
             }
         }
     }

@@ -4,6 +4,7 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Rust renderers read borrowed `Commands` from drawings and masks. Use `at`, `get`, `slice` or `iter` to resolve payloads. External draws are represented by `FrameDraw::External`.
 - The player retains accepted input geometry across refused frames. Hosts can call `Player::set_accessibility_active` to receive accepted AccessKit updates via `RenderRootSignal::Accessibility` and submit requests with `Player::access_event`.
 
 - Stage updates coalesce repeated field changes and keep shared dependencies in sync. Rust hosts collect `Heap::watched_changes()` into their pending updates and call `accept_changes()` before applying them. Property claims now end on successful script writes. The 512-entry cursor and per-field write versions have been removed.

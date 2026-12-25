@@ -29,10 +29,14 @@ impl Context<'_> {
         };
         // Raw geometry and neutral wrappers can share this fresh source. Nested
         // effects, clips and external producers retain their own complete domains.
-        if !current.cursor.commands[current.cursor.next..end - 1]
+        if !current
+            .cursor
+            .commands
+            .slice(current.cursor.next..end - 1)
             .iter()
             .enumerate()
-            .all(|(index, command)| match &command.op {
+            .all(|(index, command)| match command.op {
+                FrameOp::Draw(reel_ui::frame::FrameDraw::External(_)) => false,
                 FrameOp::Draw(_)
                 | FrameOp::PushContext(_)
                 | FrameOp::PopContext

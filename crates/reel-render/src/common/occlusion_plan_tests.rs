@@ -211,7 +211,7 @@ fn bounds_follow_local_float32_vertices_before_large_coordinate_cancellation() {
         .commands()
         .iter()
         .find_map(|c| {
-            if let FrameOp::Draw(draw) = &c.op {
+            if let FrameOp::Draw(draw) = c.op {
                 Some(draw)
             } else {
                 None
@@ -483,17 +483,17 @@ fn recorded_rgba_widgets_remove_upload_demand_and_eager_batches_stop_before_hidd
 #[test]
 fn plain_crop_of_an_opaque_image_can_occlude() {
     let frame = image_frame(255, false);
-    let FrameOp::Draw(mut draw) = frame
+    let FrameOp::Draw(draw) = frame
         .commands()
         .iter()
         .rev()
         .find(|c| matches!(c.op, FrameOp::Draw(_)))
         .unwrap()
         .op
-        .clone()
     else {
         unreachable!()
     };
+    let mut draw = draw.clone();
     let FrameDraw::Fill {
         brush: Brush::Image(brush),
         ..
@@ -645,7 +645,7 @@ fn opaque_foreground_omits_real_recorded_text_before_glyph_preparation() {
     let mut scene = Scene::new();
     for layer in &layers.layers {
         if let VisualLayerKind::Scene(source) = &layer.kind {
-            for command in source.commands() {
+            for command in source.commands().iter() {
                 if let Command::Draw(id) = command
                     && let Draw::GlyphRun(run) = source.draw_op(*id)
                 {

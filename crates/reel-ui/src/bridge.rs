@@ -108,6 +108,7 @@ impl Drop for CandidateGuard {
 /// One real paint/geometry cycle, moved into the resumable compiler without flattening.
 #[derive(Debug)]
 pub struct RecordedSource {
+    pub(crate) reusable: crate::frame::Buffer,
     pub(super) guard: CandidateGuard,
     pub(super) key: CandidateKey,
     pub(super) plan: VisualLayerPlan,
@@ -236,6 +237,7 @@ impl Pending {
 }
 /// Owns the accepted input policy and exposes live widget edits and input dispatch.
 pub struct PresentationBridge {
+    pub(crate) reusable: crate::frame::Buffer,
     root: RenderRoot,
     epoch: SurfaceEpoch,
     last_issued: Option<FrameId>,
@@ -295,6 +297,7 @@ impl PresentationBridge {
             last_issued: None,
             unpublished_tree: None,
             accepted: None,
+            reusable: Default::default(),
             pending: Vec::with_capacity(limits.max_candidates as usize),
             limits,
             snapshots,
@@ -533,6 +536,7 @@ impl PresentationBridge {
         });
         self.last_issued = Some(frame);
         Ok(RecordedSource {
+            reusable: std::mem::take(&mut self.reusable),
             guard: CandidateGuard { key: key.clone() },
             key,
             plan,
@@ -588,6 +592,7 @@ impl PresentationBridge {
         self.root
             .set_input_geometry_source(InputGeometrySource::Presented(None));
         self.accepted = None;
+        self.reusable = Default::default();
         for pending in &self.pending {
             if let Some(id) = pending.identity.upgrade() {
                 id.cancelled.store(true, Ordering::Release);

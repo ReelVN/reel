@@ -60,7 +60,7 @@ fn label_frame(
         let VisualLayerKind::Scene(scene) = &layer.kind else {
             continue;
         };
-        for command in scene.commands() {
+        for command in scene.commands().iter() {
             let Command::Draw(id) = command else {
                 continue;
             };

@@ -120,13 +120,13 @@ impl ParentReplay for Context<'_> {
     ) -> Result<usize, GpuError> {
         self.scissor = current.scopes.last().scissor;
         self.mesh_clip = current.scopes.last().mesh_clip;
-        let command = &current.cursor.commands[start];
+        let command = current.cursor.commands.at(start);
         let FrameOp::Draw(draw) = &command.op else {
             unreachable!("planned parent draw")
         };
         let consumed = self.image_batch(
             target,
-            &current.cursor.commands[start..end],
+            current.cursor.commands.slice(start..end),
             current.transform,
         )?;
         if consumed > 0 {

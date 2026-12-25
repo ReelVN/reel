@@ -16,7 +16,7 @@ mod content_tests;
 #[cfg(test)]
 mod tests;
 use reel_ui::{
-    frame::{FrameCommand, FrameDraw, FrameDrawing, FrameEffect, FrameImage, FrameOp, LocalId},
+    frame::{FrameDraw, FrameDrawing, FrameEffect, FrameImage, FrameOp, LocalId},
     imaging::record::Scene,
     kurbo::{Affine, Rect},
     peniko::{Brush, Extend, ImageBrush, ImageQuality},
@@ -269,7 +269,7 @@ pub(crate) struct SourceCommands {
 }
 
 /// End of the complete group, including neutral wrappers around its image.
-pub(crate) fn source_end(commands: &[FrameCommand], push: usize) -> Option<usize> {
+pub(crate) fn source_end(commands: reel_ui::frame::Commands<'_>, push: usize) -> Option<usize> {
     let mut depth = 0;
     for (index, command) in commands.iter().enumerate().skip(push) {
         match command.op {
@@ -293,7 +293,7 @@ impl<'a> Probe<'a> {
         grid: Grid,
         uncropped: bool,
     ) -> Option<Self> {
-        if super::feedback::contains(drawing.commands().get(commands.clone())?)
+        if super::feedback::contains(drawing.commands().slice(commands.clone()))
             || super::scopes::intersects_transition(drawing, commands.clone())
         {
             return None;
@@ -308,11 +308,11 @@ impl<'a> Probe<'a> {
         mut grid: Grid,
         uncropped: bool,
     ) -> Option<Self> {
-        let commands = drawing.commands().get(commands)?;
-        let FrameOp::PushGroup(group) = &commands.first()?.op else {
+        let commands = drawing.commands().slice(commands);
+        let FrameOp::PushGroup(group) = &commands.get(0)?.op else {
             return None;
         };
-        if group.mask.is_some() || !matches!(commands.last()?.op, FrameOp::PopGroup) {
+        if group.mask.is_some() || !matches!(commands.iter().next_back()?.op, FrameOp::PopGroup) {
             return None;
         }
         let owner = group.owner.to_raw();
@@ -327,7 +327,7 @@ impl<'a> Probe<'a> {
             height,
         };
         let mut source_bounds = super::scissor::Scissor::full(grid.source_size);
-        for command in &commands[1..commands.len() - 1] {
+        for command in commands.slice(1..commands.len() - 1).iter() {
             match &command.op {
                 FrameOp::PushContext(_) | FrameOp::PopContext => {}
                 FrameOp::PushGroup(group)

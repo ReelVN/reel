@@ -26,6 +26,9 @@ use std::{
     sync::{Arc, Weak},
 };
 
+mod commands;
+pub(crate) use commands::Buffer;
+pub use commands::{CommandRef, Commands, FrameOpHeader, OpRef};
 mod archive;
 mod blend;
 pub use blend::{BlendMode, GroupComposite};
@@ -138,27 +141,36 @@ impl Hash for RecordingSource {
         self.mask_path.hash(state);
     }
 }
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct FrameCommand {
-    // Retained drawings have no source recording or live widget identity to restore.
+/// A command being built, or a command resolved from its frame.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct FrameCommand<O = FrameOp> {
+    /// Location within the source recording, omitted from drawing archives.
     #[serde(skip, default = "wire::origin")]
     pub origin: CommandOrigin,
-    pub op: FrameOp,
+    /// Operation and its payload.
+    pub op: O,
 }
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-#[allow(
-    clippy::large_enum_variant,
-    reason = "recording and replay keep budgeted frame commands inline to avoid per-command allocations"
-)]
-pub enum FrameOp {
-    PushClip(#[serde(with = "wire::ClipDef")] Clip),
+
+/// The same paint order is used for construction, storage and replay.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub enum FrameOp<C = Clip, G = FrameGroup, T = FrameContext, D = FrameDraw> {
+    PushClip(
+        #[serde(
+            serialize_with = "wire::save_clip",
+            deserialize_with = "wire::load_clip",
+            bound(
+                serialize = "C: std::borrow::Borrow<Clip>",
+                deserialize = "C: From<Clip>"
+            )
+        )]
+        C,
+    ),
     PopClip,
-    PushGroup(FrameGroup),
+    PushGroup(G),
     PopGroup,
-    PushContext(FrameContext),
+    PushContext(T),
     PopContext,
-    Draw(FrameDraw),
-    External(ExternalDraw),
+    Draw(D),
 }
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ExternalDraw {
@@ -312,6 +324,8 @@ pub enum FrameDraw {
     BlurredRoundedRect(#[serde(with = "wire::BlurredRectDef")] imaging::BlurredRoundedRect),
     /// A single image mapped onto a displaced grid, in painter order.
     Mesh(FrameMesh),
+    /// A layer supplied by the host at its original position in paint order.
+    External(ExternalDraw),
 }
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct FrameGlyphRun {
@@ -372,7 +386,13 @@ pub struct FrameContext {
 pub struct FrameMask {
     #[serde(with = "wire::MaskModeDef")]
     pub mode: MaskMode,
-    pub commands: Vec<FrameCommand>,
+    commands: Buffer,
+}
+impl FrameMask {
+    /// Read the mask's command stream in its own coordinate space.
+    pub fn commands(&self) -> Commands<'_> {
+        self.commands.view()
+    }
 }
 #[derive(Clone, Debug)]
 pub struct RenderFrame {
@@ -393,7 +413,7 @@ struct FrameData {
 /// Immutable drawing and resource ownership, independent of frame acceptance and input.
 #[derive(Debug)]
 pub struct FrameDrawing {
-    commands: Vec<FrameCommand>,
+    commands: Buffer,
     recordings: Vec<Option<RecordingSource>>,
     capture_exclusions: Vec<Range<usize>>,
     masks: BTreeMap<u32, Arc<FrameMask>>,
@@ -446,8 +466,18 @@ impl FrameDrawing {
             .filter(|range| range.start <= index)
             .map(|range| range.end)
     }
-    pub fn commands(&self) -> &[FrameCommand] {
-        &self.commands
+    /// Read this drawing in paint order.
+    pub fn commands(&self) -> Commands<'_> {
+        self.commands.view()
+    }
+    /// Allocated bytes in the main and mask command vectors, excluding nested payloads.
+    pub fn command_capacity_bytes(&self) -> usize {
+        self.commands.layout().1
+            + self
+                .masks
+                .values()
+                .map(|m| m.commands.layout().1)
+                .sum::<usize>()
     }
     pub fn masks(&self) -> &BTreeMap<u32, Arc<FrameMask>> {
         &self.masks
@@ -491,8 +521,9 @@ impl RenderFrame {
     pub fn geometry(&self) -> &PresentedGeometryView {
         &self.inner.geometry
     }
-    pub fn commands(&self) -> &[FrameCommand] {
-        &self.inner.drawing.commands
+    /// Borrow commands from the current drawing.
+    pub fn commands(&self) -> Commands<'_> {
+        self.inner.drawing.commands()
     }
     pub fn masks(&self) -> &BTreeMap<u32, Arc<FrameMask>> {
         &self.inner.drawing.masks
@@ -622,7 +653,7 @@ struct Building {
     transitions: Vec<FrameTransition>,
     resources: ResourceSnapshot,
     info: FrameInfo,
-    commands: Vec<FrameCommand>,
+    commands: Buffer,
     recordings: Vec<Option<RecordingSource>>,
     masks: Vec<FrameMask>,
     cursors: Vec<Cursor>,
@@ -650,7 +681,7 @@ impl FrameBuild {
     /// The per-frame limit bounds this build; the pool bounds simultaneous frames.
     /// Source Scene/cache residency is the producer's separate, measured account.
     pub fn new(
-        source: RecordedSource,
+        mut source: RecordedSource,
         resources: ResourceSnapshot,
         info: FrameInfo,
         limits: BuildLimits,
@@ -678,20 +709,22 @@ impl FrameBuild {
         {
             return Err(error(BuildErrorKind::InvalidRecord));
         }
-        let main_count = source
-            .plan
-            .layers
-            .iter()
-            .try_fold(0usize, |n, l| {
-                n.checked_add(match &l.kind {
-                    VisualLayerKind::Scene(s) => s.commands().len(),
-                    VisualLayerKind::External { .. } => 1,
-                })
-            })
-            .ok_or_else(|| error(BuildErrorKind::Capacity))?;
+        let mut counts = [0usize; 5];
+        for layer in &source.plan.layers {
+            match &layer.kind {
+                VisualLayerKind::Scene(s) => count_scene(s, &mut counts),
+                VisualLayerKind::External { .. } => {
+                    counts[0] += 1;
+                    counts[4] += 1;
+                }
+            }
+        }
+        if counts[0] > u32::MAX as usize {
+            return Err(error(BuildErrorKind::Capacity));
+        }
         let initial = size_of::<FrameData>()
             .checked_add(4 * size_of::<usize>() + size_of::<Building>() + size_of::<FrameDrawing>())
-            .and_then(|n| n.checked_add(main_count.checked_mul(size_of::<FrameCommand>())?))
+            .and_then(|n| n.checked_add(storage_bytes(counts)?))
             .and_then(|n| {
                 n.checked_add(
                     source
@@ -734,6 +767,7 @@ impl FrameBuild {
                 VisualLayerKind::External { .. } => None,
             })
             .collect();
+        let commands = std::mem::take(&mut source.reusable).prepare(counts);
         let cursor = Cursor {
             layer: 0,
             path: Vec::new(),
@@ -753,7 +787,7 @@ impl FrameBuild {
                 transitions: Vec::new(),
                 resources,
                 info,
-                commands: Vec::with_capacity(main_count),
+                commands,
                 recordings,
                 masks: Vec::new(),
                 cursors,
@@ -770,7 +804,7 @@ impl FrameBuild {
     }
     pub fn set_transitions(&mut self, transitions: Vec<FrameTransition>) -> Result<(), BuildError> {
         let state = self.state.as_mut().expect("unfinished build");
-        if !state.commands.is_empty() || state.job.is_some() || state.complete {
+        if !state.commands.ops.is_empty() || state.job.is_some() || state.complete {
             return Err(state.error(BuildErrorKind::InvalidRecord));
         }
         let bytes = transitions
@@ -862,9 +896,13 @@ impl FrameBuild {
             .map(|(i, mask)| (i as u32, Arc::new(mask)))
             .collect();
         drop((cursors, mappings, transitions));
-        let count = commands.iter().chain(masks.values().flat_map(|mask| &mask.commands))
-            .filter(|command| matches!(&command.op, FrameOp::PushGroup(group) if group.feedback.is_some()))
-            .count();
+        let feedback = commands
+            .groups
+            .iter()
+            .chain(masks.values().flat_map(|m| &m.commands.groups))
+            .filter(|g| g.feedback.is_some())
+            .map(|g| g.owner);
+        let count = feedback.clone().count();
         let feedback_bytes = if count == 0 {
             0
         } else {
@@ -877,14 +915,7 @@ impl FrameBuild {
         let feedback_snapshots = if count == 0 {
             None
         } else {
-            let mut owners: Vec<_> = commands
-                .iter()
-                .chain(masks.values().flat_map(|mask| &mask.commands))
-                .filter_map(|command| match &command.op {
-                    FrameOp::PushGroup(group) if group.feedback.is_some() => Some(group.owner),
-                    _ => None,
-                })
-                .collect();
+            let mut owners: Vec<_> = feedback.collect();
             owners.sort_unstable_by_key(|owner| owner.0);
             owners.dedup();
             Some(Arc::from(
@@ -920,7 +951,7 @@ impl FrameBuild {
     }
 }
 mod build;
-use build::{DrawingBudget, growth_bytes};
+use build::{DrawingBudget, count_scene, storage_bytes, growth_bytes};
 
 mod validation;
 use validation::{
@@ -1396,6 +1427,7 @@ fn make_op(
 }
 fn validate_draw(d: &FrameDraw) -> Result<(), BuildErrorKind> {
     let (t, bt, c) = match d {
+        FrameDraw::External(_) => return Err(BuildErrorKind::UnsupportedRecord),
         FrameDraw::Fill {
             transform,
             brush_transform,

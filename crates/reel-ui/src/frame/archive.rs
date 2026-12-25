@@ -99,7 +99,7 @@ struct SavedResource {
 
 #[derive(Debug, Serialize, Deserialize)]
 struct StoredDrawing {
-    commands: Vec<FrameCommand>,
+    commands: Buffer,
     capture_exclusions: Vec<Range<usize>>,
     masks: BTreeMap<u32, Arc<FrameMask>>,
 }
@@ -115,7 +115,7 @@ impl Drawing {
             Self::Stored(v) => &v.capture_exclusions,
         }
     }
-    fn commands(&self) -> &[FrameCommand] {
+    fn commands(&self) -> &Buffer {
         match self {
             Self::Live(v) => &v.commands,
             Self::Stored(v) => &v.commands,
@@ -521,7 +521,7 @@ impl SavedRetainedScene {
             let drawing = match &node.drawing {
                 Drawing::Live(drawing) => drawing.accounted_bytes(),
                 Drawing::Stored(drawing) => {
-                    (drawing.commands.capacity() * size_of::<FrameCommand>()
+                    (drawing.commands.layout().1
                         + drawing.capture_exclusions.capacity() * size_of::<Range<usize>>())
                         as u64
                 }
@@ -532,7 +532,7 @@ impl SavedRetainedScene {
                     as u64;
             let commands = stored
                 .into_iter()
-                .flat_map(|drawing| &drawing.commands)
+                .flat_map(|drawing| drawing.commands.view().iter())
                 .map(retained::command_payload_bytes);
             let masks = stored
                 .into_iter()
@@ -541,10 +541,9 @@ impl SavedRetainedScene {
                     std::iter::once(
                         (512 + size_of::<FrameMask>()
                             + 2 * size_of::<usize>()
-                            + mask.commands.capacity() * size_of::<FrameCommand>())
-                            as u64,
+                            + mask.commands.layout().1) as u64,
                     )
-                    .chain(mask.commands.iter().map(retained::command_payload_bytes))
+                    .chain(mask.commands().iter().map(retained::command_payload_bytes))
                 });
             let transitions = node.transitions.iter().map(move |transition| {
                 transition.mask.as_ref().map_or(0, |mask| {
@@ -637,7 +636,7 @@ pub struct RestoreProgress {
 }
 
 struct Building {
-    commands: Vec<FrameCommand>,
+    commands: Buffer,
     capture_exclusions: Vec<Range<usize>>,
     masks: BTreeMap<u32, Arc<FrameMask>>,
     transitions: Vec<SceneTransition>,
@@ -654,7 +653,7 @@ const HANDLE_INDEX_BYTES: u64 = 128;
 enum DrawingStep<'a> {
     Resource(u32),
     StartMask(u32, &'a FrameMask),
-    Command(Option<u32>, &'a FrameCommand),
+    Command(Option<u32>, CommandRef<'a>),
     Transition(&'a SavedTransition),
     Publish,
 }
@@ -665,12 +664,12 @@ impl DrawingStep<'_> {
             Self::Resource(_) => (1, HANDLE_INDEX_BYTES),
             Self::StartMask(_, mask) => {
                 let bytes =
-                    size_of::<FrameMask>() + std::mem::size_of_val(mask.commands.as_slice());
+                    size_of::<FrameMask>() + storage_bytes(mask.commands.layout().0).unwrap();
                 (1, bytes as u64 + 128)
             }
             Self::Command(_, command) => (
-                retained::command_bytes(command).div_ceil(8),
-                retained::command_payload_bytes(command) + 64,
+                retained::command_bytes(*command).div_ceil(8),
+                retained::command_payload_bytes(*command) + 64,
             ),
             Self::Transition(transition) => {
                 let bytes = transition.mask.as_ref().map_or(0, |mask| {
@@ -693,7 +692,7 @@ impl Building {
     fn new(node: &SavedNode, ticket: BudgetTicket) -> Self {
         let drawing = &node.drawing;
         Self {
-            commands: Vec::with_capacity(drawing.commands().len()),
+            commands: Buffer::default().prepare(drawing.commands().layout().0),
             capture_exclusions: drawing.capture_exclusions().to_vec(),
             masks: BTreeMap::new(),
             transitions: Vec::with_capacity(node.transitions.len()),
@@ -714,13 +713,13 @@ impl Building {
         if let Some(&slot) = node.resources.get(self.resources.leases.len()) {
             return Ok(DrawingStep::Resource(slot));
         }
-        if let Some(command) = node.drawing.commands().get(self.commands.len()) {
+        if let Some(command) = node.drawing.commands().view().get(self.commands.ops.len()) {
             return Ok(DrawingStep::Command(None, command));
         }
         let masks = node.drawing.masks();
         let last = self.masks.last_key_value();
         if let Some((&id, mask)) = last
-            && let Some(command) = masks[&id].commands.get(mask.commands.len())
+            && let Some(command) = masks[&id].commands().get(mask.commands.ops.len())
         {
             return Ok(DrawingStep::Command(Some(id), command));
         }
@@ -744,21 +743,21 @@ impl Building {
         &mut self,
         drawing: &Drawing,
         mask: Option<u32>,
-        command: &FrameCommand,
+        command: CommandRef<'_>,
     ) -> Result<(), RetainError> {
-        validate::command(command, mask, drawing.masks())?;
         self.balance.command(&command.op)?;
         if mask.is_none()
             && let Some(range) = self.capture_exclusions.get(self.exclusion_next)
-            && range.contains(&self.commands.len())
+            && range.contains(&self.commands.ops.len())
         {
             self.exclusion_balance.command(&command.op)?;
-            if self.commands.len() + 1 == range.end {
+            if self.commands.ops.len() + 1 == range.end {
                 self.exclusion_balance.finish()?;
                 self.exclusion_next += 1;
             }
         }
-        let mut command = command.clone();
+        let mut command = command.detached_payload();
+        validate::command(&command, mask, drawing.masks())?;
         self.resources.remap_command(&mut command)?;
         if let Some(id) = mask {
             Arc::get_mut(self.masks.get_mut(&id).unwrap())
@@ -779,7 +778,7 @@ impl Building {
         pool: &BudgetPool,
     ) -> Result<(), RetainError> {
         let prior = node.transitions[..self.transitions.len()].last();
-        validate::transition(transition, drawings.len(), prior, &self.commands)?;
+        validate::transition(transition, drawings.len(), prior, self.commands.view())?;
         let mut mask = transition.mask.clone();
         if let Some(mask) = &mut mask {
             self.resources.remap_images(&mut mask.images)?;
@@ -971,7 +970,10 @@ impl RetainedRestore {
                     return Err(retained::error(BuildErrorKind::InvalidRecord));
                 }
                 let bytes = size_of::<FrameDrawing>()
-                    .checked_add(std::mem::size_of_val(commands))
+                    .checked_add(
+                        storage_bytes(commands.layout().0)
+                            .ok_or_else(|| retained::error(BuildErrorKind::Bytes))?,
+                    )
                     .and_then(|n| n.checked_add(std::mem::size_of_val(exclusions)))
                     .and_then(|n| {
                         n.checked_add(
@@ -992,7 +994,7 @@ impl RetainedRestore {
                 if !budget.admit_command(&mut progress.build, 1 + exclusions.len() as u64, bytes) {
                     break;
                 }
-                validate::capture_exclusions(commands.len(), exclusions)?;
+                validate::capture_exclusions(commands.ops.len(), exclusions)?;
                 self.remaining_bytes = self
                     .remaining_bytes
                     .checked_sub(bytes)
@@ -1031,7 +1033,7 @@ impl RetainedRestore {
                         id,
                         Arc::new(FrameMask {
                             mode: mask.mode,
-                            commands: Vec::with_capacity(mask.commands.len()),
+                            commands: Buffer::default().prepare(mask.commands.layout().0),
                         }),
                     );
                 }
@@ -1145,7 +1147,6 @@ impl DrawingResources {
                 }
                 None
             }
-            FrameOp::External(_) => return Err(retained::error(BuildErrorKind::UnsupportedRecord)),
             _ => None,
         };
         if let Some(Brush::Image(image)) = brush {

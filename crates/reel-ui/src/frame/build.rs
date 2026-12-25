@@ -1,5 +1,38 @@
 //! Budgeted frame construction and copying.
 use super::*;
+pub(super) fn storage_bytes([ops, clips, groups, contexts, draws]: [usize; 5]) -> Option<usize> {
+    let n = ops as u64 * size_of::<FrameOpHeader>() as u64
+        + clips as u64 * size_of::<Clip>() as u64
+        + groups as u64 * size_of::<FrameGroup>() as u64
+        + draws as u64 * size_of::<FrameDraw>() as u64
+        + contexts as u64 * size_of::<FrameContext>() as u64;
+    usize::try_from(n).ok()
+}
+
+pub(super) fn count_scene(s: &Scene, [ops, clips, groups, contexts, draws]: &mut [usize; 5]) {
+    *ops += s.commands().len();
+    for command in s.commands() {
+        match command {
+            Command::PushClip(_) => *clips += 1,
+            Command::PushGroup(_) => *groups += 1,
+            Command::PushContext(_) => *contexts += 1,
+            Command::Draw(_) => *draws += 1,
+            _ => {}
+        }
+    }
+}
+
+impl crate::bridge::PresentationBridge {
+    /// Recover the flat vectors of a retired frame only when its last reader is gone.
+    pub fn recycle(&mut self, previous: RenderFrame) {
+        if let Ok(frame) = Arc::try_unwrap(previous.inner)
+            && let Ok(drawing) = Arc::try_unwrap(frame.drawing)
+        {
+            self.reusable = drawing.commands;
+            self.reusable.clear();
+        }
+    }
+}
 
 /// One build owns one ticket. Its byte count is authoritative both while
 /// copying and after the immutable drawing is published.
@@ -133,7 +166,7 @@ impl Building {
         }
         Some(scene)
     }
-    pub(super) fn program(&mut self, stream: Option<usize>) -> &mut Vec<FrameCommand> {
+    pub(super) fn program(&mut self, stream: Option<usize>) -> &mut Buffer {
         match stream {
             None => &mut self.commands,
             Some(index) => &mut self.masks[index].commands,
@@ -342,13 +375,13 @@ impl Building {
                         local: LocalId::None,
                         at: self.error(BuildErrorKind::Incomplete).at,
                     },
-                    op: FrameOp::External(ExternalDraw {
+                    op: FrameOp::Draw(FrameDraw::External(ExternalDraw {
                         resource,
                         token,
                         owner: layer.widget_id,
                         local_bounds: bounds,
                         content_to_window: transform,
-                    }),
+                    })),
                 };
                 self.add_ink(inflate_aa(
                     InkBounds::Rect(bounds).transformed(transform),
@@ -432,12 +465,12 @@ impl Building {
                 .iter()
                 .any(|m| m.scene == scene_key && m.local == mask.mask)
             {
-                bytes = scene
-                    .mask(mask.mask)
-                    .scene
-                    .commands()
-                    .len()
-                    .checked_mul(size_of::<FrameCommand>())
+                let mut counts = [0; 5];
+                count_scene(&scene.mask(mask.mask).scene, &mut counts);
+                if counts[0] > u32::MAX as usize {
+                    return Err(self.error(BuildErrorKind::Capacity));
+                }
+                bytes = storage_bytes(counts)
                     .and_then(|n| {
                         n.checked_add(
                             cursor
@@ -567,7 +600,8 @@ impl Building {
             let mask_id = u32::try_from(index).map_err(|_| self.error(BuildErrorKind::Capacity))?;
             if found.is_none() {
                 let definition = scene.mask(applied.mask);
-                let count = definition.scene.commands().len();
+                let mut counts = [0; 5];
+                count_scene(&definition.scene, &mut counts);
                 let mode = definition.mode;
                 let local = applied.mask;
                 let t = transform * applied.transform;
@@ -594,7 +628,7 @@ impl Building {
                     .push(Some(RecordingSource { root, mask_path }));
                 self.masks.push(FrameMask {
                     mode,
-                    commands: Vec::with_capacity(count),
+                    commands: Buffer::default().prepare(counts),
                 });
                 self.mappings.push(MaskMapping {
                     scene: scene_key,
@@ -707,8 +741,8 @@ impl Building {
         let c = self.cursors.last().unwrap();
         let stream = c.stream;
         let index = match stream {
-            None => self.commands.len(),
-            Some(i) => self.masks[i].commands.len(),
+            None => self.commands.ops.len(),
+            Some(i) => self.masks[i].commands.ops.len(),
         };
         let kind = match &job.command.op {
             FrameOp::PushClip(_) => Some(ScopeKind::Clip),
@@ -754,9 +788,11 @@ impl Building {
             }
             let scope = c.scopes.pop().unwrap();
             if scope.kind == ScopeKind::Group {
-                let FrameOp::PushGroup(group) = &mut self.program(stream)[scope.command].op else {
+                let program = self.program(stream);
+                let FrameOp::PushGroup(i) = program.ops[scope.command].op else {
                     unreachable!()
                 };
+                let group = &mut program.groups[i as usize];
                 // Filters and shaped glyphs may extend arbitrarily beyond layout boxes.
                 group.ink_bounds = if group.feedback.is_some() {
                     // Historical pixels can remain after all current ink has

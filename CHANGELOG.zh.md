@@ -4,6 +4,7 @@
 
 ## 未发布
 
+- Rust 渲染器从绘图和遮罩借用 `Commands`，用 `at`、`get`、`slice` 或 `iter` 读取载荷。外部绘制改用 `FrameDraw::External`。
 - 拒帧后播放器保留已接受的命中几何。宿主可调用 `Player::set_accessibility_active` 启用无障碍支持，通过 `RenderRootSignal::Accessibility` 接收已接受帧的 AccessKit 更新，并用 `Player::access_event` 提交请求。
 
 - 舞台合并同一字段的重复修改，并同步更新共享依赖。Rust 宿主将 `Heap::watched_changes()` 收入待处理更新，在应用前调用 `accept_changes()`。脚本成功写入时解除属性占用。已删除原有 512 项变更游标和逐字段写入版本表。

@@ -12,7 +12,7 @@ use std::sync::{
 #[cfg(test)]
 mod tests;
 
-pub(crate) fn contains(commands: &[reel_ui::frame::FrameCommand]) -> bool {
+pub(crate) fn contains(commands: reel_ui::frame::Commands<'_>) -> bool {
     commands.iter().any(|command| {
         matches!(
             &command.op, reel_ui::frame::FrameOp::PushGroup(group) if group.feedback.is_some()

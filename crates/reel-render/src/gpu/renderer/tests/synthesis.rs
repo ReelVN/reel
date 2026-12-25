@@ -55,7 +55,7 @@ fn cjk_synthetic_bold_expands_every_glyph_and_reuses_raster_scratch() {
             &pool,
         );
         let mut count = 0;
-        for command in frame.commands() {
+        for command in frame.commands().iter() {
             let reel_ui::frame::FrameOp::Draw(reel_ui::frame::FrameDraw::GlyphRun(run)) =
                 &command.op
             else {
