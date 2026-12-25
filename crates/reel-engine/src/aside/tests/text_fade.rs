@@ -1,6 +1,6 @@
 use super::*;
-fn props(vm: &mut SessionVm, session: &Session) -> (Option<f64>, usize, f64) {
-    vm.sync_stage(session).unwrap();
+fn props(vm: &mut Session) -> (Option<f64>, usize, f64) {
+    vm.sync_stage().unwrap();
     let p = &vm.stage().node(vm.stage().root().unwrap()).unwrap().props;
     (p.reveal_fade, p.reveal_fade_from, p.reveal_fade_step)
 }
@@ -26,20 +26,20 @@ fn text_fade_scalar_source_asb_binding_and_tween_cancel() {
         narrator("disabled");
     }"##;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, false);
-    activities::advance_clock(&mut vm, &session, 1., 64);
-    assert_eq!(props(&mut vm, &session), (Some(0.5), 3, 0.375));
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, false);
+    activities::advance_clock(&mut vm, 1., 64);
+    assert_eq!(props(&mut vm), (Some(0.5), 3, 0.375));
     let p = &vm.stage().node(vm.stage().root().unwrap()).unwrap().props;
     assert_eq!(
         (p.text_shadow_x, p.text_shadow_y, p.text_shadow_color),
         (-1., 2., [0x12, 0x34, 0x56, 255])
     );
-    models::advance_dialogue(&mut vm, &mut session);
-    activities::advance_clock(&mut vm, &session, 5., 64);
-    assert_eq!(props(&mut vm, &session), (Some(0.5), 3, 0.375));
-    models::advance_dialogue(&mut vm, &mut session);
-    assert_eq!(props(&mut vm, &session), (None, 3, 0.375));
+    models::advance_dialogue(&mut vm);
+    activities::advance_clock(&mut vm, 5., 64);
+    assert_eq!(props(&mut vm), (Some(0.5), 3, 0.375));
+    models::advance_dialogue(&mut vm);
+    assert_eq!(props(&mut vm), (None, 3, 0.375));
 }
 
 #[test]
@@ -90,29 +90,29 @@ fn text_fade_ranges_source_asb_validation_and_activity() {
         narrator("cleared");
     }"##;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, false);
-    activities::advance_clock(&mut vm, &session, 0.5, 64);
-    models::drive(&mut vm, &mut session, false);
-    vm.sync_stage(&session).unwrap();
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, false);
+    activities::advance_clock(&mut vm, 0.5, 64);
+    models::drive(&mut vm, false);
+    vm.sync_stage().unwrap();
     let root = vm.stage().root().unwrap();
     let initial = vm.stage().node(root).unwrap().props.reveal_fades.clone();
     assert_eq!(initial.len(), 2);
     assert_eq!((initial[0].progress, initial[1].progress), (0.25, 0.5));
     assert_eq!(vm.stage().node(root).unwrap().props.reveal, Some(3));
-    models::advance_dialogue(&mut vm, &mut session);
-    activities::advance_clock(&mut vm, &session, 1.0, 64);
-    models::drive(&mut vm, &mut session, false);
-    vm.sync_stage(&session).unwrap();
+    models::advance_dialogue(&mut vm);
+    activities::advance_clock(&mut vm, 1.0, 64);
+    models::drive(&mut vm, false);
+    vm.sync_stage().unwrap();
     assert_eq!(vm.stage().node(root).unwrap().props.reveal_fades, initial);
-    models::advance_dialogue(&mut vm, &mut session);
-    activities::advance_clock(&mut vm, &session, 1.5, 64);
-    models::drive(&mut vm, &mut session, false);
-    vm.sync_stage(&session).unwrap();
+    models::advance_dialogue(&mut vm);
+    activities::advance_clock(&mut vm, 1.5, 64);
+    models::drive(&mut vm, false);
+    vm.sync_stage().unwrap();
     let ranges = &vm.stage().node(root).unwrap().props.reveal_fades;
     assert_eq!((ranges[0].progress, ranges[1].progress), (0.5, 1.0));
-    models::advance_dialogue(&mut vm, &mut session);
-    vm.sync_stage(&session).unwrap();
+    models::advance_dialogue(&mut vm);
+    vm.sync_stage().unwrap();
     assert!(vm.stage().node(root).unwrap().props.reveal_fades.is_empty());
 }
 
@@ -141,8 +141,8 @@ fn interaction_feedback_waits_for_text_and_fade_ranges_to_settle() {
         narrator("ready");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, false);
     let label = vm
         .stage()
         .nodes()
@@ -168,15 +168,15 @@ fn interaction_feedback_waits_for_text_and_fade_ranges_to_settle() {
         .find(|node| matches!(node.kind, NodeKind::TextInput { .. }))
         .unwrap()
         .id;
-    assert!(vm.click(&mut session, control).unwrap());
+    assert!(vm.click(control).unwrap());
 
     // Stop between the ordinary text write and its queued derived-range update.
     let mut reached_pending_text = false;
     let budget = SessionBudget::RetryMinimum(instructions(1));
     for _ in 0..1000 {
-        match vm.step(&mut session, budget, || 0).unwrap() {
+        match vm.run_slice(&mut None, budget, || 0).unwrap() {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))
+                vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(32))
                     .unwrap();
             }
             SessionStep::Vm(RunOutcome::Fault(fault)) => {
@@ -201,48 +201,39 @@ fn interaction_feedback_waits_for_text_and_fade_ranges_to_settle() {
     assert!(vm.vm.heap().derived_pending());
 
     assert!(
-        vm.interactions(
-            &mut session,
-            &[NodeEvent::Interaction(NodeInteraction {
-                node: control,
-                state: InteractionState {
-                    hover: true,
-                    ..Default::default()
-                },
-            })],
-        )
-        .expect("input feedback must not project text with stale ranges")
+        vm.interactions(&[NodeEvent::Interaction(NodeInteraction {
+            node: control,
+            state: InteractionState {
+                hover: true,
+                ..Default::default()
+            },
+        })],)
+            .expect("input feedback must not project text with stale ranges")
     );
     assert!(
-        vm.change(
-            &mut session,
-            &NodeChange {
-                node: range,
-                value: ControlValue::Number(0.5),
-                range: Some(SliderRange::new(0., 1., None).unwrap()),
-            },
-        )
-        .expect("control changes must wait for the same stage batch")
+        vm.change(&NodeChange {
+            node: range,
+            value: ControlValue::Number(0.5),
+            range: Some(SliderRange::new(0., 1., None).unwrap()),
+        },)
+            .expect("control changes must wait for the same stage batch")
     );
     assert!(
-        vm.text_input(
-            &mut session,
-            &NodeText {
-                node: editor,
-                event: TextInputEvent::Submitted {
-                    value: "input".into(),
-                    replay: None,
-                },
+        vm.text_input(&NodeText {
+            node: editor,
+            event: TextInputEvent::Submitted {
+                value: "input".into(),
+                replay: None,
             },
-        )
-        .expect("editor input must wait for the same stage batch")
+        },)
+            .expect("editor input must wait for the same stage batch")
     );
     assert_eq!(
         vm.stage().node(label).unwrap().kind,
         NodeKind::Text("wide".into())
     );
     assert_eq!(vm.stage().node(label).unwrap().props.reveal_fades.len(), 1);
-    models::drive(&mut vm, &mut session, false);
+    models::drive(&mut vm, false);
     assert_eq!(
         vm.stage().node(label).unwrap().kind,
         NodeKind::Text("".into())
@@ -259,11 +250,11 @@ fn interaction_feedback_waits_for_text_and_fade_ranges_to_settle() {
     assert_eq!((control_props.x, control_props.y), (7., 9.));
 
     // Enabling the original range over an empty final text must still fail.
-    assert!(vm.click(&mut session, control).unwrap());
+    assert!(vm.click(control).unwrap());
     let mut rejected_final_range = false;
     let budget = SessionBudget::RetryMinimum(instructions(1));
     for _ in 0..1000 {
-        match vm.step(&mut session, budget, || 0) {
+        match vm.run_slice(&mut None, budget, || 0) {
             Err(error) => {
                 assert!(error.to_string().contains(
                     "reveal_fades bounds must be UTF-8 byte boundaries within the plain text"
@@ -272,7 +263,7 @@ fn interaction_feedback_waits_for_text_and_fade_ranges_to_settle() {
                 break;
             }
             Ok(SessionStep::Vm(RunOutcome::HostCall(ticket))) => {
-                vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))
+                vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(32))
                     .unwrap();
             }
             Ok(SessionStep::Vm(RunOutcome::Fault(fault))) => {
@@ -301,40 +292,40 @@ fn manual_advance_request_source_asb_append_and_playback() {
         await completion();
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, false);
-    let id = session.view().interaction.unwrap().id();
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, false);
+    let id = vm.reading.view().interaction.unwrap().id();
     assert_eq!(
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+        vm.reading
+            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
             .unwrap(),
         crate::InputOutcome::Revealed
     );
     assert!(
-        matches!(session.view().interaction,Some(crate::InteractionView::Dialogue(d)) if d.advance_requested())
+        matches!(vm.reading.view().interaction,Some(crate::InteractionView::Dialogue(d)) if d.advance_requested())
     );
-    models::drive(&mut vm, &mut session, false);
+    models::drive(&mut vm, false);
     assert!(
-        matches!(session.view().interaction,Some(crate::InteractionView::Dialogue(d)) if !d.advance_requested())
+        matches!(vm.reading.view().interaction,Some(crate::InteractionView::Dialogue(d)) if !d.advance_requested())
     );
     assert_eq!(
-        session
-            .handle_playback_input(session.root_owner(), InputAction::Advance(id))
+        vm.reading
+            .handle_playback_input(vm.reading.root_owner(), InputAction::Advance(id))
             .unwrap(),
         crate::InputOutcome::Revealed
     );
-    models::drive(&mut vm, &mut session, false);
+    models::drive(&mut vm, false);
     assert!(
-        matches!(session.view().interaction,Some(crate::InteractionView::Dialogue(d)) if !d.advance_requested())
+        matches!(vm.reading.view().interaction,Some(crate::InteractionView::Dialogue(d)) if !d.advance_requested())
     );
     assert_eq!(
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+        vm.reading
+            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
             .unwrap(),
         crate::InputOutcome::Pending
     );
-    models::drive(&mut vm, &mut session, false);
-    vm.sync_stage(&session).unwrap();
+    models::drive(&mut vm, false);
+    vm.sync_stage().unwrap();
     assert_eq!(
         vm.stage().node(vm.stage().root().unwrap()).unwrap().props.x,
         123.
@@ -343,39 +334,39 @@ fn manual_advance_request_source_asb_append_and_playback() {
 
 #[test]
 fn manual_advance_request_protected_reveal_waits_for_ready() {
-    let (mut session, mut vm) = models::prepared(
+    let mut vm = models::prepared(
         r#"fn opening(){narrator("Protected",wait:false,reveal_skippable:false);await completion();}"#,
         false,
     );
-    models::drive(&mut vm, &mut session, false);
-    let id = session.view().interaction.unwrap().id();
+    models::drive(&mut vm, false);
+    let id = vm.reading.view().interaction.unwrap().id();
     assert_eq!(
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+        vm.reading
+            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
             .unwrap(),
         crate::InputOutcome::Pending
     );
     assert!(
-        matches!(session.view().interaction,Some(crate::InteractionView::Dialogue(d)) if !d.advance_requested())
+        matches!(vm.reading.view().interaction,Some(crate::InteractionView::Dialogue(d)) if !d.advance_requested())
     );
-    session
+    vm.reading
         .advance_reveal(
-            session.root_owner(),
+            vm.reading.root_owner(),
             id,
             std::time::Duration::from_secs(10),
             30.,
         )
         .unwrap();
     assert!(
-        matches!(session.view().interaction,Some(crate::InteractionView::Dialogue(d)) if !d.advance_requested())
+        matches!(vm.reading.view().interaction,Some(crate::InteractionView::Dialogue(d)) if !d.advance_requested())
     );
     assert_eq!(
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+        vm.reading
+            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
             .unwrap(),
         crate::InputOutcome::Pending
     );
     assert!(
-        matches!(session.view().interaction,Some(crate::InteractionView::Dialogue(d)) if d.advance_requested())
+        matches!(vm.reading.view().interaction,Some(crate::InteractionView::Dialogue(d)) if d.advance_requested())
     );
 }

@@ -1,7 +1,7 @@
 //! Exercise the author button, storage lane, interpreter, frame, bridge and offline mixer together.
 use super::*;
 use crate::{
-    player::{build_frame, session::PlayerSession},
+    player::build_frame,
     saves::{DirectorySaves, SaveStorage, SaveService},
 };
 use reel_engine::{InputAction, InputOutcome, aside::saves::SaveSlot};
@@ -56,7 +56,7 @@ fn measure(case: &str, lines: usize, samples: usize) {
     )
     .replace("OFFSET", &(back + 1).to_string());
     let (media, pcm) = crate::media::tests::rig();
-    let driver = AsideSessionUi::from_source(
+    let driver = Game::from_source(
         session(),
         &script,
         "jump",
@@ -66,8 +66,7 @@ fn measure(case: &str, lines: usize, samples: usize) {
         VmLimits::default(),
     )
     .unwrap()
-    .with_media(Box::new(media))
-    .unwrap();
+    .with_media(Box::new(media));
     let folder = tempfile::tempdir().unwrap();
     let limits = QueueLimits {
         max_requests: 8,
@@ -75,10 +74,10 @@ fn measure(case: &str, lines: usize, samples: usize) {
     };
     let saves = Arc::new(DirectorySaves::new(folder.path(), limits.max_bytes));
     let service = SaveService::new(saves.clone(), limits, WakeSignal::new(|| {}));
-    let mut runtime = StoryRuntime::new(driver, Some(service));
+    let mut runtime = driver.with_storage(Some(service));
     let start = Instant::now();
     let now = || start.elapsed().as_nanos() as u64;
-    let tick = |story: &mut StoryRuntime| {
+    let tick = |story: &mut Game| {
         story
             .tick(
                 SliceBudget {
@@ -89,29 +88,33 @@ fn measure(case: &str, lines: usize, samples: usize) {
             )
             .unwrap();
         assert_eq!(
-            story.driver().state(),
-            crate::aside_session::StoryState::Running,
+            story.session.state(),
+            crate::session::StoryState::Running,
             "{:?}",
-            story.driver().fault()
+            story.session.fault()
         );
     };
-    let advance = |runtime: &mut StoryRuntime, steps: usize| {
+    let advance = |runtime: &mut Game, steps: usize| {
         for _ in 0..steps {
-            let s = runtime.host_driver().ui_mut().session_mut();
-            let action = InputAction::Advance(s.view().interaction.unwrap().id());
-            if s.handle_local_input(s.root_owner(), action.clone())
-                .unwrap()
-                == InputOutcome::Revealed
-            {
-                s.handle_local_input(s.root_owner(), action).unwrap();
+            let owner = runtime.session.reader().root_owner();
+            let id = runtime.session.reader().view().interaction.unwrap().id();
+            let advance = || reel_engine::aside::Step::Read {
+                owner,
+                action: InputAction::Advance(id),
+            };
+            if matches!(
+                runtime.session.step(advance(), || 0).unwrap(),
+                reel_engine::aside::Progress::Read(InputOutcome::Revealed)
+            ) {
+                runtime.session.step(advance(), || 0).unwrap();
             }
             runtime.wake_input();
             let until = now() + 5_000_000_000;
             loop {
                 tick(runtime);
-                let driver = runtime.driver();
-                if driver.ui().session().view().interaction.is_some()
-                    && driver.adapter().stage_ready()
+                let driver = &runtime;
+                if driver.session.reader().view().interaction.is_some()
+                    && driver.session.stage_ready()
                     && !driver.has_runnable_tasks()
                 {
                     break;
@@ -120,28 +123,28 @@ fn measure(case: &str, lines: usize, samples: usize) {
             }
         }
     };
-    let check = |driver: &AsideSessionUi, line: usize| {
+    let check = |driver: &Game, line: usize| {
         let Some(reel_engine::InteractionView::Dialogue(d)) =
-            driver.ui().session().view().interaction
+            driver.session.reader().view().interaction
         else {
             panic!("expected dialogue")
         };
         assert_eq!(d.text(), format!("Line {line}"));
     };
     let until = now() + 5_000_000_000;
-    while runtime.driver().ui().session().view().interaction.is_none() {
+    while runtime.session.reader().view().interaction.is_none() {
         tick(&mut runtime);
         assert!(now() < until);
     }
     advance(&mut runtime, lines - 1);
-    check(runtime.driver(), lines);
+    check(&runtime, lines);
     let until = now() + 5_000_000_000;
     while pcm.render() == 0. {
         tick(&mut runtime);
         assert!(now() < until, "music startup stalled");
     }
     if case == "cold" {
-        let save = runtime.host_driver().story_save().unwrap();
+        let save = runtime.session.story_save(&runtime.media).unwrap();
         saves
             .write(
                 SaveSlot {
@@ -155,7 +158,7 @@ fn measure(case: &str, lines: usize, samples: usize) {
             )
             .unwrap();
     }
-    let (bridge, root) = mount(runtime.driver().ui());
+    let (bridge, root) = mount(&runtime);
     let info = SurfaceInfo {
         physical_size: [640, 420],
         scale_factor: 1.,
@@ -179,31 +182,30 @@ fn measure(case: &str, lines: usize, samples: usize) {
         },
     );
     let mut host = Host::default();
-    let mut player = PlayerSession::aside(runtime);
+    let mut player = runtime;
     for pass in 0..2 * samples {
-        let story = player.story_mut().unwrap();
+        let story = &mut player;
         let sample = pass / 2 + 1;
         let jump = pass % 2 != 0;
         if !jump {
             advance(story, back);
-            check(story.driver(), lines + back);
+            check(&story, lines + back);
         }
         let requested = now();
         if jump {
             for kind in ["move", "down", "up"] {
                 story
-                    .host_driver()
                     .handle_pointer(&mut presentation.bridge, mouse(kind, (30., 20.)))
                     .unwrap();
             }
             story.wake_input();
-            while !story.driver().adapter().jump_ready() {
+            while !story.session.jump_ready() {
                 tick(story);
                 assert!(
                     now() - requested < 5_000_000_000,
                     "{case} jump {sample} stalled, seeking {}, tasks {}",
-                    story.driver().adapter().jumping(),
-                    story.driver().has_runnable_tasks()
+                    story.session.jumping(),
+                    story.has_runnable_tasks()
                 );
                 std::thread::yield_now();
             }
@@ -213,7 +215,7 @@ fn measure(case: &str, lines: usize, samples: usize) {
         let mut prepared = 0;
         let result = presentation
             .render(&mut backend, &mut host, |bridge, id, surface| {
-                let frame = build_frame(bridge, root, id, surface, &pool, &[], &player)?;
+                let frame = build_frame(bridge, root, id, surface, &pool, &[], Some(&player))?;
                 prepared = now() - requested;
                 Ok(frame)
             })
@@ -221,19 +223,19 @@ fn measure(case: &str, lines: usize, samples: usize) {
         let accepted = now() - requested;
         let receipt = result.accepted.flatten().expect("bridge acceptance");
         player
-            .presented(
+            .presented_frame(
                 &presentation.bridge,
                 &receipt,
-                presentation.accepted_frame.as_ref().unwrap(),
+                Some(presentation.accepted_frame.as_ref().unwrap()),
                 now(),
             )
             .unwrap();
         let peak = pcm.render();
         let audio = now() - requested;
         if jump {
-            check(player.story().unwrap().driver(), lines);
+            check(&player, lines);
         }
-        assert!(peak > 0. && !player.story().unwrap().driver().adapter().jumping());
+        assert!(peak > 0. && !player.session.jumping());
         assert!(backend.complete_render(backend.last_submission().unwrap()));
         presentation.poll(&mut backend, &mut Vec::new(), 4).unwrap();
         if jump {

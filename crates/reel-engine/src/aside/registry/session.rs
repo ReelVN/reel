@@ -1,4 +1,4 @@
-//! Session and author services.
+//! Reading and author services.
 use super::*;
 use crate::aside::{
     dialogue::SpeechCommand, narrative::Command as NarrativeCommand, media::PlaybackCall,

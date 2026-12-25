@@ -3,7 +3,7 @@ use super::models::{prepared, drive};
 use super::super::story::StorySave;
 use super::super::saves::SaveResult;
 
-fn select(session: &mut Session, key: &str) {
+fn select(session: &mut Reading, key: &str) {
     let crate::InteractionView::Choice(choice) = session.view().interaction.unwrap() else {
         panic!("expected a decision")
     };
@@ -19,15 +19,15 @@ fn select(session: &mut Session, key: &str) {
         .unwrap();
 }
 
-fn replay(vm: &mut SessionVm, s: &mut Session, save: StorySave) -> Result<(), AdapterError> {
-    vm.begin_jump(s, save)?;
-    assert!(vm.advance_jump(s, "en", SliceBudget::default(), || 0)?);
-    vm.commit_jump(s)
+fn replay(vm: &mut Session, save: StorySave) -> Result<(), AdapterError> {
+    vm.begin_jump(&mut None, save)?;
+    assert!(vm.advance_jump(&mut None, "en", SliceBudget::default(), || 0)?);
+    vm.commit_jump(&mut None)
 }
 
 #[test]
 fn chapter_rejects_a_write_through_a_captured_global_before_the_first_effect() {
-    let (mut session, mut vm) = prepared(
+    let mut vm = prepared(
         r#"
  let mut score=0;
  fn opening(){
@@ -39,9 +39,9 @@ fn chapter_rejects_a_write_through_a_captured_global_before_the_first_effect() {
  "#,
         false,
     );
-    drive(&mut vm, &mut session, false);
+    drive(&mut vm, false);
     assert!(
-        matches!(session.view().interaction,Some(crate::InteractionView::Dialogue(d)) if d.text()=="unchanged")
+        matches!(vm.reading.view().interaction,Some(crate::InteractionView::Dialogue(d)) if d.text()=="unchanged")
     );
 }
 #[test]
@@ -60,15 +60,15 @@ fn chapter_replays_keys_and_rejects_equal_sequence_score_changes() {
             narrator("home");
             return state.score;
         }"#;
-    let (mut s, mut vm) = prepared(source, false);
+    let mut vm = prepared(source, false);
     let parent = vm.task();
-    drive(&mut vm, &mut s, false);
+    drive(&mut vm, false);
     assert_ne!(vm.task(), parent);
     assert!(vm.scheduler.delivery().is_none() && vm.scheduler.ticket().is_none());
-    select(&mut s, "west");
-    drive(&mut vm, &mut s, false);
+    select(&mut vm.reading, "west");
+    drive(&mut vm, false);
     let mut wire = vec![];
-    vm.story_save(&s).unwrap().write_to(&mut wire).unwrap();
+    vm.story_save(&None).unwrap().write_to(&mut wire).unwrap();
     let current = source
         .replace(
             r#"{key:"north",label:"N"},{key:"west",label:"W"}"#,
@@ -88,22 +88,22 @@ fn chapter_replays_keys_and_rejects_equal_sequence_score_changes() {
         (current.replace("story_ver: 7", "story_ver: 8"), false),
         (current.replace("crossroads", "changed"), false),
     ] {
-        let (mut s, mut vm) = prepared(&script, true);
-        drive(&mut vm, &mut s, false);
-        let previous = s.view().interaction.unwrap().id();
+        let mut vm = prepared(&script, true);
+        drive(&mut vm, false);
+        let previous = vm.reading.view().interaction.unwrap().id();
         let task = vm.task();
-        let result = replay(&mut vm, &mut s, StorySave::decode(&wire).unwrap());
+        let result = replay(&mut vm, StorySave::decode(&wire).unwrap());
         assert_eq!(result.is_ok(), valid, "{result:?}");
         if valid {
             assert!(
-                matches!(s.view().interaction,Some(crate::InteractionView::Dialogue(d)) if d.text()=="家")
+                matches!(vm.reading.view().interaction,Some(crate::InteractionView::Dialogue(d)) if d.text()=="家")
             );
-            reveal_and_advance(&mut s);
-            assert_eq!(next_scene_line(&mut vm, &mut s), Some("returned"));
+            reveal_and_advance(&mut vm.reading);
+            assert_eq!(next_scene_line(&mut vm), Some("returned"));
         } else {
             assert_eq!(vm.task(), task);
-            assert_eq!(s.view().interaction.unwrap().id(), previous);
-            select(&mut s, "north");
+            assert_eq!(vm.reading.view().interaction.unwrap().id(), previous);
+            select(&mut vm.reading, "north");
         }
     }
 }
@@ -118,18 +118,18 @@ fn replay_consumes_external_success_and_failure_once() {
             catch error { if error!="missing" {throw error;} }
             narrator("saved");
         }"#;
-    let (mut s, mut vm) = prepared(source, true);
+    let mut vm = prepared(source, true);
     let mut last = None;
     for reply in [SaveResult::Done, SaveResult::Failed("missing".into())] {
-        drive(&mut vm, &mut s, false);
+        drive(&mut vm, false);
         let request = vm.take_save_request().unwrap();
         assert!(vm.complete_save_request(request.id, reply).unwrap());
         last = Some(request.id);
     }
-    drive(&mut vm, &mut s, false);
-    let save = vm.story_save(&s).unwrap();
+    drive(&mut vm, false);
+    let save = vm.story_save(&None).unwrap();
     assert_eq!(save.event_count(), 2);
-    replay(&mut vm, &mut s, save).unwrap();
+    replay(&mut vm, save).unwrap();
     assert!(vm.take_save_request().is_none());
     assert!(
         !vm.complete_save_request(last.unwrap(), SaveResult::Done)
@@ -152,55 +152,55 @@ let won=story.record("game",||{
             state.score+=won;
             narrator("score");
         }"#;
-    let (mut s, mut vm) = prepared(source, false);
-    drive(&mut vm, &mut s, false);
-    assert!(vm.story_save(&s).is_err());
-    let locked = s.view().history[0].interaction_id().generation();
-    assert!(vm.history_jump(&mut s, locked).is_err());
-    models::advance_dialogue(&mut vm, &mut s);
-    assert!(vm.story_save(&s).is_err());
-    models::advance_dialogue(&mut vm, &mut s);
-    let save = vm.story_save(&s).unwrap();
+    let mut vm = prepared(source, false);
+    drive(&mut vm, false);
+    assert!(vm.story_save(&None).is_err());
+    let locked = vm.reading.view().history[0].interaction_id().generation();
+    assert!(vm.history_jump(&mut None, locked).is_err());
+    models::advance_dialogue(&mut vm);
+    assert!(vm.story_save(&None).is_err());
+    models::advance_dialogue(&mut vm);
+    let save = vm.story_save(&None).unwrap();
     assert_eq!(save.event_count(), 2);
-    let lines = |s: &Session| {
+    let lines = |s: &Reading| {
         s.view()
             .history
             .iter()
             .map(|line| line.text().to_owned())
             .collect::<Vec<_>>()
     };
-    assert_eq!(lines(&s), ["locked", "score"]);
-    replay(&mut vm, &mut s, save).unwrap();
-    assert_eq!(lines(&s), ["locked", "score"]);
+    assert_eq!(lines(&vm.reading), ["locked", "score"]);
+    replay(&mut vm, save).unwrap();
+    assert_eq!(lines(&vm.reading), ["locked", "score"]);
     assert!(
-        matches!(s.view().interaction,Some(crate::InteractionView::Dialogue(d)) if d.text()=="score")
+        matches!(vm.reading.view().interaction,Some(crate::InteractionView::Dialogue(d)) if d.text()=="score")
     );
 }
 
 #[test]
 fn speech_handle_reaches_each_author_wait_once() {
-    let (mut s, mut vm) = prepared(
+    let mut vm = prepared(
         r#"fn opening(){story.play("chapter",{});}
  fn chapter(data){let line=narrator("A",wait:false);line.wait();line.append("B");narrator("C");}"#,
         false,
     );
-    drive(&mut vm, &mut s, false);
+    drive(&mut vm, false);
     for count in 0..=2 {
-        let save = vm.story_save(&s).unwrap();
+        let save = vm.story_save(&None).unwrap();
         assert_eq!(save.event_count(), count);
-        replay(&mut vm, &mut s, save).unwrap();
+        replay(&mut vm, save).unwrap();
         if count < 2 {
-            models::advance_dialogue(&mut vm, &mut s);
+            models::advance_dialogue(&mut vm);
         }
     }
     assert!(
-        matches!(s.view().interaction,Some(crate::InteractionView::Dialogue(d)) if d.text()=="C")
+        matches!(vm.reading.view().interaction,Some(crate::InteractionView::Dialogue(d)) if d.text()=="C")
     );
 }
 
 #[test]
 fn rollback_keeps_future_until_selection_and_rejects_missing_events() {
-    let (mut session, mut vm) = prepared(
+    let mut vm = prepared(
         r#"
         fn opening(){story.play("branch",{});}
         fn branch(data){
@@ -211,12 +211,12 @@ fn rollback_keeps_future_until_selection_and_rejects_missing_events() {
         }"#,
         false,
     );
-    drive(&mut vm, &mut session, false);
-    models::advance_dialogue(&mut vm, &mut session);
-    select(&mut session, "a");
-    drive(&mut vm, &mut session, false);
-    let save = vm.story_save(&session).unwrap();
-    let original = session.view().interaction.unwrap().id();
+    drive(&mut vm, false);
+    models::advance_dialogue(&mut vm);
+    select(&mut vm.reading, "a");
+    drive(&mut vm, false);
+    let save = vm.story_save(&None).unwrap();
+    let original = vm.reading.view().interaction.unwrap().id();
     for change in 0..3 {
         let mut broken = save.clone();
         match change {
@@ -226,22 +226,22 @@ fn rollback_keeps_future_until_selection_and_rejects_missing_events() {
             1 => broken.events.push(broken.events[0].clone()),
             _ => broken.events.swap(0, 1),
         }
-        assert!(replay(&mut vm, &mut session, broken).is_err());
-        assert_eq!(session.view().interaction.unwrap().id(), original);
+        assert!(replay(&mut vm, broken).is_err());
+        assert_eq!(vm.reading.view().interaction.unwrap().id(), original);
     }
-    let group = session.view().history[0].interaction_id().generation();
-    vm.history_jump(&mut session, group).unwrap();
+    let group = vm.reading.view().history[0].interaction_id().generation();
+    vm.history_jump(&mut None, group).unwrap();
     assert!(
-        vm.advance_jump(&mut session, "en", SliceBudget::default(), || 0)
+        vm.advance_jump(&mut None, "en", SliceBudget::default(), || 0)
             .unwrap()
     );
-    vm.commit_jump(&mut session).unwrap();
-    models::advance_dialogue(&mut vm, &mut session);
-    assert_eq!(session.view().history.last().unwrap().text(), "A");
-    select(&mut session, "b");
-    drive(&mut vm, &mut session, false);
+    vm.commit_jump(&mut None).unwrap();
+    models::advance_dialogue(&mut vm);
+    assert_eq!(vm.reading.view().history.last().unwrap().text(), "A");
+    select(&mut vm.reading, "b");
+    drive(&mut vm, false);
     assert_eq!(
-        session
+        vm.reading
             .view()
             .history
             .iter()

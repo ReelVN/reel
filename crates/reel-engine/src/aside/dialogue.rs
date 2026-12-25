@@ -1,10 +1,11 @@
 //! Character values and grouped ADV dialogue use the existing session wait.
+use crate::media::MediaOutput;
 use super::{
-    AdapterError, CallReader, NativeBudget, NativeDispatch, SessionVm, rich_text, set_host_type,
+    AdapterError, CallReader, NativeBudget, NativeDispatch, Session, rich_text, set_host_type,
     story_wait::{PendingInteractionKind, StoryInput},
     text,
 };
-use crate::{DialogueInteraction, DialogueLineInput, HistoryInput, Session};
+use crate::{DialogueInteraction, DialogueLineInput, HistoryInput};
 use aside_vm::executor::{HostResponse, HostTicket, NativeInput};
 use aside_vm::{Heap, HeapError, ObjectKind, RootKind, RootOwner, RootToken, Value, ValueTag};
 pub(super) mod history_media;
@@ -220,7 +221,7 @@ impl HistoryText {
     }
 }
 
-impl SessionVm {
+impl Session {
     pub(super) fn speech_handle(
         &mut self,
         id: crate::InteractionId,
@@ -232,7 +233,7 @@ impl SessionVm {
 
     pub(super) fn dispatch_speech(
         &mut self,
-        session: &mut Session,
+        devices: &mut MediaOutput,
         ticket: HostTicket,
         command: SpeechCommand,
         budget: NativeBudget,
@@ -272,7 +273,7 @@ impl SessionVm {
             .as_int(heap.host_payload(args[0], 1)?)
             .ok_or(AdapterError::Input("invalid speech handle"))? as u64;
         let id = crate::InteractionId {
-            identity: session.identity(),
+            identity: self.reading.identity(),
             generation,
         };
         let receiver = args[0];
@@ -282,10 +283,15 @@ impl SessionVm {
             self.respond_ready(ticket, receiver)?;
             return Ok(NativeDispatch::Ready { work: 1 });
         }
-        let dialogue = session.open_dialogue(id)?;
+        let dialogue = self.reading.open_dialogue(id)?;
         if matches!(command, SpeechCommand::NoteHistory) {
-            if let Some(index) = session.reading_data.history.find_interaction(generation) {
-                let history = &session.reading_data.history;
+            if let Some(index) = self
+                .reading
+                .reading_data
+                .history
+                .find_interaction(generation)
+            {
+                let history = &self.reading.reading_data.history;
                 let media = history[index]
                     .lines()
                     .last()
@@ -296,17 +302,17 @@ impl SessionVm {
                     ));
                 }
                 let note = history_media::read_data(heap, args[1])?;
-                session
+                self.reading
                     .reading_data
                     .history
                     .edit_last_line_media(index, |media| {
                         media.notes.push(note.into());
                     });
-                session
+                self.reading
                     .reading_data
                     .history
-                    .enforce_limits(session.history_limits());
-                self.sync_history_media(session, id)?;
+                    .enforce_limits(self.reading.history_limits());
+                self.sync_history_media(id)?;
             }
             self.respond_ready(ticket, receiver)?;
             return Ok(NativeDispatch::Ready { work: 1 });
@@ -316,7 +322,7 @@ impl SessionVm {
                 || args[3]
                     .as_bool()
                     .ok_or(AdapterError::Input("wait must be bool"))?;
-            if wait && session.completion_pending() {
+            if wait && self.reading.completion_pending() {
                 return Err(crate::SessionError::CompletionPending.into());
             }
             if matches!(command, SpeechCommand::Append) {
@@ -333,14 +339,18 @@ impl SessionVm {
                     Value::NULL
                 };
                 let content_id = &identity.as_ref().expect("append identity admitted").0;
-                session.append_dialogue(self.owner, id, &text, content_id, history.input())?;
+                self.reading
+                    .append_dialogue(self.owner, id, &text, content_id, history.input())?;
                 if let Some(mut tracks) = tracks {
                     if !tracks.is_empty()
                         && !matches!(history, HistoryText::Omit)
-                        && let Some(index) =
-                            session.reading_data.history.find_interaction(generation)
+                        && let Some(index) = self
+                            .reading
+                            .reading_data
+                            .history
+                            .find_interaction(generation)
                     {
-                        session
+                        self.reading
                             .reading_data
                             .history
                             .edit_last_line_media(index, |media| {
@@ -348,20 +358,20 @@ impl SessionVm {
                                     .voices
                                     .extend(tracks.iter().map(|track| track.source.clone()));
                             });
-                        session
+                        self.reading
                             .reading_data
                             .history
-                            .enforce_limits(session.history_limits());
-                        self.sync_history_media(session, id)?;
+                            .enforce_limits(self.reading.history_limits());
+                        self.sync_history_media(id)?;
                     } else {
-                        self.sync_narrative(session)?;
+                        self.sync_narrative()?;
                     }
-                    if session.skipping_effects().is_some() {
+                    if self.reading.skipping_effects().is_some() {
                         tracks.clear();
                     }
-                    self.set_dialogue_voices(ticket.task, owner, tracks)?;
+                    self.set_dialogue_voices(devices, ticket.task, owner, tracks)?;
                 } else {
-                    self.sync_narrative(session)?;
+                    self.sync_narrative()?;
                 }
             }
             if wait {
@@ -377,7 +387,7 @@ impl SessionVm {
         }
         let kind = match (ticket.input, command) {
             (NativeInput::Entry, SpeechCommand::Wait) => {
-                if session.completion_pending() {
+                if self.reading.completion_pending() {
                     return Err(crate::SessionError::CompletionPending.into());
                 }
                 PendingInteractionKind::input(StoryInput::Advance(receiver))
@@ -397,7 +407,7 @@ impl SessionVm {
         match kind {
             PendingInteractionKind::Input { reply, .. } => {
                 self.accept_story_input(ticket, id, reply)?;
-                session.wait_dialogue(self.owner, id)?;
+                self.reading.wait_dialogue(self.owner, id)?;
             }
             PendingInteractionKind::Reveal => {
                 self.respond(ticket, HostResponse::Pending(ticket.wait_id()))?;
@@ -412,7 +422,6 @@ impl SessionVm {
 
     pub(super) fn record_history(
         &mut self,
-        session: &mut Session,
         ticket: HostTicket,
         locale: &str,
         budget: NativeBudget,
@@ -437,7 +446,7 @@ impl SessionVm {
         let locale = self.locale().unwrap_or_else(|| locale.into());
         let voices = voice_input(self.vm.heap(), args[2], Value::int(1))?;
         let media = history_media::read(self.vm.heap(), args[3], &voices)?;
-        session.record_history_with_media(
+        self.reading.record_history_with_media(
             &[DialogueLineInput {
                 speaker_id: speaker.as_ref().map(|s| s.0.as_str()),
                 speaker_name: speaker.as_ref().map_or("", |s| s.1.as_str()),
@@ -450,7 +459,7 @@ impl SessionVm {
         )?;
         // A script can already hold game.history() and read it immediately
         // after record returns, before yielding to a frame or another service.
-        self.sync_narrative(session)?;
+        self.sync_narrative()?;
         self.respond_ready(ticket, Value::NULL)?;
         Ok(NativeDispatch::Ready { work })
     }
@@ -505,7 +514,7 @@ impl SessionVm {
 
     pub(super) fn character_speak(
         &mut self,
-        session: &mut Session,
+        devices: &mut MediaOutput,
         ticket: HostTicket,
         locale: &str,
         budget: NativeBudget,
@@ -531,7 +540,7 @@ impl SessionVm {
             .ok_or(AdapterError::Input("wait must be bool"))?;
         let voice = voice_input(self.vm.heap(), args[5], args[6])?;
         let interaction = self.publish_say(
-            session,
+            devices,
             ticket,
             &[DialogueLineInput {
                 history: history.input(),
@@ -553,7 +562,7 @@ impl SessionVm {
 
     pub(super) fn dispatch_say(
         &mut self,
-        session: &mut Session,
+        devices: &mut MediaOutput,
         ticket: HostTicket,
         locale: &str,
         budget: NativeBudget,
@@ -613,7 +622,7 @@ impl SessionVm {
                     })
                     .collect();
                 let result = self.publish_say(
-                    session,
+                    devices,
                     ticket,
                     &inputs,
                     locale,

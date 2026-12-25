@@ -1,5 +1,5 @@
 //! Observable presentation hints for the host's current input devices.
-use super::{AdapterError, HostTicket, SessionVm, observable, set_host_type};
+use super::{AdapterError, HostTicket, Session, observable, set_host_type};
 use aside_vm::{Heap, RootKind, RootToken, Value};
 use reel_ui::input::{GamepadLayout, InputHints};
 
@@ -105,7 +105,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
     ));
     api.refine("reel::stage::input", named(TYPE), &[]);
 }
-impl SessionVm {
+impl Session {
     /// Publish only changed hint fields; ordinary input retains the same VM object.
     pub fn set_input_hints(&mut self, hints: InputHints) -> Result<bool, AdapterError> {
         let state = &mut self.window.input_hints;

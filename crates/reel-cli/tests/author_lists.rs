@@ -1,14 +1,14 @@
 //! Real source/ASB, accepted geometry and portable input for keyed author UI.
 #[path = "support/author.rs"]
 pub mod support;
-use reel_player::aside_session::AsideSessionUi;
+use reel_player::session::Game;
 use reel_ui::{bridge::PresentationBridge, core::WidgetId, input::GamepadButton, stage::NodeKind};
 use support::*;
 
 fn frame_batches(
     root: WidgetId,
     frames_per_batch: u64,
-) -> impl FnMut(&mut AsideSessionUi, &mut PresentationBridge) {
+) -> impl FnMut(&mut Game, &mut PresentationBridge) {
     let mut frame = 0;
     move |driver, bridge| {
         for _ in 0..frames_per_batch {
@@ -50,7 +50,7 @@ fn virtual_list_source_and_asb_layout_navigation_and_filter_share_one_stage() {
         let (mut bridge, root) = bridge(&driver);
         let mut flush = frame_batches(root, 5);
         flush(&mut driver, &mut bridge);
-        assert!(driver.adapter().stage().nodes().count() < 80);
+        assert!(driver.session.stage().nodes().count() < 80);
         click_at(&mut driver, &mut bridge, 20., 15.);
         flush(&mut driver, &mut bridge);
         for _ in 0..25 {
@@ -61,16 +61,16 @@ fn virtual_list_source_and_asb_layout_navigation_and_filter_share_one_stage() {
         flush(&mut driver, &mut bridge);
         assert!(
             driver
-                .adapter()
+                .session
                 .stage()
                 .nodes()
                 .any(|n| n.kind == NodeKind::Text("selected:25".into()))
         );
-        assert!(driver.adapter().stage().nodes().count() < 100);
+        assert!(driver.session.stage().nodes().count() < 100);
         click_at(&mut driver, &mut bridge, 470., 20.);
         flush(&mut driver, &mut bridge);
         let view = driver
-            .adapter()
+            .session
             .stage()
             .nodes()
             .find_map(|n| {
@@ -83,7 +83,7 @@ fn virtual_list_source_and_asb_layout_navigation_and_filter_share_one_stage() {
             .unwrap();
         assert_eq!(view.total_rows, 500);
         assert!(view.rows.len() < 30);
-        driver.cancel().unwrap();
+        driver.close().unwrap();
     }
 }
 
@@ -109,7 +109,7 @@ fn source_and_asb_reorder_preserves_focus_and_reads_the_replacement_record() {
     for story in project_and_asb(source, "list.aside") {
         let mut driver = settled_ui(story);
         let id = driver
-            .adapter()
+            .session
             .stage()
             .nodes()
             .find(|n| matches!(&n.kind, NodeKind::Button {label: Some(s), ..} if &**s == "A"))
@@ -122,21 +122,21 @@ fn source_and_asb_reorder_preserves_focus_and_reads_the_replacement_record() {
         present(&mut driver, &mut bridge, root, 2);
         assert_eq!(bridge.root().focused_widget(), Some(focused));
         assert!(
-            matches!(&driver.adapter().stage().node(id).unwrap().kind, NodeKind::Button { label: Some(s), .. } if &**s == "Ay")
+            matches!(&driver.session.stage().node(id).unwrap().kind, NodeKind::Button { label: Some(s), .. } if &**s == "Ay")
         );
         gamepad_press(&mut driver, &mut bridge, GamepadButton::South);
         present(&mut driver, &mut bridge, root, 3);
-        assert!(driver.adapter().stage().node(id).is_none());
+        assert!(driver.session.stage().node(id).is_none());
         assert_ne!(bridge.root().focused_widget(), Some(focused));
         assert!(
             driver
-                .adapter()
+                .session
                 .stage()
                 .nodes()
                 .any(|n| n.kind == NodeKind::Text("2:Ay".into()))
         );
-        assert!(driver.ui().session().view().interaction.is_some());
-        driver.cancel().unwrap();
+        assert!(driver.session.reader().view().interaction.is_some());
+        driver.close().unwrap();
     }
 }
 
@@ -156,12 +156,12 @@ fn opaque_choice_ids_work_as_list_keys_through_source_and_asb() {
         let (mut bridge, root) = bridge(&driver);
         present(&mut driver, &mut bridge, root, 1);
         click_at(&mut driver, &mut bridge, 20., 75.);
-        let stage = driver.adapter().stage();
+        let stage = driver.session.stage();
         assert_eq!(
             stage.node(stage.root().unwrap()).unwrap().kind,
             NodeKind::Text("b".into())
         );
-        driver.cancel().unwrap();
+        driver.close().unwrap();
     }
 }
 
@@ -184,14 +184,13 @@ fn keyboard_edges_repeat_and_cancel_while_focused_editors_keep_ime() {
         let (mut bridge, root) = bridge(&driver);
         present(&mut driver, &mut bridge, root, 1);
         let mut frame = 1;
-        let mut send = |driver: &mut AsideSessionUi,
-                        bridge: &mut reel_ui::bridge::PresentationBridge,
-                        event| {
-            driver.handle_text(bridge, event).unwrap();
-            settle(driver);
-            frame += 1;
-            present(driver, bridge, root, frame);
-        };
+        let mut send =
+            |driver: &mut Game, bridge: &mut reel_ui::bridge::PresentationBridge, event| {
+                driver.handle_text(bridge, event).unwrap();
+                settle(driver);
+                frame += 1;
+                present(driver, bridge, root, frame);
+            };
         for (code, key, state, repeat) in [
             (Code::KeyA, "a", KeyState::Down, false),
             (Code::KeyB, "b", KeyState::Down, false),
@@ -217,9 +216,9 @@ fn keyboard_edges_repeat_and_cancel_while_focused_editors_keep_ime() {
             TextEvent::WindowFocusChange(false),
         );
         let expected = "KeyA:pressed;KeyB:pressed;KeyA:repeated;KeyA:released;KeyB:cancelled;";
-        let log = |driver: &AsideSessionUi| {
+        let log = |driver: &Game| {
             driver
-                .adapter()
+                .session
                 .stage()
                 .nodes()
                 .find_map(|n| {
@@ -237,14 +236,13 @@ fn keyboard_edges_repeat_and_cancel_while_focused_editors_keep_ime() {
         settle(&mut driver);
         frame += 1;
         present(&mut driver, &mut bridge, root, frame);
-        let mut send = |driver: &mut AsideSessionUi,
-                        bridge: &mut reel_ui::bridge::PresentationBridge,
-                        event| {
-            driver.handle_text(bridge, event).unwrap();
-            settle(driver);
-            frame += 1;
-            present(driver, bridge, root, frame);
-        };
+        let mut send =
+            |driver: &mut Game, bridge: &mut reel_ui::bridge::PresentationBridge, event| {
+                driver.handle_text(bridge, event).unwrap();
+                settle(driver);
+                frame += 1;
+                present(driver, bridge, root, frame);
+            };
         // The language button keeps focus. Its confirmation stays local, while
         // an unrelated typing key reaches the ancestor's author callback.
         for state in [KeyState::Down, KeyState::Up] {
@@ -295,9 +293,9 @@ fn keyboard_edges_repeat_and_cancel_while_focused_editors_keep_ime() {
             }),
         );
         assert_eq!(log(&driver), expected);
-        assert!(driver.adapter().stage().nodes().any(|n| matches!(&n.kind,
+        assert!(driver.session.stage().nodes().any(|n| matches!(&n.kind,
             NodeKind::TextInput { value, .. } if value.as_ref() == "你x")));
-        driver.cancel().unwrap();
+        driver.close().unwrap();
     }
 }
 
@@ -338,7 +336,7 @@ fn virtual_scroll_to_source_and_asb_complete_only_after_real_layout_and_acceptan
             settle(&mut driver);
             assert!(
                 !driver
-                    .adapter()
+                    .session
                     .stage()
                     .nodes()
                     .any(|n| n.kind == NodeKind::Text("done".into()))
@@ -350,12 +348,12 @@ fn virtual_scroll_to_source_and_asb_complete_only_after_real_layout_and_acceptan
         }
         assert!(
             driver
-                .adapter()
+                .session
                 .stage()
                 .nodes()
                 .any(|n| n.kind == NodeKind::Text("done".into()))
         );
-        let stage = driver.adapter().stage();
+        let stage = driver.session.stage();
         let list = stage
             .nodes()
             .find(|n| matches!(n.kind, NodeKind::VirtualList(_)))
@@ -366,7 +364,7 @@ fn virtual_scroll_to_source_and_asb_complete_only_after_real_layout_and_acceptan
         let row = view.rows.iter().find(|r| r.index == 980).unwrap();
         assert_eq!(stage.node(row.node).unwrap().props.opacity, 0.75);
         assert!(stage.nodes().count() < 80);
-        driver.cancel().unwrap();
+        driver.close().unwrap();
     }
 }
 
@@ -382,7 +380,7 @@ fn natural_gallery_example_source_and_asb_measure_only_the_window() {
             present(&mut driver, &mut bridge, root, frame);
             settle(&mut driver);
             let view = driver
-                .adapter()
+                .session
                 .stage()
                 .nodes()
                 .find_map(|n| match &n.kind {
@@ -402,29 +400,24 @@ fn natural_gallery_example_source_and_asb_measure_only_the_window() {
                 }
             }
         }
-        driver.cancel().unwrap();
+        driver.close().unwrap();
     }
 }
 
 mod author_radio_navigation {
     //! Radio keyboard semantics execute through real source/ASB sessions and accepted frames.
     use super::{frame_batches, support};
-    use reel_player::aside_session::AsideSessionUi;
+    use reel_player::session::Game;
     use reel_ui::{bridge::PresentationBridge, core::*, stage::NodeKind};
     use support::*;
 
-    fn drivers(source: &str) -> impl Iterator<Item = AsideSessionUi> {
+    fn drivers(source: &str) -> impl Iterator<Item = Game> {
         standalone_and_asb(source, "radio.aside")
             .into_iter()
             .map(settled_ui)
     }
 
-    fn press(
-        d: &mut AsideSessionUi,
-        b: &mut PresentationBridge,
-        named: keyboard::NamedKey,
-        shift: bool,
-    ) {
+    fn press(d: &mut Game, b: &mut PresentationBridge, named: keyboard::NamedKey, shift: bool) {
         for state in [keyboard::KeyState::Down, keyboard::KeyState::Up] {
             d.handle_text(
                 b,
@@ -447,8 +440,8 @@ mod author_radio_navigation {
         settle(d);
     }
 
-    fn text(d: &AsideSessionUi, prefix: &str) -> String {
-        d.adapter()
+    fn text(d: &Game, prefix: &str) -> String {
+        d.session
             .stage()
             .nodes()
             .find_map(|node| match &node.kind {
@@ -586,7 +579,7 @@ fn main() {
 
     #[track_caller]
     fn down_to_virtual_gap(
-        driver: &mut AsideSessionUi,
+        driver: &mut Game,
         bridge: &mut PresentationBridge,
         start: usize,
     ) -> usize {
@@ -627,8 +620,8 @@ fn main() {
                 let (mut bridge, root) = bridge(&driver);
                 let mut flush = frame_batches(root, 6);
                 flush(&mut driver, &mut bridge);
-                let constructed = driver.adapter().stage().next_identity().unwrap();
-                let mounted = driver.adapter().stage().nodes().count();
+                let constructed = driver.session.stage().next_identity().unwrap();
+                let mounted = driver.session.stage().nodes().count();
                 assert!(mounted < 30);
                 press(&mut driver, &mut bridge, Tab, false);
                 let start = std::time::Instant::now();
@@ -637,7 +630,7 @@ fn main() {
                 assert_eq!(text(&driver, "focus:"), "focus:after");
                 flush(&mut driver, &mut bridge);
                 assert_eq!(
-                    driver.adapter().stage().next_identity().unwrap(),
+                    driver.session.stage().next_identity().unwrap(),
                     constructed,
                     "Tab must not call the row factory to search for an exit"
                 );
@@ -663,7 +656,7 @@ fn main() {
                         format!("state:{selected}:{selected}")
                     );
                 }
-                assert!(driver.adapter().stage().nodes().count() < 40);
+                assert!(driver.session.stage().nodes().count() < 40);
                 let waiting = down_to_virtual_gap(&mut driver, &mut bridge, selected);
                 press(&mut driver, &mut bridge, Tab, false);
                 flush(&mut driver, &mut bridge);
@@ -699,7 +692,7 @@ fn main() {
             let (mut bridge, root) = bridge(&driver);
             let mut flush = frame_batches(root, 12);
             flush(&mut driver, &mut bridge);
-            let initial = driver.adapter().stage().next_identity().unwrap();
+            let initial = driver.session.stage().next_identity().unwrap();
             click_at(&mut driver, &mut bridge, 60., 195.);
             flush(&mut driver, &mut bridge);
             assert_eq!(text(&driver, "state:"), "state:9999:0:true");
@@ -718,10 +711,10 @@ fn main() {
             flush(&mut driver, &mut bridge);
             assert_eq!(text(&driver, "state:"), "state:9999:2:true");
             assert!(
-                driver.adapter().stage().next_identity().unwrap().0 - initial.0 < 80,
+                driver.session.stage().next_identity().unwrap().0 - initial.0 < 80,
                 "only endpoint windows are constructed"
             );
-            assert!(driver.adapter().stage().nodes().count() < 40);
+            assert!(driver.session.stage().nodes().count() < 40);
             press(&mut driver, &mut bridge, ArrowDown, false);
             press(&mut driver, &mut bridge, Tab, false);
             flush(&mut driver, &mut bridge);
@@ -762,7 +755,7 @@ fn main() {
             let (mut bridge, root) = bridge(&driver);
             let mut flush = frame_batches(root, 16);
             flush(&mut driver, &mut bridge);
-            let initial = driver.adapter().stage().next_identity().unwrap().0;
+            let initial = driver.session.stage().next_identity().unwrap().0;
             click_at(&mut driver, &mut bridge, 60., 195.);
             flush(&mut driver, &mut bridge);
             assert_eq!(text(&driver, "state:"), "state:999:0");
@@ -792,8 +785,8 @@ fn main() {
             press(&mut driver, &mut bridge, ArrowUp, false);
             flush(&mut driver, &mut bridge);
             assert_eq!(text(&driver, "state:"), "state:1999:4");
-            assert!(driver.adapter().stage().next_identity().unwrap().0 - initial < 150);
-            assert!(driver.adapter().stage().nodes().count() < 60);
+            assert!(driver.session.stage().next_identity().unwrap().0 - initial < 150);
+            assert!(driver.session.stage().nodes().count() < 60);
         }
     }
 
@@ -832,7 +825,7 @@ fn main() {
                 settle(&mut d);
             }
             assert!(
-                !d.adapter().stage().nodes().any(|node| matches!(&node.kind,
+                !d.session.stage().nodes().any(|node| matches!(&node.kind,
             NodeKind::Radio{label:Some(label),..} if label=="right")),
                 "the target starts unconstructed"
             );
@@ -852,7 +845,7 @@ fn main() {
                 "navigation discovers the group before wrapping to the left list"
             );
             assert!(
-                d.adapter().stage().nodes().count() < 45,
+                d.session.stage().nodes().count() < 45,
                 "only the current windows and pinned anchor stay mounted"
             );
             for (expected, changes) in [(0, 2), (32, 3)] {

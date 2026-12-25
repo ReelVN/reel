@@ -243,7 +243,7 @@ fn image_field(heap: &Heap, key: Value) -> Result<(usize, u32), AdapterError> {
     Err(AdapterError::Input("unknown image layer property"))
 }
 
-impl SessionVm {
+impl Session {
     pub(super) fn dispatch_layered_image(
         &mut self,
         ticket: HostTicket,

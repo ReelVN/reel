@@ -2,23 +2,23 @@ use super::*;
 use crate::aside::data::{Capture, DataDocument};
 use crate::aside::saves::{SaveOperation, SaveResult};
 
-pub(super) fn pending_write(code: &str, encoded: bool) -> (Session, SessionVm, HostTicket, Value) {
+pub(super) fn pending_write(code: &str, encoded: bool) -> (Session, HostTicket, Value) {
     pending_write_version(code, encoded, 1)
 }
 pub(super) fn pending_write_version(
     code: &str,
     encoded: bool,
     version: u64,
-) -> (Session, SessionVm, HostTicket, Value) {
-    let (mut session, mut vm) = models::prepared_with(code, encoded, version, VmLimits::default());
+) -> (Session, HostTicket, Value) {
+    let mut vm = models::prepared_with(code, encoded, version, VmLimits::default());
     for _ in 0..20_000 {
-        match next(&mut vm, &mut session) {
+        match next(&mut vm) {
             RunOutcome::HostCall(ticket) => {
                 if native_symbol(&vm, ticket) == "reel::persistent::write" {
                     let value = vm.vm.host_arguments(ticket).unwrap()[1];
-                    return (session, vm, ticket, value);
+                    return (vm, ticket, value);
                 }
-                vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(1))
+                vm.dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(1))
                     .unwrap();
             }
             other => panic!("expected persistent.write, got {other:?}"),
@@ -33,9 +33,9 @@ fn persistent_read_keeps_the_first_response_while_rebuilding_the_value() {
         let data = await persistent.read("progress", default: "missing");
         if data[0] != 17 { throw "lost the accepted progress"; }
     }"#;
-    let (mut session, mut vm) = models::prepared(code, false);
+    let mut vm = models::prepared(code, false);
     let roots = vm.vm.heap().stats().roots;
-    models::drive(&mut vm, &mut session, false);
+    models::drive(&mut vm, false);
     let request = vm.take_save_request().unwrap();
     let data = |byte| SaveResult::Data(Some(DataDocument::from_bytes(vec![byte]).into()));
     assert!(vm.complete_save_request(request.id, data(17)).unwrap());
@@ -54,7 +54,7 @@ fn persistent_read_keeps_the_first_response_while_rebuilding_the_value() {
         !vm.complete_save_request(request.id, SaveResult::Data(None))
             .unwrap()
     );
-    models::drive(&mut vm, &mut session, false);
+    models::drive(&mut vm, false);
     assert!(vm.task().is_none());
     assert_eq!(vm.vm.heap().stats().roots, roots);
 }
@@ -96,19 +96,19 @@ fn instance_records_preserve_inherited_data_aliases_cycles_and_model_values_sour
         }
     "#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
+    let mut vm = models::prepared(code, false);
     let mut stored = None;
     let mut writes = 0;
     loop {
-        match next(&mut vm, &mut session) {
+        match next(&mut vm) {
             RunOutcome::HostCall(ticket) => {
-                vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(1))
+                vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(1))
                     .unwrap();
                 collect(&mut vm);
             }
             RunOutcome::Returned(id) => {
                 assert_eq!(vm.vm.delivery_value(id).unwrap().as_bool(), Some(true));
-                vm.discard_delivery(&mut session).unwrap();
+                vm.discard_delivery().unwrap();
                 break;
             }
             RunOutcome::Waiting(_) => {}
@@ -151,7 +151,7 @@ fn instance_capture_checks_field_cells_and_releases_cancelled_scratch() {
             fn opening() {{ persistent.write("settings", {value}); }}
         "#
         );
-        let (_, mut vm, _, value) = pending_write(&code, true);
+        let (mut vm, _, value) = pending_write(&code, true);
         collect(&mut vm);
         let before = vm.vm.heap().stats();
         let mut capture = Capture::new(vm.vm.heap(), value).unwrap();
@@ -190,7 +190,7 @@ fn instance_capture_rejects_unfinished_failed_and_executable_data() {
         "let escaped={value:null}; class State { fn init(self) { escaped.value=self; throw \"failed\"; } } fn opening() { try { State(); } catch error {} persistent.write(\"bad\", escaped.value); }",
         "class State { let callback=|| null; } fn opening() { persistent.write(\"bad\", State()); }",
     ] {
-        let (_, vm, _, value) = pending_write(body, false);
+        let (vm, _, value) = pending_write(body, false);
         let failed = match Capture::new(vm.vm.heap(), value) {
             Err(_) => true,
             Ok(mut capture) => loop {
@@ -211,7 +211,7 @@ fn instance_capture_rejects_mid_capture_field_edits_atomically() {
         class Settings { let first: int = 1; let mut second: int = 2; }
         fn opening() { persistent.write("settings", model(Settings())); }
     "#;
-    let (_, mut vm, _, value) = pending_write(code, true);
+    let (mut vm, _, value) = pending_write(code, true);
     let mut capture = Capture::new(vm.vm.heap(), value).unwrap();
     assert!(!capture.step(vm.vm.heap(), 1, 4096).unwrap().0);
     vm.vm
@@ -232,7 +232,7 @@ fn instance_capture_reuses_field_names_and_creates_no_vm_projection() {
             persistent.write("settings", rows);
         }
     "#;
-    let (_, mut vm, _, value) = pending_write(code, false);
+    let (mut vm, _, value) = pending_write(code, false);
     collect(&mut vm);
     let before = vm.vm.heap().stats();
     let started = std::time::Instant::now();

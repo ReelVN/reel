@@ -1,4 +1,5 @@
 //! Repeated sprite transforms keep unchanged viewport resource demand settled.
+use reel_engine::aside::{Step, Progress};
 use super::*;
 
 #[test]
@@ -19,12 +20,12 @@ fn layered_motion_reuses_resolved_viewport_images() {
     drive(&mut driver);
     settle(&mut driver, &mut bridge, root, &wake);
     let _ = frame(&mut driver, &mut bridge, root, 1);
-    let loaded = driver.ui().images.loads;
-    let resources = driver.ui().stage.as_ref().unwrap().resources.clone();
-    let mut layout = driver.ui().stage.as_ref().unwrap().clone();
+    let loaded = driver.images.loads;
+    let resources = driver.stage.as_ref().unwrap().resources.clone();
+    let mut layout = driver.stage.as_ref().unwrap().clone();
     let metadata_allocations = allocation_counter::measure(|| {
         for _ in 0..240 {
-            layout.resolve_layout_images(&driver.ui().images).unwrap();
+            layout.resolve_layout_images(&driver.images).unwrap();
         }
     });
     assert_eq!(metadata_allocations.count_total, 0);
@@ -36,15 +37,13 @@ fn layered_motion_reuses_resolved_viewport_images() {
     let start = std::time::Instant::now();
     let allocations = allocation_counter::measure(|| {
         for tick in 1..=240 {
-            while driver
-                .advance_time(f64::from(tick) / 60., 4096)
-                .unwrap()
-                .pending
-            {}
+            while matches!(driver.session.step(Step::Time {seconds:f64::from(tick) / 60.,work:4096},||0).unwrap(), Progress::Time(p) if p.pending)
+            {
+            }
             driver.sync(&mut bridge, root).unwrap();
             reused += usize::from(Arc::ptr_eq(
                 &resources,
-                &driver.ui().stage.as_ref().unwrap().resources,
+                &driver.stage.as_ref().unwrap().resources,
             ));
         }
     });
@@ -54,7 +53,7 @@ fn layered_motion_reuses_resolved_viewport_images() {
         allocations.count_total,
         allocations.bytes_total
     );
-    assert_eq!(driver.ui().images.loads, loaded);
+    assert_eq!(driver.images.loads, loaded);
     assert!(!image_pixel_ids(&frame(&mut driver, &mut bridge, root, 2)).is_empty());
     assert_eq!(
         reused, 240,

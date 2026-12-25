@@ -175,12 +175,12 @@ fn virtual_list_navigation_waits_for_accepted_rows_and_cancels_old_confirmation(
         };
         let initial = f.record();
         f.accept(&initial);
-        f.ui.handle_text(&mut f.bridge, advance()).unwrap();
+        f.ui.route_text(&mut f.bridge, advance()).unwrap();
         assert_eq!(
             f.bridge.root().focused_widget(),
             Some(f.layouts()[&first].0)
         );
-        let next = f.ui.handle_text(&mut f.bridge, advance()).unwrap();
+        let next = f.ui.route_text(&mut f.bridge, advance()).unwrap();
         assert!(next.events.iter().any(|event| matches!(event,
             NodeEvent::VirtualList(feedback) if feedback.navigation == Some(VirtualListNavigation { request: 1, ready: false, index: 1, resolved_index: 1, forward: true })
         )));
@@ -193,7 +193,7 @@ fn virtual_list_navigation_waits_for_accepted_rows_and_cancels_old_confirmation(
                 })
                 .all(|feedback| feedback.retained.contains(&first))
         );
-        f.ui.handle_text(&mut f.bridge, nav(A::Confirm, P::Pressed))
+        f.ui.route_text(&mut f.bridge, nav(A::Confirm, P::Pressed))
             .unwrap();
         let second = f
             .stage
@@ -267,7 +267,7 @@ fn virtual_list_navigation_waits_for_accepted_rows_and_cancels_old_confirmation(
             "accepted focus completes the engine request"
         );
         let release =
-            f.ui.handle_text(&mut f.bridge, nav(A::Confirm, P::Released))
+            f.ui.route_text(&mut f.bridge, nav(A::Confirm, P::Released))
                 .unwrap();
         assert!(
             !release
@@ -275,10 +275,10 @@ fn virtual_list_navigation_waits_for_accepted_rows_and_cancels_old_confirmation(
                 .iter()
                 .any(|event| matches!(event, NodeEvent::Click(_)))
         );
-        f.ui.handle_text(&mut f.bridge, nav(A::Confirm, P::Pressed))
+        f.ui.route_text(&mut f.bridge, nav(A::Confirm, P::Pressed))
             .unwrap();
         let release =
-            f.ui.handle_text(&mut f.bridge, nav(A::Confirm, P::Released))
+            f.ui.route_text(&mut f.bridge, nav(A::Confirm, P::Released))
                 .unwrap();
         assert!(
             release
@@ -362,7 +362,7 @@ fn virtual_list_navigation_finds_controls_beyond_initial_nonfocusable_rows() {
                 value: 1.,
             })
         };
-        let request = f.ui.handle_text(&mut f.bridge, event).unwrap();
+        let request = f.ui.route_text(&mut f.bridge, event).unwrap();
         assert!(request.events.iter().any(|event| matches!(event,
             NodeEvent::VirtualList(feedback) if feedback.navigation == Some(VirtualListNavigation { request: 1, ready: false, index: 1, resolved_index: 1, forward: true })
         )));

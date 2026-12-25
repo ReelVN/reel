@@ -1,88 +1,53 @@
-//! Close publication before stopping tasks. The session's owner record is
-//! the sole cursor for the bounded heap scan and tracks physical release.
-use super::{AdapterError, OwnerRetirementRequirements, SessionBudget, SessionVm};
-use crate::{OwnerLifecycle, Session, SessionError, SessionStatus};
+//! Admission ends at cancellation. Scope cleanup scans roots in bounded slices.
+use crate::media::MediaOutput;
+use super::{AdapterError, Session, SessionBudget};
+use crate::SessionStatus;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Phase {
-    Active,
-    // A failed shutdown may still need to finish closing task regions.
-    Revoking,
-    // The owner record is committed. Retry only VM cancellation from here.
-    Cancelling,
-    Retiring,
-    Retired,
-}
-
-impl Phase {
-    pub(super) fn active(self) -> bool {
-        self == Self::Active
-    }
-
-    pub(super) fn revoked(self) -> bool {
-        matches!(self, Self::Retiring | Self::Retired)
-    }
-}
-
-impl SessionVm {
-    pub(super) fn same_session(&self, session: &Session) -> Result<(), AdapterError> {
-        if session.identity() != self.owner.identity {
-            return Err(AdapterError::Input("foreign session"));
-        }
-        Ok(())
-    }
-
-    // Host replies carry the session identity rather than a Session borrow.
+impl Session {
     pub(super) fn accepts(&self, identity: crate::SessionIdentity) -> bool {
-        self.phase.active() && self.owner.identity == identity
+        self.active() && self.owner.identity == identity
     }
-
-    pub(super) fn live(&self, session: &Session) -> Result<(), AdapterError> {
-        self.same_session(session)?;
-        if !self.phase.active() || !session.is_owner_live(self.owner) {
-            return Err(AdapterError::Input("owner revoked"));
+    pub(super) fn active(&self) -> bool {
+        self.reading.status() == SessionStatus::Running
+    }
+    pub(super) fn live(&self) -> Result<(), AdapterError> {
+        if self.active() {
+            Ok(())
+        } else {
+            Err(AdapterError::Input("owner revoked"))
         }
-        Ok(())
     }
 
-    /// End through the same retirement path as cancellation, retaining all
-    /// declared cleanup obligations. A successful result must be claimed first.
-    pub fn finish(&mut self, session: &mut Session) -> Result<(), AdapterError> {
-        self.live(session)?;
+    /// Close a completed story and release its resources.
+    pub(super) fn finish(&mut self, devices: &mut MediaOutput) -> Result<(), AdapterError> {
         if self.scheduler.has_tasks() || self.vm.heap().derived_pending() {
             return Err(AdapterError::Input("main task has not finished"));
         }
-        self.revoke(session)?;
-        session.status = SessionStatus::Ended;
-        Ok(())
+        self.retire(devices, SessionStatus::Ended)
     }
 
-    /// Stop publication first, cancel tasks second. Failed cancellation can
-    /// resume without replacing the owner record or resetting a cleanup grant.
-    pub fn revoke(&mut self, session: &mut Session) -> Result<(), AdapterError> {
-        self.same_session(session)?;
-        if self.phase.revoked() {
+    /// Cancel script publication and initiate physical cleanup.
+    pub fn revoke(&mut self, devices: &mut MediaOutput) -> Result<(), AdapterError> {
+        self.retire(devices, SessionStatus::Cancelled)
+    }
+
+    fn retire(
+        &mut self,
+        devices: &mut MediaOutput,
+        status: SessionStatus,
+    ) -> Result<(), AdapterError> {
+        if !self.active() {
             return Ok(());
         }
-        if self.phase != Phase::Cancelling {
-            self.phase = Phase::Revoking;
-            self.cancel_session_tasks(session)?;
-            session.retire_live_peers_without_obligations();
-
-            let requirements = self.close_resources()?;
-            session.revoke_owner_with_retirement(self.owner, requirements)?;
-            self.scheduler.close_publication();
-            self.phase = Phase::Cancelling;
-        }
+        self.cancel_session_tasks(devices)?;
         self.scheduler
             .cancel_root_tasks(&mut self.vm, aside_vm::RootOwner(self.owner.owner_id().0))?;
-        self.update_retirement(session);
-        Ok(())
-    }
-
-    fn close_resources(&mut self) -> Result<OwnerRetirementRequirements, AdapterError> {
-        let root_slots_end = self.vm.heap().root_slots() as usize;
-        let external_resources_pending = self.media.close();
+        self.activities.revoke(self.vm.heap_mut())?;
+        self.stage.retire_scene(self.vm.heap_mut(), status)?;
+        self.media.close();
+        if let Some(output) = devices {
+            output.close();
+        }
         self.translations.close();
         self.results.clear();
         self.requests.clear();
@@ -91,72 +56,37 @@ impl SessionVm {
         self.particles.clear();
         self.narratives.clear();
         self.scopes.clear();
-        self.activities.revoke(self.vm.heap_mut())?;
-        self.stage.revoke(self.vm.heap_mut())?;
-        Ok(OwnerRetirementRequirements {
-            root_slots_end,
-            tasks_pending: self.scheduler.has_root_tasks(),
-            external_resources_pending,
-        })
+        self.scopes.roots = 0..self.vm.heap().root_slots();
+        self.reading.revoke_owner(self.owner)?;
+        self.reading.status = status;
+        self.scheduler.close_publication();
+        Ok(())
     }
 
-    fn update_retirement(&mut self, session: &Session) {
-        // Callbacks have independent owners and can outlive the root's record.
-        self.phase = if self.scheduler.has_tasks()
-            || session.owner_lifecycle(self.owner) != Some(OwnerLifecycle::Retired)
-        {
-            Phase::Retiring
-        } else {
-            Phase::Retired
-        };
-    }
-
-    /// True while shutdown still needs host turns, including a failed cancellation.
+    /// Whether the closing scope still has tasks or roots to retire.
     pub fn cleanup_pending(&self) -> bool {
-        !matches!(self.phase, Phase::Active | Phase::Retired)
+        !self.active() && (self.scheduler.has_tasks() || !self.scopes.roots.is_empty())
     }
 
-    /// Returns actual root slots scanned, counting holes. Task cleanup receives
-    /// its own slice budget. No task is required for host-root retirement.
+    /// Run one bounded cleanup slice, returning the number of root slots examined.
     pub fn cleanup_step(
         &mut self,
-        session: &mut Session,
         root_work: u32,
         budget: SessionBudget,
         now: impl FnMut() -> u64,
     ) -> Result<u32, AdapterError> {
-        self.same_session(session)?;
-        match self.phase {
-            Phase::Active => return Err(AdapterError::Input("owner not revoked")),
-            Phase::Revoking | Phase::Cancelling => self.revoke(session)?,
-            Phase::Retiring => {}
-            Phase::Retired => return Ok(0),
+        if self.active() {
+            return Err(AdapterError::Input("owner not revoked"));
         }
-        let record = session
-            .owner_retirement(self.owner)
-            .ok_or(SessionError::OwnerNotRevoked)?;
-        // A slow or failed physical release must not pin unrelated VM roots
-        // or task frames. Keep the obligation until the backend confirms it.
-        let external = if record.external_resources_pending {
-            self.media.poll_cleanup()
-        } else {
-            Ok(false)
-        };
-        if matches!(external, Ok(true)) {
-            session.confirm_owner_resources_released(self.owner)?;
-        }
-        let before = record.root_cursor as u32;
-        let slots = root_work.min(record.root_slots_end as u32 - before);
-        let mut cursor = before;
-        if slots != 0 {
-            self.vm
-                .heap_mut()
-                .release_owner_step(self.root_owner, &mut cursor, slots);
-            session.report_owner_root_progress(self.owner, cursor as usize, slots as usize)?;
-        }
-        self.cleanup_task(session, budget, now)?;
-        self.update_retirement(session);
-        external?;
-        Ok(cursor - before)
+        let roots = &mut self.scopes.roots;
+        let before = roots.start;
+        self.vm.heap_mut().release_owner_step(
+            self.root_owner,
+            &mut roots.start,
+            root_work.min(roots.end - before),
+        );
+        let scanned = roots.start - before;
+        self.cleanup_task(budget, now)?;
+        Ok(scanned)
     }
 }

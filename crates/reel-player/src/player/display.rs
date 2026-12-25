@@ -1,5 +1,6 @@
 //! Compose portable window requests with independently selected window/render adapters.
 use super::*;
+use reel_engine::aside::{Step, Progress};
 use reel_engine::aside::window::{WindowCommand, WindowReply};
 
 impl<B> Player<B>
@@ -7,20 +8,25 @@ where
     B: RenderBackend + CaptureBackend<Error = <B as RenderBackend>::Error>,
 {
     pub(crate) fn publish_input_hints(&mut self) -> Result<(), Error> {
-        self.session.update_input(|driver| {
-            driver
-                .adapter_mut()
-                .set_input_hints(self.input_hints.hints())
-        })
+        if let Some(game) = &mut self.content
+            && !game.session.jumping()
+            && game.session.set_input_hints(self.input_hints.hints())?
+        {
+            game.wake_input();
+        }
+        Ok(())
     }
     pub(crate) fn publish_pointer_info(&mut self) -> Result<(), Error> {
         self.publish_input_hints()?;
-        self.session.update_input(|driver| {
-            let position = driver
-                .ui()
-                .pointer_position(&self.presentation.bridge, self.root_id);
-            driver.adapter_mut().set_pointer_position(position)
-        })
+        if let Some(game) = &mut self.content
+            && !game.session.jumping()
+        {
+            let position = game.pointer_position(&self.presentation.bridge, self.root_id);
+            if game.session.set_pointer_position(position)? {
+                game.wake_input();
+            }
+        }
+        Ok(())
     }
     pub(crate) fn publish_window_info(&mut self, host: &mut impl Host) -> Result<(), Error> {
         let mut info = host.window_info();
@@ -29,11 +35,8 @@ where
         if *self.window_state != info {
             self.window_state = Arc::new(info);
         }
-        if let Some(story) = self.session.story_mut() {
-            story
-                .host_driver()
-                .adapter_mut()
-                .set_window_info(self.window_state.clone());
+        if let Some(game) = &mut self.content {
+            game.session.set_window_info(self.window_state.clone());
         }
         Ok(())
     }
@@ -44,11 +47,13 @@ where
         let Some(id) = self.window_request.take() else {
             return Ok(());
         };
-        if let Some(story) = self.session.story_mut()
-            && story
-                .host_driver()
-                .adapter_mut()
-                .complete_window_request(id, result.map(WindowReply::Configured))?
+        if let Some(story) = &mut self.content
+            && matches!(
+                story
+                    .session
+                    .step(Step::Window(id, result.map(WindowReply::Configured)), || 0)?,
+                Progress::Wake
+            )
         {
             story.wake_input();
         }
@@ -58,20 +63,16 @@ where
         if self.window_request.is_some() || self.closing || self.presentation.is_suspended() {
             return Ok(());
         }
-        let Some(story) = self.session.story_mut() else {
+        let Some(driver) = &mut self.content else {
             return Ok(());
         };
-        let Some(driver) = story.driver_mut() else {
+        if driver.session.jumping() {
             return Ok(());
-        };
+        }
         let presentation_available = driver
-            .ui()
             .accepted_stage(&self.presentation.bridge, self.root_id)
             .is_some();
-        let Some(request) = driver
-            .adapter_mut()
-            .take_window_request(presentation_available)?
-        else {
+        let Some(request) = driver.session.take_window_request(presentation_available)? else {
             return Ok(());
         };
         let configuration = match request.command {
@@ -79,8 +80,8 @@ where
             WindowCommand::Focus { .. } | WindowCommand::ClearFocus { .. } => {
                 let focused = match request.command {
                     WindowCommand::Focus { target, visibility } => {
-                        driver.adapter().focus_target_permits_input(target)?
-                            && driver.ui().request_focus(
+                        driver.session.focus_target_permits_input(target)?
+                            && driver.request_focus(
                                 &mut self.presentation.bridge,
                                 self.root_id,
                                 target,
@@ -88,8 +89,8 @@ where
                             )
                     }
                     WindowCommand::ClearFocus { owner: Some(owner) } => {
-                        driver.adapter().focus_target_permits_input(owner)?
-                            && driver.ui().clear_focus(
+                        driver.session.focus_target_permits_input(owner)?
+                            && driver.clear_focus(
                                 &mut self.presentation.bridge,
                                 self.root_id,
                                 owner,
@@ -97,21 +98,24 @@ where
                     }
                     _ => false,
                 };
-                if driver
-                    .adapter_mut()
-                    .complete_window_request(request.id, Ok(WindowReply::Focused(focused)))?
-                {
-                    story.wake_input();
+                if matches!(
+                    driver.session.step(
+                        Step::Window(request.id, Ok(WindowReply::Focused(focused))),
+                        || 0
+                    )?,
+                    Progress::Wake
+                ) {
+                    driver.wake_input();
                 }
-                if focused && let Some(driver) = story.driver_mut() {
+                if focused {
                     driver.sync_input(&mut self.presentation.bridge, self.root_id)?;
                     self.invalidate();
                 }
                 return Ok(());
             }
             WindowCommand::MovePointer { position, owner } => {
-                let destination = if driver.adapter().pointer_owner_permits_input(owner)? {
-                    driver.ui().pointer_destination(
+                let destination = if driver.session.pointer_owner_permits_input(owner)? {
+                    driver.pointer_destination(
                         &self.presentation.bridge,
                         self.root_id,
                         owner,
@@ -137,11 +141,14 @@ where
                     None => Ok(false),
                 };
                 let moved = matches!(result, Ok(true));
-                if driver
-                    .adapter_mut()
-                    .complete_window_request(request.id, result.map(WindowReply::PointerMoved))?
-                {
-                    story.wake_input();
+                if matches!(
+                    driver.session.step(
+                        Step::Window(request.id, result.map(WindowReply::PointerMoved)),
+                        || 0
+                    )?,
+                    Progress::Wake
+                ) {
+                    driver.wake_input();
                 }
                 if moved {
                     let [x, y] = destination.unwrap();

@@ -114,7 +114,7 @@ fn value(
     )
 }
 
-impl SessionVm {
+impl Session {
     pub(in crate::aside) fn dispatch_geometry(
         &mut self,
         ticket: HostTicket,

@@ -12,8 +12,8 @@ fn opening() {
 }"#
     .replace('\n', "\r\n");
 
-    let (mut session, mut vm) = models::prepared(&source, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(&source, false);
+    models::drive(&mut vm, false);
     let stage = vm.stage();
     let root = stage.node(stage.root().unwrap()).unwrap();
     let labels: Vec<_> = root
@@ -48,8 +48,8 @@ fn node_property_names_share_storage_without_keeping_retired_schemas_alive() {
             stage.replace(page()); narrator("rebuilt");
         }
     "#;
-    let (mut session, mut vm) = models::prepared(source, true);
-    let keys = |vm: &SessionVm| {
+    let mut vm = models::prepared(source, true);
+    let keys = |vm: &Session| {
         let heap = vm.vm.heap();
         vm.stage()
             .nodes()
@@ -64,35 +64,35 @@ fn node_property_names_share_storage_without_keeping_retired_schemas_alive() {
             })
             .collect::<Vec<_>>()
     };
-    models::drive(&mut vm, &mut session, false);
+    models::drive(&mut vm, false);
     collect(&mut vm);
     let first = keys(&vm);
     assert_eq!(first.len(), 200);
     assert!(first.iter().all(|key| *key == first[0]));
-    let advance = |vm: &mut SessionVm, session: &mut Session| {
-        let id = session.view().interaction.unwrap().id();
+    let advance = |vm: &mut Session| {
+        let id = vm.reading.view().interaction.unwrap().id();
         for _ in 0..2 {
-            session
-                .handle_local_input(session.root_owner(), InputAction::Advance(id))
+            vm.reading
+                .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
                 .unwrap();
         }
-        models::drive(vm, session, false);
+        models::drive(vm, false);
         collect(vm);
     };
-    advance(&mut vm, &mut session);
+    advance(&mut vm);
     assert!(vm.vm.heap().import_handle(first[0]).is_err());
-    advance(&mut vm, &mut session);
+    advance(&mut vm);
     let rebuilt = keys(&vm);
     assert_eq!(rebuilt.len(), 200);
     assert!(rebuilt.iter().all(|key| *key == rebuilt[0]));
     assert_ne!(first[0], rebuilt[0]);
 }
 
-fn drive(vm: &mut SessionVm, session: &mut Session) -> RunOutcome {
+fn drive(vm: &mut Session) -> RunOutcome {
     loop {
-        match next(vm, session) {
+        match next(vm) {
             RunOutcome::HostCall(ticket) => {
-                dispatch_or_reject(vm, session, ticket, 256);
+                dispatch_or_reject(vm, ticket, 256);
             }
             other => return other,
         }
@@ -142,7 +142,7 @@ fn bound_node_methods_edit_the_same_tree_and_retire_owned_activities() {
         root.remove();
         true
     }"#;
-    let (mut session, mut vm) = setup(code, Context::Ordinary);
+    let mut vm = setup(code, Context::Ordinary);
     let mut root = None;
     let mut children = None;
     for (labels, count, retains_children) in [
@@ -152,10 +152,10 @@ fn bound_node_methods_edit_the_same_tree_and_retire_owned_activities() {
         (vec!["retained", "last"], 3, true),
         (vec!["replacement"], 2, false),
     ] {
-        let outcome = drive(&mut vm, &mut session);
+        let outcome = drive(&mut vm);
         assert!(matches!(outcome, RunOutcome::Waiting(_)), "{outcome:?}");
         collect(&mut vm);
-        vm.sync_stage(&session).unwrap();
+        vm.sync_stage().unwrap();
         let id = vm.stage().root().unwrap();
         assert_eq!(*root.get_or_insert(id), id);
         let heap = vm.vm.heap();
@@ -185,19 +185,19 @@ fn bound_node_methods_edit_the_same_tree_and_retire_owned_activities() {
         }
         assert_eq!(texts, labels);
         assert_eq!(visited, count);
-        let id = session.view().interaction.unwrap().id();
+        let id = vm.reading.view().interaction.unwrap().id();
         for _ in 0..2 {
-            session
-                .handle_local_input(session.root_owner(), InputAction::Advance(id))
+            vm.reading
+                .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
                 .unwrap();
         }
     }
-    let outcome = drive(&mut vm, &mut session);
+    let outcome = drive(&mut vm);
     assert!(matches!(outcome, RunOutcome::Returned(_)), "{outcome:?}");
-    assert_eq!(vm.retain_return(&session).unwrap().as_bool(), Some(true));
+    assert_eq!(returned(&mut vm).as_bool(), Some(true));
     assert!(vm.stage().root().is_none());
     collect(&mut vm);
-    vm.sync_stage(&session).unwrap();
+    vm.sync_stage().unwrap();
     assert_eq!(vm.stage().nodes().count(), 0);
 }
 
@@ -213,13 +213,10 @@ fn detached_components_reject_cycles_without_changing_either_tree() {
         stage.replace(outer);
         narrator("still usable");
     }"#;
-    let (mut session, mut vm) = setup(code, Context::Ordinary);
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Waiting(_)
-    ));
+    let mut vm = setup(code, Context::Ordinary);
+    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
     collect(&mut vm);
-    vm.sync_stage(&session).unwrap();
+    vm.sync_stage().unwrap();
     let root = vm.stage().node(vm.stage().root().unwrap()).unwrap();
     assert_eq!(root.children.len(), 1);
     assert!(
@@ -264,11 +261,11 @@ fn same_parent_move_preserves_identity_bindings_activities_and_ownership() {
         narrator("removed");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(source, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(source, false);
+    models::drive(&mut vm, false);
     let root = vm.stage().root().unwrap();
     let ids = vm.stage().node(root).unwrap().children.clone();
-    let labels = |vm: &SessionVm| {
+    let labels = |vm: &Session| {
         vm.stage()
             .node(root)
             .unwrap()
@@ -282,15 +279,15 @@ fn same_parent_move_preserves_identity_bindings_activities_and_ownership() {
     };
     assert_eq!(labels(&vm), ["second", "third", "moving"]);
     collect(&mut vm);
-    activities::advance_clock(&mut vm, &session, 2., 4);
+    activities::advance_clock(&mut vm, 2., 4);
     assert_eq!(vm.stage().node(root).unwrap().children, ids);
-    let interaction = session.view().interaction.unwrap().id();
+    let interaction = vm.reading.view().interaction.unwrap().id();
     for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(interaction))
+        vm.reading
+            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(interaction))
             .unwrap();
     }
-    models::drive(&mut vm, &mut session, false);
+    models::drive(&mut vm, false);
     assert_eq!(labels(&vm), ["second", "third"]);
     assert_eq!(vm.stage().node(root).unwrap().children, ids[..2]);
     assert!(!vm.activities_need_time());
@@ -341,30 +338,23 @@ fn main() {
 
 "##
     .replace("fn main()", "fn opening()");
-    let (mut session, mut vm) = models::prepared(&source, false);
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Waiting(_)
-    ));
-    vm.accept_presentation(&session, vm.presentation_request())
-        .unwrap();
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Returned(_)
-    ));
-    vm.discard_delivery(&mut session).unwrap();
-    vm.sync_stage(&session).unwrap();
+    let mut vm = models::prepared(&source, false);
+    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
+    vm.accept_presentation(vm.presentation_request()).unwrap();
+    assert!(matches!(drive(&mut vm), RunOutcome::Returned(_)));
+    vm.discard_delivery().unwrap();
+    vm.sync_stage().unwrap();
     let blue = stage_driver::button(&vm, "Blue card");
     let red = stage_driver::button(&vm, "Red card");
     let cards = vm.stage().node(blue).unwrap().parent.unwrap();
     assert_eq!(vm.stage().node(cards).unwrap().children, [blue, red]);
     for (target, order) in [(blue, [red, blue]), (red, [blue, red]), (blue, [red, blue])] {
-        assert!(vm.click(&mut session, target).unwrap());
-        models::drive(&mut vm, &mut session, false);
+        assert!(vm.click(target).unwrap());
+        models::drive(&mut vm, false);
         assert_eq!(vm.stage().node(cards).unwrap().children, order);
     }
-    activities::advance_clock(&mut vm, &session, 0.75, 4);
-    vm.sync_stage(&session).unwrap();
+    activities::advance_clock(&mut vm, 0.75, 4);
+    vm.sync_stage().unwrap();
     assert_eq!(vm.stage().node(blue).unwrap().props.y, 60.);
     assert!(
         vm.activities_need_time(),
@@ -395,30 +385,30 @@ fn reparent_keeps_bindings_callbacks_and_node_owned_work_after_old_parent_retire
         narrator("retired");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(source, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(source, false);
+    models::drive(&mut vm, false);
     collect(&mut vm);
-    vm.sync_stage(&session).unwrap();
+    vm.sync_stage().unwrap();
     let card = stage_driver::button(&vm, "moving");
-    assert!(vm.click(&mut session, card).unwrap());
-    models::drive(&mut vm, &mut session, false);
-    activities::advance_clock(&mut vm, &session, 2., 4);
-    let interaction = session.view().interaction.unwrap().id();
+    assert!(vm.click(card).unwrap());
+    models::drive(&mut vm, false);
+    activities::advance_clock(&mut vm, 2., 4);
+    let interaction = vm.reading.view().interaction.unwrap().id();
     for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(interaction))
+        vm.reading
+            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(interaction))
             .unwrap();
     }
-    models::drive(&mut vm, &mut session, false);
+    models::drive(&mut vm, false);
     collect(&mut vm);
-    vm.sync_stage(&session).unwrap();
+    vm.sync_stage().unwrap();
     assert!(vm.stage().node(card).is_none());
     assert!(!vm.activities_need_time());
 }
 
 #[test]
 fn invert_is_a_validated_reactive_node_property() {
-    let (mut session, mut runtime) = super::models::prepared(
+    let mut runtime = super::models::prepared(
         r#"
         fn opening() {
             let state = model({amount: 0.25});
@@ -435,7 +425,7 @@ fn invert_is_a_validated_reactive_node_property() {
     "#,
         true,
     );
-    super::models::drive(&mut runtime, &mut session, false);
+    super::models::drive(&mut runtime, false);
     let root = runtime
         .stage()
         .node(runtime.stage().root().unwrap())
@@ -485,8 +475,8 @@ fn blend_is_a_validated_reactive_node_property() {
         "#
         );
         for asb in [false, true] {
-            let (mut session, mut runtime) = models::prepared(&source, asb);
-            models::drive(&mut runtime, &mut session, false);
+            let mut runtime = models::prepared(&source, asb);
+            models::drive(&mut runtime, false);
             assert_eq!(
                 runtime
                     .stage()

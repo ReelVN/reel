@@ -1,7 +1,8 @@
+use crate::media::MediaOutput;
 use super::{
-    AdapterError, CallReader, HostTicket, NativeDispatch, SessionVm, story_wait::StoryInput, text,
+    AdapterError, CallReader, HostTicket, NativeDispatch, Session, story_wait::StoryInput, text,
 };
-use crate::{ChoiceInput, InteractionId, Session};
+use crate::{ChoiceInput, InteractionId};
 use aside_vm::{
     DictLookupStatus, DictStringLookup, Heap, HeapError, ObjectKind, RootKind, RootOwner,
     RootToken, Value,
@@ -158,10 +159,10 @@ impl RetainedKeys {
     }
 }
 
-impl SessionVm {
+impl Session {
     pub(super) fn dispatch_choose(
         &mut self,
-        session: &mut Session,
+        devices: &mut MediaOutput,
         ticket: HostTicket,
         budget: u32,
     ) -> Result<NativeDispatch, AdapterError> {
@@ -185,7 +186,7 @@ impl SessionVm {
                 return Ok(NativeDispatch::Decoding { work });
             }
             Ok((true, work)) => self
-                .publish_choice(session, ticket, &reader.rows)
+                .publish_choice(devices, ticket, &reader.rows)
                 .map(|interaction| NativeDispatch::Published { interaction, work }),
             Err(error) => Err(error),
         };
@@ -197,7 +198,7 @@ impl SessionVm {
     /// strings. One rooted array retains every key before releasing native entry.
     fn publish_choice(
         &mut self,
-        session: &mut Session,
+        devices: &mut MediaOutput,
         ticket: HostTicket,
         rows: &[(Value, Value)],
     ) -> Result<InteractionId, AdapterError> {
@@ -227,12 +228,12 @@ impl SessionVm {
                     label,
                 }),
         );
-        let publication = session.prepare_choice(self.owner, &inputs)?;
+        let publication = self.reading.prepare_choice(self.owner, &inputs)?;
         let keys = RetainedKeys::new(self.vm.heap_mut(), self.root_owner, entries)?;
         let interaction = publication.id();
         self.accept_story_input(ticket, interaction, StoryInput::Choice(keys))?;
-        publication.commit(session);
-        self.set_dialogue_voices(ticket.task, Value::NULL, Default::default())?;
+        publication.commit(&mut self.reading);
+        self.set_dialogue_voices(devices, ticket.task, Value::NULL, Default::default())?;
         Ok(interaction)
     }
 }

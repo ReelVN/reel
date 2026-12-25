@@ -3,13 +3,13 @@ use crate::{InputOutcome, InteractionView};
 use reel_ui::stage::NodeKind;
 use std::time::Duration;
 
-fn has_text(vm: &SessionVm, value: &str) -> bool {
+fn has_text(vm: &Session, value: &str) -> bool {
     vm.stage()
         .nodes()
         .any(|node| node.kind == NodeKind::Text(value.into()))
 }
 
-fn reveal(session: &mut Session, seconds: f64) {
+fn reveal(session: &mut Reading, seconds: f64) {
     let id = session.view().interaction.unwrap().id();
     session
         .advance_reveal(
@@ -21,18 +21,18 @@ fn reveal(session: &mut Session, seconds: f64) {
         .unwrap();
 }
 
-fn advance(session: &mut Session) -> InputOutcome {
+fn advance(session: &mut Reading) -> InputOutcome {
     let id = session.view().interaction.unwrap().id();
     session
         .handle_local_input(session.root_owner(), InputAction::Advance(id))
         .unwrap()
 }
 
-fn dispatch_entry(vm: &mut SessionVm, session: &mut Session, expected: &str) {
+fn dispatch_entry(vm: &mut Session, expected: &str) {
     for _ in 0..100_000 {
         match vm
-            .step(
-                session,
+            .run_slice(
+                &mut None,
                 SessionBudget::RetryMinimum(SliceBudget {
                     instructions: 1,
                     work: 16,
@@ -45,7 +45,7 @@ fn dispatch_entry(vm: &mut SessionVm, session: &mut Session, expected: &str) {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
                 let reached = native_symbol(vm, ticket) == expected
                     && matches!(ticket.input, aside_vm::executor::NativeInput::Entry);
-                vm.dispatch(session, ticket, "en", NativeBudget::RetryMinimum(32))
+                vm.dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(32))
                     .unwrap();
                 if reached {
                     return;
@@ -72,45 +72,45 @@ fn speech_chain_keeps_receiver_playback_and_each_advancement_checkpoint_source_a
             marker.value="advanced";
         }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
-    let id = session.view().interaction.unwrap().id();
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
+    let id = vm.reading.view().interaction.unwrap().id();
     assert!(matches!(
         vm.scheduler.interaction().unwrap().kind,
         PendingInteractionKind::Reveal
     ));
-    assert_eq!(advance(&mut session), InputOutcome::Pending);
-    reveal(&mut session, 0.1);
-    models::drive(&mut vm, &mut session, true);
+    assert_eq!(advance(&mut vm.reading), InputOutcome::Pending);
+    reveal(&mut vm.reading, 0.1);
+    models::drive(&mut vm, true);
     assert!(has_text(&vm, "playing"));
-    assert!(session.read_progress().ids().next().is_none());
-    assert!(matches!(session.view().interaction,
+    assert!(vm.reading.read_progress().ids().next().is_none());
+    assert!(matches!(vm.reading.view().interaction,
             Some(InteractionView::Dialogue(d)) if d.id()==id && d.lines()[0].visible_text()=="A"
                 && !d.lines()[0].playback_complete() && !d.awaiting_advance()));
-    reveal(&mut session, 0.6);
-    models::drive(&mut vm, &mut session, true);
+    reveal(&mut vm.reading, 0.6);
+    models::drive(&mut vm, true);
     assert!(has_text(&vm, "played"));
-    assert!(matches!(session.view().interaction,
+    assert!(matches!(vm.reading.view().interaction,
             Some(InteractionView::Dialogue(d)) if d.id()==id && d.text()=="AB" && d.awaiting_advance()));
-    assert!(session.read_progress().ids().next().is_none());
-    reveal(&mut session, 0.2);
-    assert_eq!(advance(&mut session), InputOutcome::Completed);
-    models::drive(&mut vm, &mut session, true);
-    assert_eq!(session.read_progress().ids().count(), 2);
-    assert!(matches!(session.view().interaction,
+    assert!(vm.reading.read_progress().ids().next().is_none());
+    reveal(&mut vm.reading, 0.2);
+    assert_eq!(advance(&mut vm.reading), InputOutcome::Completed);
+    models::drive(&mut vm, true);
+    assert_eq!(vm.reading.read_progress().ids().count(), 2);
+    assert!(matches!(vm.reading.view().interaction,
             Some(InteractionView::Dialogue(d)) if d.id()==id && d.text()=="AB\nC" && d.awaiting_advance()));
     assert!(!has_text(&vm, "advanced"));
-    reveal(&mut session, 0.3);
-    assert_eq!(advance(&mut session), InputOutcome::Completed);
-    models::drive(&mut vm, &mut session, true);
+    reveal(&mut vm.reading, 0.3);
+    assert_eq!(advance(&mut vm.reading), InputOutcome::Completed);
+    models::drive(&mut vm, true);
     assert!(has_text(&vm, "advanced"));
-    assert_eq!(session.read_progress().ids().count(), 3);
-    assert_eq!(session.view().history.len(), 1);
+    assert_eq!(vm.reading.read_progress().ids().count(), 3);
+    assert_eq!(vm.reading.view().history.len(), 1);
     assert_eq!(
-        session.view().history[0].lines()[0].resolved_text(),
+        vm.reading.view().history[0].lines()[0].resolved_text(),
         "AB\nC"
     );
-    vm.finish(&mut session).unwrap();
+    vm.finish(&mut None).unwrap();
 }
 
 #[test]
@@ -121,17 +121,17 @@ fn speech_reveal_wait_observes_manual_reveal_without_advancing_or_marking_read_s
         stage.replace(text("revealed"));await completion();
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, false);
-    assert_eq!(advance(&mut session), InputOutcome::Revealed);
-    models::drive(&mut vm, &mut session, true);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, false);
+    assert_eq!(advance(&mut vm.reading), InputOutcome::Revealed);
+    models::drive(&mut vm, true);
     assert!(has_text(&vm, "revealed"));
-    assert_eq!(advance(&mut session), InputOutcome::Pending);
-    assert!(!session.completion_pending());
-    assert!(session.read_progress().ids().next().is_none());
-    assert!(matches!(session.view().interaction,
+    assert_eq!(advance(&mut vm.reading), InputOutcome::Pending);
+    assert!(!vm.reading.completion_pending());
+    assert!(vm.reading.read_progress().ids().next().is_none());
+    assert!(matches!(vm.reading.view().interaction,
             Some(InteractionView::Dialogue(d)) if !d.awaiting_advance() && d.advance_requested()));
-    vm.revoke(&mut session).unwrap();
+    vm.revoke(&mut None).unwrap();
 }
 
 #[test]
@@ -146,24 +146,24 @@ fn speech_reveal_and_advance_waits_do_not_replay_append_source_asb() {
         stage.replace(text("speech complete"));
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
-    let generation = session.view().interaction.unwrap().id().generation();
-    reveal(&mut session, 1.);
-    models::drive(&mut vm, &mut session, true);
-    assert!(matches!(session.view().interaction,
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
+    let generation = vm.reading.view().interaction.unwrap().id().generation();
+    reveal(&mut vm.reading, 1.);
+    models::drive(&mut vm, true);
+    assert!(matches!(vm.reading.view().interaction,
             Some(InteractionView::Dialogue(d)) if d.id().generation()==generation && d.text()=="A"
                 && d.awaiting_advance()));
-    assert_eq!(advance(&mut session), InputOutcome::Completed);
-    models::drive(&mut vm, &mut session, true);
-    assert!(matches!(session.view().interaction,
+    assert_eq!(advance(&mut vm.reading), InputOutcome::Completed);
+    models::drive(&mut vm, true);
+    assert!(matches!(vm.reading.view().interaction,
             Some(InteractionView::Dialogue(d)) if d.id().generation()==generation && d.text()=="AB"
                 && d.awaiting_advance()));
-    reveal(&mut session, 0.2);
-    assert_eq!(advance(&mut session), InputOutcome::Completed);
-    models::drive(&mut vm, &mut session, true);
+    reveal(&mut vm.reading, 0.2);
+    assert_eq!(advance(&mut vm.reading), InputOutcome::Completed);
+    models::drive(&mut vm, true);
     assert!(has_text(&vm, "speech complete"));
-    vm.finish(&mut session).unwrap();
+    vm.finish(&mut None).unwrap();
 }
 
 #[test]
@@ -174,32 +174,35 @@ fn speech_entry_continuations_yield_before_reveal_or_advance_is_armed_source_asb
         stage.replace(text("speech boundary complete"));
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    dispatch_entry(&mut vm, &mut session, "reel::speech::revealed");
+    let mut vm = models::prepared(code, false);
+    dispatch_entry(&mut vm, "reel::speech::revealed");
     assert!(vm.scheduler.interaction().is_none());
-    assert!(matches!(session.view().interaction,
+    assert!(matches!(vm.reading.view().interaction,
             Some(InteractionView::Dialogue(d)) if !d.awaiting_advance()));
-    models::drive(&mut vm, &mut session, true);
+    models::drive(&mut vm, true);
     assert!(matches!(
         vm.scheduler.interaction().unwrap().kind,
         PendingInteractionKind::Reveal
     ));
-    reveal(&mut session, 1.);
-    dispatch_entry(&mut vm, &mut session, "reel::speech::append");
+    reveal(&mut vm.reading, 1.);
+    dispatch_entry(&mut vm, "reel::speech::append");
     assert!(vm.scheduler.interaction().is_none());
-    assert!(matches!(session.view().interaction,
+    assert!(matches!(vm.reading.view().interaction,
             Some(InteractionView::Dialogue(d)) if d.text()=="AB" && !d.awaiting_advance()));
-    assert!(session.read_progress().ids().next().is_none());
-    models::drive(&mut vm, &mut session, true);
-    assert!(matches!(session.view().interaction,
+    assert!(vm.reading.read_progress().ids().next().is_none());
+    models::drive(&mut vm, true);
+    assert!(matches!(vm.reading.view().interaction,
             Some(InteractionView::Dialogue(d)) if d.text()=="AB" && d.awaiting_advance()));
-    reveal(&mut session, 0.2);
-    assert_eq!(advance(&mut session), InputOutcome::Completed);
-    models::drive(&mut vm, &mut session, true);
+    reveal(&mut vm.reading, 0.2);
+    assert_eq!(advance(&mut vm.reading), InputOutcome::Completed);
+    models::drive(&mut vm, true);
     assert!(has_text(&vm, "speech boundary complete"));
-    assert_eq!(session.view().history[0].lines()[0].resolved_text(), "AB");
-    assert_eq!(session.read_progress().ids().count(), 2);
-    vm.finish(&mut session).unwrap();
+    assert_eq!(
+        vm.reading.view().history[0].lines()[0].resolved_text(),
+        "AB"
+    );
+    assert_eq!(vm.reading.read_progress().ids().count(), 2);
+    vm.finish(&mut None).unwrap();
 }
 
 #[test]
@@ -219,8 +222,8 @@ fn speech_reveal_scope_cancellation_releases_the_wait_source_asb() {
         stage.replace(text("cancelled"));
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
     let wait = vm.scheduler.interaction().unwrap().wait;
     let cancel = vm
         .stage()
@@ -232,13 +235,13 @@ fn speech_reveal_scope_cancellation_releases_the_wait_source_asb() {
             _ => None,
         })
         .unwrap();
-    assert!(vm.click(&mut session, cancel).unwrap());
-    models::drive(&mut vm, &mut session, true);
+    assert!(vm.click(cancel).unwrap());
+    models::drive(&mut vm, true);
     assert!(!vm.vm.wait_is_pending(wait));
     assert!(vm.scheduler.interaction().is_none());
     assert!(has_text(&vm, "cancelled"));
-    assert!(session.read_progress().ids().next().is_none());
-    vm.finish(&mut session).unwrap();
+    assert!(vm.reading.read_progress().ids().next().is_none());
+    vm.finish(&mut None).unwrap();
 }
 
 #[test]
@@ -267,28 +270,28 @@ fn speech_component_composes_playback_and_visual_activity_waits_source_asb() {
             marker.value="advanced";
         }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
-    reveal(&mut session, 1.);
-    models::drive(&mut vm, &mut session, true);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
+    reveal(&mut vm.reading, 1.);
+    models::drive(&mut vm, true);
     assert!(has_text(&vm, "playing"));
     assert!(
         vm.scheduler.interaction().is_none(),
         "text playback ended before the author's visual activity"
     );
-    assert!(matches!(session.view().interaction,
+    assert!(matches!(vm.reading.view().interaction,
             Some(InteractionView::Dialogue(d)) if d.lines()[0].playback_complete() && !d.awaiting_advance()));
-    activities::advance_clock(&mut vm, &session, 1., 32);
-    models::drive(&mut vm, &mut session, true);
+    activities::advance_clock(&mut vm, 1., 32);
+    models::drive(&mut vm, true);
     assert!(has_text(&vm, "playing"));
-    activities::advance_clock(&mut vm, &session, 2., 32);
-    models::drive(&mut vm, &mut session, true);
+    activities::advance_clock(&mut vm, 2., 32);
+    models::drive(&mut vm, true);
     assert!(has_text(&vm, "visual complete"));
-    assert!(matches!(session.view().interaction,
+    assert!(matches!(vm.reading.view().interaction,
             Some(InteractionView::Dialogue(d)) if d.awaiting_advance()));
-    assert!(session.read_progress().ids().next().is_none());
-    assert_eq!(advance(&mut session), InputOutcome::Completed);
-    models::drive(&mut vm, &mut session, true);
+    assert!(vm.reading.read_progress().ids().next().is_none());
+    assert_eq!(advance(&mut vm.reading), InputOutcome::Completed);
+    models::drive(&mut vm, true);
     assert!(has_text(&vm, "advanced"));
-    vm.finish(&mut session).unwrap();
+    vm.finish(&mut None).unwrap();
 }

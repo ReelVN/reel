@@ -1,19 +1,19 @@
 use super::*;
 use reel_ui::stage::VirtualListView;
 
-fn view(vm: &SessionVm) -> &VirtualListView {
+fn view(vm: &Session) -> &VirtualListView {
     let NodeKind::VirtualList(view) = &vm.stage().node(ids(vm).0).unwrap().kind else {
         unreachable!()
     };
     view
 }
-fn offset(vm: &SessionVm) -> f64 {
+fn offset(vm: &Session) -> f64 {
     let NodeKind::Scroll { offset, .. } = vm.stage().node(ids(vm).1).unwrap().kind else {
         unreachable!()
     };
     offset.y
 }
-fn gallery(n: usize, encoded: bool) -> (Session, SessionVm) {
+fn gallery(n: usize, encoded: bool) -> Session {
     let code = format!(
         r#"
         let mut sources=0;let mut keys=0;let mut builds=0;
@@ -38,7 +38,7 @@ fn gallery(n: usize, encoded: bool) -> (Session, SessionVm) {
     );
     models::prepared(&code, encoded)
 }
-fn frame(vm: &mut SessionVm, session: &mut Session, y: f64, width: f64) {
+fn frame(vm: &mut Session, y: f64, width: f64) {
     let mut e = event(vm, y, width, &[]);
     e.viewport.height = 920.;
     e.visible_end = y + 920.;
@@ -50,16 +50,13 @@ fn frame(vm: &mut SessionVm, session: &mut Session, y: f64, width: f64) {
         viewport: e.viewport,
         content: Size::new(width, view(vm).total_height),
     };
-    vm.interactions(
-        session,
-        &[NodeEvent::Scroll(scroll), NodeEvent::VirtualList(e)],
-    )
-    .unwrap();
-    drive(vm, session);
+    vm.interactions(&[NodeEvent::Scroll(scroll), NodeEvent::VirtualList(e)])
+        .unwrap();
+    drive(vm);
 }
-fn settle_layout(vm: &mut SessionVm, session: &mut Session) {
+fn settle_layout(vm: &mut Session) {
     for _ in 0..4 {
-        frame(vm, session, offset(vm), 1313.);
+        frame(vm, offset(vm), 1313.);
     }
 }
 fn total(n: usize) -> f64 {
@@ -78,12 +75,12 @@ fn total(n: usize) -> f64 {
 
 #[test]
 fn virtual_list_materializes_a_small_buffer_and_covers_large_viewport_jumps() {
-    let (mut session, mut vm) = gallery(1000, true);
-    drive(&mut vm, &mut session);
-    settle_layout(&mut vm, &mut session);
+    let mut vm = gallery(1000, true);
+    drive(&mut vm);
+    settle_layout(&mut vm);
     for y in [0., 12_345., 50_000.] {
-        frame(&mut vm, &mut session, y, 1313.);
-        settle_layout(&mut vm, &mut session);
+        frame(&mut vm, y, 1313.);
+        settle_layout(&mut vm);
         let list = view(&vm);
         let start = offset(&vm);
         let first = list.rows.first().unwrap();
@@ -100,26 +97,25 @@ fn virtual_list_materializes_a_small_buffer_and_covers_large_viewport_jumps() {
             list.rows.len()
         );
     }
-    click(&mut vm, &mut session, "jump");
+    click(&mut vm, "jump");
     for _ in 0..8 {
-        settle_layout(&mut vm, &mut session);
-        vm.accept_presentation(&session, vm.presentation_request())
-            .unwrap();
-        drive(&mut vm, &mut session);
+        settle_layout(&mut vm);
+        vm.accept_presentation(vm.presentation_request()).unwrap();
+        drive(&mut vm);
         if scroll_to::status(&vm, "done") {
             break;
         }
     }
     assert!(scroll_to::status(&vm, "done"));
-    click(&mut vm, &mut session, "check");
+    click(&mut vm, "check");
 }
 
 #[test]
 fn virtual_list_natural_height_keeps_anchor_on_measurement_resize_and_rejects_old_scroll_feedback()
 {
-    let (mut session, mut vm) = prepared(1000);
+    let mut vm = prepared(1000);
     for _ in 0..4 {
-        feedback(&mut vm, &mut session, 500., 320., &[]);
+        feedback(&mut vm, 500., 320., &[]);
     }
     let old_offset = offset(&vm);
     let anchor = *view(&vm)
@@ -133,9 +129,9 @@ fn virtual_list_natural_height_keeps_anchor_on_measurement_resize_and_rejects_ol
     for item in std::sync::Arc::make_mut(&mut measured.measurements) {
         item.height += 35.;
     }
-    vm.interactions(&mut session, &[NodeEvent::VirtualList(measured.clone())])
+    vm.interactions(&[NodeEvent::VirtualList(measured.clone())])
         .unwrap();
-    drive(&mut vm, &mut session);
+    drive(&mut vm);
     let next = view(&vm)
         .rows
         .iter()
@@ -145,21 +141,18 @@ fn virtual_list_natural_height_keeps_anchor_on_measurement_resize_and_rejects_ol
     assert!((next.offset - offset(&vm) - within).abs() < 1e-9);
     let scroll = ids(&vm).1;
     let current = offset(&vm);
-    vm.interactions(
-        &mut session,
-        &[NodeEvent::Scroll(NodeScroll {
-            input: true,
-            node: scroll,
-            requested: Vec2::new(0., current),
-            offset: Vec2::new(0., 800.),
-            viewport: Size::new(280., 120.),
-            content: Size::new(280., view(&vm).total_height),
-        })],
-    )
+    vm.interactions(&[NodeEvent::Scroll(NodeScroll {
+        input: true,
+        node: scroll,
+        requested: Vec2::new(0., current),
+        offset: Vec2::new(0., 800.),
+        viewport: Size::new(280., 120.),
+        content: Size::new(280., view(&vm).total_height),
+    })])
     .unwrap();
-    vm.interactions(&mut session, &[NodeEvent::VirtualList(measured)])
+    vm.interactions(&[NodeEvent::VirtualList(measured)])
         .unwrap();
-    drive(&mut vm, &mut session);
+    drive(&mut vm);
     assert_eq!(
         offset(&vm),
         800.,
@@ -169,8 +162,8 @@ fn virtual_list_natural_height_keeps_anchor_on_measurement_resize_and_rejects_ol
 
 #[test]
 fn virtual_list_natural_refills_before_unmeasured_rows_enter_and_uses_all_samples() {
-    let (mut session, mut vm) = gallery(80, false);
-    drive(&mut vm, &mut session);
+    let mut vm = gallery(80, false);
+    drive(&mut vm);
     let mut samples = std::collections::BTreeMap::new();
     for _ in 0..4 {
         for row in view(&vm).rows.iter() {
@@ -179,7 +172,7 @@ fn virtual_list_natural_refills_before_unmeasured_rows_enter_and_uses_all_sample
                 vm.stage().node(row.node).unwrap().props.height.unwrap(),
             );
         }
-        frame(&mut vm, &mut session, 0., 1313.);
+        frame(&mut vm, 0., 1313.);
     }
     let initial = view(&vm).total_height;
     assert!(
@@ -197,7 +190,7 @@ fn virtual_list_natural_refills_before_unmeasured_rows_enter_and_uses_all_sample
                 vm.stage().node(row.node).unwrap().props.height.unwrap(),
             );
         }
-        frame(&mut vm, &mut session, requested, 1313.);
+        frame(&mut vm, requested, 1313.);
         for row in view(&vm).rows.iter() {
             let height = vm.stage().node(row.node).unwrap().props.height.unwrap();
             if row.offset < offset(&vm) + 920. && row.offset + height > offset(&vm) {
@@ -215,19 +208,18 @@ fn virtual_list_natural_refills_before_unmeasured_rows_enter_and_uses_all_sample
         vm.vm.stats().native_entries - entries,
         samples.len()
     );
-    click(&mut vm, &mut session, "check");
+    click(&mut vm, "check");
     // Replace an existing sample's height, then invalidate all old-width
     // samples. Each new mean is computed from exactly the measured rows.
-    frame(&mut vm, &mut session, 0., 1313.);
-    settle_layout(&mut vm, &mut session);
-    click(&mut vm, &mut session, "grow");
+    frame(&mut vm, 0., 1313.);
+    settle_layout(&mut vm);
+    click(&mut vm, "grow");
     let mut resized = event(&vm, offset(&vm), 1000., &[]);
     resized.viewport.height = 920.;
     resized.visible_end = resized.visible_start + 920.;
     let mean = resized.measurements.iter().map(|m| m.height).sum::<f64>()
         / resized.measurements.len() as f64;
-    vm.interactions(&mut session, &[NodeEvent::VirtualList(resized)])
-        .unwrap();
-    drive(&mut vm, &mut session);
+    vm.interactions(&[NodeEvent::VirtualList(resized)]).unwrap();
+    drive(&mut vm);
     assert!((view(&vm).total_height - 80. * mean).abs() < 1e-6);
 }

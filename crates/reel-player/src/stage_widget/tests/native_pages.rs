@@ -7,7 +7,7 @@ fn navigation(f: &mut Fixture, action: NavigationAction) -> Vec<NodeEvent> {
     let mut events = Vec::new();
     for phase in [ActionPhase::Pressed, ActionPhase::Released] {
         events.extend(
-            f.ui.handle_text(
+            f.ui.route_text(
                 &mut f.bridge,
                 TextEvent::Navigation(NavigationEvent {
                     action,
@@ -142,7 +142,7 @@ fn custom_manual_tabs_keep_native_focus_feedback_before_activation() {
     }
     let custom = f.record();
     f.accept(&custom);
-    f.ui.handle_text(&mut f.bridge, TextEvent::WindowFocusChange(true))
+    f.ui.route_text(&mut f.bridge, TextEvent::WindowFocusChange(true))
         .unwrap();
     let events = navigation(&mut f, NavigationAction::Right);
     assert!(

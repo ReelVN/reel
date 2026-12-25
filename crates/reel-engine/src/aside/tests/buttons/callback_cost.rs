@@ -99,7 +99,7 @@ fn code(input: Input, event: bool, waiting: bool) -> String {
     )
 }
 
-fn dispatch(vm: &mut SessionVm, session: &mut Session, input: Input) {
+fn dispatch(vm: &mut Session, input: Input) {
     let node = match input {
         Input::Click | Input::Interaction => button(vm, "click"),
         _ => {
@@ -124,73 +124,54 @@ fn dispatch(vm: &mut SessionVm, session: &mut Session, input: Input) {
         }
     };
     let accepted = match input {
-        Input::Click => vm.click(session, node),
-        Input::Wheel => vm.input_wheel(
-            session,
-            &NodeWheel {
-                node,
-                position: Point::new(12., 8.),
-                delta: Vec2::new(2., 40.),
+        Input::Click => vm.click(node),
+        Input::Wheel => vm.input_wheel(&NodeWheel {
+            node,
+            position: Point::new(12., 8.),
+            delta: Vec2::new(2., 40.),
+        }),
+        Input::Pointer => vm.input_pointer(&NodePointer {
+            node,
+            position: Point::new(12., 8.),
+            phase: PointerPhase::Moved,
+            dragging: false,
+        }),
+        Input::Key => vm.input_key(&NodeKey {
+            node,
+            phase: ActionPhase::Pressed,
+            event: KeyboardEvent {
+                code: Code::KeyA,
+                key: Key::Character("a".into()),
+                ..Default::default()
             },
-        ),
-        Input::Pointer => vm.input_pointer(
-            session,
-            &NodePointer {
-                node,
-                position: Point::new(12., 8.),
-                phase: PointerPhase::Moved,
-                dragging: false,
+        }),
+        Input::Interaction => vm.interactions(&[NodeEvent::Interaction(NodeInteraction {
+            node,
+            state: InteractionState {
+                hover: true,
+                ..Default::default()
             },
-        ),
-        Input::Key => vm.input_key(
-            session,
-            &NodeKey {
-                node,
-                phase: ActionPhase::Pressed,
-                event: KeyboardEvent {
-                    code: Code::KeyA,
-                    key: Key::Character("a".into()),
-                    ..Default::default()
-                },
+        })]),
+        Input::Slider | Input::Toggle => vm.change(&NodeChange {
+            node,
+            value: if matches!(input, Input::Slider) {
+                ControlValue::Number(0.5)
+            } else {
+                ControlValue::Bool(true)
             },
-        ),
-        Input::Interaction => vm.interactions(
-            session,
-            &[NodeEvent::Interaction(NodeInteraction {
-                node,
-                state: InteractionState {
-                    hover: true,
-                    ..Default::default()
-                },
-            })],
-        ),
-        Input::Slider | Input::Toggle => vm.change(
-            session,
-            &NodeChange {
-                node,
-                value: if matches!(input, Input::Slider) {
-                    ControlValue::Number(0.5)
-                } else {
-                    ControlValue::Bool(true)
-                },
-                range: matches!(input, Input::Slider)
-                    .then(|| SliderRange::new(0., 1., None).unwrap()),
+            range: matches!(input, Input::Slider).then(|| SliderRange::new(0., 1., None).unwrap()),
+        }),
+        Input::TextEdit | Input::TextSubmit => vm.text_input(&NodeText {
+            node,
+            event: if matches!(input, Input::TextEdit) {
+                TextInputEvent::replace_all("initial", "updated", 0)
+            } else {
+                TextInputEvent::Submitted {
+                    value: "initial".into(),
+                    replay: None,
+                }
             },
-        ),
-        Input::TextEdit | Input::TextSubmit => vm.text_input(
-            session,
-            &NodeText {
-                node,
-                event: if matches!(input, Input::TextEdit) {
-                    TextInputEvent::replace_all("initial", "updated", 0)
-                } else {
-                    TextInputEvent::Submitted {
-                        value: "initial".into(),
-                        replay: None,
-                    }
-                },
-            },
-        ),
+        }),
         Input::Link => {
             let NodeKind::Text(text) = &vm.stage().node(node).unwrap().kind else {
                 unreachable!()
@@ -200,7 +181,7 @@ fn dispatch(vm: &mut SessionVm, session: &mut Session, input: Input) {
                 text: text.clone(),
                 id: "test".into(),
             };
-            vm.text_link(session, &link)
+            vm.text_link(&link)
         }
     }
     .unwrap();
@@ -213,16 +194,16 @@ fn zero_argument_callback_payloads_are_not_allocated() {
         let mut counts = [0; 2];
         let mut bytes = [0; 2];
         for event in [false, true] {
-            let (mut session, mut vm) = models::prepared(&code(input, event, false), false);
-            pump(&mut vm, &mut session);
+            let mut vm = models::prepared(&code(input, event, false), false);
+            pump(&mut vm);
             collect(&mut vm);
             let before = vm.vm.heap().stats();
-            dispatch(&mut vm, &mut session, input);
+            dispatch(&mut vm, input);
             let after = vm.vm.heap().stats();
             counts[usize::from(event)] = after.live_objects - before.live_objects;
             bytes[usize::from(event)] = after.charged_bytes - before.charged_bytes;
             collect(&mut vm);
-            pump(&mut vm, &mut session);
+            pump(&mut vm);
             assert_eq!(text_x(&vm, "calls"), 1., "{input:?}");
         }
         eprintln!(
@@ -248,18 +229,18 @@ fn zero_argument_callback_payloads_are_not_allocated() {
 fn lazy_callback_payloads_keep_gc_roots_and_node_cancellation() {
     for input in INPUTS {
         for event in [false, true] {
-            let (mut session, mut vm) = models::prepared(&code(input, event, true), false);
-            pump(&mut vm, &mut session);
-            dispatch(&mut vm, &mut session, input);
+            let mut vm = models::prepared(&code(input, event, true), false);
+            pump(&mut vm);
+            dispatch(&mut vm, input);
             collect(&mut vm);
-            pump(&mut vm, &mut session);
+            pump(&mut vm);
             assert_eq!(text_x(&vm, "calls"), 1.);
             let retire = button(&vm, "retire");
-            vm.click(&mut session, retire).unwrap();
-            pump(&mut vm, &mut session);
+            vm.click(retire).unwrap();
+            pump(&mut vm);
             collect(&mut vm);
-            super::super::activities::advance_clock(&mut vm, &session, 2., 1);
-            pump(&mut vm, &mut session);
+            super::super::activities::advance_clock(&mut vm, 2., 1);
+            pump(&mut vm);
             let output = vm
                 .stage()
                 .nodes()

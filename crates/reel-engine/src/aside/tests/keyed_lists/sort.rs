@@ -18,12 +18,12 @@ fn object_key_sort_resumes_merge_without_replaying_completed_callbacks() {
             narrator("ready");
         }}"#
         );
-        let (mut session, mut vm) = models::prepared(&code, true);
-        let ticket = at_sort(&mut vm, &mut session, virtualized, Checkpoint::Merge);
-        vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(1))
+        let mut vm = models::prepared(&code, true);
+        let ticket = at_sort(&mut vm, virtualized, Checkpoint::Merge);
+        vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(1))
             .unwrap();
         collect(&mut vm);
-        drive(&mut vm, &mut session, true);
+        drive(&mut vm, true);
         let heap = vm.vm.heap();
         let list = vm.stage().root().unwrap();
         let host = vm.stage.value(heap, list).unwrap();
@@ -45,7 +45,7 @@ fn object_key_sort_resumes_merge_without_replaying_completed_callbacks() {
         }));
     }
 }
-fn prepared(virtualized: bool, encoded: bool) -> (Session, SessionVm) {
+fn prepared(virtualized: bool, encoded: bool) -> Session {
     let prefix = "共同前缀".repeat(128);
     models::prepared(
         &format!(
@@ -69,15 +69,10 @@ enum Checkpoint {
     Prefix,
     Merge,
 }
-fn at_sort(
-    vm: &mut SessionVm,
-    session: &mut Session,
-    virtualized: bool,
-    checkpoint: Checkpoint,
-) -> HostTicket {
+fn at_sort(vm: &mut Session, virtualized: bool, checkpoint: Checkpoint) -> HostTicket {
     let budget = SessionBudget::Exact(instructions(32));
     for _ in 0..100000 {
-        match vm.step(session, budget, || 0).unwrap() {
+        match vm.run_slice(&mut None, budget, || 0).unwrap() {
             SessionStep::Vm(RunOutcome::HostCall(t)) => {
                 let list = native_symbol(vm, t) == "reel::list";
                 // Existing v1 stage IDs stay unchanged; only these new sort IDs
@@ -128,10 +123,10 @@ fn at_sort(
                         }
                     }
                 }
-                vm.dispatch(session, t, "en", NativeBudget::RetryMinimum(7))
+                vm.dispatch(&mut None, t, "en", NativeBudget::RetryMinimum(7))
                     .unwrap();
             }
-            SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery(session).unwrap(),
+            SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery().unwrap(),
             SessionStep::Vm(RunOutcome::Fault(id)) => {
                 panic!("{:?}", vm.vm.delivery_fault(id).unwrap())
             }
@@ -148,12 +143,12 @@ fn list_sort_resumes_after_partial_work_and_gc_without_key_callback_replay() {
             (true, Checkpoint::Prefix),
             (true, Checkpoint::Merge),
         ] {
-            let (mut session, mut vm) = prepared(virtualized, encoded);
-            let t = at_sort(&mut vm, &mut session, virtualized, checkpoint);
+            let mut vm = prepared(virtualized, encoded);
+            let t = at_sort(&mut vm, virtualized, checkpoint);
             let control = vm.vm.host_continuation(t).unwrap()[4];
             let version = vm.vm.heap().info(control).unwrap().content_version;
             assert_eq!(
-                vm.dispatch(&mut session, t, "en", NativeBudget::Exact(0))
+                vm.dispatch(&mut None, t, "en", NativeBudget::Exact(0))
                     .unwrap(),
                 NativeDispatch::BudgetYield {
                     work: 0,
@@ -162,7 +157,7 @@ fn list_sort_resumes_after_partial_work_and_gc_without_key_callback_replay() {
             );
             assert_eq!(vm.vm.heap().info(control).unwrap().content_version, version);
             vm.dispatch(
-                &mut session,
+                &mut None,
                 t,
                 "en",
                 NativeBudget::Exact(if encoded { 7 } else { 1 }),
@@ -173,7 +168,7 @@ fn list_sort_resumes_after_partial_work_and_gc_without_key_callback_replay() {
                 has_text(&vm, "kept"),
                 "private index must not replace mounted stage"
             );
-            drive(&mut vm, &mut session, true);
+            drive(&mut vm, true);
             assert!(!has_text(&vm, "kept"));
             assert!(has_text(&vm, "row 0"));
             if virtualized {
@@ -191,10 +186,9 @@ fn list_sort_resumes_after_partial_work_and_gc_without_key_callback_replay() {
 fn list_sort_cancellation_and_source_version_reject_before_index_publication() {
     for virtualized in [false, true] {
         for changed in [false, true] {
-            let (mut session, mut vm) = prepared(virtualized, true);
+            let mut vm = prepared(virtualized, true);
             let t = at_sort(
                 &mut vm,
-                &mut session,
                 virtualized,
                 if changed {
                     Checkpoint::Merge
@@ -206,16 +200,16 @@ fn list_sort_cancellation_and_source_version_reject_before_index_publication() {
                 let source = vm.vm.host_continuation(t).unwrap()[2];
                 vm.vm.heap_mut().array_push(source, Value::NULL).unwrap();
                 let error = vm
-                    .dispatch(&mut session, t, "en", NativeBudget::Exact(7))
+                    .dispatch(&mut None, t, "en", NativeBudget::Exact(7))
                     .unwrap_err();
                 assert!(matches!(
                     error,
                     AdapterError::Heap(HeapError::ConcurrentModification)
                 ));
-                vm.reject_native(&session, t, error).unwrap();
+                vm.reject_native(t, error).unwrap();
                 assert!(has_text(&vm, "kept"));
             }
-            stage_driver::revoke_and_drain(&mut vm, &mut session, 8, instructions(1));
+            stage_driver::revoke_and_drain(&mut vm, 8, instructions(1));
             collect(&mut vm);
             assert!(!vm.vm.heap().reactive_evaluating());
             assert!(vm.stage().nodes().next().is_none());

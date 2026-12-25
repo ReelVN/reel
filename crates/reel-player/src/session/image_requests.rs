@@ -26,7 +26,7 @@ impl ImagePreparation {
     }
 }
 
-impl SessionUi {
+impl Game {
     pub(super) fn sync_images(
         &mut self,
         bridge: &mut PresentationBridge,

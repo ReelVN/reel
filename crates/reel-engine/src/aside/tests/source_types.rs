@@ -184,8 +184,8 @@ fn callable_annotations_pass_functions_and_bound_methods_to_real_host_callbacks(
         "#
             );
 
-            let (mut session, mut vm) = models::prepared(&code, false);
-            models::drive(&mut vm, &mut session, false);
+            let mut vm = models::prepared(&code, false);
+            models::drive(&mut vm, false);
             let view = vm
                 .transition_views()
                 .next()
@@ -196,7 +196,7 @@ fn callable_annotations_pass_functions_and_bound_methods_to_real_host_callbacks(
                 vm.accept_transition(receipt, vm.logical_time()).unwrap(),
                 TransitionAcceptance::Finished,
             );
-            models::drive(&mut vm, &mut session, false);
+            models::drive(&mut vm, false);
             assert!(vm.task().is_none());
             assert!(vm.transition_views().next().is_none());
         }
@@ -345,8 +345,8 @@ fn host_node_binding_completion_task_and_scope_annotations_execute_from_source_a
         }
         fn opening() {scope(scope_body);true}"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, false);
     assert!(vm.task().is_none());
 
     for code in [
@@ -382,8 +382,8 @@ fn speech_literal_wait_results_and_bound_methods_execute_from_source_and_asb() {
         }
         fn dynamic(value){value}"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, false);
     assert!(vm.task().is_none());
 
     assert!(

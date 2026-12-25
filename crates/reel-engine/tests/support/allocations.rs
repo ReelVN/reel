@@ -1,37 +1,30 @@
 use reel_engine::{
     Session,
-    aside::{NativeBudget, RunOutcome, SessionBudget, SessionStep, SessionVm, SliceBudget},
+    aside::{Step, Progress},
+    media::MediaOutput,
 };
 
 #[track_caller]
-pub(super) fn drive(vm: &mut SessionVm, session: &mut Session, native_budget: NativeBudget) {
+pub(super) fn drive(vm: &mut Session, devices: &mut MediaOutput) {
     for _ in 0..100_000 {
-        match vm
-            .step(
-                session,
-                SessionBudget::RetryMinimum(SliceBudget::default()),
-                || 0,
-            )
-            .unwrap()
-        {
-            SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                vm.dispatch(session, ticket, "en", native_budget).unwrap();
-            }
-            SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery(session).unwrap(),
-            SessionStep::Vm(RunOutcome::Fault(id)) => {
-                panic!("script fault {id:?}: {:?}", vm.vm().delivery_fault(id))
-            }
-            SessionStep::Vm(RunOutcome::ResourceBlocked(error)) => {
-                panic!("script blocked: {error:?}")
-            }
-            SessionStep::Idle | SessionStep::Vm(RunOutcome::Waiting(_))
+        let input = Step::Run {
+            devices,
+            budget: Default::default(),
+            host_work: 1024,
+            locale: "en",
+        };
+        match vm.step(input, || 0).unwrap() {
+            Progress::Faulted(_) => panic!("{:?}", vm.fault()),
+            Progress::ResourceBlocked(e) => panic!("{e:?}"),
+            Progress::Finished => return,
+            Progress::Idle | Progress::Waiting
                 if !vm.has_runnable_tasks() && !vm.activities_pending() =>
             {
-                vm.sync_stage(session).unwrap();
+                vm.sync_stage().unwrap();
                 return;
             }
             _ => {}
         }
     }
-    panic!("script did not settle within 100,000 steps");
+    panic!("script did not settle");
 }

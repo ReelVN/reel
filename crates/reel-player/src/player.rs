@@ -23,9 +23,8 @@ use std::sync::{Arc, OnceLock};
 type Error = Box<dyn std::error::Error>;
 mod display;
 pub(crate) mod pixel_recovery;
-pub(crate) mod session;
 mod ui_animation;
-use session::PlayerSession;
+use crate::session::Game;
 
 pub(crate) fn diagnostic_trace() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
@@ -83,36 +82,32 @@ impl Default for PlayerOptions {
 /// Only the viewport owns the outer widget. Input and projection target the
 /// content widget below the story canvas, or the root itself for a bare widget.
 pub(crate) struct InitialView {
-    session: PlayerSession,
+    content: Option<Box<Game>>,
     widget: NewWidget<dyn Widget>,
     root_id: WidgetId,
     resources: Vec<ResourceLease>,
     font: Option<ResourceLease>,
 }
 
-#[cfg(feature = "diagnostics")]
 impl InitialView {
-    pub(crate) fn preview(
-        host: crate::session::SessionHostDiagnostic,
-        font: ResourceLease,
-    ) -> Self {
-        let widget = host.ui.widget().prepare().erased();
+    pub(crate) fn scene(game: Game, font: Option<ResourceLease>) -> Self {
+        let widget = game.widget().prepare().erased();
         Self {
-            session: PlayerSession::Preview(Box::new(host)),
+            content: Some(Box::new(game)),
             root_id: widget.id(),
             widget,
             resources: Vec::new(),
-            font: Some(font),
+            font,
         }
     }
-
+    #[cfg(feature = "diagnostics")]
     pub(crate) fn renderer(
         widget: NewWidget<dyn Widget>,
         image: ResourceLease,
         font: Option<ResourceLease>,
     ) -> Self {
         Self {
-            session: PlayerSession::Renderer,
+            content: None,
             root_id: widget.id(),
             widget,
             resources: vec![image],
@@ -140,7 +135,7 @@ pub struct Player<B: RenderBackend + CaptureBackend> {
     pub(crate) pointer: reel_ui::dpi::PhysicalPosition<f64>,
     pub(crate) pointer_buttons: PointerButtons,
     pub(crate) root_id: WidgetId,
-    pub(crate) session: PlayerSession,
+    pub(crate) content: Option<Box<Game>>,
     pub(crate) closing: bool,
     pub(crate) first_frame_pending: bool,
     pub(crate) ui_animation: ui_animation::UiAnimation,
@@ -160,29 +155,13 @@ where
     /// Mount a story with its configured storage, media and asset services.
     /// The renderer must belong to the supplied host's output surface.
     pub fn new(
-        mut story: crate::story_runtime::StoryRuntime,
+        story: Game,
         backend: B,
         host: &mut impl Host,
         options: &PlayerOptions,
     ) -> Result<Self, Error> {
         Self::mount(backend, host, options, |_| {
-            story.set_frame_capture_enabled(true);
-            story.set_window_control_enabled(true);
-            let widget = story.driver().widget().prepare().erased();
-            let root_id = widget.id();
-            let canvas = if let Some(size) = options.canvas_size {
-                reel_ui::widgets::Canvas::new(widget, size)
-            } else {
-                reel_ui::widgets::Canvas::viewport(widget)
-            }
-            .prepare();
-            Ok(InitialView {
-                session: PlayerSession::aside(story),
-                root_id,
-                widget: canvas.erased(),
-                resources: Vec::new(),
-                font: None,
-            })
+            Ok(InitialView::scene(story, None))
         })
     }
 
@@ -211,16 +190,25 @@ where
             },
         );
         let InitialView {
-            mut session,
+            mut content,
             widget,
             root_id,
             mut resources,
             font,
         } = prepare(&pool)?;
-        let first_frame_pending = session.story().is_some();
-        if let Some(ui) = session.ui_mut()? {
-            ui.set_resource_waker(host.wake_callback());
-        }
+        let first_frame_pending = content.is_some();
+        let widget = if let Some(game) = content.as_deref_mut() {
+            game.set_resource_waker(host.wake_callback());
+            game.set_frame_capture_enabled(true);
+            game.set_window_control_enabled(true);
+            let canvas = match options.canvas_size {
+                Some(size) => reel_ui::widgets::Canvas::new(widget, size),
+                None => reel_ui::widgets::Canvas::viewport(widget),
+            };
+            canvas.prepare().erased()
+        } else {
+            widget
+        };
         let viewport_id = widget.id();
         let default_font = if let Some(lease) = font {
             let reel_ui::resources::ResourceView::Font(font) = lease.view() else {
@@ -272,7 +260,7 @@ where
             pointer: Default::default(),
             pointer_buttons: Default::default(),
             root_id,
-            session,
+            content,
             closing: false,
             first_frame_pending,
             ui_animation: Default::default(),
@@ -299,8 +287,8 @@ where
     }
 
     /// Access the mounted story while the player still owns its session.
-    pub fn story_mut(&mut self) -> Option<&mut crate::story_runtime::StoryRuntime> {
-        self.session.story_mut()
+    pub fn game_mut(&mut self) -> Option<&mut Game> {
+        self.content.as_deref_mut()
     }
 
     /// Whether rendering or a frozen exposure repaint is currently eligible.
@@ -312,9 +300,13 @@ where
         if self.presentation.is_preparing() {
             return true;
         }
-        self.session.inputs_ready(!self.active_fonts.is_empty())
-            && (!self.first_frame_pending
-                || (!self.settings_pending() && self.session.initial_frame_ready()))
+        self.content.as_deref().is_none_or(|game| {
+            (self.resources.len() > self.fonts.len() || !self.active_fonts.is_empty())
+                && game.can_present()
+                && !game.images_block_presentation()
+                && !self.settings_pending()
+                && game.initial_frame_ready()
+        })
     }
 
     /// Apply the geometry carried by a display event. Suspended displays retain
@@ -353,7 +345,10 @@ where
         self.presentation.cancel_preparation(&mut self.backend);
         self.presentation.suspend();
         self.backend.suspend();
-        self.session.suspend(host.monotonic_now().0)?;
+        if let Some(game) = &mut self.content {
+            game.suspend(host.monotonic_now().0)?;
+            game.clear_presented()?;
+        }
         self.publish_pointer_info()
     }
     /// Configure a restored native surface before resuming session time.
@@ -365,7 +360,9 @@ where
         if complete {
             self.complete_window_change(Ok(self.window_state.clone()))?;
         }
-        self.session.resume(host.monotonic_now().0);
+        if let Some(game) = &mut self.content {
+            game.resume(host.monotonic_now().0);
+        }
         host.request_redraw();
         Ok(())
     }
@@ -382,9 +379,10 @@ where
             ..self.presentation.surface_info()
         });
         // Invalidates candidates even if fresh negotiation subsequently fails.
-        self.session.clear_presented()?;
-        self.session
-            .sync(&mut self.presentation.bridge, self.root_id)?;
+        if let Some(game) = &mut self.content {
+            game.clear_presented()?;
+            game.sync(&mut self.presentation.bridge, self.root_id)?;
+        }
         self.publish_pointer_info()
     }
 
@@ -401,9 +399,12 @@ where
     pub(crate) fn story_wake(
         &self,
         now: MonoTime,
-    ) -> Option<(MonoTime, crate::story_runtime::WakeSource)> {
-        use crate::story_runtime::WakeSource;
-        let story = self.session.wake_deadline(now, self.frame_production());
+    ) -> Option<(MonoTime, crate::session::WakeSource)> {
+        use crate::session::WakeSource;
+        let story = self
+            .content
+            .as_ref()
+            .and_then(|game| game.frame_wake_deadline(now, self.frame_production()));
         if self.closing {
             return story;
         }
@@ -423,8 +424,8 @@ where
             .min_by_key(|(deadline, _)| *deadline)
     }
 
-    fn frame_production(&self) -> crate::story_runtime::FrameProduction {
-        use crate::{demand::Model, story_runtime::FrameProduction};
+    fn frame_production(&self) -> crate::session::FrameProduction {
+        use crate::{demand::Model, session::FrameProduction};
         if self.presentation.is_preparing() {
             FrameProduction::CandidateRetained
         } else if matches!(
@@ -440,7 +441,7 @@ where
     /// Advance ready work within one scheduling slice and apply game settings.
     pub fn tick(&mut self, host: &mut impl Host) -> Result<(), Error> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Tick);
-        let Some(ui) = self.session.ui() else {
+        let Some(ui) = self.content.as_deref() else {
             return self.tick_for_frame(host);
         };
         ui.assets().run_turn(|| self.tick_for_frame(host))
@@ -453,20 +454,18 @@ where
         self.maintain_pixel_recovery()?;
         let production = self.frame_production();
         self.request_ui_frame(host);
-        let Some(ui) = self.session.ui() else {
+        let Some(ui) = self.content.as_deref() else {
             return Ok(());
         };
-        let advance_story = self.session.needs_tick();
+        let advance_story = ui.needs_tick();
         if !advance_story && !ui.images_need_poll() && !self.settings_pending() {
             return Ok(());
         }
         let before = ui.projection_stamp();
-        let jumping = self
-            .session
-            .story()
-            .is_some_and(|s| s.driver().adapter().jumping());
-        let identity = ui.session().identity();
-        let frame_was_ready = self.session.frame_ready();
+        let jumping = ui.session.jumping();
+        let identity = ui.session.reader().identity();
+        let frame_was_ready = ui.frame_ready();
+        let game = self.content.as_deref_mut().unwrap();
         if advance_story {
             let now = || host.monotonic_now().0;
             let budget = reel_engine::aside::SliceBudget {
@@ -474,21 +473,14 @@ where
                 ..Default::default()
             };
             let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Session);
-            self.session.tick(budget, production, now)?;
+            game.tick_for_frame(budget, production, now)?;
         }
-        if let Some(ui) = self.session.ui()
-            && (identity != ui.session().identity()
-                || !jumping
-                    && self
-                        .session
-                        .story()
-                        .is_some_and(|s| s.driver().adapter().jumping()))
-        {
+        if identity != game.session.reader().identity() || !jumping && game.session.jumping() {
             self.ui_animation.reset();
-            self.pixel_recovery.cancel(&ui.assets());
+            self.pixel_recovery.cancel(&game.assets());
             self.presentation.cancel_preparation(&mut self.backend);
         }
-        if !self.closing && self.session.exit_requested() {
+        if !self.closing && game.session.exit_requested() {
             return self.close();
         }
         self.maintain_captures()?;
@@ -499,22 +491,25 @@ where
         };
         self.maintain_window_requests(host)?;
         if !self.closing {
-            self.session.check_fonts()?;
+            if self.resources.len() == self.fonts.len() {
+                self.content.as_ref().unwrap().check_fonts()?;
+            }
             if self.settings_pending() {
                 return Ok(());
             }
-            if let Err(error) = self
-                .session
-                .sync_for_frame(&mut self.presentation.bridge, self.root_id)
+            let game = self.content.as_deref_mut().unwrap();
+            if game.can_present()
+                && let Err(error) = game.sync_for_frame(&mut self.presentation.bridge, self.root_id)
             {
                 if !self.reject_jump(host, error.to_string())? {
                     return Err(error);
                 }
                 return Ok(());
             }
+            game.wake_ready();
             if settings_changed
-                || Some(before) != self.session.projection_stamp()
-                || (!frame_was_ready && self.session.frame_ready())
+                || before != game.projection_stamp()
+                || (!frame_was_ready && game.frame_ready())
             {
                 self.invalidate();
             }
@@ -523,13 +518,16 @@ where
     }
 
     fn maintain_captures(&mut self) -> Result<(), Error> {
-        self.session.update_input(|driver| {
-            self.captures.drive(
+        if let Some(game) = self.content.as_mut()
+            && !game.session.jumping()
+            && self.captures.drive(
                 &mut self.backend,
-                driver,
+                game,
                 self.presentation.accepted_frame.as_ref(),
-            )
-        })?;
+            )?
+        {
+            game.wake_input();
+        }
         if let Some((id, key, demand)) = self.captures.take_pixel_demand() {
             self.request_pixels(Some(id), key, demand)?;
         }
@@ -537,7 +535,7 @@ where
     }
 
     fn reset_pixel_recovery(&mut self) {
-        if let Some(ui) = self.session.ui() {
+        if let Some(ui) = self.content.as_deref() {
             self.pixel_recovery.cancel(&ui.assets());
         }
         if let Some((id, key)) = self.captures.waiting_pixels() {
@@ -552,8 +550,8 @@ where
         demand: reel_render::PixelDemand,
     ) -> Result<(), Error> {
         let ui = self
-            .session
-            .ui()
+            .content
+            .as_deref()
             .ok_or("pixel restore requires an active session")?;
         if let Err(error) = self.pixel_recovery.request(
             capture_id,
@@ -580,7 +578,7 @@ where
         if !self.pixel_recovery.active() {
             return Ok(());
         }
-        let Some(ui) = self.session.ui() else {
+        let Some(ui) = self.content.as_deref() else {
             return Ok(());
         };
         let assets = ui.assets();
@@ -617,14 +615,9 @@ where
         Ok(())
     }
 
-    fn pending_settings(
-        &self,
-    ) -> Option<(
-        &Arc<reel_engine::aside::GameSettings>,
-        &crate::session::SessionUi,
-    )> {
-        let driver = self.session.story()?.driver();
-        let settings = driver.adapter().game_settings();
+    fn pending_settings(&self) -> Option<(&Arc<reel_engine::aside::GameSettings>, &Game)> {
+        let game = self.content.as_deref()?;
+        let settings = game.session.game_settings();
         if self
             .game
             .as_ref()
@@ -632,7 +625,7 @@ where
         {
             return None;
         }
-        Some((settings, driver.ui()))
+        Some((settings, game))
     }
 
     pub(crate) fn settings_pending(&self) -> bool {
@@ -720,7 +713,9 @@ where
         if layout_changed {
             self.pixel_recovery.cancel_frame(&assets);
             self.presentation.cancel_preparation(&mut self.backend);
-            self.session.clear_presented()?;
+            if let Some(game) = &mut self.content {
+                game.clear_presented()?;
+            }
         }
         host.set_title(&settings.title);
         if self.fit_initial_canvas
@@ -757,21 +752,23 @@ where
         self.presentation.cancel_preparation(&mut self.backend);
         self.captures.cancel(&mut self.backend);
         self.presentation.suspend();
-        if let Some(ui) = self.session.ui_mut()? {
-            self.pixel_recovery.cancel(&ui.assets());
-            ui.close_resources();
+        if let Some(game) = &mut self.content {
+            self.pixel_recovery.cancel(&game.assets());
+            game.close()?;
         }
-        self.session.close()
+        Ok(())
     }
 
     /// Whether cancellation and background retirement have completed.
     pub fn close_complete(&self) -> bool {
-        self.closing && self.session.close_complete()
+        self.closing && self.content.as_deref().is_none_or(Game::close_complete)
     }
 
     /// Whether author code requested termination of the current player.
     pub fn exit_requested(&self) -> bool {
-        self.session.exit_requested()
+        self.content
+            .as_deref()
+            .is_some_and(|game| game.session.exit_requested())
     }
 
     /// Release completed submissions and wake deferred frame preparation.
@@ -789,11 +786,7 @@ where
 
     /// Prepare and present ready content. Only acceptance publishes input geometry.
     fn reject_jump(&mut self, host: &impl Host, message: String) -> Result<bool, Error> {
-        let Some(story) = self
-            .session
-            .story_mut()
-            .filter(|s| s.driver().adapter().jumping())
-        else {
+        let Some(story) = self.content.as_deref_mut().filter(|s| s.session.jumping()) else {
             return Ok(false);
         };
         story.fail_jump(host.monotonic_now().0, message)?;
@@ -816,12 +809,20 @@ where
             backend,
             pool,
             resources,
-            session,
+            content,
             root_id,
             ..
         } = self;
         let result = presentation.render(backend, host, |bridge, id, info| {
-            build_frame(bridge, *root_id, id, info, pool, resources, session)
+            build_frame(
+                bridge,
+                *root_id,
+                id,
+                info,
+                pool,
+                resources,
+                content.as_deref(),
+            )
         });
         let result = match result {
             Ok(result) => result,
@@ -831,7 +832,7 @@ where
         if let Some((key, demand)) = result.pixels {
             self.request_pixels(None, key, demand)?;
             // Render can ask for a restore after the last tick has finished.
-            if let Some(ui) = self.session.ui() {
+            if let Some(ui) = self.content.as_deref() {
                 ui.assets().submit_pending();
             }
         }
@@ -839,14 +840,17 @@ where
         if let Some(projection) = result.accepted {
             if let Some(stamp) = projection
                 && !self.settings_pending()
+                && let Some(game) = &mut self.content
             {
-                self.session.presented(
+                game.presented_frame(
                     &self.presentation.bridge,
                     &stamp,
-                    self.presentation
-                        .accepted_frame
-                        .as_ref()
-                        .expect("accepted drawing"),
+                    Some(
+                        self.presentation
+                            .accepted_frame
+                            .as_ref()
+                            .expect("accepted drawing"),
+                    ),
                     host.monotonic_now().0,
                 )?;
             }
@@ -901,7 +905,7 @@ where
     /// VM again and invalidate that projection before it can be submitted.
     pub(crate) fn prepare_redraw(&mut self, host: &mut impl Host) -> Result<(), Error> {
         let settled_projection = self.presentation.demand.model == crate::demand::Model::Pending
-            && self.session.frame_ready();
+            && self.content.as_deref().is_none_or(Game::frame_ready);
         if !self.presentation.is_preparing() && !settled_projection {
             self.tick(host)?;
         }
@@ -935,18 +939,22 @@ where
         if self.settings_pending() && !focus_or_cancel {
             return Ok(Handled::Yes);
         }
-        let before = self.session.projection_stamp();
-        let handled = self
-            .session
-            .handle_text(&mut self.presentation.bridge, event)?;
-        self.session
-            .after_input(&mut self.presentation.bridge, self.root_id)?;
-        self.invalidate_input_changes(before);
+        let Some(game) = &mut self.content else {
+            return Ok(self.presentation.bridge.handle_text_event(event));
+        };
+        if game.session.jumping() {
+            return Ok(Handled::Yes);
+        }
+        let before = game.projection_stamp();
+        let handled = game.handle_text(&mut self.presentation.bridge, event)?;
+        game.sync_input(&mut self.presentation.bridge, self.root_id)?;
+        game.wake_input();
+        self.invalidate_input_changes(Some(before));
         Ok(handled)
     }
 
     fn invalidate_input_changes(&mut self, before: Option<crate::session::ProjectionStamp>) {
-        if before != self.session.projection_stamp()
+        if before != self.content.as_deref().map(Game::projection_stamp)
             || self.presentation.bridge.root().needs_paint()
         {
             self.invalidate();
@@ -1014,14 +1022,20 @@ where
             return Ok(());
         }
         let released = matches!(event, PointerEvent::Up(_));
-        let before = self.session.projection_stamp();
-        self.session
-            .handle_pointer(&mut self.presentation.bridge, event)?;
-        if released {
-            self.session
-                .after_input(&mut self.presentation.bridge, self.root_id)?;
+        let Some(game) = &mut self.content else {
+            self.presentation.bridge.handle_pointer_event(event)?;
+            return Ok(());
+        };
+        if game.session.jumping() {
+            return Ok(());
         }
-        self.invalidate_input_changes(before);
+        let before = game.projection_stamp();
+        game.handle_pointer(&mut self.presentation.bridge, event)?;
+        if released {
+            game.sync_input(&mut self.presentation.bridge, self.root_id)?;
+        }
+        game.wake_input();
+        self.invalidate_input_changes(Some(before));
         Ok(())
     }
 }
@@ -1040,10 +1054,12 @@ impl<B: RenderBackend + CaptureBackend> Drop for Player<B> {
     fn drop(&mut self) {
         self.presentation.cancel_preparation(&mut self.backend);
         self.captures.cancel(&mut self.backend);
-        if let Some(ui) = self.session.ui() {
+        if let Some(ui) = self.content.as_deref() {
             self.pixel_recovery.cancel(&ui.assets());
         }
-        let _ = self.session.close();
+        if let Some(game) = &mut self.content {
+            let _ = game.close();
+        }
         self.presentation.suspend();
         self.backend.suspend();
     }
@@ -1064,20 +1080,28 @@ pub(crate) fn build_frame(
     info: SurfaceInfo,
     pool: &BudgetPool,
     resources: &[reel_ui::resources::ResourceLease],
-    session: &PlayerSession,
+    game: Option<&Game>,
 ) -> Result<Option<(RenderFrame, Option<RecordedProjection>)>, Error> {
-    let recording = {
+    let (source, mut projection, images, transitions) = {
         let _recording = reel_core::profile::Scope::new(reel_core::profile::Phase::Record);
-        session.record(bridge, root, id)?
-    };
-    let Some(session::RecordedView {
-        source,
-        mut projection,
-        images,
-        transitions,
-    }) = recording
-    else {
-        return Ok(None);
+        if let Some(game) = game {
+            let Some((source, receipt)) = game.record(bridge, root, id)? else {
+                return Ok(None);
+            };
+            (
+                source,
+                Some(receipt),
+                game.image_resources(),
+                game.transition_resources(),
+            )
+        } else {
+            (
+                bridge.record(id).map_err(|e| format!("record: {e:?}"))?,
+                None,
+                &[][..],
+                &[][..],
+            )
+        }
     };
     let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Compile);
     let snapshot = reel_ui::resources::ResourceSnapshot::capture(

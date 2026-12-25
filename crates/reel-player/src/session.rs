@@ -1,8 +1,27 @@
-//! Rust session projection into Reel's UI and presented input path.
-#[cfg(feature = "diagnostics")]
-mod diagnostic;
-#[cfg(feature = "diagnostics")]
-pub(crate) use diagnostic::SessionHostDiagnostic;
+//! Project the authored stage and route admitted input.
+mod clock;
+mod schedule;
+mod projection;
+mod start;
+mod saves;
+#[cfg(feature = "profiling")]
+mod profile_output;
+#[cfg(test)]
+mod clock_sampling;
+#[cfg(test)]
+mod transition_timing;
+#[cfg(test)]
+mod scheduling;
+#[cfg(test)]
+pub(crate) mod fixtures;
+use crate::assets::{AssetDataLoader, MaintenanceOwner};
+use crate::localization::{AssetCatalogLoader, CatalogIndex};
+pub use reel_engine::aside::{Progress, StoryState};
+use reel_engine::aside::{
+    Step, SliceBudget, VmLimits,
+    source::{self, StoryFunction},
+};
+use std::time::Duration;
 mod geometry;
 mod node_events;
 mod playback;
@@ -23,30 +42,22 @@ mod image_tests;
 mod prepared_image_tests;
 #[cfg(test)]
 mod text_editing_tests;
-use reel_engine::{
-    ChoiceId, InputAction, InputRejection, InteractionId, InteractionView, OwnerHandle, Session,
-};
+use reel_engine::{InputAction, InteractionId, InteractionView, OwnerHandle, Reading, Session};
 #[cfg(test)]
-use reel_engine::{ChoiceInput, CompletionOutcome, DialogueLineInput, Epoch, SessionId};
+use reel_engine::{Epoch, SessionId};
 #[cfg(test)]
-use reel_engine::{InputEvent, InputSequence};
+use reel_ui::widgets::Label;
 use reel_ui::{
     accesskit::{Node, Role},
     app::LayerStack,
     bridge::PresentationBridge,
     core::*,
     imaging::Painter,
-    kurbo::{Axis, Point, Rect, Size, Vec2},
-    layout::{LenDef, LenReq, Length, SizeDef},
+    kurbo::{Axis, Point, Size},
+    layout::{LenReq, Length},
     peniko::Color,
-    widgets::{Button, ButtonPress, Label, ScrollAxis, ScrollState},
 };
-use std::{
-    cell::{Cell, RefCell},
-    collections::BTreeMap,
-    ops::Range,
-    rc::Rc,
-};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 type Error = Box<dyn std::error::Error>;
 
@@ -61,7 +72,6 @@ pub struct ProjectionStamp {
     advance_revision: u64,
     button_revision: u64,
     interaction: Option<InteractionId>,
-    scroll_bits: u64,
 }
 impl ProjectionStamp {
     fn same_advance(self, other: Self) -> bool {
@@ -69,7 +79,6 @@ impl ProjectionStamp {
             && self.interaction == other.interaction
             && self.dialogue_complete == other.dialogue_complete
             && self.dialogue_revision == other.dialogue_revision
-            && self.scroll_bits == other.scroll_bits
     }
 }
 #[derive(Default)]
@@ -92,7 +101,7 @@ impl InputBinding {
     fn permits_text(&self, event: &reel_ui::widgets::TextInputEvent) -> bool {
         // Replays already own accepted input. Their output and terminal cleanup
         // arrive during projection, after the physical dispatch window closes.
-        // SessionVm verifies the complete replay identity against the queue head.
+        // Session verifies the complete replay identity against the queue head.
         self.permits_control()
             || event.replay_id().is_some()
             || matches!(
@@ -114,77 +123,6 @@ impl InputBinding {
             && (self.down.is_some_and(|stamp| stamp.same_advance(current)) || self.non_pointer)
     }
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct TextRow {
-    speaker: String,
-    text: String,
-    visible: Range<usize>,
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct OptionRow {
-    id: ChoiceId,
-    label: String,
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Projection {
-    interaction: Option<InteractionId>,
-    lines: Vec<TextRow>,
-    choices: Vec<OptionRow>,
-    history_count: usize,
-    status: reel_engine::SessionStatus,
-}
-impl Projection {
-    fn from_session(session: &Session, preview: bool) -> Result<Self, Error> {
-        let view = session.view();
-        let mut projection = Self {
-            interaction: None,
-            lines: vec![],
-            choices: vec![],
-            history_count: view.history.len(),
-            status: view.status,
-        };
-        match view.interaction {
-            Some(InteractionView::Dialogue(dialogue)) => {
-                projection.interaction = Some(dialogue.id());
-                if !preview {
-                    return Ok(projection);
-                }
-                projection.lines = dialogue
-                    .lines()
-                    .iter()
-                    .map(|line| TextRow {
-                        speaker: line.speaker_name().into(),
-                        text: line.resolved_text().into(),
-                        visible: line.reveal().visible_bytes,
-                    })
-                    .collect();
-            }
-            Some(InteractionView::Choice(choice)) => {
-                projection.interaction = Some(choice.id());
-                if !preview {
-                    return Ok(projection);
-                }
-                projection.choices = choice
-                    .options()
-                    .iter()
-                    .map(|row| OptionRow {
-                        id: row.id().clone(),
-                        label: row.label().into(),
-                    })
-                    .collect();
-            }
-            None => {}
-        }
-        Ok(projection)
-    }
-}
-#[derive(Debug)]
-enum UiInput {
-    Session {
-        owner: OwnerHandle,
-        action: InputAction,
-    },
-}
 
 /// A control activation uses the same consumed input as the session projection.
 pub struct UiDispatch {
@@ -197,121 +135,40 @@ pub(crate) struct TextDispatch {
     focused: Option<bool>,
     pause_dialogue: bool,
 }
-struct LineWidgets {
-    speaker: WidgetPod<Label>,
-    text: WidgetPod<Label>,
-}
-struct ChoiceWidget {
-    id: ChoiceId,
-    owner: OwnerHandle,
-    button: WidgetPod<Button>,
-}
-
-struct PreviewChrome {
-    title: WidgetPod<Label>,
-    status: WidgetPod<Label>,
-    backdrop: WidgetPod<DialogueBackdrop>,
-}
-
-/// Author stage and accepted session input. Diagnostic chrome is opt-in.
+/// Widget root for the game stage and its popup layers.
 pub struct SessionWidget {
-    projection: Projection,
     stamp: ProjectionStamp,
     source_owner: OwnerHandle,
     binding: Rc<RefCell<InputBinding>>,
-    inputs: Rc<RefCell<Option<UiInput>>>,
+    inputs: Rc<RefCell<Option<InputAction>>>,
     events: Rc<RefCell<Vec<reel_ui::stage::NodeEvent>>>,
-    preview: Option<PreviewChrome>,
-    lines: Vec<LineWidgets>,
-    choices: Vec<ChoiceWidget>,
-    background: Color,
-    scroll: Rc<Cell<f64>>,
-    content_height: f64,
-    scrolling: ScrollState,
     viewport: Size,
-    dialogue_rect: Rect,
     content: WidgetPod<LayerStack>,
     stage: WidgetId,
     popup_layers: Vec<popups::LayerRecord>,
-    authored: bool,
     dialogue_active: bool,
-    custom_dialogue: bool,
 }
 impl SessionWidget {
-    fn scroll_changed(&mut self) {
-        self.scroll.set(self.scrolling.offset().y);
-        let mut binding = self.binding.borrow_mut();
-        *binding = InputBinding {
-            button_revision: binding.button_revision,
-            buttons: std::mem::take(&mut binding.buttons),
-            ..Default::default()
-        };
-    }
-    fn new(ui: &SessionUi) -> Self {
+    fn new(ui: &Game) -> Self {
         let stage = NewWidget::new(StageWidget::new(ui.stage.as_ref()));
         let stage_id = stage.id();
-        let mut widget = Self {
-            projection: ui.projection.clone(),
+        Self {
             stamp: ui.stamp,
             source_owner: ui.source_owner,
             binding: ui.binding.clone(),
             inputs: ui.inputs.clone(),
             events: ui.events.clone(),
-            preview: ui.preview.then(|| PreviewChrome {
-                title: WidgetPod::new(Label::new("Reel")),
-                status: WidgetPod::new(Label::new(ui.status_text())),
-                backdrop: WidgetPod::new(DialogueBackdrop { rect: Rect::ZERO }),
-            }),
-            lines: vec![],
-            choices: vec![],
-            background: ui.background,
-            scroll: ui.scroll.clone(),
-            content_height: 420.,
-            scrolling: ScrollState::default(),
             viewport: Size::new(640., 420.),
-            dialogue_rect: Rect::new(30., 245., 610., 380.),
             content: WidgetPod::new(LayerStack::new(stage)),
             stage: stage_id,
             popup_layers: Vec::new(),
-            authored: (ui.stage.is_some() || !ui.preview),
             dialogue_active: matches!(
-                ui.session.view().interaction,
+                ui.session.reader().view().interaction,
                 Some(InteractionView::Dialogue(_))
             ),
-            custom_dialogue: !ui.preview,
-        };
-        widget.make_children(ui.choice_owner);
-        widget
-    }
-    fn current_stamp(&self) -> ProjectionStamp {
-        ProjectionStamp {
-            scroll_bits: self.scroll.get().to_bits(),
-            ..self.stamp
         }
     }
-    fn make_children(&mut self, choice_owner: Option<OwnerHandle>) {
-        self.lines = self
-            .projection
-            .lines
-            .iter()
-            .map(|line| LineWidgets {
-                speaker: WidgetPod::new(Label::new(line.speaker.clone())),
-                text: WidgetPod::new(
-                    Label::new(line.text.clone()).with_visible_bytes(line.visible.clone()),
-                ),
-            })
-            .collect();
-        self.choices.clear();
-        if let Some(owner) = choice_owner {
-            self.choices
-                .extend(self.projection.choices.iter().map(|row| ChoiceWidget {
-                    id: row.id.clone(),
-                    owner,
-                    button: WidgetPod::new(Button::with_text(row.label.clone())),
-                }));
-        }
-    }
-    fn sync(this: &mut WidgetMut<'_, Self>, ui: &SessionUi) {
+    fn sync(this: &mut WidgetMut<'_, Self>, ui: &Game) {
         if this.widget.source_owner != ui.source_owner {
             // A restored session has fresh input ownership even when node IDs match.
             let stage = NewWidget::new(StageWidget::new(ui.stage.as_ref()));
@@ -326,17 +183,12 @@ impl SessionWidget {
             this.widget.binding = ui.binding.clone();
             this.widget.inputs = ui.inputs.clone();
             this.widget.events = ui.events.clone();
-            this.widget.scroll = ui.scroll.clone();
-            this.widget.scrolling = ScrollState::default();
             this.ctx.children_changed();
         }
-        let authored_changed = this.widget.authored != (ui.stage.is_some() || !ui.preview);
-        this.widget.authored = ui.stage.is_some() || !ui.preview;
         this.widget.dialogue_active = matches!(
-            ui.session.view().interaction,
+            ui.session.reader().view().interaction,
             Some(InteractionView::Dialogue(_))
         );
-        this.widget.custom_dialogue = !ui.preview;
         if ui.stage_dirty
             && let Some(mut content) = this.ctx.get_mut(&mut this.widget.content)
             && let Some(mut stage) = LayerStack::layer_root_mut(&mut content, 0)
@@ -347,101 +199,16 @@ impl SessionWidget {
             );
         }
         this.widget.stamp = ui.stamp;
-        if this.widget.background != ui.background {
-            this.widget.background = ui.background;
-            this.ctx.request_render();
-        }
-        let same_interaction = this.widget.projection.interaction == ui.projection.interaction;
-        let status_changed = this.widget.projection.status != ui.projection.status
-            || this.widget.projection.history_count != ui.projection.history_count;
-        if same_interaction {
-            for ((widgets, previous), row) in this
-                .widget
-                .lines
-                .iter_mut()
-                .zip(&mut this.widget.projection.lines)
-                .zip(&ui.projection.lines)
-            {
-                if previous.visible != row.visible {
-                    if let Some(mut label) = this.ctx.get_mut(&mut widgets.text) {
-                        Label::set_visible_bytes(&mut label, row.visible.clone());
-                    }
-                    previous.visible = row.visible.clone();
-                }
-            }
-            this.widget.projection.status = ui.projection.status;
-            this.widget.projection.history_count = ui.projection.history_count;
-        } else {
-            this.widget.scroll.set(0.);
-            this.widget.scrolling.set_offset(Vec2::ZERO);
-            for line in std::mem::take(&mut this.widget.lines) {
-                this.ctx.remove_child(line.speaker);
-                this.ctx.remove_child(line.text);
-            }
-            for choice in std::mem::take(&mut this.widget.choices) {
-                this.ctx.remove_child(choice.button);
-            }
-            this.widget.projection = ui.projection.clone();
-            this.widget.make_children(ui.choice_owner);
-            this.ctx.children_changed();
-        }
-        if status_changed
-            && let Some(preview) = &mut this.widget.preview
-            && let Some(mut status) = this.ctx.get_mut(&mut preview.status)
-        {
-            Label::set_text(&mut status, ui.status_text());
-        }
-        if !same_interaction || status_changed || authored_changed {
-            this.ctx.request_layout();
-        }
     }
 }
 impl Widget for SessionWidget {
     type Action = NoAction;
-    fn on_pointer_preview(
-        &mut self,
-        ctx: &mut EventCtx<'_>,
-        _: &mut PropertiesMut<'_>,
-        event: &PointerEvent,
-    ) {
-        if !self.lines.is_empty() || !self.choices.is_empty() {
-            self.scrolling.preview(ctx, event);
-        }
-    }
-    fn scroll_to_child(
-        &mut self,
-        ctx: &mut UpdateCtx<'_>,
-        _: &mut PropertiesMut<'_>,
-        rect: Rect,
-    ) -> Rect {
-        if !self
-            .choices
-            .iter()
-            .any(|choice| Some(choice.button.id()) == ctx.focus_target_id())
-        {
-            return rect;
-        }
-        let delta = self.scrolling.reveal(rect);
-        if delta != Vec2::ZERO {
-            self.scroll_changed();
-            ctx.request_render();
-            ctx.request_compose();
-        }
-        rect + delta
-    }
-
     fn on_pointer_event(
         &mut self,
         ctx: &mut EventCtx<'_>,
         _: &mut PropertiesMut<'_>,
         event: &PointerEvent,
     ) {
-        if self.scrolling.pointer(ctx, event) {
-            self.scroll_changed();
-            ctx.request_render();
-            ctx.request_compose();
-            return;
-        }
         if matches!(event, PointerEvent::Scroll(_)) || ctx.is_handled() {
             return;
         }
@@ -450,15 +217,16 @@ impl Widget for SessionWidget {
         if !self.dialogue_active {
             return;
         }
-        let Some(interaction) = self.projection.interaction else {
+        let Some(interaction) = self.stamp.interaction else {
             return;
         };
         match event {
             PointerEvent::Down(e)
                 if e.button.is_none_or(|b| b == PointerButton::Primary)
-                    && self.dialogue_rect.contains(
-                        ctx.local_position(e.state.position) + Vec2::new(0., self.scroll.get()),
-                    ) =>
+                    && self
+                        .viewport
+                        .to_rect()
+                        .contains(ctx.local_position(e.state.position)) =>
             {
                 ctx.capture_pointer_for_click();
                 ctx.set_handled();
@@ -466,15 +234,15 @@ impl Widget for SessionWidget {
             PointerEvent::Up(e)
                 if ctx.is_active() && e.button.is_none_or(|b| b == PointerButton::Primary) =>
             {
-                if self.binding.borrow().permits(self.current_stamp())
-                    && self.dialogue_rect.contains(
-                        ctx.local_position(e.state.position) + Vec2::new(0., self.scroll.get()),
-                    )
+                if self.binding.borrow().permits(self.stamp)
+                    && self
+                        .viewport
+                        .to_rect()
+                        .contains(ctx.local_position(e.state.position))
                 {
-                    self.inputs.borrow_mut().get_or_insert(UiInput::Session {
-                        owner: self.source_owner,
-                        action: InputAction::Advance(interaction),
-                    });
+                    self.inputs
+                        .borrow_mut()
+                        .get_or_insert(InputAction::Advance(interaction));
                 }
                 ctx.release_pointer();
                 ctx.set_handled();
@@ -491,9 +259,6 @@ impl Widget for SessionWidget {
         _: &mut PropertiesMut<'_>,
         event: &TextEvent,
     ) {
-        if matches!(event, TextEvent::WindowFocusChange(false)) {
-            self.scrolling.cancel();
-        }
         use reel_ui::input::{ActionPhase, NavigationAction};
         if ctx.is_handled() || !self.dialogue_active {
             return;
@@ -515,10 +280,10 @@ impl Widget for SessionWidget {
             }
             _ => return,
         };
-        let Some(interaction) = self.projection.interaction else {
+        let Some(interaction) = self.stamp.interaction else {
             return;
         };
-        let current = self.current_stamp();
+        let current = self.stamp;
         let mut binding = self.binding.borrow_mut();
         match phase {
             ActionPhase::Pressed => binding.navigation_down = binding.accepted,
@@ -530,10 +295,9 @@ impl Widget for SessionWidget {
                     .is_some_and(|stamp| stamp.same_advance(current))
                     && binding.permits(current) =>
             {
-                self.inputs.borrow_mut().get_or_insert(UiInput::Session {
-                    owner: self.source_owner,
-                    action: InputAction::Advance(interaction),
-                });
+                self.inputs
+                    .borrow_mut()
+                    .get_or_insert(InputAction::Advance(interaction));
             }
             _ => {}
         }
@@ -562,42 +326,10 @@ impl Widget for SessionWidget {
         }
         if node_events::accept(&self.binding, &self.events, action) {
             ctx.set_handled();
-            return;
-        }
-        if action.downcast_ref::<ButtonPress>().is_some()
-            && let Some(choice) = self.choices.iter().find(|row| row.button.id() == source)
-        {
-            if self.binding.borrow().permits(self.current_stamp()) {
-                self.inputs.borrow_mut().get_or_insert(UiInput::Session {
-                    owner: choice.owner,
-                    action: InputAction::Select(choice.id.clone()),
-                });
-            }
-            ctx.set_handled();
         }
     }
     fn register_children(&mut self, ctx: &mut RegisterCtx<'_>) {
         ctx.register_child(&mut self.content);
-        if let Some(preview) = &mut self.preview {
-            ctx.register_child(&mut preview.backdrop);
-            ctx.register_child(&mut preview.title);
-            ctx.register_child(&mut preview.status);
-        }
-        for line in &mut self.lines {
-            ctx.register_child(&mut line.speaker);
-            ctx.register_child(&mut line.text);
-        }
-        for choice in &mut self.choices {
-            ctx.register_child(&mut choice.button);
-        }
-    }
-    fn update(&mut self, _: &mut UpdateCtx<'_>, _: &mut PropertiesMut<'_>, event: &Update) {
-        if matches!(
-            event,
-            Update::DisabledChanged(true) | Update::StashedChanged(true)
-        ) {
-            self.scrolling.cancel();
-        }
     }
     fn measure(
         &mut self,
@@ -617,212 +349,143 @@ impl Widget for SessionWidget {
         ctx.set_clip_path(size.to_rect());
         ctx.run_layout(&mut self.content, size);
         ctx.place_child(&mut self.content, Point::ORIGIN);
-        if let Some(preview) = &mut self.preview {
-            ctx.set_stashed(&mut preview.title, self.authored);
-            ctx.set_stashed(&mut preview.status, self.authored);
-        }
-        let text_width = (size.width - 90.).max(0.);
-        let button_width = (size.width - 140.).max(0.);
-        let preferred = |width| SizeDef::new(LenDef::Fixed(Length::px(width)), LenDef::MaxContent);
-        let mut y = if self.authored { 16. } else { 250. };
-        let mut positions = Vec::with_capacity(self.lines.len() + self.choices.len());
-        for line in &mut self.lines {
-            let speaker = ctx.compute_size(&mut line.speaker, preferred(text_width), size.into());
-            let text = ctx.compute_size(&mut line.text, preferred(text_width), size.into());
-            let speaker_height = speaker.height.max(24.);
-            let text_height = text.height.max(28.);
-            ctx.run_layout(&mut line.speaker, Size::new(text_width, speaker_height));
-            ctx.run_layout(&mut line.text, Size::new(text_width, text_height));
-            positions.push((y, speaker_height));
-            y += speaker_height + text_height + 10.;
-        }
-        for choice in &mut self.choices {
-            let preferred =
-                ctx.compute_size(&mut choice.button, preferred(button_width), size.into());
-            let height = preferred.height.max(45.);
-            ctx.run_layout(&mut choice.button, Size::new(button_width, height));
-            positions.push((y, height));
-            y += height + 10.;
-        }
-        let origin = if self.authored {
-            (size.height - y - 40.).max(24.)
-        } else {
-            0.
-        };
-        let bottom = if self.authored {
-            origin + y
-        } else {
-            y.max(380.)
-        };
-        self.dialogue_rect = Rect::new(
-            30.,
-            if self.authored { origin + 10. } else { 245. },
-            (size.width - 30.).max(30.),
-            bottom,
-        );
-        if self.custom_dialogue {
-            self.dialogue_rect = size.to_rect();
-        }
-        self.content_height = bottom + 40.;
-        self.scrolling.layout(
-            size,
-            Size::new(size.width, self.content_height),
-            ScrollAxis::Vertical,
-            false,
-        );
-        self.scroll.set(self.scrolling.offset().y);
-        if let Some(preview) = &mut self.preview {
-            if !self.authored {
-                ctx.run_layout(
-                    &mut preview.title,
-                    Size::new((size.width - 60.).max(0.), 36.),
-                );
-                ctx.place_child(&mut preview.title, Point::new(30., 20.));
-                ctx.run_layout(
-                    &mut preview.status,
-                    Size::new((size.width - 60.).max(0.), 30.),
-                );
-                ctx.place_child(&mut preview.status, Point::new(30., bottom + 5.));
-            }
-            if let Some((backdrop, mut context)) = ctx.get_raw_mut(&mut preview.backdrop) {
-                backdrop.rect =
-                    if self.authored && (!self.lines.is_empty() || !self.choices.is_empty()) {
-                        self.dialogue_rect
-                    } else {
-                        Rect::ZERO
-                    };
-                context.request_paint_only();
-            }
-            ctx.run_layout(&mut preview.backdrop, size);
-            ctx.place_child(&mut preview.backdrop, Point::ORIGIN);
-        }
-        for (line, &(y, height)) in self.lines.iter_mut().zip(&positions) {
-            ctx.place_child(&mut line.speaker, Point::new(45., origin + y));
-            ctx.place_child(&mut line.text, Point::new(45., origin + y + height));
-        }
-        for (choice, &(y, _)) in self.choices.iter_mut().zip(&positions[self.lines.len()..]) {
-            ctx.place_child(&mut choice.button, Point::new(70., origin + y));
-        }
-    }
-    fn compose(&mut self, ctx: &mut ComposeCtx<'_>) {
-        let offset = -self.scrolling.offset();
-        if let Some(preview) = &mut self.preview {
-            ctx.set_child_scroll_translation(&mut preview.title, offset);
-            ctx.set_child_scroll_translation(&mut preview.status, offset);
-            ctx.set_child_scroll_translation(&mut preview.backdrop, offset);
-        }
-        for line in &mut self.lines {
-            ctx.set_child_scroll_translation(&mut line.speaker, offset);
-            ctx.set_child_scroll_translation(&mut line.text, offset);
-        }
-        for choice in &mut self.choices {
-            ctx.set_child_scroll_translation(&mut choice.button, offset);
-        }
     }
     fn paint(&mut self, _: &mut PaintCtx<'_>, _: &PropertiesRef<'_>, painter: &mut Painter<'_>) {
-        painter.fill_rect(self.viewport.to_rect(), self.background);
-        if self.authored {
-            return;
-        }
-        let offset = Vec2::new(0., -self.scroll.get());
-        painter.fill_rect(
-            Rect::new(30., 70., (self.viewport.width - 30.).max(30.), 235.) + offset,
-            Color::from_rgb8(122, 151, 157),
-        );
-        painter.fill_rect(self.dialogue_rect + offset, Color::WHITE);
+        painter.fill_rect(self.viewport.to_rect(), Color::BLACK);
     }
     fn accessibility_role(&self) -> Role {
         Role::GenericContainer
     }
     fn accessibility(&mut self, _: &mut AccessCtx<'_>, _: &PropertiesRef<'_>, node: &mut Node) {
-        node.set_label("Story; scroll to see all content, click dialogue to reveal then advance, or select a choice");
+        node.set_label("Story");
     }
     fn children_ids(&self) -> ChildrenIds {
-        let mut ids = ChildrenIds::from_slice(&[self.content.id()]);
-        if let Some(preview) = &self.preview {
-            ids.extend([
-                preview.backdrop.id(),
-                preview.title.id(),
-                preview.status.id(),
-            ]);
-        }
-        for line in &self.lines {
-            ids.push(line.speaker.id());
-            ids.push(line.text.id());
-        }
-        ids.extend(self.choices.iter().map(|row| row.button.id()));
-        ids
+        ChildrenIds::from_slice(&[self.content.id()])
     }
     fn accepts_pointer_interaction(&self) -> bool {
         true
     }
 }
 
-struct DialogueBackdrop {
-    rect: Rect,
+#[cfg(feature = "profiling")]
+struct ClockProfile {
+    started: std::time::Instant,
+    identity: reel_engine::SessionIdentity,
+    stats: aside_vm::executor::VmStats,
 }
-impl AllowRawMut for DialogueBackdrop {}
-impl Widget for DialogueBackdrop {
-    type Action = NoAction;
-    fn register_children(&mut self, _: &mut RegisterCtx<'_>) {}
-    fn measure(
-        &mut self,
-        _: &mut MeasureCtx<'_>,
-        _: &PropertiesRef<'_>,
-        _: Axis,
-        request: LenReq,
-        _: Option<Length>,
-    ) -> Length {
-        match request {
-            LenReq::FitContent(space) => space,
-            _ => Length::ZERO,
+
+/// One sample is in use until its observers settle and script can run.
+struct ClockBatch {
+    #[cfg(feature = "profiling")]
+    profile: ClockProfile,
+}
+
+/// Only the active script can be woken. A replacement or exit request
+/// commits the outgoing script to drain, even if input or a service wakes it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Script {
+    Ready,
+    Parked,
+    Starting(StoryFunction),
+    Closing,
+}
+
+impl Script {
+    fn active(self) -> bool {
+        matches!(self, Self::Ready | Self::Parked)
+    }
+
+    fn wake(&mut self) -> bool {
+        if *self != Self::Parked {
+            return false;
         }
-    }
-    fn layout(&mut self, _: &mut LayoutCtx<'_>, _: &PropertiesRef<'_>, _: Size) {}
-    fn paint(&mut self, _: &mut PaintCtx<'_>, _: &PropertiesRef<'_>, painter: &mut Painter<'_>) {
-        painter.fill_rect(self.rect, Color::WHITE);
-    }
-    fn accessibility_role(&self) -> Role {
-        Role::GenericContainer
-    }
-    fn accessibility(&mut self, _: &mut AccessCtx<'_>, _: &PropertiesRef<'_>, _: &mut Node) {}
-    fn children_ids(&self) -> ChildrenIds {
-        ChildrenIds::new()
-    }
-    fn accepts_pointer_interaction(&self) -> bool {
-        false
+        *self = Self::Ready;
+        true
     }
 }
 
-fn allocate_choice_owner(
-    session: &mut Session,
-    projection: &Projection,
-) -> Result<Option<OwnerHandle>, Error> {
-    if projection.choices.is_empty() {
-        return Ok(None);
-    }
-    session
-        .create_owner()
-        .map(Some)
-        .map_err(|error| format!("UI choice source owner capacity: {error}").into())
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CollectionTurn {
+    Collector,
+    Script,
+    // Even a new input wake must wait for this cycle to finish.
+    BeforeRetry,
 }
 
-/// Owns a real Session and maps accepted UI events to its public host boundary.
-/// The future executor adapter can drain Session completions independently.
-/// Content uses natural heights and scrolling within the presented viewport.
-/// Session resource settings are the only row/choice admission bounds.
-pub struct SessionUi {
-    session: Session,
-    projection: Projection,
+/// Availability of the next drawing, independent of VM and service work.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FrameProduction {
+    Ready,
+    ProjectionQueued,
+    CandidateRetained,
+}
+
+/// The producer that selected the next host wake.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WakeSource {
+    Ready,
+    Maintenance,
+    Save,
+    AssetRead,
+    Transition,
+    Dialogue,
+    Activity,
+    Media,
+    Localization,
+    UiAnimation,
+    Capture,
+}
+
+const SHORT_POLL: Duration = Duration::from_millis(1);
+
+/// A local continuation, an externally driven wait, or a running story whose
+/// next deadline belongs to its clocks.
+enum SessionTurn {
+    Idle,
+    Waiting,
+    Local(WakeSource),
+    Running { host_pending: bool },
+}
+
+/// Game content, mounted resources and input for one player.
+pub struct Game {
+    /// Authoritative script and stage state.
+    pub session: Box<Session>,
+    initializer: StoryFunction,
+    locale: String,
+    pub(crate) catalogs: CatalogIndex,
+    transitions: crate::transitions::Transitions,
+    authored_stage_revision: u64,
+    last_accepted_frame: Option<reel_ui::bridge::CandidateKey>,
+    storage: Option<crate::saves::SaveService>,
+    jump_request: Option<(reel_engine::aside::saves::SaveRequestId, u64)>,
+    pub(crate) media: reel_engine::media::MediaOutput,
+    media_factory: Option<Box<dyn Fn() -> Box<dyn reel_engine::media::MediaBackend>>>,
+    frame_capture_enabled: bool,
+    window_control_enabled: bool,
+    script: Script,
+    gc_turn: Option<CollectionTurn>,
+    clock: clock::StoryClock,
+    clock_batch: Option<ClockBatch>,
+    #[cfg(feature = "profiling")]
+    deferred_frame_samples: [u64; 2],
+    #[cfg(feature = "profiling")]
+    frame_sample_deferred: bool,
+    #[cfg(feature = "profiling")]
+    progress_profile: Option<ClockProfile>,
+    #[cfg(feature = "profiling")]
+    trace_progress: bool,
+    #[cfg(feature = "profiling")]
+    stage_profile: Option<(std::time::Instant, reel_engine::SessionIdentity)>,
+    #[cfg(feature = "profiling")]
+    stage_batches: u64,
+    #[cfg(feature = "profiling")]
+    stage_batch_max_ns: u64,
     stamp: ProjectionStamp,
     source_owner: OwnerHandle,
-    // The visible choice group shares one lifetime. ChoiceId identifies each row.
-    choice_owner: Option<OwnerHandle>,
     binding: Rc<RefCell<InputBinding>>,
-    inputs: Rc<RefCell<Option<UiInput>>>,
+    inputs: Rc<RefCell<Option<InputAction>>>,
     events: Rc<RefCell<Vec<reel_ui::stage::NodeEvent>>>,
-    background: Color,
-    scroll: Rc<Cell<f64>>,
     // The projected tree can be visible while a replacement awaits resources.
     // Presentation and input acceptance have their own receipts in InputBinding.
     stage: Option<StageView>,
@@ -831,7 +494,6 @@ pub struct SessionUi {
     image_preparation: ImagePreparation,
     images: crate::images::Images,
     playback: playback::Playback,
-    preview: bool,
     reading_modal: bool,
     input_fallback: Option<WidgetId>,
     reading_focused: bool,
@@ -839,79 +501,137 @@ pub struct SessionUi {
 mod image_requests;
 mod input_dispatch;
 
-impl SessionUi {
-    /// Present the authored stage over an opaque black background, using the
-    /// supplied asset service for all stage resources.
-    pub fn new(session: Session, assets: crate::assets::Assets) -> Result<Self, Error> {
-        Self::create(session, false, assets)
-    }
-    /// Explicit session preview used by the native host diagnostic.
-    #[cfg(any(test, feature = "diagnostics"))]
-    fn preview(session: Session) -> Result<Self, Error> {
-        let directory =
-            reel_package::resource_target::ResourceTarget::default().directory(".".into());
-        let assets = crate::assets::Assets::directory(Default::default(), directory);
-        Self::create(session, true, assets)
-    }
-    fn create(
-        mut session: Session,
-        preview: bool,
+impl Game {
+    /// Load the verified game, attach both loaders to the same mount and start its initializer.
+    pub fn from_compiled(
+        mut reading: Reading,
+        story: source::CompiledStory,
+        locale: &str,
+        limits: VmLimits,
         assets: crate::assets::Assets,
+        catalogs: CatalogIndex,
     ) -> Result<Self, Error> {
-        let source_owner = session.create_owner()?;
-        let projection = Projection::from_session(&session, preview)?;
-        let choice_owner = allocate_choice_owner(&mut session, &projection)?;
+        if locale.is_empty() {
+            return Err("empty page locale".into());
+        }
+        let initializer = story.initializer;
+        let source_owner = reading.create_owner()?;
+        let mut session = Box::new(Session::open(reading, story, limits)?);
+        session.set_asset_loader(Box::new(AssetDataLoader::with_owner(
+            assets.clone(),
+            MaintenanceOwner::Host,
+        )))?;
+        session.set_catalog_loader(Box::new(AssetCatalogLoader::with_owner(
+            assets.clone(),
+            catalogs.clone(),
+            MaintenanceOwner::Host,
+        )))?;
         let stamp = ProjectionStamp {
             presentation_request: 0,
-            dialogue_complete: dialogue_complete(&session),
-            dialogue_revision: dialogue_revision(&session),
+            dialogue_complete: dialogue_complete(session.reader()),
+            dialogue_revision: dialogue_revision(session.reader()),
             revision: 1,
             advance_revision: 1,
             button_revision: 0,
-            interaction: projection.interaction,
-            scroll_bits: 0_f64.to_bits(),
+            interaction: session.reader().view().interaction.map(|i| i.id()),
         };
-        Ok(Self {
+        let mut game = Self {
+            initializer,
+            locale: locale.to_owned(),
+            catalogs,
+            transitions: Default::default(),
+            authored_stage_revision: 0,
+            last_accepted_frame: None,
+            storage: None,
+            jump_request: None,
+            media: None,
+            media_factory: None,
+            frame_capture_enabled: false,
+            window_control_enabled: false,
+            script: Script::Ready,
+            gc_turn: None,
+            clock: clock::StoryClock::new(),
+            clock_batch: None,
+            #[cfg(feature = "profiling")]
+            deferred_frame_samples: [0; 2],
+            #[cfg(feature = "profiling")]
+            frame_sample_deferred: false,
+            #[cfg(feature = "profiling")]
+            progress_profile: None,
+            #[cfg(feature = "profiling")]
+            trace_progress: cfg!(target_os = "vita") || crate::player::diagnostic_trace(),
+            #[cfg(feature = "profiling")]
+            stage_profile: None,
+            #[cfg(feature = "profiling")]
+            stage_batches: 0,
+            #[cfg(feature = "profiling")]
+            stage_batch_max_ns: 0,
             session,
-            projection,
             stamp,
             source_owner,
-            choice_owner,
             binding: Rc::new(RefCell::new(InputBinding::default())),
             inputs: Rc::new(RefCell::new(None)),
             events: Rc::new(RefCell::new(Vec::new())),
-            background: Color::BLACK,
-            scroll: Rc::new(Cell::new(0.)),
             stage: None,
             stage_dirty: false,
             pending_stage: None,
             image_preparation: ImagePreparation::Current,
             playback: Default::default(),
-            preview,
             reading_modal: false,
             input_fallback: None,
             reading_focused: true,
             images: crate::images::Images::new(assets),
-        })
+        };
+        game.publish_stage();
+        Ok(game)
     }
-    pub fn session(&self) -> &Session {
-        &self.session
+
+    /// Use this ordered storage service throughout the game.
+    pub fn with_storage(mut self, storage: Option<crate::saves::SaveService>) -> Self {
+        self.storage = storage;
+        self
     }
-    /// External stamped input shares the Session watermark with new UI actions.
-    /// Call `sync` after model changes, then present the matching frame before
-    /// allowing input to the replacement projection.
-    pub fn session_mut(&mut self) -> &mut Session {
-        &mut self.session
+
+    pub(crate) fn can_present(&self) -> bool {
+        !matches!(self.script, Script::Starting(_) | Script::Closing)
+            && (!self.session.jumping() || self.session.jump_ready())
     }
+
+    pub(crate) fn initial_frame_ready(&self) -> bool {
+        self.last_accepted_frame.is_some()
+            || !self.images_pending()
+                && (self.has_stage_root()
+                    || self.projection_stamp().presentation_request != 0
+                    || self.session.state() == StoryState::Finished)
+    }
+
+    pub(crate) fn check_fonts(&self) -> Result<(), Error> {
+        if self.session.game_settings().fonts.is_empty()
+            && (self.session.stage().root().is_some()
+                || self.session.reader().view().interaction.is_some()
+                || !self.needs_tick())
+        {
+            return Err("configure font files in main with game.configure(fonts: [\"fonts/body.ttf\"]) before presenting the story".into());
+        }
+        Ok(())
+    }
+
     pub fn widget(&self) -> SessionWidget {
         SessionWidget::new(self)
     }
-    pub fn set_stage(&mut self, stage: &reel_ui::stage::Stage) {
-        self.update_stage(stage, false);
+    #[cfg(test)]
+    pub(crate) fn set_stage(&mut self, stage: &reel_ui::stage::Stage) {
+        self.update_stage(Some(stage), false);
     }
-    /// Input feedback changes appearance without replacing the accepted button action.
-    pub(crate) fn set_feedback_stage(&mut self, stage: &reel_ui::stage::Stage) {
-        self.update_stage(stage, true);
+    #[cfg(test)]
+    fn set_feedback_stage(&mut self, stage: &reel_ui::stage::Stage) {
+        self.update_stage(Some(stage), true);
+    }
+
+    fn publish_stage(&mut self) {
+        let revision = self.session.stage_authored_revision();
+        self.update_stage(None, revision == self.authored_stage_revision);
+        self.authored_stage_revision = revision;
     }
     pub(crate) fn permits_virtual_feedback(&self, stage: &reel_ui::stage::Stage) -> bool {
         self.pending_stage
@@ -937,7 +657,8 @@ impl SessionUi {
             && !self.images_pending()
             && self.binding.borrow().accepted == Some(self.projection_stamp())
     }
-    fn update_stage(&mut self, stage: &reel_ui::stage::Stage, feedback: bool) {
+    fn update_stage(&mut self, stage: Option<&reel_ui::stage::Stage>, feedback: bool) {
+        let stage = stage.unwrap_or_else(|| self.session.stage());
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::UiStageView);
         self.image_preparation.invalidate_coverage();
         let previous = self.pending_stage.as_ref().or(self.stage.as_ref());
@@ -963,7 +684,7 @@ impl SessionUi {
 
         let modal = scope.1.is_some();
         if modal {
-            self.session.set_skip_reading(false, false, false);
+            self.session.stop_skip();
         }
         if modal != self.reading_modal {
             self.pause_dialogue();
@@ -1026,6 +747,7 @@ impl SessionUi {
     #[cfg(feature = "window")]
     pub(crate) fn release_idle_images(&mut self) {
         self.images.release_idle();
+        self.transitions.release_idle_images();
     }
     /// Select the prepared fragment representation used by this presentation host.
     pub fn set_effect_shader_format(&mut self, format: reel_ui::resources::EffectShaderFormat) {
@@ -1033,10 +755,6 @@ impl SessionUi {
             self.images.shader_format = format;
             self.invalidate_image_demand();
         }
-    }
-    pub(crate) fn adopt_presentation(&mut self) {
-        self.clear_presented();
-        self.stage_dirty = true;
     }
     /// Called by resource adapters when a terminal result is ready to poll.
     pub fn set_resource_waker(&mut self, wake: std::sync::Arc<dyn Fn() + Send + Sync>) {
@@ -1077,13 +795,10 @@ impl SessionUi {
         self.images.close();
         self.stage = None;
         self.stage_dirty = true;
-        self.clear_presented();
+        self.clear_input();
     }
     pub fn projection_stamp(&self) -> ProjectionStamp {
-        ProjectionStamp {
-            scroll_bits: self.scroll.get().to_bits(),
-            ..self.stamp
-        }
+        self.stamp
     }
     pub(crate) fn invalidate_projection(&mut self) {
         self.stage_dirty = true;
@@ -1092,7 +807,7 @@ impl SessionUi {
         let binding = self.binding.borrow();
         !binding.contacts.is_empty() || binding.navigation_down.is_some()
     }
-    pub fn clear_presented(&mut self) {
+    fn clear_input(&mut self) {
         self.pause_dialogue();
         self.invalidate_image_demand();
         let mut binding = self.binding.borrow_mut();
@@ -1102,27 +817,7 @@ impl SessionUi {
             ..Default::default()
         };
     }
-    fn status_text(&self) -> String {
-        format!(
-            "{:?} | history: {} | scroll for more; click dialogue twice; close window to exit",
-            self.projection.status, self.projection.history_count
-        )
-    }
-    /// Synchronize a standalone presentation and advance shared assets once.
-    pub fn sync(
-        &mut self,
-        bridge: &mut PresentationBridge,
-        root_id: WidgetId,
-    ) -> Result<(), Error> {
-        self.assets()
-            .run_turn(|| self.sync_for_frame(bridge, root_id))
-    }
-
-    pub(crate) fn sync_for_frame(
-        &mut self,
-        bridge: &mut PresentationBridge,
-        root_id: WidgetId,
-    ) -> Result<(), Error> {
+    fn project(&mut self, bridge: &mut PresentationBridge, root_id: WidgetId) -> Result<(), Error> {
         bridge.set_focus_fallback(Some(self.input_fallback.unwrap_or(root_id)));
         self.sync_images(bridge, root_id)?;
         if self.images_pending() {
@@ -1131,40 +826,13 @@ impl SessionUi {
                 return Ok(());
             }
         }
-        let view = self.session.view();
-        let interaction = view.interaction.map(|i| i.id());
-        let mut changed = view.status != self.projection.status
-            || view.history.len() != self.projection.history_count;
-        let dialogue_revision = dialogue_revision(&self.session);
-        if interaction != self.projection.interaction
+        let reading = self.session.reader();
+        let interaction = reading.view().interaction.map(|i| i.id());
+        let dialogue_revision = dialogue_revision(reading);
+        let complete = dialogue_complete(reading);
+        let changed = interaction != self.stamp.interaction
             || dialogue_revision != self.stamp.dialogue_revision
-        {
-            let projection = Projection::from_session(&self.session, self.preview)?;
-            let replacement = match allocate_choice_owner(&mut self.session, &projection) {
-                Ok(owner) => owner,
-                Err(error) => {
-                    self.clear_presented();
-                    return Err(error);
-                }
-            };
-            if let Some(owner) = std::mem::replace(&mut self.choice_owner, replacement) {
-                self.session.revoke_owner(owner)?;
-            }
-            self.projection = projection;
-            changed = true;
-        } else {
-            self.projection.status = view.status;
-            self.projection.history_count = view.history.len();
-            if let Some(InteractionView::Dialogue(dialogue)) = view.interaction {
-                for (row, line) in self.projection.lines.iter_mut().zip(dialogue.lines()) {
-                    let visible = line.reveal().visible_bytes;
-                    changed |= row.visible != visible;
-                    row.visible = visible;
-                }
-            }
-        }
-        let complete = dialogue_complete(&self.session);
-        changed |= complete != self.stamp.dialogue_complete;
+            || complete != self.stamp.dialogue_complete;
         if changed {
             self.stamp.advance_revision = self.stamp.advance_revision.wrapping_add(1);
             self.binding.borrow_mut().accepted = None;
@@ -1178,7 +846,7 @@ impl SessionUi {
                 .revision
                 .checked_add(1)
                 .ok_or("UI projection revision exhausted")?;
-            self.stamp.interaction = self.projection.interaction;
+            self.stamp.interaction = interaction;
             self.stamp.button_revision = self.stage.as_ref().map_or(0, |view| view.button_revision);
             self.stamp.presentation_request = self
                 .stage
@@ -1209,11 +877,6 @@ impl SessionUi {
         if self.events.borrow().is_empty() {
             *self.events.borrow_mut() = events;
         }
-    }
-    pub fn cancel(&mut self) -> bool {
-        self.close_resources();
-        self.clear_presented();
-        self.session.cancel()
     }
 }
 

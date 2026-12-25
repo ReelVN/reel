@@ -1,6 +1,6 @@
 use super::*;
 
-fn has_text(vm: &SessionVm, text: &str) -> bool {
+fn has_text(vm: &Session, text: &str) -> bool {
     vm.stage()
         .nodes()
         .any(|n| n.kind == NodeKind::Text(text.into()))
@@ -28,24 +28,24 @@ fn result_pending_registration_visits_existing_results_only_after_lifecycle_chan
                 }));
             }"#
         .replace("COUNT", &count.to_string());
-        let (mut session, mut vm) = prepared(&code, false);
-        drive(&mut vm, &mut session, false);
+        let mut vm = prepared(&code, false);
+        drive(&mut vm, false);
         let creation = vm.results.owned_inspections;
         eprintln!("completion registration: encoded=false count={count} visits={creation}");
         assert_eq!(creation, 0, "registration only appends its own weak record");
         collect(&mut vm);
-        drive(&mut vm, &mut session, false);
+        drive(&mut vm, false);
         let after_gc = vm.results.owned_inspections;
         assert_eq!(
             after_gc - creation,
             count,
             "GC completion visits each live result once"
         );
-        click(&mut vm, &mut session, "live");
+        click(&mut vm, "live");
         assert_eq!(vm.results.owned_inspections, after_gc);
-        click(&mut vm, &mut session, "remove");
+        click(&mut vm, "remove");
         assert_eq!(vm.results.owned_inspections - after_gc, count);
-        click(&mut vm, &mut session, "retired");
+        click(&mut vm, "retired");
         assert!(has_text(&vm, "all cancelled"));
         assert!(
             !vm.results
@@ -75,15 +75,11 @@ fn result_pending_publishes_terminals_and_owner_exit_without_await() {
     }"#;
 
     for finish in [false, true] {
-        let (mut session, mut vm) = prepared(code, false);
-        drive(&mut vm, &mut session, true);
+        let mut vm = prepared(code, false);
+        drive(&mut vm, true);
         assert!(has_text(&vm, "pending"));
-        click(&mut vm, &mut session, "readonly");
-        click(
-            &mut vm,
-            &mut session,
-            if finish { "finish" } else { "remove" },
-        );
+        click(&mut vm, "readonly");
+        click(&mut vm, if finish { "finish" } else { "remove" });
         assert!(has_text(&vm, "settled"));
         assert!(
             !vm.stage()
@@ -117,8 +113,8 @@ fn result_pending_keeps_shared_producer_and_reports_task_faults() {
         stage.replace(text("done"));
     }"#;
 
-    let (mut session, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut session, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     assert!(has_text(&vm, "done"));
 }
 
@@ -149,22 +145,22 @@ fn result_pending_keeps_scoped_modal_and_reopens_after_caller_cancel() {
         root.add(text(derive(|| f"answered {state.answered}")));
     }"#;
 
-    let (mut session, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut session, false);
-    click(&mut vm, &mut session, "open");
+    let mut vm = prepared(code, false);
+    drive(&mut vm, false);
+    click(&mut vm, "open");
     assert!(has_text(&vm, "asking"));
-    drive(&mut vm, &mut session, false);
+    drive(&mut vm, false);
     assert!(has_text(&vm, "asking"));
-    click(&mut vm, &mut session, "cancel");
+    click(&mut vm, "cancel");
     assert!(has_text(&vm, "idle"));
     assert!(
         !vm.stage()
             .nodes()
             .any(|n| matches!(&n.kind, NodeKind::Button {label:Some(label),..} if label=="answer"))
     );
-    click(&mut vm, &mut session, "open");
+    click(&mut vm, "open");
     assert!(has_text(&vm, "asking"));
-    click(&mut vm, &mut session, "answer");
+    click(&mut vm, "answer");
     assert!(has_text(&vm, "idle"));
     assert!(has_text(&vm, "answered 1"));
     assert!(vm.scopes.live.is_empty());
@@ -177,22 +173,22 @@ fn result_pending_weak_registration_releases_unobserved_results_and_idle_work() 
         for i in 0..2048 {completion(owner:stack());}
         root.add(button("change",on_click:|| {root.x+=1;}));
     }"#;
-    let (mut session, mut vm) = prepared(code, true);
-    drive(&mut vm, &mut session, false);
+    let mut vm = prepared(code, true);
+    drive(&mut vm, false);
     let before = vm.vm.heap().stats().roots;
     vm.begin_collection().unwrap();
     // Interleave owner maintenance with small marking slices. Inspecting the
     // weak registrations must not shade and resurrect abandoned results.
     while vm.vm.heap().phase() != aside_vm::GcPhase::Idle {
         vm.results.owners_changed();
-        drive(&mut vm, &mut session, false);
+        drive(&mut vm, false);
         vm.gc_step(GcBudget {
             units: 64,
             ..vm.vm.heap().gc_budget()
         })
         .unwrap();
     }
-    drive(&mut vm, &mut session, false);
+    drive(&mut vm, false);
     collect(&mut vm);
     let after = vm.vm.heap().stats().roots;
     assert_eq!(before - after, 2048, "weak registrations retire after GC");
@@ -202,7 +198,7 @@ fn result_pending_weak_registration_releases_unobserved_results_and_idle_work() 
                 .needs_work(revision, vm.stage.retirement_revision)
         );
     }
-    click(&mut vm, &mut session, "change");
+    click(&mut vm, "change");
     assert!(
         !vm.results
             .needs_work(vm.stage.scene.revision(), vm.stage.retirement_revision)

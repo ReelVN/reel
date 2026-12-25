@@ -285,7 +285,7 @@ impl RunningGame {
             )?))
         });
         let driver = native::prepare_story(story, &options, assets)?;
-        let story = native::story_runtime(driver, &options, host.wake.clone())?;
+        let story = native::attach_services(driver, &options, host.wake.clone())?;
         let instance = wgpu::Instance::default();
         let surface = instance.create_surface(window)?;
         let gpu = pollster::block_on(Gpu::request(

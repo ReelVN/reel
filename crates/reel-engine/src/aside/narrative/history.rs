@@ -138,7 +138,7 @@ impl History {
     pub(super) fn update_dialogue(
         &mut self,
         heap: &mut Heap,
-        session: &Session,
+        session: &Reading,
         dialogue: &crate::DialogueInteraction,
         active: Value,
     ) -> Result<(), AdapterError> {
@@ -334,7 +334,7 @@ impl History {
     pub fn sync(
         &mut self,
         heap: &mut Heap,
-        session: &Session,
+        session: &Reading,
         current: Option<(&DialogueInteraction, Value)>,
         roots: Value,
     ) -> Result<(), AdapterError> {

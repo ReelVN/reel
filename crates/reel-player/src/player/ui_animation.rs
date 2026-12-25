@@ -46,16 +46,16 @@ where
         })
     }
     fn ui_animation_ready(&self) -> bool {
-        self.frame_production() == crate::story_runtime::FrameProduction::Ready
+        self.frame_production() == crate::session::FrameProduction::Ready
     }
     pub(super) fn ui_animation_deadline(&self, now: MonoTime) -> Option<MonoTime> {
         if !self.ui_animation_enabled() || !self.ui_animation_ready() {
             return None;
         }
         if let Some(deadline) = self
-            .session
-            .story()
-            .and_then(crate::story_runtime::StoryRuntime::animation_deadline)
+            .content
+            .as_deref()
+            .and_then(crate::session::Game::animation_deadline)
             && self.ui_animation.last.is_none_or(|last| deadline > last)
         {
             return Some(deadline);

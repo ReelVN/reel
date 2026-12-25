@@ -1,4 +1,5 @@
 //! A delayed image handoff cannot reuse a pre-load dialogue receipt.
+use reel_engine::aside::{Step, Progress};
 use super::*;
 
 #[test]
@@ -17,9 +18,9 @@ fn delayed_image_replacement_rejects_a_preload_receipt_after_loading() {
     drive(&mut driver);
     settle(&mut driver, &mut bridge, root, &wake);
     let first = frame(&mut driver, &mut bridge, root, 1);
-    assert_eq!(driver.ui().images.loads, 1);
-    assert!(driver.ui().dialogue_needs_time());
-    driver.ui_mut().advance_dialogue(0, 10.).unwrap();
+    assert_eq!(driver.images.loads, 1);
+    assert!(driver.dialogue_needs_time());
+    driver.advance_dialogue(0, 10.).unwrap();
 
     // Retain an actual recorded candidate, including its old image and geometry,
     // without accepting it yet. This models a backend waiting on a GPU fence.
@@ -31,17 +32,14 @@ fn delayed_image_replacement_rejects_a_preload_receipt_after_loading() {
     let old_pixels = image_pixel_ids(&first);
     assert_eq!(old_pixels.len(), 1);
 
-    while driver.advance_time(1., 4096).unwrap().pending {}
+    while matches!(driver.session.step(Step::Time {seconds:1.,work:4096},||0).unwrap(), Progress::Time(p) if p.pending)
+    {
+    }
     drive(&mut driver);
     driver.sync(&mut bridge, root).unwrap();
-    assert!(driver.ui().images_pending());
-    assert!(!driver.ui().dialogue_needs_time());
-    assert!(
-        !driver
-            .ui_mut()
-            .advance_dialogue(5_000_000_000, 10.)
-            .unwrap()
-    );
+    assert!(driver.images_pending());
+    assert!(!driver.dialogue_needs_time());
+    assert!(!driver.advance_dialogue(5_000_000_000, 10.).unwrap());
     assert!(
         driver
             .record(&mut bridge, root, FrameId(3))
@@ -49,12 +47,12 @@ fn delayed_image_replacement_rejects_a_preload_receipt_after_loading() {
             .is_none()
     );
     settle(&mut driver, &mut bridge, root, &wake);
-    assert!(!driver.ui().images_pending());
-    assert_eq!(driver.ui().images.loads, 2);
-    assert!(driver.ui().images.is_required("assets/sun.jpg"));
+    assert!(!driver.images_pending());
+    assert_eq!(driver.images.loads, 2);
+    assert!(driver.images.is_required("assets/sun.jpg"));
     assert_eq!(image_pixel_ids(&first), old_pixels);
 
-    let current = driver.ui().projection_stamp();
+    let current = driver.projection_stamp();
     assert_eq!(old_receipt.stamp.interaction, current.interaction);
     assert_eq!(
         old_receipt.stamp.dialogue_revision,
@@ -70,35 +68,23 @@ fn delayed_image_replacement_rejects_a_preload_receipt_after_loading() {
         NoticeResult::Accepted,
         "the delayed candidate really becomes the bridge's accepted geometry"
     );
-    driver.presented(&bridge, &old_receipt).unwrap();
-    assert!(driver.ui().binding.borrow().control_accepted.is_some());
+    driver
+        .presented_frame(&bridge, &old_receipt, None, 0)
+        .unwrap();
+    assert!(driver.binding.borrow().control_accepted.is_some());
     assert!(
-        !driver.ui().dialogue_needs_time(),
+        !driver.dialogue_needs_time(),
         "a pre-load receipt must not resume reading after the new image has loaded"
     );
-    assert!(
-        !driver
-            .ui_mut()
-            .advance_dialogue(10_000_000_000, 10.)
-            .unwrap()
-    );
+    assert!(!driver.advance_dialogue(10_000_000_000, 10.).unwrap());
 
     let replaced = frame(&mut driver, &mut bridge, root, 3);
     assert_ne!(image_pixel_ids(&replaced), old_pixels);
-    assert!(driver.ui().dialogue_needs_time());
-    assert!(
-        !driver
-            .ui_mut()
-            .advance_dialogue(20_000_000_000, 10.)
-            .unwrap()
-    );
-    assert!(
-        driver
-            .ui_mut()
-            .advance_dialogue(20_100_000_000, 10.)
-            .unwrap()
-    );
-    let Some(InteractionView::Dialogue(dialogue)) = driver.ui().session().view().interaction else {
+    assert!(driver.dialogue_needs_time());
+    assert!(!driver.advance_dialogue(20_000_000_000, 10.).unwrap());
+    assert!(driver.advance_dialogue(20_100_000_000, 10.).unwrap());
+    let Some(InteractionView::Dialogue(dialogue)) = driver.session.reader().view().interaction
+    else {
         panic!("the original dialogue must still be active")
     };
     assert_eq!(Some(dialogue.id()), current.interaction);

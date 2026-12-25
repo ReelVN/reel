@@ -8,7 +8,7 @@ pub enum AdapterError {
     Declaration(aside_host::DeclarationError),
     Vm(VmError),
     Heap(HeapError),
-    Session(SessionError),
+    Reading(SessionError),
     Input(&'static str),
     Asset(String),
     InputQueue(reel_core::result::RejectReason),
@@ -55,7 +55,7 @@ impl From<aside_host::Error> for AdapterError {
 }
 impl From<SessionError> for AdapterError {
     fn from(e: SessionError) -> Self {
-        Self::Session(e)
+        Self::Reading(e)
     }
 }
 impl std::fmt::Display for AdapterError {
@@ -84,17 +84,17 @@ impl AdapterError {
             Self::InputQueue(_) => Some(FaultKind::Resource),
             Self::Input(_) | Self::Declaration(_) | Self::Markup(_) => Some(FaultKind::Type),
             Self::Stage(_) => Some(FaultKind::Type),
-            Self::Allocation | Self::Session(SessionError::AllocationFailed) => {
+            Self::Allocation | Self::Reading(SessionError::AllocationFailed) => {
                 Some(FaultKind::Resource)
             }
-            Self::Session(
+            Self::Reading(
                 SessionError::EmptyChoiceKey
                 | SessionError::EmptyChoices
                 | SessionError::DuplicateChoiceKey
                 | SessionError::SingleDialogueLineRequired
                 | SessionError::InvalidTextComposition,
             ) => Some(FaultKind::Type),
-            Self::Session(SessionError::InvalidDialogueHandle) => Some(FaultKind::InvalidState),
+            Self::Reading(SessionError::InvalidDialogueHandle) => Some(FaultKind::InvalidState),
             Self::Heap(error) | Self::Vm(VmError::Heap(error)) => match error {
                 HeapError::ConcurrentModification => Some(FaultKind::ConcurrentModification),
                 HeapError::WrongKind | HeapError::TypeMismatch | HeapError::PropertyInput(_) => {

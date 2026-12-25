@@ -8,7 +8,7 @@ publish = false
 [features]
 default = []
 desktop-release = ["window", "dep:clap", "dep:toml"]
-diagnostics = ["window"]
+diagnostics = ["window", "reel-engine/authoring"]
 gpu-tests = ["diagnostics", "reel-render/gpu-tests"]
 performance = ["profiling", "thread-profiling"]
 profiling = ["reel-core/profiling", "reel-render/profiling", "reel-media/profiling"]

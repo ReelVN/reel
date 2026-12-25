@@ -63,34 +63,6 @@ impl Scheduler {
         SessionStep::Vm(outcome)
     }
 
-    #[cfg(test)]
-    pub(in crate::aside) fn result_root(&self) -> Option<RootToken> {
-        self.result_root
-    }
-
-    pub(super) fn retain_return(
-        &mut self,
-        vm: &mut Vm,
-        owner: RootOwner,
-    ) -> Result<Value, AdapterError> {
-        let delivery = self.delivery().ok_or(AdapterError::Input("no delivery"))?;
-        if vm.delivery_fault(delivery)?.is_some() {
-            return Err(AdapterError::Input("fault delivery"));
-        }
-        let root = match self.result_root {
-            Some(root) => root,
-            None => {
-                let root = vm.heap_mut().add_root(owner, RootKind::Host, Value::NULL)?;
-                self.result_root = Some(root);
-                root
-            }
-        };
-        vm.take_delivery_root(delivery, root)?;
-        self.handoff = HostHandoff::Vacant;
-        self.set_main(None);
-        Ok(vm.heap().root_value(root)?)
-    }
-
     // Callback owners need their stage or rooted result retired by the session.
     pub(super) fn discard_delivery(&mut self, vm: &mut Vm) -> Result<Option<usize>, AdapterError> {
         let delivery = self.delivery().ok_or(AdapterError::Input("no delivery"))?;

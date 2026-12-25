@@ -5,15 +5,14 @@ use reel_ui::{
 };
 
 #[track_caller]
-fn pump(vm: &mut SessionVm, session: &mut Session) {
-    drive_stage(vm, session, 10_000, 32, StageGc::Never);
+fn pump(vm: &mut Session) {
+    drive_stage(vm, 10_000, 32, StageGc::Never);
 }
 
 #[test]
 fn unhandled_popup_dismissal_allocates_no_callback_state() {
-    let (mut session, mut vm) =
-        models::prepared("fn opening() {stage.replace(stack {popup();});}", false);
-    pump(&mut vm, &mut session);
+    let mut vm = models::prepared("fn opening() {stage.replace(stack {popup();});}", false);
+    pump(&mut vm);
     let node = vm
         .stage()
         .nodes()
@@ -25,13 +24,10 @@ fn unhandled_popup_dismissal_allocates_no_callback_state() {
     let tasks = vm.scheduler.callbacks().len();
     for _ in 0..4096 {
         assert!(
-            !vm.dismiss_popup(
-                &mut session,
-                &NodePopupDismiss {
-                    node,
-                    reason: PopupDismiss::Outside
-                }
-            )
+            !vm.dismiss_popup(&NodePopupDismiss {
+                node,
+                reason: PopupDismiss::Outside
+            })
             .unwrap()
         );
     }
@@ -70,8 +66,8 @@ fn popup_scope_overlays_base_modals_and_keeps_its_parent_and_callback() {
         });
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    pump(&mut vm, &mut session);
+    let mut vm = models::prepared(code, false);
+    pump(&mut vm);
     let popup = vm
         .stage()
         .nodes()
@@ -83,36 +79,30 @@ fn popup_scope_overlays_base_modals_and_keeps_its_parent_and_callback() {
     assert!(
         matches!(popup.kind, NodeKind::Popup(view) if view.placement == PopupPlacement::TopEnd && view.offset == 4.)
     );
-    assert!(!vm.click(&mut session, button(&vm, "base")).unwrap());
-    assert!(vm.click(&mut session, button(&vm, "choose")).unwrap());
-    pump(&mut vm, &mut session);
+    assert!(!vm.click(button(&vm, "base")).unwrap());
+    assert!(vm.click(button(&vm, "choose")).unwrap());
+    pump(&mut vm);
     assert_eq!(vm.stage().node(id).unwrap().parent, parent);
     assert!(vm.stage().has_popups());
     assert!(
-        vm.dismiss_popup(
-            &mut session,
-            &NodePopupDismiss {
-                node: id,
-                reason: PopupDismiss::Back
-            }
-        )
+        vm.dismiss_popup(&NodePopupDismiss {
+            node: id,
+            reason: PopupDismiss::Back
+        })
         .unwrap()
     );
-    pump(&mut vm, &mut session);
+    pump(&mut vm);
     assert!(vm.stage().node(id).is_none());
     assert!(!vm.stage().has_popups());
     assert!(
-        !vm.dismiss_popup(
-            &mut session,
-            &NodePopupDismiss {
-                node: id,
-                reason: PopupDismiss::Back
-            }
-        )
+        !vm.dismiss_popup(&NodePopupDismiss {
+            node: id,
+            reason: PopupDismiss::Back
+        })
         .unwrap()
     );
-    assert!(vm.click(&mut session, button(&vm, "base")).unwrap());
-    pump(&mut vm, &mut session);
+    assert!(vm.click(button(&vm, "base")).unwrap());
+    pump(&mut vm);
     let result = vm
         .stage()
         .nodes()
@@ -134,11 +124,11 @@ fn popup_scope_respects_nested_layer_order_and_current_ancestor_flags() {
         try { second.placement = "wrong"; } catch e { blocked = true; }
         if !blocked { throw "invalid placement accepted"; }
     }"#;
-    let (mut session, mut vm) = models::prepared(code, false);
-    pump(&mut vm, &mut session);
-    assert!(!vm.click(&mut session, button(&vm, "first")).unwrap());
-    assert!(vm.click(&mut session, button(&vm, "second")).unwrap());
-    pump(&mut vm, &mut session);
+    let mut vm = models::prepared(code, false);
+    pump(&mut vm);
+    assert!(!vm.click(button(&vm, "first")).unwrap());
+    assert!(vm.click(button(&vm, "second")).unwrap());
+    pump(&mut vm);
     let first = button(&vm, "first");
     let popup = vm.stage().node(first).unwrap().parent.unwrap();
     let owner = vm.stage().node(popup).unwrap().parent.unwrap();
@@ -155,14 +145,14 @@ fn popup_scope_respects_nested_layer_order_and_current_ancestor_flags() {
             true,
         )
         .unwrap();
-    assert!(!vm.click(&mut session, first).unwrap());
-    assert!(vm.click(&mut session, button(&vm, "base")).unwrap());
-    drop((vm, session));
+    assert!(!vm.click(first).unwrap());
+    assert!(vm.click(button(&vm, "base")).unwrap());
+    drop(vm);
 
-    let (mut session, mut vm) = models::prepared(
+    let mut vm = models::prepared(
         r#"fn opening() { stage.replace(popup { button("unanchored", on_click: || {throw "unanchored input";}); }); }"#,
         false,
     );
-    pump(&mut vm, &mut session);
-    assert!(!vm.click(&mut session, button(&vm, "unanchored")).unwrap());
+    pump(&mut vm);
+    assert!(!vm.click(button(&vm, "unanchored")).unwrap());
 }

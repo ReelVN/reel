@@ -1,7 +1,7 @@
 use super::*;
 
-fn position(vm: &mut SessionVm, session: &Session) -> (f64, f64, Option<f64>) {
-    vm.sync_stage(session).unwrap();
+fn position(vm: &mut Session) -> (f64, f64, Option<f64>) {
+    vm.sync_stage().unwrap();
     let props = &vm.stage().node(vm.stage().root().unwrap()).unwrap().props;
     (props.x, props.y, props.width)
 }
@@ -38,22 +38,22 @@ fn tween_custom_curve_shared_sampling_and_controls() {
         narrator("done");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(source, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(source, false);
+    models::drive(&mut vm, false);
     let chunks = vm.vm.heap().stats().chunk_allocations;
     for step in 1..=60 {
-        advance_clock(&mut vm, &session, step as f64 / 60., 64);
+        advance_clock(&mut vm, step as f64 / 60., 64);
     }
     assert_eq!(vm.vm.heap().stats().chunk_allocations, chunks);
-    assert_eq!(position(&mut vm, &session).0, 37.5);
-    advance_dialogue(&mut vm, &mut session);
-    advance_clock(&mut vm, &session, 5., 64);
-    assert_eq!(position(&mut vm, &session).0, 37.5);
-    advance_dialogue(&mut vm, &mut session);
-    advance_clock(&mut vm, &session, 5.5, 64);
-    assert_eq!(position(&mut vm, &session).0, 65.625);
-    advance_dialogue(&mut vm, &mut session);
-    assert!(matches!(session.view().interaction,
+    assert_eq!(position(&mut vm).0, 37.5);
+    advance_dialogue(&mut vm);
+    advance_clock(&mut vm, 5., 64);
+    assert_eq!(position(&mut vm).0, 37.5);
+    advance_dialogue(&mut vm);
+    advance_clock(&mut vm, 5.5, 64);
+    assert_eq!(position(&mut vm).0, 65.625);
+    advance_dialogue(&mut vm);
+    assert!(matches!(vm.reading.view().interaction,
             Some(crate::InteractionView::Dialogue(d)) if d.text()=="done"));
 }
 
@@ -78,24 +78,24 @@ fn tween_from_dynamic_record_delayed_repeat() {
         narrator("done");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(source, false);
-    models::drive(&mut vm, &mut session, false);
-    advance_clock(&mut vm, &session, 5., 1);
-    assert_eq!(position(&mut vm, &session), (7., 3., None));
-    advance_dialogue(&mut vm, &mut session);
-    advance_clock(&mut vm, &session, 5.5, 1);
-    advance_dialogue(&mut vm, &mut session);
-    advance_clock(&mut vm, &session, 6., 1);
-    assert_eq!(position(&mut vm, &session), (0., 13., Some(10.)));
-    advance_clock(&mut vm, &session, 7., 1);
-    assert_eq!(position(&mut vm, &session), (10., 18., Some(20.)));
-    advance_clock(&mut vm, &session, 8., 1);
-    assert_eq!(position(&mut vm, &session), (0., 23., Some(10.)));
-    advance_clock(&mut vm, &session, 9., 1);
-    assert_eq!(position(&mut vm, &session), (10., 23., Some(20.)));
-    advance_clock(&mut vm, &session, 10., 1);
-    advance_dialogue(&mut vm, &mut session);
-    assert!(matches!(session.view().interaction,
+    let mut vm = models::prepared(source, false);
+    models::drive(&mut vm, false);
+    advance_clock(&mut vm, 5., 1);
+    assert_eq!(position(&mut vm), (7., 3., None));
+    advance_dialogue(&mut vm);
+    advance_clock(&mut vm, 5.5, 1);
+    advance_dialogue(&mut vm);
+    advance_clock(&mut vm, 6., 1);
+    assert_eq!(position(&mut vm), (0., 13., Some(10.)));
+    advance_clock(&mut vm, 7., 1);
+    assert_eq!(position(&mut vm), (10., 18., Some(20.)));
+    advance_clock(&mut vm, 8., 1);
+    assert_eq!(position(&mut vm), (0., 23., Some(10.)));
+    advance_clock(&mut vm, 9., 1);
+    assert_eq!(position(&mut vm), (10., 23., Some(20.)));
+    advance_clock(&mut vm, 10., 1);
+    advance_dialogue(&mut vm);
+    assert!(matches!(vm.reading.view().interaction,
             Some(crate::InteractionView::Dialogue(d)) if d.text()=="done"));
 }
 
@@ -139,9 +139,9 @@ fn tween_from_controls_takeover_and_scope_properties() {
         narrator("done");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(source, false);
-    models::drive(&mut vm, &mut session, false);
-    assert!(matches!(session.view().interaction,
+    let mut vm = models::prepared(source, false);
+    models::drive(&mut vm, false);
+    assert!(matches!(vm.reading.view().interaction,
             Some(crate::InteractionView::Dialogue(d)) if d.text()=="done"));
     assert!(!vm.activities_need_time());
 }
@@ -185,9 +185,9 @@ fn tween_from_invalid_records_and_linked_constraints_preserve_current_activity()
         narrator("done");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(source, false);
-    models::drive(&mut vm, &mut session, false);
-    assert!(matches!(session.view().interaction,
+    let mut vm = models::prepared(source, false);
+    models::drive(&mut vm, false);
+    assert!(matches!(vm.reading.view().interaction,
             Some(crate::InteractionView::Dialogue(d)) if d.text()=="done"));
 }
 
@@ -198,13 +198,13 @@ fn tween_from_repeated_activation_reuses_tracks_without_vm_allocation() {
         repeat(tween(node,from:{x:0,y:0},x:100,y:200,duration:1)).run();
         narrator("running");
     }"#;
-    let (mut session, mut vm) = models::prepared(source, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(source, false);
+    models::drive(&mut vm, false);
     let chunks = vm.vm.heap().stats().chunk_allocations;
     for frame in 1..=120 {
-        advance_clock(&mut vm, &session, frame as f64 / 60., 8);
+        advance_clock(&mut vm, frame as f64 / 60., 8);
     }
-    assert_eq!(position(&mut vm, &session), (0., 0., None));
+    assert_eq!(position(&mut vm), (0., 0., None));
     assert_eq!(vm.vm.heap().stats().chunk_allocations, chunks);
 }
 
@@ -218,11 +218,11 @@ fn tween_from_repeat_publishes_complete_property_batch_to_derived_consumers() {
         narrator("running");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(source, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(source, false);
+    models::drive(&mut vm, false);
     for time in [0.5, 1., 1.5, 2., 2.5] {
-        advance_clock(&mut vm, &session, time, 1);
-        models::drive(&mut vm, &mut session, false);
+        advance_clock(&mut vm, time, 1);
+        models::drive(&mut vm, false);
         let observer = vm
             .stage()
             .nodes()
@@ -239,11 +239,11 @@ fn tween_from_unmatched_key_reports_the_authors_call() {
         tween(node,from:{y:1},x:2);
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
+    let mut vm = models::prepared(code, false);
     let id = loop {
-        match next(&mut vm, &mut session) {
+        match next(&mut vm) {
             RunOutcome::HostCall(ticket) => {
-                dispatch_or_reject(&mut vm, &mut session, ticket, 32);
+                dispatch_or_reject(&mut vm, ticket, 32);
             }
             RunOutcome::Fault(id) => break id,
             outcome => panic!("expected invalid from fault, got {outcome:?}"),

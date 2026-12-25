@@ -13,20 +13,20 @@ fn media_started_waits_for_accepted_start_at_zero_cursor_source_asb() {
         narrator("accepted");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(source, false);
+    let mut vm = models::prepared(source, false);
     let host = Host::default();
-    vm.set_media(Box::new(host.clone())).unwrap();
-    flush(&mut vm, &mut session, 0.);
-    dialogue(&session, "prepared");
-    reveal_and_advance(&mut session);
-    flush(&mut vm, &mut session, 0.);
+    let mut devices: MediaOutput = Some(Box::new(host.clone()));
+    flush(&mut vm, &mut devices, 0.);
+    dialogue(&vm.reading, "prepared");
+    reveal_and_advance(&mut vm.reading);
+    flush(&mut vm, &mut devices, 0.);
     assert!(
-        session.view().interaction.is_none(),
+        vm.reading.view().interaction.is_none(),
         "resume alone is not readiness"
     );
     host.start(0);
-    flush(&mut vm, &mut session, 0.);
-    dialogue(&session, "accepted");
+    flush(&mut vm, &mut devices, 0.);
+    dialogue(&vm.reading, "accepted");
 }
 
 #[test]
@@ -36,7 +36,7 @@ fn media_started_prestart_terminal_outcomes_resolve_false_source_asb() {
         MediaResult::Cancelled,
         MediaResult::Failed("decoder".into()),
     ] {
-        let (mut session, mut vm) = models::prepared(
+        let mut vm = models::prepared(
             r#"fn opening(){
                 let sound=audio.play("track");let cue=sound.started();
                 if await cue || await cue {throw "unstarted terminal reported startup";}
@@ -45,18 +45,18 @@ fn media_started_prestart_terminal_outcomes_resolve_false_source_asb() {
             false,
         );
         let host = Host::default();
-        vm.set_media(Box::new(host.clone())).unwrap();
-        flush(&mut vm, &mut session, 0.);
-        assert!(session.view().interaction.is_none());
+        let mut devices: MediaOutput = Some(Box::new(host.clone()));
+        flush(&mut vm, &mut devices, 0.);
+        assert!(vm.reading.view().interaction.is_none());
         host.set(0, 0., Some(result.clone()));
-        flush(&mut vm, &mut session, 0.);
-        dialogue(&session, "false");
+        flush(&mut vm, &mut devices, 0.);
+        dialogue(&vm.reading, "false");
     }
 }
 
 #[test]
 fn media_started_source_owner_retirement_resolves_false_source_asb() {
-    let (mut session, mut vm) = models::prepared(
+    let mut vm = models::prepared(
         r#"fn opening(){
             let owner=stack();stage.replace(owner);
             let sound=audio.play("track",owner:owner);let cue=sound.started();
@@ -65,9 +65,9 @@ fn media_started_source_owner_retirement_resolves_false_source_asb() {
         }"#,
         false,
     );
-    vm.set_media(Box::new(Host::default())).unwrap();
-    flush(&mut vm, &mut session, 0.);
-    dialogue(&session, "retired");
+    let mut devices: MediaOutput = Some(Box::new(Host::default()));
+    flush(&mut vm, &mut devices, 0.);
+    dialogue(&vm.reading, "retired");
 }
 
 #[test]
@@ -82,11 +82,11 @@ fn media_started_source_retirement_precedes_backend_start_source_asb() {
                     narrator("settled");
                 }}"#
         );
-        let (mut session, mut vm) = models::prepared(&source, false);
+        let mut vm = models::prepared(&source, false);
         let host = Host::default();
-        vm.set_media(Box::new(host.clone())).unwrap();
-        flush(&mut vm, &mut session, 0.);
-        dialogue(&session, "ready");
+        let mut devices: MediaOutput = Some(Box::new(host.clone()));
+        flush(&mut vm, &mut devices, 0.);
+        dialogue(&vm.reading, "ready");
 
         if accepted_before_retirement {
             // The VM has not yet sampled this accepted start.
@@ -97,9 +97,9 @@ fn media_started_source_retirement_precedes_backend_start_source_asb() {
         vm.stage.remove_node(vm.vm.heap_mut(), owner).unwrap();
         host.start_on_next_maintain(0);
 
-        reveal_and_advance(&mut session);
-        flush(&mut vm, &mut session, 0.);
-        dialogue(&session, "settled");
+        reveal_and_advance(&mut vm.reading);
+        flush(&mut vm, &mut devices, 0.);
+        dialogue(&vm.reading, "settled");
         assert_eq!(host.started(MediaId(1)), Ok(accepted_before_retirement));
     }
 }

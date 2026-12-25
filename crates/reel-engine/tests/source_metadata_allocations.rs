@@ -3,10 +3,12 @@ use aside_compiler::{
     AnalysisOptions,
     semantic::{ExternalSymbol, NoModules, SymbolReference, TypeHint},
 };
-use aside_vm::{ObjectKind, bytecode as bc};
+use aside_vm::bytecode as bc;
+#[path = "support/allocations.rs"]
+mod allocations;
 use reel_engine::{
-    Epoch, Session, SessionId,
-    aside::{RunOutcome, SessionBudget, SessionStep, SessionVm, SliceBudget, VmLimits, source},
+    Epoch, Reading, SessionId,
+    aside::{Session, StoryState, VmLimits, source},
 };
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, Stats, StatsAlloc};
 use std::{alloc::System, collections::BTreeSet, hint::black_box, time::Instant};
@@ -78,47 +80,17 @@ fn run_typed_asb(contracts: &[aside_host::NativeContract], types: &[bc::HostType
     );
     let encoded = bc::encode(compiled.program.package(), bc::Limits::default()).unwrap();
     let program = bc::VerifiedProgram::decode(&encoded, bc::Limits::default()).unwrap();
-    let mut session = Session::new(SessionId(1), Epoch(1)).unwrap();
-    let mut vm = SessionVm::load(&session, program, VmLimits::default()).unwrap();
-    for function in [initializer, entry] {
-        vm.start(&session, function).unwrap();
-        let mut returned = false;
-        for _ in 0..10_000 {
-            match vm
-                .step(
-                    &mut session,
-                    SessionBudget::RetryMinimum(SliceBudget::default()),
-                    || 0,
-                )
-                .unwrap()
-            {
-                SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                    vm.dispatch(
-                        &mut session,
-                        ticket,
-                        "en",
-                        reel_engine::aside::NativeBudget::Exact(1024),
-                    )
-                    .unwrap();
-                }
-                SessionStep::Vm(RunOutcome::Returned(delivery)) => {
-                    if function == entry {
-                        let node = vm.vm().delivery_value(delivery).unwrap();
-                        assert_eq!(vm.vm().heap().info(node).unwrap().kind, ObjectKind::Host);
-                    }
-                    vm.discard_delivery(&mut session).unwrap();
-                    returned = true;
-                    break;
-                }
-                SessionStep::Vm(RunOutcome::Fault(delivery)) => {
-                    panic!("{:?}", vm.vm().delivery_fault(delivery).unwrap())
-                }
-                SessionStep::Vm(RunOutcome::ResourceBlocked(error)) => panic!("{error:?}"),
-                _ => {}
-            }
-        }
-        assert!(returned, "typed ASB entry must finish");
-    }
+    let session = Reading::new(SessionId(1), Epoch(1)).unwrap();
+    let story = source::CompiledStory {
+        program,
+        initializer,
+        entry,
+        catalogs: Default::default(),
+        effects: Default::default(),
+    };
+    let mut vm = Session::open(session, story, VmLimits::default()).unwrap();
+    allocations::drive(&mut vm, &mut None);
+    assert_eq!(vm.state(), StoryState::Finished);
 }
 
 #[test]

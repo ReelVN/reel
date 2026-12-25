@@ -24,11 +24,11 @@ impl Playback {
     }
 }
 
-pub(super) fn dialogue_complete(session: &Session) -> bool {
+pub(super) fn dialogue_complete(session: &Reading) -> bool {
     matches!(session.view().interaction, Some(InteractionView::Dialogue(d)) if d.lines().iter().all(|line| line.playback_complete()))
 }
 
-pub(super) fn dialogue_revision(session: &Session) -> u64 {
+pub(super) fn dialogue_revision(session: &Reading) -> u64 {
     match session.view().interaction {
         Some(InteractionView::Dialogue(d)) => d.revision(),
         _ => 0,
@@ -42,7 +42,7 @@ enum DialogueAction {
     AutoAdvance,
 }
 
-impl SessionUi {
+impl Game {
     /// A newly published waiting line can start complete during fast-forward.
     /// Its first accepted frame is still what permits the next story step.
     pub(crate) fn reveal_published_skip(
@@ -59,20 +59,27 @@ impl SessionUi {
     }
 
     fn finish_skip_reveal(&mut self, id: InteractionId) -> Result<bool, Error> {
-        let changed =
-            self.session
-                .advance_reveal(self.session.root_owner(), id, Duration::ZERO, 0.)?;
+        let changed = self.reveal(id, Duration::ZERO, 0.)?;
         self.pause_dialogue();
         Ok(changed)
+    }
+
+    fn reveal(&mut self, id: InteractionId, elapsed: Duration, speed: f64) -> Result<bool, Error> {
+        Ok(matches!(
+            self.session
+                .step(Step::Reveal { id, elapsed, speed }, || 0)?,
+            Progress::Stage
+        ))
     }
 
     // A skippable reveal can finish before presentation. Advancing the story
     // always requires a receipt for the completed dialogue.
     fn dialogue_action(&self) -> Option<(&DialogueInteraction, DialogueAction)> {
-        let Some(InteractionView::Dialogue(dialogue)) = self.session.view().interaction else {
+        let Some(InteractionView::Dialogue(dialogue)) = self.session.reader().view().interaction
+        else {
             return None;
         };
-        let reading = self.session.reading();
+        let reading = self.session.reader().reading();
         if !self.reading_focused || self.reading_modal || reading.paused() || self.gesture_active()
         {
             return None;
@@ -122,7 +129,7 @@ impl SessionUi {
     }
 
     pub(crate) fn skip_reveal_pending(&self) -> bool {
-        self.session.reading().skipping()
+        self.session.reader().reading().skipping()
             && matches!(
                 self.dialogue_action(),
                 Some((_, DialogueAction::FinishReveal))
@@ -137,12 +144,12 @@ impl SessionUi {
     pub fn pause_dialogue(&mut self) {
         self.playback.last_ns = None;
         self.playback.auto_last = None;
-        self.playback.remaining = self.session.reading().delay();
+        self.playback.remaining = self.session.reader().reading().delay();
     }
 
     /// Preserve elapsed reveal time and restart automatic advance after suspension.
     pub(crate) fn suspend_dialogue(&mut self, now_ns: u64, speed: f64) -> Result<(), Error> {
-        if !dialogue_complete(&self.session) {
+        if !dialogue_complete(self.session.reader()) {
             self.advance_dialogue(now_ns, speed)?;
         }
         self.pause_dialogue();
@@ -169,8 +176,8 @@ impl SessionUi {
             return Ok(false);
         };
         let id = dialogue.id();
-        let reading_revision = self.session.reading().revision();
-        let auto_revision = self.session.reading().auto_revision();
+        let reading_revision = self.session.reader().reading().revision();
+        let auto_revision = self.session.reader().reading().auto_revision();
         if !self.playback.tracks(dialogue, reading_revision) {
             let revision = dialogue.revision();
             self.pause_dialogue();
@@ -179,22 +186,14 @@ impl SessionUi {
             self.playback.reading_revision = reading_revision;
         } else if self.playback.auto_revision != auto_revision {
             self.playback.auto_last = None;
-            self.playback.remaining = self.session.reading().delay();
+            self.playback.remaining = self.session.reader().reading().delay();
         }
         self.playback.auto_revision = auto_revision;
         match action {
             DialogueAction::FinishReveal => return self.finish_skip_reveal(id),
             DialogueAction::Reveal => {
                 let last = self.playback.last_ns.replace(now_ns).unwrap_or(now_ns);
-                return self
-                    .session
-                    .advance_reveal(
-                        self.session.root_owner(),
-                        id,
-                        Duration::from_nanos(now_ns.saturating_sub(last)),
-                        speed,
-                    )
-                    .map_err(Into::into);
+                return self.reveal(id, Duration::from_nanos(now_ns.saturating_sub(last)), speed);
             }
             DialogueAction::AutoAdvance => {
                 let last = self.playback.auto_last.replace(now_ns).unwrap_or(now_ns);
@@ -208,19 +207,18 @@ impl SessionUi {
             }
             DialogueAction::Advance => {}
         }
-        self.session
-            .handle_playback_input(self.session.root_owner(), InputAction::Advance(id))?;
+        self.session.step(Step::Playback(id), || 0)?;
         self.pause_dialogue();
         Ok(true)
     }
 
-    pub(crate) fn dialogue_interval(&self, speed: f64) -> Option<Duration> {
+    pub(crate) fn next_dialogue(&self, speed: f64) -> Option<Duration> {
         let (dialogue, action) = self.ready_dialogue()?;
         // A newly accepted reveal or automatic advance needs a first sample
         // before we can schedule its next grapheme or delay.
         if !self
             .playback
-            .tracks(dialogue, self.session.reading().revision())
+            .tracks(dialogue, self.session.reader().reading().revision())
         {
             return Some(Duration::ZERO);
         }
@@ -232,7 +230,8 @@ impl SessionUi {
                 .min(),
             DialogueAction::AutoAdvance
                 if self.playback.auto_last.is_some()
-                    && self.playback.auto_revision == self.session.reading().auto_revision() =>
+                    && self.playback.auto_revision
+                        == self.session.reader().reading().auto_revision() =>
             {
                 Some(self.playback.remaining)
             }

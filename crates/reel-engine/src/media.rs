@@ -7,6 +7,9 @@ pub use reel_core::audio::ContentRate;
 use reel_ui::resources::ResourceLease;
 use std::time::Duration;
 
+/// Physical audio and video service owned by the player and lent to a session for one turn.
+pub type MediaOutput = Option<Box<dyn MediaBackend>>;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct MediaId(pub u64);
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]

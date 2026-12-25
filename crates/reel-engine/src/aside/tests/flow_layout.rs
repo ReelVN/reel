@@ -27,8 +27,8 @@ fn flow_layout_binding_and_configuration_share_registered_schemas() {
         narrator("after");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    box_style::drive(&mut vm, &mut session);
+    let mut vm = models::prepared(code, false);
+    box_style::drive(&mut vm);
     let grid = vm
         .stage()
         .nodes()
@@ -36,13 +36,13 @@ fn flow_layout_binding_and_configuration_share_registered_schemas() {
         .unwrap()
         .id;
     assert_eq!(vm.stage().node(grid).unwrap().children.len(), 12);
-    let id = session.view().interaction.unwrap().id();
+    let id = vm.reading.view().interaction.unwrap().id();
     for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+        vm.reading
+            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
             .unwrap();
     }
-    box_style::drive(&mut vm, &mut session);
+    box_style::drive(&mut vm);
     assert_eq!(
         vm.stage().node(grid).unwrap().kind,
         NodeKind::Grid(GridOptions {

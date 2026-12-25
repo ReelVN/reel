@@ -29,11 +29,11 @@ Reel lets creators build visual novels, custom UI, live shader effects, meta-VN 
 
 ## 3. Runtime architecture
 
-`StoryRuntime` drives `AsideSessionUi`, which coordinates the engine’s `SessionVm`. The target ownership split assigns each responsibility to one of three layers.
+The v2 host boundary has one owner per layer. A live game uses the same path as the session diagnostic.
 
-1. **Platform** owns the event loop, surface lifecycle, asset readers and atomic storage.
-2. **Player** owns rendering, decoded resources, media backends and input routing against the accepted frame.
-3. **Session** owns script state, the stage, activities, dialogue and story progress.
+1. **Platform** owns native handles, surfaces, clocks, input devices, storage and device recovery.
+2. **Player** routes input against the accepted view. It owns frame candidates, surface generations, mounted resources, presentation and the long-lived media service. Dropping a script scope retires its own playback and leaves transferred voices running.
+3. **Session** owns one VM, tasks, scopes, the authoritative stage, reading, animation tracks, optional chapter replay and logical playback. `Session::step` consumes time, admitted events, results or a frame receipt and reports work, stage changes, asynchronous requests and termination. Synchronous host calls return within the session. Scope cleanup owns the VM root cursor and waits only for work that still belongs to its generation.
 
 - **Main loop**: Driven by input, active animations/clocks, background I/O completions, and GC. Idle scenes reuse the last accepted frame; `game.configure(frame_rate: ...)` sets continuous animation cadence.
 - **Presented-frame input**: Hit testing, focus, pointer capture, and modal scopes always match the latest accepted frame. `GamepadConfirm` / `GamepadBack` map to Circle/Cross on Vita and South/East elsewhere.

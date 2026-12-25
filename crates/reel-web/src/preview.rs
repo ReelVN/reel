@@ -1,14 +1,13 @@
 use crate::{game::WebGame, host::CanvasHost};
 use reel_engine::{
-    Epoch, Session, SessionId,
+    Epoch, Reading, SessionId,
     aside::{VmLimits, source::CompiledStory},
 };
 use reel_player::{
-    aside_session::AsideSessionUi,
+    session::Game,
     assets::Assets,
     hal::DisplayMetrics,
     player::{Player, PlayerOptions, PointerKind},
-    story_runtime::StoryRuntime,
 };
 use reel_render::gpu::{DeviceGeneration, Gpu, GpuLimits, WgpuBackend};
 use reel_ui::{
@@ -299,8 +298,8 @@ impl WebPreview {
         limits.heap.max_bytes = 80 << 20;
         limits.max_stack_values = 65_536;
         limits.max_tasks = 256;
-        let session = Session::new(SessionId(1), Epoch(1))?;
-        let driver = AsideSessionUi::from_compiled(
+        let session = Reading::new(SessionId(1), Epoch(1))?;
+        let driver = Game::from_compiled(
             session,
             compiled,
             &self.locale,
@@ -316,7 +315,7 @@ impl WebPreview {
                 } else {
                     driver
                 };
-                StoryRuntime::new(driver, None)
+                driver
             }
             Run::Game {
                 save_key,
@@ -327,7 +326,9 @@ impl WebPreview {
                 let factory =
                     crate::media::factory(get_audio_context, get_media_element, play_media);
                 let storage = crate::saves::service(save_key, options.save_bytes);
-                StoryRuntime::new(driver, Some(storage)).with_media_for_all_sessions(factory)?
+                driver
+                    .with_storage(Some(storage))
+                    .with_media_for_all_sessions(factory)
             }
         };
         // Keep the device across edits, and release the current canvas surface

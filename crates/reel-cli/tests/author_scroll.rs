@@ -72,10 +72,10 @@ fn source_and_asb_long_choices_scroll_without_activating_the_dragged_button() {
             .handle_pointer(&mut bridge, touch("up", 80., 30.))
             .unwrap();
         settle(&mut driver);
-        assert!(driver.ui().session().view().interaction.is_some());
+        assert!(driver.session.reader().view().interaction.is_some());
         assert_eq!(
             driver
-                .adapter()
+                .session
                 .stage()
                 .nodes()
                 .filter(|n| matches!(n.kind, NodeKind::Button { .. }))
@@ -91,12 +91,12 @@ fn source_and_asb_long_choices_scroll_without_activating_the_dragged_button() {
         click_at(&mut driver, &mut bridge, 80., 180.);
         assert!(
             driver
-                .adapter()
+                .session
                 .stage()
                 .nodes()
                 .any(|n| n.kind == NodeKind::Text("Selected 19".into()))
         );
-        let current = driver.ui().session().view().interaction.unwrap().id();
+        let current = driver.session.reader().view().interaction.unwrap().id();
         present(&mut driver, &mut bridge, root, 5);
         // Replacing the menu retires the first contact's target. Its remainder
         // cannot start a pan on a removed widget or advance the next dialogue.
@@ -108,7 +108,7 @@ fn source_and_asb_long_choices_scroll_without_activating_the_dragged_button() {
             .unwrap();
         settle(&mut driver);
         assert_eq!(
-            driver.ui().session().view().interaction.unwrap().id(),
+            driver.session.reader().view().interaction.unwrap().id(),
             current
         );
     }
@@ -164,7 +164,7 @@ fn main() {
     gamepad_press(&mut driver, &mut bridge, GamepadButton::South);
     assert!(
         driver
-            .adapter()
+            .session
             .stage()
             .nodes()
             .any(|n| n.kind == NodeKind::Text("Selected 19".into()))
@@ -203,7 +203,7 @@ fn scroll_preserves_exclusive_slider_drag_and_rejects_invalid_axis_writes() {
         .unwrap();
     settle(&mut driver);
     let value = driver
-        .adapter()
+        .session
         .stage()
         .nodes()
         .find_map(|n| match n.kind {
@@ -216,7 +216,7 @@ fn scroll_preserves_exclusive_slider_drag_and_rejects_invalid_axis_writes() {
     present(&mut driver, &mut bridge, root, 3);
     click_with_pointer(&mut driver, &mut bridge, 40., 35., PointerType::Touch);
     let value = driver
-        .adapter()
+        .session
         .stage()
         .nodes()
         .find_map(|n| match n.kind {
@@ -245,8 +245,8 @@ fn custom_nvl_taps_advance_but_pans_preserve_the_current_dialogue() {
             click_with_pointer(&mut driver, &mut bridge, 80., 60., PointerType::Touch);
             present(&mut driver, &mut bridge, root, frame);
         }
-        assert_eq!(driver.ui().session().view().history.len(), 2);
-        let current = driver.ui().session().view().interaction.unwrap().id();
+        assert_eq!(driver.session.reader().view().history.len(), 2);
+        let current = driver.session.reader().view().interaction.unwrap().id();
         driver
             .handle_pointer(&mut bridge, touch("down", 80., 50.))
             .unwrap();
@@ -259,11 +259,11 @@ fn custom_nvl_taps_advance_but_pans_preserve_the_current_dialogue() {
             .unwrap();
         settle(&mut driver);
         assert_eq!(
-            driver.ui().session().view().interaction.unwrap().id(),
+            driver.session.reader().view().interaction.unwrap().id(),
             current
         );
         let reel_engine::InteractionView::Dialogue(line) =
-            driver.ui().session().view().interaction.unwrap()
+            driver.session.reader().view().interaction.unwrap()
         else {
             panic!("dialogue");
         };
@@ -277,7 +277,7 @@ fn custom_nvl_taps_advance_but_pans_preserve_the_current_dialogue() {
             click_at(&mut driver, &mut bridge, 80., 60.);
             present(&mut driver, &mut bridge, root, frame);
         }
-        assert_eq!(driver.ui().session().view().history.len(), 3);
+        assert_eq!(driver.session.reader().view().history.len(), 3);
     }
 }
 
@@ -285,7 +285,7 @@ mod author_scroll_composition {
     //! Scroll feedback and captured local dragging work through source and ASB.
     use super::support;
     use reel_engine::aside::source::compile_story;
-    use reel_player::aside_session::AsideSessionUi;
+    use reel_player::session::Game;
     use reel_ui::{core::*, dpi::PhysicalPosition, stage::NodeKind};
     use support::*;
 
@@ -350,9 +350,9 @@ fn main() {
             }),
         }
     }
-    fn label(driver: &AsideSessionUi, caption: &str) -> reel_ui::stage::NodeProps {
+    fn label(driver: &Game, caption: &str) -> reel_ui::stage::NodeProps {
         driver
-            .adapter()
+            .session
             .stage()
             .nodes()
             .find(|n| n.kind == NodeKind::Text(caption.into()))
@@ -361,7 +361,7 @@ fn main() {
             .clone()
     }
     fn flush(
-        driver: &mut AsideSessionUi,
+        driver: &mut Game,
         bridge: &mut reel_ui::bridge::PresentationBridge,
         root: WidgetId,
         frame: &mut u64,
@@ -459,7 +459,7 @@ fn main() {
                 // The pressed callback hides its own input while capture is still held.
                 flush(&mut driver, &mut bridge, root, &mut frame);
                 assert_eq!(label(&driver, "cancelled").x, 1.);
-                driver.cancel().unwrap();
+                driver.close().unwrap();
             }
         }
     }
@@ -506,12 +506,12 @@ fn main() {
             }
             assert!(
                 driver
-                    .adapter()
+                    .session
                     .stage()
                     .nodes()
                     .any(|node| { node.kind == NodeKind::Text("aligned".into()) })
             );
-            driver.cancel().unwrap();
+            driver.close().unwrap();
         }
     }
 }

@@ -24,7 +24,7 @@ fn click(f: &mut Fixture, x: f64, y: f64) -> Vec<NodeId> {
             button: Some(PointerButton::Primary),
         };
         for event in
-            f.ui.handle_pointer(
+            f.ui.route_pointer(
                 &mut f.bridge,
                 if pressed {
                     PointerEvent::Down(event)

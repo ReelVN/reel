@@ -165,7 +165,7 @@ pub struct CompiledStory {
     /// Run the real emitted module initializer before the selected story entry.
     pub initializer: bc::FunctionId,
     pub entry: bc::FunctionId,
-    /// Source compilation products, consumed by `SessionVm::load_story`.
+    /// Source compilation products, consumed by `Session::open`.
     /// Bytecode assets use an empty product and their indexed asset loader.
     pub catalogs: Arc<CatalogProducts>,
     /// Validated effect definitions indexed by final linked FunctionId.

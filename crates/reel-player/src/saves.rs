@@ -656,11 +656,11 @@ pub fn default_save_directory(user_data: &Path, asset_root: &Path) -> io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::aside_session::AsideSessionUi;
+    use crate::session::Game;
 
     fn record() -> StorySave {
-        let mut driver = AsideSessionUi::from_source(
-            reel_engine::Session::new(reel_engine::SessionId(1), reel_engine::Epoch(1)).unwrap(),
+        let mut driver = Game::from_source(
+            reel_engine::Reading::new(reel_engine::SessionId(1), reel_engine::Epoch(1)).unwrap(),
             r#"fn scene(data) { narrator("start"); return data.score; }
                fn main() { story.play("scene", {score:7}); }"#,
             "main",
@@ -671,13 +671,13 @@ mod tests {
         )
         .unwrap();
         for _ in 0..1000 {
-            driver.tick(Default::default(), 256, || 0).unwrap();
-            if driver.ui().session().view().interaction.is_some() {
+            driver.run_script(Default::default(), 256, || 0).unwrap();
+            if driver.session.reader().view().interaction.is_some() {
                 break;
             }
         }
-        assert!(driver.ui().session().view().interaction.is_some());
-        let save = driver.story_save().unwrap();
+        assert!(driver.session.reader().view().interaction.is_some());
+        let save = driver.session.story_save(&driver.media).unwrap();
         StorySave::decode(&encoded(&save)).unwrap()
     }
     fn encoded(record: &StorySave) -> Vec<u8> {

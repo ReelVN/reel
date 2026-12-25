@@ -1,5 +1,5 @@
 //! Source labels for the session's immutable program.
-use super::{HostTicket, SessionVm};
+use super::{HostTicket, Session};
 use aside_vm::bytecode::SourceSpan;
 use std::sync::Arc;
 
@@ -9,7 +9,7 @@ pub(super) struct Origin {
     label: Arc<str>,
 }
 
-impl SessionVm {
+impl Session {
     /// Format a verified span from this program as path:line:column using
     /// one-based lines and Unicode scalar columns.
     pub fn source_location(&self, span: SourceSpan) -> String {

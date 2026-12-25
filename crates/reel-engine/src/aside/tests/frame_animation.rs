@@ -1,7 +1,7 @@
 use super::*;
 use reel_ui::stage::NodeKind;
 
-fn shown(vm: &SessionVm) -> String {
+fn shown(vm: &Session) -> String {
     vm.stage()
         .nodes()
         .find_map(|node| {
@@ -20,11 +20,10 @@ fn frame_animation_example_runs_from_source_and_asb() {
     let example = include_str!("../../../tests/fixtures/scripts/author_frame_animation.aside");
 
     let code = format!("{example}\nfn opening() {{ main(); }}");
-    let (mut session, mut vm) = models::prepared(&code, false);
-    models::drive(&mut vm, &mut session, false);
-    vm.accept_presentation(&session, vm.presentation_request())
-        .unwrap();
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(&code, false);
+    models::drive(&mut vm, false);
+    vm.accept_presentation(vm.presentation_request()).unwrap();
+    models::drive(&mut vm, false);
     for (time, expected) in [
         (0.125, "assets/sun.jpg"),
         (2., "assets/panels.png"),
@@ -32,8 +31,8 @@ fn frame_animation_example_runs_from_source_and_asb() {
         (3.125, "assets/sun.jpg"),
         (5., "assets/panels.png"),
     ] {
-        activities::advance_clock(&mut vm, &session, time, 1);
-        models::drive(&mut vm, &mut session, false);
+        activities::advance_clock(&mut vm, time, 1);
+        models::drive(&mut vm, false);
         assert_eq!(shown(&vm), expected);
     }
     assert!(!vm.activities_need_time());
@@ -50,8 +49,8 @@ fn frame_animation_coalesces_missed_frames_and_reuses_the_image_node() {
         timer.resume();
         narrator("running");
     }"#;
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, false);
     let image = vm
         .stage()
         .nodes()
@@ -66,8 +65,8 @@ fn frame_animation_coalesces_missed_frames_and_reuses_the_image_node() {
         (0.875, "d"),
         (1., "a"),
     ] {
-        activities::advance_clock(&mut vm, &session, time, 1);
-        models::drive(&mut vm, &mut session, false);
+        activities::advance_clock(&mut vm, time, 1);
+        models::drive(&mut vm, false);
         assert_eq!(shown(&vm), format!("frame-{expected}.png"));
         assert!(vm.stage().node(image).is_some());
         assert_eq!(
@@ -96,44 +95,43 @@ fn frame_animation_waits_for_presentation_and_preserves_pause_and_retirement() {
         if !cancelled {throw "clock owner survived retirement";}
         narrator("done");
     }"#;
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, false);
     let node = vm
         .stage()
         .nodes()
         .find(|n| matches!(n.kind, NodeKind::Image { .. }))
         .unwrap()
         .id;
-    activities::advance_clock(&mut vm, &session, 5., 1);
-    models::drive(&mut vm, &mut session, false);
+    activities::advance_clock(&mut vm, 5., 1);
+    models::drive(&mut vm, false);
     assert_eq!(shown(&vm), "frame-a.png");
     assert!(!vm.activities_need_time());
-    vm.accept_presentation(&session, vm.presentation_request())
-        .unwrap();
-    models::drive(&mut vm, &mut session, false);
-    activities::advance_clock(&mut vm, &session, 5.375, 1);
-    models::drive(&mut vm, &mut session, false);
+    vm.accept_presentation(vm.presentation_request()).unwrap();
+    models::drive(&mut vm, false);
+    activities::advance_clock(&mut vm, 5.375, 1);
+    models::drive(&mut vm, false);
     assert_eq!(shown(&vm), "frame-b.png");
     assert!(
         vm.stage().node(node).is_some(),
         "the image node must retain its identity"
     );
-    models::advance_dialogue(&mut vm, &mut session);
+    models::advance_dialogue(&mut vm);
     assert!(!vm.activities_need_time());
-    activities::advance_clock(&mut vm, &session, 50., 1);
-    models::drive(&mut vm, &mut session, false);
+    activities::advance_clock(&mut vm, 50., 1);
+    models::drive(&mut vm, false);
     assert_eq!(shown(&vm), "frame-b.png");
-    models::advance_dialogue(&mut vm, &mut session);
-    activities::advance_clock(&mut vm, &session, 50.125, 1);
-    models::drive(&mut vm, &mut session, false);
+    models::advance_dialogue(&mut vm);
+    activities::advance_clock(&mut vm, 50.125, 1);
+    models::drive(&mut vm, false);
     assert_eq!(shown(&vm), "frame-a.png");
-    models::advance_dialogue(&mut vm, &mut session);
-    activities::advance_clock(&mut vm, &session, 100., 1);
-    models::drive(&mut vm, &mut session, false);
+    models::advance_dialogue(&mut vm);
+    activities::advance_clock(&mut vm, 100., 1);
+    models::drive(&mut vm, false);
     assert_eq!(shown(&vm), "frame-a.png");
-    models::advance_dialogue(&mut vm, &mut session);
+    models::advance_dialogue(&mut vm);
     assert!(
-        matches!(session.view().interaction,Some(crate::InteractionView::Dialogue(d)) if d.text()=="done")
+        matches!(vm.reading.view().interaction,Some(crate::InteractionView::Dialogue(d)) if d.text()=="done")
     );
     assert!(!vm.activities_need_time());
 }
@@ -154,8 +152,8 @@ fn derived_animation_publishes_one_stage_update_per_tick() {
         stage.replace(root);
         narrator("A conversation stays visible while the scenery moves.");
     }"#;
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, false);
     let root = vm.stage().node(vm.stage().root().unwrap()).unwrap();
     let moving = root.children[0];
     let control = root.children[1];
@@ -167,14 +165,14 @@ fn derived_animation_publishes_one_stage_update_per_tick() {
             ..Default::default()
         },
     });
-    assert!(vm.interactions(&mut session, &[update]).unwrap());
-    models::drive(&mut vm, &mut session, false);
+    assert!(vm.interactions(&[update]).unwrap());
+    models::drive(&mut vm, false);
     assert_eq!(vm.stage().node(control).unwrap().props.opacity, 0.5);
     assert_eq!(vm.stage_authored_revision(), authored);
     let before = vm.stage.sync_count;
     for frame in 1..=24 {
-        activities::advance_clock(&mut vm, &session, f64::from(frame) * 0.016 + 0.001, 64);
-        models::drive(&mut vm, &mut session, false);
+        activities::advance_clock(&mut vm, f64::from(frame) * 0.016 + 0.001, 64);
+        models::drive(&mut vm, false);
         assert_eq!(vm.stage().node(moving).unwrap().props.x, f64::from(frame));
         assert_eq!(vm.stage_authored_revision(), vm.stage().revision());
     }

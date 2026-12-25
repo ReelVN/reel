@@ -260,15 +260,15 @@ fn text_spacing_negative_words_update_input_hit_and_caret() {
         },
         button: Some(PointerButton::Primary),
     };
-    f.ui.handle_pointer(&mut f.bridge, PointerEvent::Down(event.clone()))
+    f.ui.route_pointer(&mut f.bridge, PointerEvent::Down(event.clone()))
         .unwrap();
-    f.ui.handle_pointer(&mut f.bridge, PointerEvent::Up(event))
+    f.ui.route_pointer(&mut f.bridge, PointerEvent::Up(event))
         .unwrap();
     let focused = f.record();
     f.accept(&focused);
     assert_eq!(f.bridge.root().focused_widget(), Some(editor));
     let outcome =
-        f.ui.handle_text(&mut f.bridge, TextEvent::Ime(Ime::Commit("A".into())))
+        f.ui.route_text(&mut f.bridge, TextEvent::Ime(Ime::Commit("A".into())))
             .unwrap();
     assert!(
         outcome.events.iter().any(|event| matches!(
@@ -311,7 +311,7 @@ fn text_area_wrap_scroll_and_caret_share_geometry_without_idle_layout() {
     }
     let geometry = first.geometry().get(stable[&f.blue].0).unwrap();
     let p = geometry.window_transform * Point::new(30., 20.);
-    f.ui.handle_pointer(
+    f.ui.route_pointer(
         &mut f.bridge,
         PointerEvent::Scroll(PointerScrollEvent {
             pointer: PointerInfo {
@@ -353,15 +353,15 @@ fn text_area_wrap_scroll_and_caret_share_geometry_without_idle_layout() {
         },
         button: Some(reel_ui::core::PointerButton::Primary),
     };
-    f.ui.handle_pointer(&mut f.bridge, PointerEvent::Down(e.clone()))
+    f.ui.route_pointer(&mut f.bridge, PointerEvent::Down(e.clone()))
         .unwrap();
-    f.ui.handle_pointer(&mut f.bridge, PointerEvent::Up(e))
+    f.ui.route_pointer(&mut f.bridge, PointerEvent::Up(e))
         .unwrap();
     let clicked = f.record();
     f.accept(&clicked);
     let preedit = "A\n".repeat(20);
     let end = preedit.len();
-    f.ui.handle_text(
+    f.ui.route_text(
         &mut f.bridge,
         TextEvent::Ime(reel_ui::core::Ime::Preedit(
             preedit.into(),
@@ -373,7 +373,7 @@ fn text_area_wrap_scroll_and_caret_share_geometry_without_idle_layout() {
     f.accept(&composing);
     let composing_y = letters(&composing)[0].y;
     assert!(composing_y < letters(&clicked)[0].y - 100.);
-    f.ui.handle_text(
+    f.ui.route_text(
         &mut f.bridge,
         TextEvent::Ime(reel_ui::core::Ime::Preedit("".into(), None)),
     )
@@ -385,7 +385,7 @@ fn text_area_wrap_scroll_and_caret_share_geometry_without_idle_layout() {
         "cancelled preedit reveals the restored caret"
     );
     let output =
-        f.ui.handle_text(
+        f.ui.route_text(
             &mut f.bridge,
             TextEvent::Ime(reel_ui::core::Ime::Commit("A".into())),
         )
@@ -413,7 +413,7 @@ fn text_area_stage_mode_updates_preserve_identity_and_change_enter_behavior() {
         .downcast::<SceneWidget>()
         .unwrap();
     let editor = scene.editor.as_ref().unwrap().id();
-    f.ui.handle_text(
+    f.ui.route_text(
         &mut f.bridge,
         TextEvent::key_down(keyboard::Key::Named(keyboard::NamedKey::Tab)),
     )
@@ -444,7 +444,7 @@ fn text_area_stage_mode_updates_preserve_identity_and_change_enter_behavior() {
         assert_eq!(f.layouts()[&f.blue].0, id);
         assert_eq!(f.bridge.root().focused_widget(), Some(editor));
         let output =
-            f.ui.handle_text(
+            f.ui.route_text(
                 &mut f.bridge,
                 TextEvent::key_down(keyboard::Key::Named(keyboard::NamedKey::Enter)),
             )
@@ -550,7 +550,7 @@ fn editor_policy_dynamic_updates_keep_widget_layout_and_isolate_read_only_keys()
         TextEvent::ClipboardPaste("paste".into()),
         TextEvent::Ime(Ime::Commit("ime".into())),
     ] {
-        let outcome = f.ui.handle_text(&mut f.bridge, event).unwrap();
+        let outcome = f.ui.route_text(&mut f.bridge, event).unwrap();
         assert!(
             !outcome.events.iter().any(|e| matches!(
                 e,
@@ -564,7 +564,7 @@ fn editor_policy_dynamic_updates_keep_widget_layout_and_isolate_read_only_keys()
         );
     }
     let submit =
-        f.ui.handle_text(
+        f.ui.route_text(
             &mut f.bridge,
             TextEvent::key_down(keyboard::Key::Named(keyboard::NamedKey::Enter)),
         )
@@ -602,7 +602,7 @@ fn editor_policy_dynamic_updates_keep_widget_layout_and_isolate_read_only_keys()
         "script assignment replaces the hint while read-only"
     );
     assert_eq!(f.bridge.root().focused_widget(), Some(editor));
-    f.ui.handle_text(
+    f.ui.route_text(
         &mut f.bridge,
         TextEvent::key_down(keyboard::Key::Named(keyboard::NamedKey::Tab)),
     )

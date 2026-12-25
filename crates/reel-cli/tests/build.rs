@@ -1,4 +1,6 @@
 //! Author CLI build processes only compile and validate; no Aside runs.
+#[path = "support/run.rs"]
+pub mod run;
 #[path = "support/cli.rs"]
 mod cli;
 
@@ -139,98 +141,27 @@ fn function_value_example_builds_and_runs_with_stage_coordinates_and_real_wait()
 }
 
 fn author_example(source: &str, coordinates: &[(f64, f64)]) -> Vec<String> {
-    use reel_engine::aside::{GcBudget, NativeDispatch, RunOutcome, SessionVm, SliceBudget, VmLimits};
-    use reel_engine::{Epoch, InputAction, Session, SessionId};
-
     let case = Case::new(source);
     success(case.run(&[]));
-    let story = reel_player::distribution::decode_story(&case.bytes()).unwrap();
-    let mut session = Session::new(SessionId(1), Epoch(1)).unwrap();
-    let mut vm = SessionVm::load(&session, story.program, VmLimits::default()).unwrap();
-    let mut publications = 0;
-    let mut published = None;
-    let mut text = Vec::new();
-    for entry in [story.initializer, story.entry] {
-        vm.start(&session, entry).unwrap();
-        let mut returned = false;
-        for _ in 0..10_000 {
-            let outcome = vm
-                .step(
-                    &mut session,
-                    reel_engine::aside::SessionBudget::Exact(SliceBudget {
-                        instructions: 1,
-                        ..Default::default()
-                    }),
-                    || 0,
-                )
-                .unwrap();
-            let outcome = match outcome {
-                reel_engine::aside::SessionStep::Vm(outcome) => outcome,
-                reel_engine::aside::SessionStep::Progress => continue,
-                other => panic!("expected main task progress: {other:?}"),
+    let mut vm = run::open(reel_player::distribution::decode_story(&case.bytes()).unwrap());
+    let stage = vm.stage();
+    let children = &stage.node(stage.root().unwrap()).unwrap().children;
+    assert_eq!(children.len(), coordinates.len());
+    let text = children
+        .iter()
+        .zip(coordinates)
+        .map(|(id, expected)| {
+            let node = stage.node(*id).unwrap();
+            assert_eq!((node.props.x, node.props.y), *expected);
+            let reel_ui::stage::NodeKind::Text(label) = &node.kind else {
+                panic!("expected text")
             };
-            match outcome {
-                RunOutcome::BudgetYield(_) => {}
-                RunOutcome::HostCall(ticket) => {
-                    if let NativeDispatch::Published { interaction, .. } = vm
-                        .dispatch(
-                            &mut session,
-                            ticket,
-                            "zh-CN",
-                            reel_engine::aside::NativeBudget::Exact(256),
-                        )
-                        .unwrap()
-                    {
-                        publications += 1;
-                        published = Some(interaction);
-                    }
-                }
-                RunOutcome::Waiting(_) => {
-                    if !vm.stage_ready() {
-                        continue;
-                    }
-                    let interaction = published.take().expect("published dialogue wait");
-                    vm.sync_stage(&session).unwrap();
-                    let stage = vm.stage();
-                    let children = &stage.node(stage.root().unwrap()).unwrap().children;
-                    assert_eq!(children.len(), coordinates.len());
-                    for (id, expected) in children.iter().zip(coordinates) {
-                        let node = stage.node(*id).unwrap();
-                        let props = &node.props;
-                        assert_eq!((props.x, props.y), *expected);
-                        if let reel_ui::stage::NodeKind::Text(value) = &node.kind {
-                            text.push(value.plain().to_string());
-                        }
-                    }
-                    vm.begin_collection().unwrap();
-                    while vm.vm().heap().phase() != aside_vm::GcPhase::Idle {
-                        vm.gc_step(GcBudget {
-                            units: 1,
-                            ..Default::default()
-                        })
-                        .unwrap();
-                    }
-                    let owner = session.root_owner();
-                    session
-                        .handle_local_input(owner, InputAction::Advance(interaction))
-                        .unwrap();
-                    session
-                        .handle_local_input(owner, InputAction::Advance(interaction))
-                        .unwrap();
-                }
-                RunOutcome::Returned(_) => {
-                    vm.discard_delivery(&mut session).unwrap();
-                    returned = true;
-                    break;
-                }
-                other => panic!("{other:?}"),
-            }
-        }
-        assert!(returned);
-    }
-    assert_eq!(publications, 1);
-    assert_eq!(session.view().history.len(), 1);
-    assert!(vm.vm().is_idle());
+            label.plain().to_string()
+        })
+        .collect();
+    run::advance(&mut vm);
+    assert_eq!(vm.reader().view().history.len(), 1);
+    assert_eq!(vm.state(), reel_engine::aside::StoryState::Finished);
     text
 }
 
@@ -328,11 +259,10 @@ fn concurrent_explicit_outputs_publish_exactly_one_complete_artifact() {
 mod build_profiles {
     //! Real ASB execution without a window or GPU.
     use reel_cli::{BuildProfile, build_with_profile, check};
-    use reel_engine::aside::{
-        NativeDispatch, RunOutcome, SessionStep, SessionVm, SliceBudget, VmLimits,
-        source::CompiledStory,
+    use reel_engine::{
+        Epoch, Reading, SessionId,
+        aside::{SliceBudget, VmLimits},
     };
-    use reel_engine::{Epoch, InputAction, InteractionId, Session, SessionId};
     use reel_player::distribution::decode_story;
 
     #[test]
@@ -396,8 +326,8 @@ mod build_profiles {
             (&debug, "story/opening.aside:2:16:"),
             (&release, "main::explode [function "),
         ] {
-            let driver = reel_player::aside_session::AsideSessionUi::from_compiled(
-                Session::new(SessionId(1), Epoch(1)).unwrap(),
+            let driver = reel_player::session::Game::from_compiled(
+                Reading::new(SessionId(1), Epoch(1)).unwrap(),
                 decode_story(&artifact.bytes).unwrap(),
                 "zh-CN",
                 VmLimits::default(),
@@ -405,7 +335,7 @@ mod build_profiles {
                 Default::default(),
             )
             .unwrap();
-            let mut runtime = reel_player::story_runtime::StoryRuntime::new(driver, None);
+            let mut runtime = driver;
             let error = (0..10_000)
                 .find_map(|_| runtime.tick(SliceBudget::default(), || 0).err())
                 .expect("script must throw")
@@ -419,65 +349,6 @@ mod build_profiles {
         let repeated =
             build_with_profile(&checked, Some("main::main"), BuildProfile::Release).unwrap();
         assert_eq!(repeated.bytes, release.bytes);
-    }
-
-    fn until_dialogue(vm: &mut SessionVm, session: &mut Session) -> InteractionId {
-        for _ in 0..10_000 {
-            match vm
-                .step(
-                    session,
-                    reel_engine::aside::SessionBudget::Exact(SliceBudget {
-                        instructions: 7,
-                        ..Default::default()
-                    }),
-                    || 0,
-                )
-                .unwrap()
-            {
-                SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                    if let NativeDispatch::Published { interaction, .. } = vm
-                        .dispatch(
-                            session,
-                            ticket,
-                            "zh-CN",
-                            reel_engine::aside::NativeBudget::Exact(64),
-                        )
-                        .unwrap()
-                    {
-                        return interaction;
-                    }
-                }
-                SessionStep::Vm(RunOutcome::BudgetYield(_)) => {}
-                other => panic!("expected dialogue: {other:?}"),
-            }
-        }
-        panic!("story did not reach dialogue");
-    }
-
-    fn start_story(story: CompiledStory) -> (Session, SessionVm) {
-        let mut session = Session::new(SessionId(1), Epoch(1)).unwrap();
-        let (initializer, entry) = (story.initializer, story.entry);
-        let mut vm = SessionVm::load_story(&session, story, VmLimits::default()).unwrap();
-        vm.start(&session, initializer).unwrap();
-        loop {
-            match vm
-                .step(
-                    &mut session,
-                    reel_engine::aside::SessionBudget::Exact(SliceBudget::default()),
-                    || 0,
-                )
-                .unwrap()
-            {
-                SessionStep::Vm(RunOutcome::BudgetYield(_)) => {}
-                SessionStep::Vm(RunOutcome::Returned(_)) => {
-                    vm.discard_delivery(&mut session).unwrap();
-                    break;
-                }
-                other => panic!("initializer: {other:?}"),
-            }
-        }
-        vm.start(&session, entry).unwrap();
-        (session, vm)
     }
 
     #[test]
@@ -501,18 +372,10 @@ mod build_profiles {
         let artifacts = [BuildProfile::Debug, BuildProfile::Release]
             .map(|profile| build_with_profile(&checked, Some("main::main"), profile).unwrap());
         for artifact in &artifacts {
-            let (mut session, mut vm) = start_story(decode_story(&artifact.bytes).unwrap());
-            let interaction = until_dialogue(&mut vm, &mut session);
-            let owner = session.root_owner();
-            session
-                .handle_local_input(owner, InputAction::Advance(interaction))
-                .unwrap();
-            session
-                .handle_local_input(owner, InputAction::Advance(interaction))
-                .unwrap();
-            until_dialogue(&mut vm, &mut session);
+            let mut vm = crate::run::open(decode_story(&artifact.bytes).unwrap());
+            crate::run::advance(&mut vm);
             assert_eq!(
-                session.view().history.last().unwrap().lines()[0].resolved_text(),
+                vm.reader().view().history.last().unwrap().lines()[0].resolved_text(),
                 "恢复 8，入口 1"
             );
         }

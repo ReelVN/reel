@@ -48,8 +48,8 @@ fn scope_nodes_share_mount_admission_and_retire_only_registered_subtrees() {
         });
     }"#;
 
-    let (mut session, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut session, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     assert!(vm.scopes.live.is_empty());
     assert_eq!(vm.stage().nodes().count(), 2);
     assert!(
@@ -84,15 +84,15 @@ fn scope_nodes_cancel_node_owned_work_without_rebuilding() {
         root.add(text("page retired"));
     }"#;
 
-    let (mut session, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut session, false);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, false);
     assert!(
         vm.stage()
             .nodes()
             .any(|n| n.kind == NodeKind::Text("temporary page".into()))
     );
-    reveal_and_advance(&mut session);
-    drive(&mut vm, &mut session, true);
+    reveal_and_advance(&mut vm.reading);
+    drive(&mut vm, true);
     assert!(vm.scopes.live.is_empty());
     assert!(vm.scheduler.callbacks().is_empty());
     assert!(!vm.activities.has_active());
@@ -105,15 +105,15 @@ fn scope_nodes_cancel_node_owned_work_without_rebuilding() {
 }
 
 #[track_caller]
-fn measure_scope_return(vm: &mut SessionVm, session: &mut Session) -> (u64, u64) {
+fn measure_scope_return(vm: &mut Session) -> (u64, u64) {
     let budget = SessionBudget::Exact(SliceBudget::default());
     for _ in 0..1000 {
-        match vm.step(session, budget, || 0).unwrap() {
+        match vm.run_slice(&mut None, budget, || 0).unwrap() {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
                 let closing = native_symbol(vm, ticket) == "reel::scope"
                     && ticket.input == NativeInput::CallbackReturned;
                 let before = vm.vm.heap().stats().chunk_allocations;
-                vm.dispatch(session, ticket, "en", NativeBudget::Exact(32))
+                vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(32))
                     .unwrap();
                 if closing {
                     return (before, vm.vm.heap().stats().chunk_allocations);
@@ -138,15 +138,15 @@ fn scope_nodes_retirement_reuses_parent_edges_without_vm_chunk_allocation() {
             narrator("retire");
         });
     }"#;
-    let (mut session, mut vm) = prepared(code, true);
-    drive(&mut vm, &mut session, false);
-    reveal_and_advance(&mut session);
-    let (before, after) = measure_scope_return(&mut vm, &mut session);
+    let mut vm = prepared(code, true);
+    drive(&mut vm, false);
+    reveal_and_advance(&mut vm.reading);
+    let (before, after) = measure_scope_return(&mut vm);
     assert_eq!(
         after, before,
         "retirement allocated replacement child arrays"
     );
-    drive(&mut vm, &mut session, true);
+    drive(&mut vm, true);
     let stage = vm.stage();
     let children = &stage.node(stage.root().unwrap()).unwrap().children;
     assert_eq!(children.len(), 2);
@@ -203,8 +203,8 @@ fn effect_scope_return_fault_and_task_cancel_retire_owned_work() {
         stage.replace(text("scopes completed"));
     }"#;
 
-    let (mut session, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut session, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     assert!(
         vm.stage()
             .nodes()
@@ -242,8 +242,8 @@ fn effect_scope_owner_retirement_preserves_outer_catch_and_finally() {
         stage.replace(text("outer continued"));
     }"#;
 
-    let (mut session, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut session, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     assert!(
         vm.stage()
             .nodes()
@@ -270,8 +270,8 @@ fn effect_scope_cancels_waiting_work_and_drains_callback_cleanup() {
         stage.replace(text("closed scope"));
     }"#;
     for slice_cancellation in [false, true] {
-        let (mut session, mut vm) = prepared(code, true);
-        drive(&mut vm, &mut session, false);
+        let mut vm = prepared(code, true);
+        drive(&mut vm, false);
         assert_eq!(vm.scopes.live.len(), 1);
         if slice_cancellation {
             let scope = &vm.scopes.live[0];
@@ -305,7 +305,7 @@ fn effect_scope_cancels_waiting_work_and_drains_callback_cleanup() {
             let scope = &vm.scopes.live[0];
             assert!(vm.vm.cancel_host_callback(scope.task, scope.frame).unwrap());
         }
-        drive(&mut vm, &mut session, true);
+        drive(&mut vm, true);
         assert!(
             vm.stage()
                 .nodes()
@@ -338,8 +338,8 @@ fn effect_scope_retains_caught_error_outside_the_callback() {
         stage.replace(text("outer unwind retained"));
     }"#;
 
-    let (mut session, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut session, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     assert!(
         vm.stage()
             .nodes()
@@ -363,12 +363,12 @@ fn effect_scope_cancels_story_wait_and_allows_following_dialogue() {
             narrator("after scope");
         }}"#
         );
-        let (mut session, mut vm) = prepared(&code, true);
-        drive(&mut vm, &mut session, false);
-        let old = session.view().interaction.unwrap().id();
-        super::activities::advance_clock(&mut vm, &session, 2., 1);
-        drive(&mut vm, &mut session, false);
-        let interaction = session.view().interaction.unwrap();
+        let mut vm = prepared(&code, true);
+        drive(&mut vm, false);
+        let old = vm.reading.view().interaction.unwrap().id();
+        super::activities::advance_clock(&mut vm, 2., 1);
+        drive(&mut vm, false);
+        let interaction = vm.reading.view().interaction.unwrap();
         assert!(
             matches!(interaction, crate::InteractionView::Dialogue(d) if d.text() == "after scope")
         );
@@ -396,8 +396,8 @@ fn effect_scope_cancels_particles_clock_and_presentation_requests() {
         stage.replace(text("producers cancelled"));
     }"#;
 
-    let (mut session, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut session, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     assert!(!vm.particles.has_active());
     assert!(!vm.activities.has_active());
     assert!(
@@ -412,8 +412,8 @@ mod offsets;
 mod overrides;
 
 #[track_caller]
-fn step_to_scope_exit(vm: &mut SessionVm, session: &mut Session, requested: fn(ScopeExit) -> bool) {
-    let pending = |vm: &SessionVm| {
+fn step_to_scope_exit(vm: &mut Session, requested: fn(ScopeExit) -> bool) {
+    let pending = |vm: &Session| {
         vm.scopes
             .live
             .iter()
@@ -424,12 +424,12 @@ fn step_to_scope_exit(vm: &mut SessionVm, session: &mut Session, requested: fn(S
         if pending(vm) {
             return;
         }
-        match stage_driver::step_one_instruction(vm, session) {
+        match stage_driver::step_one_instruction(vm) {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                vm.dispatch(session, ticket, "en", NativeBudget::RetryMinimum(32))
+                vm.dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(32))
                     .unwrap();
             }
-            SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery(session).unwrap(),
+            SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery().unwrap(),
             SessionStep::Vm(RunOutcome::Fault(id)) => {
                 panic!("before scope exit: {:?}", vm.vm.delivery_fault(id))
             }
@@ -475,13 +475,11 @@ fn scope_cancel_self_and_pending_request_preserve_outer_fault_boundary() {
     }"#;
 
     for slice_exit_request in [false, true] {
-        let (mut session, mut vm) = prepared(code, false);
+        let mut vm = prepared(code, false);
         if slice_exit_request {
-            step_to_scope_exit(&mut vm, &mut session, |exit| {
-                matches!(exit, ScopeExit::Cancel)
-            });
+            step_to_scope_exit(&mut vm, |exit| matches!(exit, ScopeExit::Cancel));
         }
-        drive(&mut vm, &mut session, true);
+        drive(&mut vm, true);
         assert!(vm.scopes.live.is_empty());
         assert!(vm.scheduler.callbacks().is_empty());
         assert!(!vm.activities.has_active());
@@ -511,10 +509,10 @@ fn scope_cancel_from_retained_callback_is_idempotent() {
         stage.replace(text("callback complete"));
     }"#;
 
-    let (mut session, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut session, false);
-    reveal_and_advance(&mut session);
-    drive(&mut vm, &mut session, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, false);
+    reveal_and_advance(&mut vm.reading);
+    drive(&mut vm, true);
     assert!(vm.scopes.live.is_empty());
     assert!(vm.scheduler.callbacks().is_empty());
     assert_eq!(vm.stage().nodes().count(), 1);
@@ -523,8 +521,8 @@ fn scope_cancel_from_retained_callback_is_idempotent() {
 #[test]
 fn scope_cancel_rejects_non_scope_native_arguments() {
     for wrong_node in [false, true] {
-        let (mut session, mut vm) = prepared("fn opening(){scope(body:||{});}", false);
-        drive(&mut vm, &mut session, true);
+        let mut vm = prepared("fn opening(){scope(body:||{});}", false);
+        drive(&mut vm, true);
         let object = if wrong_node {
             let fields = vm.vm.heap_mut().alloc_dict().unwrap();
             vm.vm.heap_mut().alloc_host(fields, &[], None).unwrap()
@@ -589,8 +587,8 @@ fn scope_and_override_shared_methods_keep_receivers_through_gc_and_retirement() 
         stage.replace(text("shared complete"));
     }"#;
 
-    let (mut session, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut session, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     collect(&mut vm);
     let object = vm.current_scope(vm.task().unwrap()).unwrap().unwrap();
     assert_eq!(
@@ -600,8 +598,8 @@ fn scope_and_override_shared_methods_keep_receivers_through_gc_and_retirement() 
             .unwrap(),
         0
     );
-    reveal_and_advance(&mut session);
-    drive(&mut vm, &mut session, true);
+    reveal_and_advance(&mut vm.reading);
+    drive(&mut vm, true);
     assert!(vm.scopes.live.is_empty());
     assert_eq!(vm.stage().nodes().count(), 1);
     assert!(

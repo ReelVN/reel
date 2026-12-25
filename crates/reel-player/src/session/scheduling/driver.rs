@@ -1,27 +1,27 @@
 //! Story runtime fixtures leave clock sampling and input wakeups to each test.
-use crate::aside_session::AsideSessionUi;
-use crate::story_runtime::StoryRuntime;
+use crate::session::Game;
+
 use aside_vm::bytecode as bc;
 use reel_engine::{
-    Epoch, InputAction, InputOutcome, OwnerHandle, Session, SessionId,
+    Epoch, InputAction, InputOutcome, OwnerHandle, Reading, SessionId,
     aside::{VmLimits, source},
 };
 
 #[track_caller]
-pub(in crate::story_runtime) fn compiled_driver(
+pub(in crate::session) fn compiled_driver(
     code: &str,
     module: &str,
     id: SessionId,
     encoded: bool,
-) -> AsideSessionUi {
+) -> Game {
     let mut compiled = source::compile_story(code, module, 1, "main").unwrap();
     if encoded {
         let bytes = bc::encode(compiled.program.package(), bc::Limits::default()).unwrap();
         let package = bc::decode(&bytes, bc::Limits::default()).unwrap();
         compiled.program = bc::verify(package, bc::Limits::default()).unwrap();
     }
-    let session = Session::new(id, Epoch(1)).unwrap();
-    AsideSessionUi::from_compiled(
+    let session = Reading::new(id, Epoch(1)).unwrap();
+    Game::from_compiled(
         session,
         compiled,
         "en",
@@ -34,22 +34,23 @@ pub(in crate::story_runtime) fn compiled_driver(
 
 #[track_caller]
 pub(super) fn send_input(
-    story: &mut StoryRuntime,
+    story: &mut Game,
     owner: OwnerHandle,
     action: InputAction,
 ) -> InputOutcome {
-    story
-        .driver_mut()
+    let reel_engine::aside::Progress::Read(outcome) = story
+        .session
+        .step(reel_engine::aside::Step::Read { owner, action }, || 0)
         .unwrap()
-        .ui_mut()
-        .session_mut()
-        .handle_local_input(owner, action)
-        .unwrap()
+    else {
+        panic!("gesture rejected")
+    };
+    outcome
 }
 
 #[track_caller]
-pub(in crate::story_runtime) fn reveal_and_advance(story: &mut StoryRuntime) -> OwnerHandle {
-    let session = story.driver().ui().session();
+pub(in crate::session) fn reveal_and_advance(story: &mut Game) -> OwnerHandle {
+    let session = story.session.reader();
     let owner = session.root_owner();
     let id = session.view().interaction.unwrap().id();
     for _ in 0..2 {

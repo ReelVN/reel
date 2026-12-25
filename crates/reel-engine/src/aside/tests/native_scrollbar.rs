@@ -7,7 +7,7 @@ use reel_ui::{
     stage::{ControlValue, NodeChange, NodeEvent, NodeKind, NodeScroll},
 };
 
-fn ids(vm: &SessionVm) -> (reel_ui::stage::NodeId, reel_ui::stage::NodeId) {
+fn ids(vm: &Session) -> (reel_ui::stage::NodeId, reel_ui::stage::NodeId) {
     let bar = vm
         .stage()
         .nodes()
@@ -25,7 +25,7 @@ fn ids(vm: &SessionVm) -> (reel_ui::stage::NodeId, reel_ui::stage::NodeId) {
 
 #[test]
 fn scrollbar_reports_invalid_axis_step_and_thumb_size() {
-    let (mut session, mut vm) = prepared(
+    let mut vm = prepared(
         r#"fn opening() {
             let viewport = scroll();
             let mut rejected = 0;
@@ -45,10 +45,10 @@ fn scrollbar_reports_invalid_axis_step_and_thumb_size() {
         }"#,
         false,
     );
-    drive(&mut vm, &mut session, true);
+    drive(&mut vm, true);
 }
 
-fn metrics(vm: &mut SessionVm, s: &mut Session, content: Size, offset: f64) {
+fn metrics(vm: &mut Session, content: Size, offset: f64) {
     let (_, scroll) = ids(vm);
     let host = vm.stage.value(vm.vm.heap(), scroll).unwrap();
     let previous = stage::number(
@@ -62,27 +62,24 @@ fn metrics(vm: &mut SessionVm, s: &mut Session, content: Size, offset: f64) {
             .unwrap(),
     )
     .unwrap();
-    vm.interactions(
-        s,
-        &[NodeEvent::Scroll(NodeScroll {
-            input: false,
-            node: scroll,
-            requested: Vec2::new(0., previous),
-            offset: Vec2::new(0., offset),
-            viewport: Size::new(100., 100.),
-            content,
-        })],
-    )
+    vm.interactions(&[NodeEvent::Scroll(NodeScroll {
+        input: false,
+        node: scroll,
+        requested: Vec2::new(0., previous),
+        offset: Vec2::new(0., offset),
+        viewport: Size::new(100., 100.),
+        content,
+    })])
     .unwrap();
-    drive(vm, s, true);
-    vm.sync_stage(s).unwrap();
+    drive(vm, true);
+    vm.sync_stage().unwrap();
 }
-fn click(vm: &mut SessionVm, s: &mut Session, label: &str) {
+fn click(vm: &mut Session, label: &str) {
     let id = stage_driver::button(vm, label);
-    assert!(vm.click(s, id).unwrap());
-    drive(vm, s, true);
+    assert!(vm.click(id).unwrap());
+    drive(vm, true);
 }
-fn value(vm: &SessionVm, scroll: reel_ui::stage::NodeId) -> f64 {
+fn value(vm: &Session, scroll: reel_ui::stage::NodeId) -> f64 {
     let host = vm.stage.value(vm.vm.heap(), scroll).unwrap();
     stage::number(
         vm.vm.heap(),
@@ -96,7 +93,7 @@ fn value(vm: &SessionVm, scroll: reel_ui::stage::NodeId) -> f64 {
     )
     .unwrap()
 }
-fn slots(vm: &SessionVm, bar: reel_ui::stage::NodeId) -> [aside_vm::Value; 2] {
+fn slots(vm: &Session, bar: reel_ui::stage::NodeId) -> [aside_vm::Value; 2] {
     let host = vm.stage.value(vm.vm.heap(), bar).unwrap();
     let fields = vm.vm.heap().host_fields(host).unwrap();
     let offset = vm.vm.heap().dict_len(fields).unwrap() - 2;
@@ -117,10 +114,10 @@ fn native_scrollbar_borrows_viewport_and_preserves_slots_through_gc() {
         });
     }"##;
 
-    let (mut s, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut s, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     let (bar, scroll) = ids(&vm);
-    metrics(&mut vm, &mut s, Size::new(100., 500.), 0.);
+    metrics(&mut vm, Size::new(100., 500.), 0.);
     let NodeKind::ScrollBar(view) = vm.stage().node(bar).unwrap().kind else {
         panic!()
     };
@@ -129,63 +126,57 @@ fn native_scrollbar_borrows_viewport_and_preserves_slots_through_gc() {
         (100., 500., Some(52.))
     );
     assert_eq!(vm.stage().node(bar).unwrap().children.len(), 2);
-    click(&mut vm, &mut s, "methods");
+    click(&mut vm, "methods");
     assert_eq!(value(&vm, scroll), 325.);
     let parts = slots(&vm, bar).map(|v| vm.stage.id(vm.vm.heap(), v).unwrap());
     collect(&mut vm);
-    drive(&mut vm, &mut s, true);
+    drive(&mut vm, true);
     assert_eq!(
         slots(&vm, bar).map(|v| vm.stage.id(vm.vm.heap(), v).unwrap()),
         parts
     );
-    click(&mut vm, &mut s, "identity");
-    click(&mut vm, &mut s, "retire");
+    click(&mut vm, "identity");
+    click(&mut vm, "retire");
     assert!(vm.stage().node(bar).is_none());
     assert!(vm.stage().node(scroll).is_some());
     assert_eq!(value(&vm, scroll), 25.);
 }
 #[test]
 fn native_scrollbar_numeric_input_uses_target_property_without_callback_tasks() {
-    let (mut s, mut vm) = prepared(
+    let mut vm = prepared(
         r#"fn opening(){let viewport=scroll(width:100,height:100){text("content")};let bar=scrollbar(viewport,width:16,height:100);stage.replace(row{viewport;bar;});}"#,
         false,
     );
-    drive(&mut vm, &mut s, true);
-    metrics(&mut vm, &mut s, Size::new(100., 500.), 0.);
+    drive(&mut vm, true);
+    metrics(&mut vm, Size::new(100., 500.), 0.);
     let (bar, scroll) = ids(&vm);
     let NodeKind::ScrollBar(view) = vm.stage().node(bar).unwrap().kind else {
         panic!()
     };
     let tasks = vm.scheduler.callbacks().len();
     assert!(
-        vm.change(
-            &mut s,
-            &NodeChange {
-                node: bar,
-                value: ControlValue::Number(175.),
-                range: view.range(),
-            },
-        )
-        .unwrap()
+        vm.change(&NodeChange {
+            node: bar,
+            value: ControlValue::Number(175.),
+            range: view.range(),
+        },)
+            .unwrap()
     );
     assert_eq!(vm.scheduler.callbacks().len(), tasks);
     assert_eq!(value(&vm, scroll), 175.);
-    metrics(&mut vm, &mut s, Size::new(100., 200.), 100.);
+    metrics(&mut vm, Size::new(100., 200.), 100.);
     assert!(
-        !vm.change(
-            &mut s,
-            &NodeChange {
-                node: bar,
-                value: ControlValue::Number(200.),
-                range: view.range(),
-            },
-        )
-        .unwrap()
+        !vm.change(&NodeChange {
+            node: bar,
+            value: ControlValue::Number(200.),
+            range: view.range(),
+        },)
+            .unwrap()
     );
     assert_eq!(value(&vm, scroll), 100.);
     let target = vm.stage.value(vm.vm.heap(), scroll).unwrap();
     vm.stage.remove_node(vm.vm.heap_mut(), target).unwrap();
-    vm.sync_stage(&s).unwrap();
+    vm.sync_stage().unwrap();
     let NodeKind::ScrollBar(view) = vm.stage().node(bar).unwrap().kind else {
         panic!()
     };
@@ -215,22 +206,22 @@ fn scroll_range_properties_follow_accepted_layout_and_enabled_axes() {
             });
         });
     }"#;
-    let (mut s, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut s, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     let (bar, scroll) = ids(&vm);
     assert!(!vm.stage().node(bar).unwrap().props.visible);
 
     let overflow = Size::new(150., 500.);
-    metrics(&mut vm, &mut s, overflow, 0.);
+    metrics(&mut vm, overflow, 0.);
     assert!(vm.stage().node(bar).unwrap().props.visible);
-    click(&mut vm, &mut s, "bottom");
+    click(&mut vm, "bottom");
     assert_eq!(value(&vm, scroll), 400.);
 
-    click(&mut vm, &mut s, "horizontal");
-    vm.sync_stage(&s).unwrap();
-    metrics(&mut vm, &mut s, overflow, 0.);
+    click(&mut vm, "horizontal");
+    vm.sync_stage().unwrap();
+    metrics(&mut vm, overflow, 0.);
     assert!(!vm.stage().node(bar).unwrap().props.visible);
-    click(&mut vm, &mut s, "right");
+    click(&mut vm, "right");
 }
 #[test]
 fn native_scrollbar_source_exposes_readonly_slots_and_common_configuration() {

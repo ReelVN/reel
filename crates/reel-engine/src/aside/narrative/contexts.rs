@@ -59,7 +59,7 @@ pub(in crate::aside) struct Context {
 
 impl Contexts {
     pub(in crate::aside) fn clear(&mut self) {
-        // Session owner-root retirement releases the VM roots. Clearing drops
+        // Reading owner-root retirement releases the VM roots. Clearing drops
         // stale RootTokens, retired skip_input NodeId, and queue storage now.
         *self = Self::default();
     }
@@ -115,7 +115,7 @@ impl Contexts {
             .ok_or(AdapterError::Input("retired or foreign reading context"))
     }
 
-    pub(in crate::aside) fn maintain_skip_input(&mut self, session: &mut Session, stage: &Stage) {
+    pub(in crate::aside) fn maintain_skip_input(&mut self, session: &mut Reading, stage: &Stage) {
         if self
             .skip_input
             .is_some_and(|node| stage.node(node).is_none())
@@ -146,7 +146,7 @@ impl Contexts {
     fn enter(
         &mut self,
         heap: &mut Heap,
-        session: &mut Session,
+        session: &mut Reading,
         scope: FrameId,
     ) -> Result<(), AdapterError> {
         self.frames.reserve_one(heap)?;
@@ -185,7 +185,7 @@ impl Contexts {
     fn restore_parent(
         &mut self,
         heap: &mut Heap,
-        session: &mut Session,
+        session: &mut Reading,
     ) -> Result<(), AdapterError> {
         if let Some(model) = &mut self.current {
             // Disconnect the voice/scene condition before the scene's nodes retire.
@@ -207,17 +207,14 @@ impl Contexts {
     }
 }
 
-impl SessionVm {
-    pub(in crate::aside) fn sync_context_conditions(
-        &mut self,
-        session: &mut Session,
-    ) -> Result<(), AdapterError> {
+impl Session {
+    pub(in crate::aside) fn sync_context_conditions(&mut self) -> Result<(), AdapterError> {
         for frame in self.narratives.frames.iter_mut() {
             if let Some(model) = &mut frame.model {
                 let ready = model.condition(self.vm.heap())?;
-                session.with_reading(frame.parent, |session| {
-                    session.set_auto_condition(ready);
-                    model.sync_reading(self.vm.heap_mut(), session)
+                self.reading.with_reading(frame.parent, |context| {
+                    context.set_auto_condition(ready);
+                    model.sync_reading(self.vm.heap_mut(), context)
                 })??;
             }
         }
@@ -226,20 +223,15 @@ impl SessionVm {
 
     pub(in crate::aside) fn begin_reading(
         &mut self,
-        session: &mut Session,
         ticket: HostTicket,
     ) -> Result<(), AdapterError> {
-        self.check_story_wait(session, ticket)?;
-        self.sync_narrative(session)?;
+        self.check_story_wait(ticket)?;
+        self.sync_narrative()?;
         self.narratives
-            .enter(self.vm.heap_mut(), session, ticket.frame)
+            .enter(self.vm.heap_mut(), &mut self.reading, ticket.frame)
     }
 
-    pub(in crate::aside) fn end_reading(
-        &mut self,
-        session: &mut Session,
-        scope: FrameId,
-    ) -> Result<(), AdapterError> {
+    pub(in crate::aside) fn end_reading(&mut self, scope: FrameId) -> Result<(), AdapterError> {
         if !self
             .narratives
             .frames
@@ -250,25 +242,22 @@ impl SessionVm {
             return Ok(());
         }
         // Reserve against the child's accumulated progress before releasing roots.
-        session.reserve_parent_read_progress()?;
-        session.cancel_interaction(crate::CancellationReason::OwnerRevoked);
-        session.take_completion();
-        let previous = session.reading_data.control;
-        session.reading_data.control = crate::reading::ReadingControl::default();
-        session.reading_data.control.activate_after(previous);
+        self.reading.reserve_parent_read_progress()?;
+        self.reading.cancel_interaction();
+        self.reading.take_completion();
+        let previous = self.reading.reading_data.control;
+        self.reading.reading_data.control = crate::reading::ReadingControl::default();
+        self.reading.reading_data.control.activate_after(previous);
         self.narratives
-            .restore_parent(self.vm.heap_mut(), session)?;
-        self.sync_narrative(session)
+            .restore_parent(self.vm.heap_mut(), &mut self.reading)?;
+        self.sync_narrative()
     }
 
-    pub(in crate::aside) fn sync_parked_narratives(
-        &mut self,
-        session: &mut Session,
-    ) -> Result<(), AdapterError> {
+    pub(in crate::aside) fn sync_parked_narratives(&mut self) -> Result<(), AdapterError> {
         for frame in self.narratives.frames.iter_mut() {
             if let Some(model) = &mut frame.model {
-                session.with_reading(frame.parent, |session| {
-                    model.sync(self.vm.heap_mut(), session)
+                self.reading.with_reading(frame.parent, |context| {
+                    model.sync(self.vm.heap_mut(), context)
                 })??;
             }
         }

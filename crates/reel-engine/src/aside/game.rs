@@ -1,6 +1,5 @@
 //! Script-owned presentation settings, consumed by the embedding host.
-use super::{AdapterError, HostTicket, SessionVm, text};
-use crate::Session;
+use super::{AdapterError, HostTicket, Session, text};
 
 pub(super) fn describe(api: &mut aside_host::source::Api) {
     use aside_compiler::semantic::TypeHint;
@@ -76,7 +75,7 @@ impl GameSettings {
         }
     }
 }
-impl SessionVm {
+impl Session {
     /// The immutable value changes identity only when a setting changes.
     pub fn game_settings(&self) -> &Arc<GameSettings> {
         &self.game
@@ -87,11 +86,7 @@ impl SessionVm {
         self.game = settings;
     }
 
-    pub(super) fn configure_game(
-        &mut self,
-        session: &mut Session,
-        ticket: HostTicket,
-    ) -> Result<(), AdapterError> {
+    pub(super) fn configure_game(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
         let args = self.vm.host_arguments(ticket)?;
         let mut next = (*self.game).clone();
         let read = |value| text::read_string(self.vm.heap(), value);
@@ -152,7 +147,7 @@ impl SessionVm {
                 }
             };
         }
-        let mut history = session.history_limits();
+        let mut history = self.reading.history_limits();
         if args[6].tag() != ValueTag::Null {
             history.max_lines = args[6]
                 .as_int()
@@ -170,10 +165,10 @@ impl SessionVm {
                     "history_bytes requires a positive integer",
                 ))?;
         }
-        if history != session.history_limits() {
-            session.set_history_limits(history);
-            self.sync_narrative(session)?;
-            self.sync_parked_narratives(session)?;
+        if history != self.reading.history_limits() {
+            self.reading.set_history_limits(history);
+            self.sync_narrative()?;
+            self.sync_parked_narratives()?;
         }
         if next != *self.game {
             if next.fonts != self.game.fonts {

@@ -3,41 +3,34 @@ use super::*;
 use aside_vm::ValueTag;
 use reel_ui::stage::NodeId;
 
-impl SessionVm {
-    pub fn input_wheel(
+impl Session {
+    pub(super) fn input_wheel(
         &mut self,
-        session: &mut Session,
         input: &reel_ui::stage::NodeWheel,
     ) -> Result<bool, AdapterError> {
-        self.live(session)?;
+        self.live()?;
         let Some((target, callback)) = self.stage.input_wheel(self.vm.heap(), input)? else {
             return Ok(false);
         };
-        self.start_callback_with_event(
-            session,
-            CallbackTarget::Node(input.node),
-            callback,
-            |heap| {
-                super::observable::record(
-                    heap,
-                    &[
-                        ("target", target),
-                        ("x", Value::float(input.position.x)),
-                        ("y", Value::float(input.position.y)),
-                        ("delta_x", Value::float(input.delta.x)),
-                        ("delta_y", Value::float(input.delta.y)),
-                    ],
-                    &[],
-                )
-            },
-        )
+        self.start_callback_with_event(CallbackTarget::Node(input.node), callback, |heap| {
+            super::observable::record(
+                heap,
+                &[
+                    ("target", target),
+                    ("x", Value::float(input.position.x)),
+                    ("y", Value::float(input.position.y)),
+                    ("delta_x", Value::float(input.delta.x)),
+                    ("delta_y", Value::float(input.delta.y)),
+                ],
+                &[],
+            )
+        })
     }
-    pub fn input_pointer(
+    pub(super) fn input_pointer(
         &mut self,
-        session: &mut Session,
         input: &reel_ui::stage::NodePointer,
     ) -> Result<bool, AdapterError> {
-        self.live(session)?;
+        self.live()?;
         let Some((target, callback)) = self.stage.input_pointer(self.vm.heap(), input)? else {
             return Ok(false);
         };
@@ -65,7 +58,7 @@ impl SessionVm {
         } else {
             CallbackTarget::Node(input.node)
         };
-        self.start_callback_with_event(session, handler, callback, |heap| {
+        self.start_callback_with_event(handler, callback, |heap| {
             let phase = heap.alloc_string(phase)?;
             super::observable::record(
                 heap,
@@ -80,12 +73,11 @@ impl SessionVm {
             )
         })
     }
-    pub fn input_key(
+    pub(super) fn input_key(
         &mut self,
-        session: &mut Session,
         input: &reel_ui::stage::NodeKey,
     ) -> Result<bool, AdapterError> {
-        self.live(session)?;
+        self.live()?;
         let Some((target, callback)) = self.stage.input_key(self.vm.heap(), input)? else {
             return Ok(false);
         };
@@ -97,43 +89,37 @@ impl SessionVm {
             ActionPhase::Cancelled => "cancelled",
             ActionPhase::Changed => return Err(AdapterError::Input("invalid key phase")),
         };
-        self.start_callback_with_event(
-            session,
-            CallbackTarget::Node(input.node),
-            callback,
-            |heap| {
-                let event = heap.alloc_dict()?;
-                let code = heap.alloc_string(&input.event.code.to_string())?;
-                let key = heap.alloc_string(&input.event.key.to_string())?;
-                let phase = heap.alloc_string(phase)?;
-                let mods = input.event.modifiers;
-                for (i, (name, value)) in [
-                    ("target", target),
-                    ("code", code),
-                    ("key", key),
-                    ("phase", phase),
-                    ("shift", Value::bool(mods.shift())),
-                    ("ctrl", Value::bool(mods.ctrl())),
-                    ("alt", Value::bool(mods.alt())),
-                    ("meta", Value::bool(mods.meta())),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let key = heap.alloc_string(name)?;
-                    heap.dict_store(event, i as u32, key, value)?;
-                }
-                Ok(event)
-            },
-        )
+        self.start_callback_with_event(CallbackTarget::Node(input.node), callback, |heap| {
+            let event = heap.alloc_dict()?;
+            let code = heap.alloc_string(&input.event.code.to_string())?;
+            let key = heap.alloc_string(&input.event.key.to_string())?;
+            let phase = heap.alloc_string(phase)?;
+            let mods = input.event.modifiers;
+            for (i, (name, value)) in [
+                ("target", target),
+                ("code", code),
+                ("key", key),
+                ("phase", phase),
+                ("shift", Value::bool(mods.shift())),
+                ("ctrl", Value::bool(mods.ctrl())),
+                ("alt", Value::bool(mods.alt())),
+                ("meta", Value::bool(mods.meta())),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let key = heap.alloc_string(name)?;
+                heap.dict_store(event, i as u32, key, value)?;
+            }
+            Ok(event)
+        })
     }
     /// Publish control state and dispatch callbacks; stage feedback waits for a settled batch.
-    pub fn interactions(
+    pub(super) fn interactions(
         &mut self,
-        session: &mut Session,
         events: &[reel_ui::stage::NodeEvent],
     ) -> Result<bool, AdapterError> {
-        self.live(session)?;
+        self.live()?;
         let origin = self.stage.feedback_origin(
             self.vm.heap(),
             self.scheduler.batch_closed() && self.reactive_settled(),
@@ -174,42 +160,37 @@ impl SessionVm {
         }
         if changed {
             self.stage.record_change(origin);
-            self.sync_stage(session)?;
+            self.sync_stage()?;
         }
         // Each callback sees the complete batch's current node state and its
         // own immutable transition. No events or tasks are made without a handler.
         for (node, target, callback, state) in callbacks {
-            self.start_callback_with_event(
-                session,
-                CallbackTarget::Node(node),
-                callback,
-                |heap| {
-                    super::observable::record(
-                        heap,
-                        &[
-                            ("target", target),
-                            ("hover", Value::bool(state.hover)),
-                            ("pressed", Value::bool(state.pressed)),
-                            ("focused", Value::bool(state.focused)),
-                            ("disabled", Value::bool(state.disabled)),
-                            ("focus_visible", Value::bool(state.focus_visible)),
-                        ],
-                        &[],
-                    )
-                },
-            )?;
+            self.start_callback_with_event(CallbackTarget::Node(node), callback, |heap| {
+                super::observable::record(
+                    heap,
+                    &[
+                        ("target", target),
+                        ("hover", Value::bool(state.hover)),
+                        ("pressed", Value::bool(state.pressed)),
+                        ("focused", Value::bool(state.focused)),
+                        ("disabled", Value::bool(state.disabled)),
+                        ("focus_visible", Value::bool(state.focus_visible)),
+                    ],
+                    &[],
+                )
+            })?;
         }
         Ok(changed)
     }
 
     /// Called after the host routes a control activation through accepted geometry.
     /// Current node liveness, ancestor flags and modal scope are checked before task creation.
-    pub fn click(&mut self, session: &mut Session, node: NodeId) -> Result<bool, AdapterError> {
-        self.live(session)?;
+    pub(super) fn click(&mut self, node: NodeId) -> Result<bool, AdapterError> {
+        self.live()?;
         let Some((target, closure)) = self.stage.click(self.vm.heap(), node)? else {
             return Ok(false);
         };
-        self.start_callback_with_event(session, CallbackTarget::Node(node), closure, |heap| {
+        self.start_callback_with_event(CallbackTarget::Node(node), closure, |heap| {
             let event = heap.alloc_dict()?;
             let key = heap.alloc_string("target")?;
             heap.dict_store(event, 0, key, target)?;
@@ -218,50 +199,42 @@ impl SessionVm {
     }
 
     /// Route a presented popup's close request through its normal node lifetime.
-    pub fn dismiss_popup(
+    pub(super) fn dismiss_popup(
         &mut self,
-        session: &mut Session,
         input: &reel_ui::stage::NodePopupDismiss,
     ) -> Result<bool, AdapterError> {
-        self.live(session)?;
+        self.live()?;
         let Some((target, callback)) = self.stage.dismiss_popup(self.vm.heap(), input.node)? else {
             return Ok(false);
         };
-        self.start_callback_with_event(
-            session,
-            CallbackTarget::Node(input.node),
-            callback,
-            |heap| {
-                let reason = heap.alloc_string(match input.reason {
-                    reel_ui::widgets::PopupDismiss::Outside => "outside",
-                    reel_ui::widgets::PopupDismiss::Back => "back",
-                })?;
-                super::observable::record(heap, &[("target", target), ("reason", reason)], &[])
-            },
-        )
+        self.start_callback_with_event(CallbackTarget::Node(input.node), callback, |heap| {
+            let reason = heap.alloc_string(match input.reason {
+                reel_ui::widgets::PopupDismiss::Outside => "outside",
+                reel_ui::widgets::PopupDismiss::Back => "back",
+            })?;
+            super::observable::record(heap, &[("target", target), ("reason", reason)], &[])
+        })
     }
 
-    pub fn text_link(
+    pub(super) fn text_link(
         &mut self,
-        session: &mut Session,
         link: &reel_ui::stage::NodeLink,
     ) -> Result<bool, AdapterError> {
-        self.live(session)?;
+        self.live()?;
         let Some((target, callback)) = self.stage.text_link(self.vm.heap(), link)? else {
             return Ok(false);
         };
-        self.start_callback_with_event(session, CallbackTarget::Node(link.node), callback, |heap| {
+        self.start_callback_with_event(CallbackTarget::Node(link.node), callback, |heap| {
             let id = heap.alloc_string(&link.id)?;
             super::observable::record(heap, &[("target", target), ("id", id)], &[])
         })
     }
 
-    pub fn input_action(
+    pub(super) fn input_action(
         &mut self,
-        session: &mut Session,
         action: &reel_ui::stage::NodeAction,
     ) -> Result<bool, AdapterError> {
-        self.live(session)?;
+        self.live()?;
         let Some(selected) = self.stage.input_action(self.vm.heap_mut(), action)? else {
             return Ok(false);
         };
@@ -274,7 +247,6 @@ impl SessionVm {
             ActionPhase::Cancelled => "cancelled",
         };
         self.start_callback_with_event(
-            session,
             CallbackTarget::Node(action.node),
             selected.closure,
             |heap| {
@@ -299,45 +271,38 @@ impl SessionVm {
     }
 
     /// Apply the user proposal and schedule its node-owned callback.
-    pub fn change(
+    pub(super) fn change(
         &mut self,
-        session: &mut Session,
         change: &reel_ui::stage::NodeChange,
     ) -> Result<bool, AdapterError> {
-        self.live(session)?;
+        self.live()?;
         let Some((target, closure, value)) = self.stage.change(self.vm.heap_mut(), change)? else {
             return Ok(false);
         };
         self.stage.record_change(stage::ProjectionOrigin::Authored);
-        self.sync_stage(session)?;
+        self.sync_stage()?;
         if closure.tag() != ValueTag::Null {
-            self.start_callback_with_event(
-                session,
-                CallbackTarget::Node(change.node),
-                closure,
-                |heap| {
-                    let event = heap.alloc_dict()?;
-                    for (i, (name, value)) in [("target", target), ("value", value)]
-                        .into_iter()
-                        .enumerate()
-                    {
-                        let key = heap.alloc_string(name)?;
-                        heap.dict_store(event, i as u32, key, value)?;
-                    }
-                    Ok(event)
-                },
-            )?;
+            self.start_callback_with_event(CallbackTarget::Node(change.node), closure, |heap| {
+                let event = heap.alloc_dict()?;
+                for (i, (name, value)) in [("target", target), ("value", value)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let key = heap.alloc_string(name)?;
+                    heap.dict_store(event, i as u32, key, value)?;
+                }
+                Ok(event)
+            })?;
         }
         Ok(true)
     }
 
     /// Composition stays in the widget; only committed values enter script state.
-    pub fn text_input(
+    pub(super) fn text_input(
         &mut self,
-        session: &mut Session,
         input: &reel_ui::stage::NodeText,
     ) -> Result<bool, AdapterError> {
-        self.live(session)?;
+        self.live()?;
         use stage::text_input::InputAction;
         let callback = match self.stage.text_input(self.vm.heap_mut(), input)? {
             InputAction::Ignored => return Ok(false),
@@ -352,7 +317,7 @@ impl SessionVm {
                     .vm
                     .bind_host_method(target, if redo { "redo" } else { "undo" })?
                     .expect("registered editor method");
-                if !self.start_text_operation(session, input, method, &[], Context::Ordinary)? {
+                if !self.start_text_operation(input, method, &[], Context::Ordinary)? {
                     return Ok(false);
                 }
                 None
@@ -368,7 +333,6 @@ impl SessionVm {
                     .ok_or(AdapterError::Input("missing editor filter adapter"))?;
                 let method = self.vm.bind_native(target, function)?;
                 if !self.start_text_operation(
-                    session,
                     input,
                     method,
                     &[proposal, filter],
@@ -380,23 +344,22 @@ impl SessionVm {
             }
         };
         self.stage.record_change(stage::ProjectionOrigin::Authored);
-        self.sync_stage(session)?;
+        self.sync_stage()?;
         if let Some((target, closure, value)) = callback {
-            self.start_text_callback(session, input.node, target, closure, value)?;
+            self.start_text_callback(input.node, target, closure, value)?;
         }
         Ok(true)
     }
 
     pub(super) fn start_text_callback(
         &mut self,
-        session: &mut Session,
         node: NodeId,
         target: Value,
         closure: Value,
         value: Value,
     ) -> Result<(), AdapterError> {
         if closure.tag() != ValueTag::Null {
-            self.start_callback_with_event(session, CallbackTarget::Node(node), closure, |heap| {
+            self.start_callback_with_event(CallbackTarget::Node(node), closure, |heap| {
                 let event = heap.alloc_dict()?;
                 for (i, (name, value)) in [("target", target), ("value", value)]
                     .into_iter()
@@ -415,7 +378,6 @@ impl SessionVm {
     // Task creation and node ownership follow the same path for every handler.
     fn start_callback_with_event(
         &mut self,
-        session: &mut Session,
         target: CallbackTarget,
         closure: Value,
         event: impl FnOnce(&mut aside_vm::Heap) -> Result<Value, AdapterError>,
@@ -427,7 +389,7 @@ impl SessionVm {
         };
         self.scheduler.start_callback(
             &mut self.vm,
-            session,
+            &mut self.reading,
             target,
             closure,
             argument.as_slice(),

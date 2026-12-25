@@ -1,4 +1,4 @@
-//! Session reading policy and portable read-content progress.
+//! Reading reading policy and portable read-content progress.
 use crate::{Completion, Interaction, SessionError};
 use std::{collections::HashSet, time::Duration};
 use crate::{DialogueInteraction, DialogueLine};
@@ -32,7 +32,7 @@ impl DisplayPage {
             .filter(|saved| saved.id == dialogue.lines()[index].id)
     }
 
-    /// Completion may retire the Session interaction before its final reveal
+    /// Completion may retire the Reading interaction before its final reveal
     /// reaches the screen. Earlier groups on this page are already settled.
     pub(crate) fn settle(&mut self, id: crate::InteractionId) -> &[DialogueLine] {
         let mut start = self.lines.len();
@@ -71,7 +71,7 @@ impl Default for HistoryLimits {
     }
 }
 
-impl crate::Session {
+impl crate::Reading {
     /// Retain at most the final `keep_last` recorded lines, preserving original
     /// group/line IDs even when the boundary cuts a group. Zero clears all.
     /// Display, input, read progress and previously saved records are independent.
@@ -178,10 +178,6 @@ impl ReadProgress {
     }
     pub fn contains(&self, content_id: &str) -> bool {
         self.ids.contains(content_id)
-    }
-    pub(crate) fn storage_bytes(&self) -> usize {
-        self.ids.capacity() * (std::mem::size_of::<String>() + 1)
-            + self.ids.iter().map(String::capacity).sum::<usize>()
     }
 }
 

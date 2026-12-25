@@ -1,23 +1,23 @@
 use super::{stage_driver::button, *};
 use reel_ui::stage::NodeKind;
 
-fn click(vm: &mut SessionVm, session: &mut Session, label: &str) {
-    assert!(vm.click(session, button(vm, label)).unwrap());
-    drive(vm, session, true);
+fn click(vm: &mut Session, label: &str) {
+    assert!(vm.click(button(vm, label)).unwrap());
+    drive(vm, true);
 }
-fn has_text(vm: &SessionVm, value: &str) -> bool {
+fn has_text(vm: &Session, value: &str) -> bool {
     vm.stage()
         .nodes()
         .any(|n| matches!(&n.kind, NodeKind::Text(s) if &**s == value))
 }
 
-fn drive(vm: &mut SessionVm, session: &mut Session, gc: bool) {
+fn drive(vm: &mut Session, gc: bool) {
     let budget = SessionBudget::Exact(instructions(23));
     for _ in 0..200_000 {
-        match vm.step(session, budget, || 0).unwrap() {
+        match vm.run_slice(&mut None, budget, || 0).unwrap() {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
                 let list = native_symbol(vm, ticket) == "reel::list";
-                dispatch_or_reject(vm, session, ticket, 8);
+                dispatch_or_reject(vm, ticket, 8);
                 if gc && list {
                     collect(vm);
                 }
@@ -26,11 +26,11 @@ fn drive(vm: &mut SessionVm, session: &mut Session, gc: bool) {
                 panic!("list fault: {:?}", vm.vm.delivery_fault(id).unwrap())
             }
             SessionStep::Vm(RunOutcome::ResourceBlocked(e)) => panic!("list resource: {e:?}"),
-            SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery(session).unwrap(),
+            SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery().unwrap(),
             SessionStep::Idle | SessionStep::Vm(RunOutcome::Waiting(_))
                 if !vm.has_runnable_tasks() =>
             {
-                vm.sync_stage(session).unwrap();
+                vm.sync_stage().unwrap();
                 return;
             }
             _ => {}
@@ -62,27 +62,27 @@ fn keys_preserve_nodes_local_state_and_callbacks_while_values_and_order_change()
         narrator("ready");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(source, false);
-    drive(&mut vm, &mut session, true);
+    let mut vm = models::prepared(source, false);
+    drive(&mut vm, true);
     let a = button(&vm, "0:A:0");
     let b = button(&vm, "1:B:0");
-    click(&mut vm, &mut session, "0:A:0");
-    click(&mut vm, &mut session, "replace");
+    click(&mut vm, "0:A:0");
+    click(&mut vm, "replace");
     assert_eq!(button(&vm, "1:Ay:1"), a);
     assert_eq!(button(&vm, "0:Bee:0"), b);
     assert!(has_text(&vm, "built 3, selected A"));
-    click(&mut vm, &mut session, "1:Ay:1");
+    click(&mut vm, "1:Ay:1");
     assert!(has_text(&vm, "built 3, selected Ay"));
-    click(&mut vm, &mut session, "field");
+    click(&mut vm, "field");
     assert_eq!(button(&vm, "0:B2:0"), b);
-    click(&mut vm, &mut session, "remove");
+    click(&mut vm, "remove");
     assert!(vm.stage().node(a).is_none());
     assert!(vm.stage().node(b).is_some());
-    assert!(!vm.click(&mut session, a).unwrap());
-    click(&mut vm, &mut session, "return");
+    assert!(!vm.click(a).unwrap());
+    click(&mut vm, "return");
     assert_ne!(button(&vm, "2:Again:0"), a);
     assert!(has_text(&vm, "built 4, selected Ay"));
-    stage_driver::revoke_and_drain(&mut vm, &mut session, 32, SliceBudget::default());
+    stage_driver::revoke_and_drain(&mut vm, 32, SliceBudget::default());
     collect(&mut vm);
     assert!(!vm.vm.heap().reactive_evaluating());
     assert!(vm.stage().nodes().next().is_none());
@@ -107,15 +107,15 @@ fn list_admission_is_readonly_unique_and_keeps_the_old_tree_on_factory_failure()
         narrator("ready");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(source, false);
-    drive(&mut vm, &mut session, true);
+    let mut vm = models::prepared(source, false);
+    drive(&mut vm, true);
     let root = vm.stage().root().unwrap();
     assert_eq!(
         vm.stage().node(root).unwrap().kind,
         NodeKind::Text("kept".into())
     );
     collect(&mut vm);
-    vm.sync_stage(&session).unwrap();
+    vm.sync_stage().unwrap();
     // Caught failed construction leaves no rooted native continuation.
     assert!(!vm.vm.heap().reactive_evaluating());
 }
@@ -135,15 +135,15 @@ fn nested_lists_follow_replacement_records_without_rebuilding_the_parent() {
         });
         narrator("ready");
     }"#;
-    let (mut session, mut vm) = models::prepared(source, true);
-    drive(&mut vm, &mut session, true);
+    let mut vm = models::prepared(source, true);
+    drive(&mut vm, true);
     let before = vm
         .stage()
         .nodes()
         .find(|n| n.kind == NodeKind::Text("old".into()))
         .unwrap()
         .id;
-    click(&mut vm, &mut session, "replace");
+    click(&mut vm, "replace");
     assert_eq!(
         vm.stage().node(before).unwrap().kind,
         NodeKind::Text("new".into())
@@ -165,18 +165,18 @@ fn large_reorder_builds_only_the_new_row_and_idle_has_no_list_work() {
         });
         narrator("ready");
     }"#;
-    let mut session = session();
+    let session = session();
     let story = source::compile_story(source, "list_cost", 1, "opening").unwrap();
     // This workload deliberately exceeds the embedding host's default object
     // budget. Give it an explicit budget, including all persistent row bindings.
     let mut limits = VmLimits::default();
     limits.heap.max_objects = 131_072;
     limits.heap.max_bytes = 256 << 20;
-    let mut vm = SessionVm::load(&session, story.program, limits).unwrap();
-    vm.start(&session, story.initializer).unwrap();
-    drive(&mut vm, &mut session, false);
-    vm.start(&session, story.entry).unwrap();
-    drive(&mut vm, &mut session, false);
+    let mut vm = Session::load(session, story.program, limits).unwrap();
+    vm.start(story.initializer).unwrap();
+    drive(&mut vm, false);
+    vm.start(story.entry).unwrap();
+    drive(&mut vm, false);
     let id = vm
         .stage()
         .nodes()
@@ -185,8 +185,8 @@ fn large_reorder_builds_only_the_new_row_and_idle_has_no_list_work() {
         .id;
     let control = button(&vm, "reverse");
     let start = std::time::Instant::now();
-    vm.click(&mut session, control).unwrap();
-    drive(&mut vm, &mut session, false);
+    vm.click(control).unwrap();
+    drive(&mut vm, false);
     eprintln!(
         "1000-row reorder + append (debug, VM/stage): {:?}",
         start.elapsed()
@@ -200,8 +200,8 @@ fn large_reorder_builds_only_the_new_row_and_idle_has_no_list_work() {
     let entries_before = vm.vm.stats().native_entries;
     for _ in 0..1000 {
         assert!(matches!(
-            vm.step(
-                &mut session,
+            vm.run_slice(
+                &mut None,
                 SessionBudget::Exact(SliceBudget::default()),
                 || 0
             )
@@ -235,13 +235,13 @@ fn deleting_a_row_cancels_its_waiting_callback_and_activity() {
         });
         narrator("ready");
     }"#;
-    let (mut session, mut vm) = models::prepared(source, false);
-    drive(&mut vm, &mut session, true);
-    click(&mut vm, &mut session, "working");
+    let mut vm = models::prepared(source, false);
+    drive(&mut vm, true);
+    click(&mut vm, "working");
     assert!(vm.activities_need_time());
-    click(&mut vm, &mut session, "remove");
-    activities::advance_clock(&mut vm, &session, 200., 1);
-    drive(&mut vm, &mut session, true);
+    click(&mut vm, "remove");
+    activities::advance_clock(&mut vm, 200., 1);
+    drive(&mut vm, true);
     assert!(!vm.activities_need_time());
     assert!(has_text(&vm, "not completed"));
     assert!(
@@ -261,12 +261,12 @@ fn cancelling_inside_a_row_factory_releases_candidates_and_native_roots() {
             child
         })));
     }"#;
-    let (mut session, mut vm) = models::prepared(source, false);
+    let mut vm = models::prepared(source, false);
     loop {
         if let SessionStep::Vm(RunOutcome::HostCall(ticket)) =
-            stage_driver::step_one_instruction(&mut vm, &mut session)
+            stage_driver::step_one_instruction(&mut vm)
         {
-            vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(1))
+            vm.dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(1))
                 .unwrap();
             collect(&mut vm);
             if vm
@@ -281,7 +281,7 @@ fn cancelling_inside_a_row_factory_releases_candidates_and_native_roots() {
         }
     }
     assert!(vm.stage().root().is_none());
-    stage_driver::revoke_and_drain(&mut vm, &mut session, 8, instructions(1));
+    stage_driver::revoke_and_drain(&mut vm, 8, instructions(1));
     collect(&mut vm);
     assert!(!vm.vm.heap().reactive_evaluating());
     assert!(vm.stage().nodes().next().is_none());
@@ -297,26 +297,26 @@ fn failed_reconciliation_preserves_mounted_children_and_reports_the_source() {
         });
         narrator("ready");
     }"#;
-    let (mut session, mut vm) = models::prepared(source, true);
-    drive(&mut vm, &mut session, true);
+    let mut vm = models::prepared(source, true);
+    drive(&mut vm, true);
     let before: Vec<_> = vm
         .stage()
         .nodes()
         .map(|n| (n.id, n.children.clone()))
         .collect();
     let duplicate = button(&vm, "duplicate");
-    vm.click(&mut session, duplicate).unwrap();
+    vm.click(duplicate).unwrap();
     loop {
         match vm
-            .step(
-                &mut session,
+            .run_slice(
+                &mut None,
                 SessionBudget::Exact(SliceBudget::default()),
                 || 0,
             )
             .unwrap()
         {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                dispatch_or_reject(&mut vm, &mut session, ticket, 1);
+                dispatch_or_reject(&mut vm, ticket, 1);
                 collect(&mut vm);
             }
             SessionStep::Vm(RunOutcome::Fault(id)) => {

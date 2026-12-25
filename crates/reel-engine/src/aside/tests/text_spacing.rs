@@ -47,8 +47,8 @@ fn text_spacing_updates_from_source_and_asb() {
 "#
     .replace("fn main()", "fn opening()");
 
-    let (mut session, mut vm) = models::prepared(&code, false);
-    models::drive(&mut vm, &mut session, true);
+    let mut vm = models::prepared(&code, false);
+    models::drive(&mut vm, true);
     let title = vm
         .stage()
         .nodes()
@@ -57,8 +57,8 @@ fn text_spacing_updates_from_source_and_asb() {
         .id;
     let tighter = stage_driver::button(&vm, "Tighter");
     assert_eq!(vm.stage().node(title).unwrap().props.letter_spacing, 2.);
-    assert!(vm.click(&mut session, tighter).unwrap());
-    models::drive(&mut vm, &mut session, true);
+    assert!(vm.click(tighter).unwrap());
+    models::drive(&mut vm, true);
     assert_eq!(vm.stage().node(title).unwrap().props.letter_spacing, 1.5);
 }
 
@@ -98,7 +98,7 @@ fn text_spacing_validates_bindings_from_source_and_asb() {
         narrator("ready");
     }
     "#;
-    let assert_spacing = |vm: &SessionVm, expected: (f64, f64)| {
+    let assert_spacing = |vm: &Session, expected: (f64, f64)| {
         for node in vm.stage().nodes() {
             let expected = match &node.kind {
                 NodeKind::Text(text) if *text == "default".into() => (0., 0.),
@@ -116,8 +116,8 @@ fn text_spacing_validates_bindings_from_source_and_asb() {
         }
     };
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
     assert_spacing(&vm, (-2., 6.));
     let button = vm
         .stage()
@@ -126,8 +126,8 @@ fn text_spacing_validates_bindings_from_source_and_asb() {
         .unwrap()
         .id;
     for expected in [(3.25, -4.5), (-2., 6.)] {
-        assert!(vm.click(&mut session, button).unwrap());
-        models::drive(&mut vm, &mut session, true);
+        assert!(vm.click(button).unwrap());
+        models::drive(&mut vm, true);
         assert_spacing(&vm, expected);
     }
 }

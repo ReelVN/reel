@@ -1,4 +1,4 @@
-//! Session queues share the VM heap budget, including replacement storage.
+//! Reading queues share the VM heap budget, including replacement storage.
 use super::AdapterError;
 use aside_vm::{Heap, HeapReservation};
 use std::{

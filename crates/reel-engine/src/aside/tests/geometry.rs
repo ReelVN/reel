@@ -2,7 +2,7 @@ use super::models::{drive, prepared};
 use super::*;
 use crate::aside::{GeometryReply, NodeGeometry};
 use reel_ui::stage::NodeKind;
-fn done(vm: &SessionVm) -> bool {
+fn done(vm: &Session) -> bool {
     vm.stage()
         .nodes()
         .any(|node| node.kind == NodeKind::Text("done".into()))
@@ -40,8 +40,8 @@ fn scroll_reveal_commits_accepted_offsets_and_starts_normal_activities() {
             viewport.add(text("done"));
         }}"#
         );
-        let (mut session, mut vm) = prepared(&source, true);
-        drive(&mut vm, &mut session, true);
+        let mut vm = prepared(&source, true);
+        drive(&mut vm, true);
         let query = vm.geometry_queries().next().unwrap().unwrap();
         assert_eq!(query.reveal_margins, Some([12., 8.]));
         let mut response = reply(query.sequence);
@@ -70,16 +70,16 @@ fn scroll_reveal_commits_accepted_offsets_and_starts_normal_activities() {
                 )
                 .unwrap();
         }
-        drive(&mut vm, &mut session, true);
+        drive(&mut vm, true);
         assert!(!done(&vm));
-        vm.accept_presentation(&session, query.sequence).unwrap();
-        drive(&mut vm, &mut session, true);
+        vm.accept_presentation(query.sequence).unwrap();
+        drive(&mut vm, true);
         assert!(done(&vm));
     }
 }
 #[test]
 fn geometry_results_wait_for_geometry_and_acceptance_and_are_readonly_and_reusable() {
-    let (mut session, mut vm) = prepared(
+    let mut vm = prepared(
         r#"use reel::types::{GeometryRequest,Presentation,Geometry,Bounds,Transform,Point};
             fn change_x(value){value.x=0;}
             fn inspect(g:Geometry,b:Bounds,t:Transform,p:Point)->float{g.width+b.x+t.tx+p.y}
@@ -108,16 +108,16 @@ fn geometry_results_wait_for_geometry_and_acceptance_and_are_readonly_and_reusab
         }"#,
         false,
     );
-    drive(&mut vm, &mut session, true);
+    drive(&mut vm, true);
     collect(&mut vm);
     let sequence = vm.geometry_queries().next().unwrap().unwrap().sequence;
-    vm.accept_presentation(&session, sequence).unwrap();
-    drive(&mut vm, &mut session, true);
+    vm.accept_presentation(sequence).unwrap();
+    drive(&mut vm, true);
     assert!(!done(&vm), "watermark alone cannot invent geometry");
     let identity = vm.stage().identity().clone();
     vm.accept_geometry(&identity, &[reply(sequence + 1)])
         .unwrap();
-    drive(&mut vm, &mut session, true);
+    drive(&mut vm, true);
     assert!(!done(&vm));
     vm.accept_geometry(&identity, &[reply(sequence)]).unwrap();
     assert!(
@@ -127,7 +127,7 @@ fn geometry_results_wait_for_geometry_and_acceptance_and_are_readonly_and_reusab
     let mut later = reply(sequence);
     later.geometry.as_mut().unwrap().width = 99.;
     vm.accept_geometry(&identity, &[later]).unwrap();
-    drive(&mut vm, &mut session, true);
+    drive(&mut vm, true);
     assert!(done(&vm));
     collect(&mut vm);
     assert!(vm.geometry_queries().next().is_none());
@@ -150,17 +150,17 @@ fn geometry_guards_cancel_without_a_frame_and_unavailable_rejects() {
                 if !cancelled{{throw "guard did not cancel";}}stage.replace(text("done"));
             }}"#
         );
-        let (mut session, mut vm) = prepared(&code, false);
-        drive(&mut vm, &mut session, true);
+        let mut vm = prepared(&code, false);
+        drive(&mut vm, true);
         assert!(done(&vm), "{action}");
     }
-    let (mut session, mut vm) = prepared(
+    let mut vm = prepared(
         r#"fn opening(){let target=stack();stage.replace(target);
             let mut rejected=false;try{await stage.geometry(target);}catch e{rejected=e.code=="GeometryUnavailable";}
             if !rejected{throw "wrong unavailable error";}stage.replace(text("done"));}"#,
         false,
     );
-    drive(&mut vm, &mut session, true);
+    drive(&mut vm, true);
     let sequence = vm.geometry_queries().next().unwrap().unwrap().sequence;
     let identity = vm.stage().identity().clone();
     vm.accept_geometry(
@@ -171,39 +171,39 @@ fn geometry_guards_cancel_without_a_frame_and_unavailable_rejects() {
         }],
     )
     .unwrap();
-    vm.accept_presentation(&session, sequence).unwrap();
-    drive(&mut vm, &mut session, true);
+    vm.accept_presentation(sequence).unwrap();
+    drive(&mut vm, true);
     assert!(done(&vm));
 }
 #[test]
 fn geometry_wait_ignores_replies_from_a_different_stage() {
-    let (mut session, mut vm) = prepared(
+    let mut vm = prepared(
         r#"fn opening(){let target=stack();stage.replace(target);
             let g=await stage.geometry(target);if g.width!=20 || g.text_end.x!=25{throw "geometry changed";}stage.replace(text("done"));}"#,
         false,
     );
-    drive(&mut vm, &mut session, true);
+    drive(&mut vm, true);
     let other = reel_ui::stage::StageIdentity::default();
     let sequence = vm.geometry_queries().next().unwrap().unwrap().sequence;
     vm.accept_geometry(&other, &[reply(sequence)]).unwrap();
-    vm.accept_presentation(&session, sequence).unwrap();
-    drive(&mut vm, &mut session, true);
+    vm.accept_presentation(sequence).unwrap();
+    drive(&mut vm, true);
     assert!(!done(&vm));
     let identity = vm.stage().identity().clone();
     vm.accept_geometry(&identity, &[reply(sequence)]).unwrap();
-    vm.accept_presentation(&session, sequence).unwrap();
-    drive(&mut vm, &mut session, true);
+    vm.accept_presentation(sequence).unwrap();
+    drive(&mut vm, true);
     assert!(done(&vm));
 }
 
 #[test]
 fn geometry_frame_payload_is_charged_until_the_frame_is_released() {
-    let (mut session, mut vm) = prepared(
+    let mut vm = prepared(
         r#"fn opening(){let target=stack();stage.replace(target);
         let mut i=0;while i<20{stage.geometry(target);i+=1;}narrator("waiting");}"#,
         true,
     );
-    drive(&mut vm, &mut session, true);
+    drive(&mut vm, true);
     let usage = vm.vm.heap().budget_usage();
     let before = usage.charged_bytes();
     let replies = vm
@@ -224,7 +224,7 @@ fn geometry_frame_payload_is_charged_until_the_frame_is_released() {
 
 #[test]
 fn geometry_terminal_result_survives_target_retirement() {
-    let (mut session, mut vm) = prepared(
+    let mut vm = prepared(
         r#"use reel::types::{GeometryRequest,Geometry,Bounds,Transform,Point};
         fn opening(){let target=stack();stage.replace(target);
         let request=stage.geometry(target);let first=await request;target.remove();narrator("retired");
@@ -234,20 +234,20 @@ fn geometry_terminal_result_survives_target_retirement() {
         stage.replace(text("done"));}"#,
         true,
     );
-    drive(&mut vm, &mut session, true);
+    drive(&mut vm, true);
     let sequence = vm.geometry_queries().next().unwrap().unwrap().sequence;
     let identity = vm.stage().identity().clone();
     vm.accept_geometry(&identity, &[reply(sequence)]).unwrap();
-    vm.accept_presentation(&session, sequence).unwrap();
-    drive(&mut vm, &mut session, true);
+    vm.accept_presentation(sequence).unwrap();
+    drive(&mut vm, true);
     collect(&mut vm);
     assert!(vm.geometry_queries().next().is_none());
-    let interaction = session.view().interaction.unwrap().id();
+    let interaction = vm.reading.view().interaction.unwrap().id();
     for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(interaction))
+        vm.reading
+            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(interaction))
             .unwrap();
     }
-    drive(&mut vm, &mut session, true);
+    drive(&mut vm, true);
     assert!(done(&vm));
 }

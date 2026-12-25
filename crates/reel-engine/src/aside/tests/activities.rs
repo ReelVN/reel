@@ -16,15 +16,15 @@ fn repeating_tracks_keep_their_phase_without_extra_frame_requests() {
         repeat(keyframes(actor, [(0, {y: 0}), (0.008, {y: 8})])).run();
         narrator("waiting");
     }"#;
-    let (mut session, mut vm) = models::prepared(code, true);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(code, true);
+    models::drive(&mut vm, false);
     assert_eq!(
         vm.activities_poll_after(),
         Some(std::time::Duration::from_nanos(16_666_667))
     );
     assert_eq!(vm.activities_deadline_after(), None);
-    advance_clock(&mut vm, &session, 0.017, 1);
-    vm.sync_stage(&session).unwrap();
+    advance_clock(&mut vm, 0.017, 1);
+    vm.sync_stage().unwrap();
     let actor = vm.stage().node(vm.stage().root().unwrap()).unwrap();
     assert!((actor.props.x - 3.).abs() < 1e-6, "x = {}", actor.props.x);
     assert!((actor.props.y - 1.).abs() < 1e-6, "y = {}", actor.props.y);
@@ -51,22 +51,22 @@ fn initially_paused_activity_samples_current_state_on_first_activation() {
         narrator("done");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(source, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(source, false);
+    models::drive(&mut vm, false);
     let allocations = vm.vm.heap().stats().chunk_allocations;
     for i in 1..=120 {
-        advance_clock(&mut vm, &session, i as f64 / 60., 64);
+        advance_clock(&mut vm, i as f64 / 60., 64);
     }
     assert_eq!(vm.vm.heap().stats().chunk_allocations, allocations);
     let node = vm.stage().root().unwrap();
-    vm.sync_stage(&session).unwrap();
+    vm.sync_stage().unwrap();
     assert_eq!(vm.stage().node(node).unwrap().props.x, 20.);
-    advance_dialogue(&mut vm, &mut session);
-    advance_clock(&mut vm, &session, 2.5, 64);
-    advance_dialogue(&mut vm, &mut session);
-    advance_clock(&mut vm, &session, 3., 64);
-    advance_dialogue(&mut vm, &mut session);
-    assert!(matches!(session.view().interaction,
+    advance_dialogue(&mut vm);
+    advance_clock(&mut vm, 2.5, 64);
+    advance_dialogue(&mut vm);
+    advance_clock(&mut vm, 3., 64);
+    advance_dialogue(&mut vm);
+    assert!(matches!(vm.reading.view().interaction,
             Some(crate::InteractionView::Dialogue(d)) if d.text()=="done"));
     assert!(!vm.activities_need_time());
 }
@@ -103,9 +103,9 @@ fn initially_paused_actions_defer_zero_duration_and_preserve_controls() {
         narrator("done");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(source, false);
-    models::drive(&mut vm, &mut session, false);
-    assert!(matches!(session.view().interaction,
+    let mut vm = models::prepared(source, false);
+    models::drive(&mut vm, false);
+    assert!(matches!(vm.reading.view().interaction,
             Some(crate::InteractionView::Dialogue(d)) if d.text()=="done"));
     assert!(!vm.activities_need_time());
 }
@@ -137,9 +137,9 @@ fn observable_clock_coalesces_deadlines_and_keeps_activity_ownership() {
         if !cancelled { throw "owner cancellation"; }
     }"#;
 
-    let (mut session, mut vm) = models::prepared(source, false);
-    models::drive(&mut vm, &mut session, false);
-    let position = |vm: &SessionVm| {
+    let mut vm = models::prepared(source, false);
+    models::drive(&mut vm, false);
+    let position = |vm: &Session| {
         let node = vm
             .stage()
             .nodes()
@@ -151,37 +151,37 @@ fn observable_clock_coalesces_deadlines_and_keeps_activity_ownership() {
     assert_eq!(vm.activities_poll_after(), Some(Duration::from_secs(60)));
     assert!(vm.continuous_time_pending());
     let allocations = vm.vm.heap().stats().chunk_allocations;
-    advance_clock(&mut vm, &session, 59., 1);
+    advance_clock(&mut vm, 59., 1);
     assert_eq!(vm.vm.heap().stats().chunk_allocations, allocations);
     assert_eq!(vm.activities_poll_after(), Some(Duration::from_secs(1)));
-    let work = advance_clock(&mut vm, &session, 60_000_000., 1);
+    let work = advance_clock(&mut vm, 60_000_000., 1);
     assert!(
         work.work < 40,
         "a million missed ticks must be coalesced: {work:?}"
     );
     assert_eq!(vm.vm.heap().stats().chunk_allocations, allocations);
-    models::drive(&mut vm, &mut session, false);
+    models::drive(&mut vm, false);
     assert_eq!(position(&vm), (1_000_000., 60_000_000.));
-    advance_dialogue(&mut vm, &mut session);
+    advance_dialogue(&mut vm);
     assert_eq!(vm.activities_poll_after(), None);
     assert!(
         !vm.continuous_time_pending(),
         "paused clocks have no sampling event"
     );
-    advance_clock(&mut vm, &session, 60_000_030., 1);
-    advance_dialogue(&mut vm, &mut session);
+    advance_clock(&mut vm, 60_000_030., 1);
+    advance_dialogue(&mut vm);
     assert_eq!(vm.activities_poll_after(), Some(Duration::from_secs(60)));
     assert!(vm.continuous_time_pending());
-    advance_clock(&mut vm, &session, 60_000_090., 1);
-    models::drive(&mut vm, &mut session, false);
+    advance_clock(&mut vm, 60_000_090., 1);
+    models::drive(&mut vm, false);
     assert_eq!(position(&vm), (1_000_001., 60_000_060.));
-    let id = session.view().interaction.unwrap().id();
+    let id = vm.reading.view().interaction.unwrap().id();
     for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+        vm.reading
+            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
             .unwrap();
     }
-    models::drive(&mut vm, &mut session, false);
+    models::drive(&mut vm, false);
     assert!(!vm.activities_need_time());
     assert!(!vm.activities.has_active());
     assert!(!vm.continuous_time_pending());
@@ -221,40 +221,40 @@ fn clock_ticks_index_and_slice_through_pause_resume_and_stop() {
         check(timer, 4);
         narrator("done");
     }"#;
-    let shown = |vm: &SessionVm, value: &str| {
+    let shown = |vm: &Session, value: &str| {
         assert!(vm.stage().nodes().any(
             |node| matches!(&node.kind, reel_ui::stage::NodeKind::Text(text) if text.as_ref() == value)
         ));
     };
 
-    let (mut session, mut vm) = models::prepared(source, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(source, false);
+    models::drive(&mut vm, false);
     shown(&vm, "");
-    advance_clock(&mut vm, &session, 0.625, 1);
-    advance_dialogue(&mut vm, &mut session);
+    advance_clock(&mut vm, 0.625, 1);
+    advance_dialogue(&mut vm);
     shown(&vm, "雪a");
-    advance_clock(&mut vm, &session, 0.875, 1);
-    advance_dialogue(&mut vm, &mut session);
+    advance_clock(&mut vm, 0.875, 1);
+    advance_dialogue(&mut vm);
     shown(&vm, "雪a🙂");
     assert_eq!(vm.activities_poll_after(), None);
-    advance_clock(&mut vm, &session, 10.875, 1);
-    models::drive(&mut vm, &mut session, false);
+    advance_clock(&mut vm, 10.875, 1);
+    models::drive(&mut vm, false);
     shown(&vm, "雪a🙂");
-    advance_dialogue(&mut vm, &mut session);
+    advance_dialogue(&mut vm);
     assert_eq!(vm.activities_poll_after(), Some(Duration::from_millis(125)));
-    advance_clock(&mut vm, &session, 11., 1);
-    advance_dialogue(&mut vm, &mut session);
+    advance_clock(&mut vm, 11., 1);
+    advance_dialogue(&mut vm);
     shown(&vm, "雪a🙂b");
     assert!(!vm.activities_need_time());
-    advance_clock(&mut vm, &session, 100., 1);
-    advance_dialogue(&mut vm, &mut session);
-    assert!(matches!(session.view().interaction,
+    advance_clock(&mut vm, 100., 1);
+    advance_dialogue(&mut vm);
+    assert!(matches!(vm.reading.view().interaction,
             Some(crate::InteractionView::Dialogue(dialogue)) if dialogue.text() == "done"));
 }
 
 #[test]
 fn clock_rejects_tick_count_overflow_before_publishing() {
-    let (mut session, mut vm) = models::prepared(
+    let mut vm = models::prepared(
         r#"fn opening() {
             let timer = clock(interval: 1e-20);
             stage.replace(text("clock", x: bind(timer.ticks), y: bind(timer.elapsed)));
@@ -262,21 +262,21 @@ fn clock_rejects_tick_count_overflow_before_publishing() {
         }"#,
         false,
     );
-    models::drive(&mut vm, &mut session, false);
+    models::drive(&mut vm, false);
     assert!(matches!(
-        vm.advance_time(&session, 1., 256),
+        vm.advance_time(1., 256),
         Err(AdapterError::Input("clock tick count overflow"))
     ));
-    vm.sync_stage(&session).unwrap();
+    vm.sync_stage().unwrap();
     let node = vm.stage().node(vm.stage().root().unwrap()).unwrap();
     assert_eq!((node.props.x, node.props.y), (0., 0.));
 }
 
-fn drive(vm: &mut SessionVm, session: &mut Session) -> RunOutcome {
+fn drive(vm: &mut Session) -> RunOutcome {
     loop {
-        match next(vm, session) {
+        match next(vm) {
             RunOutcome::HostCall(ticket) => {
-                dispatch_or_reject(vm, session, ticket, 256);
+                dispatch_or_reject(vm, ticket, 256);
             }
             RunOutcome::Fault(id) => {
                 let fault = vm.vm.delivery_fault(id).unwrap().unwrap();
@@ -289,8 +289,12 @@ fn drive(vm: &mut SessionVm, session: &mut Session) -> RunOutcome {
             other => {
                 while vm.activities_pending() {
                     assert!(matches!(
-                        vm.step(session, SessionBudget::Exact(SliceBudget::default()), || 0)
-                            .unwrap(),
+                        vm.run_slice(
+                            &mut None,
+                            SessionBudget::Exact(SliceBudget::default()),
+                            || 0
+                        )
+                        .unwrap(),
                         SessionStep::Progress
                     ));
                 }
@@ -299,15 +303,15 @@ fn drive(vm: &mut SessionVm, session: &mut Session) -> RunOutcome {
         }
     }
 }
-pub(super) fn advance_dialogue(vm: &mut SessionVm, session: &mut Session) {
-    reveal_and_advance(session);
-    assert!(matches!(drive(vm, session), RunOutcome::Waiting(_)));
+pub(super) fn advance_dialogue(vm: &mut Session) {
+    reveal_and_advance(&mut vm.reading);
+    assert!(matches!(drive(vm), RunOutcome::Waiting(_)));
 }
 
 #[test]
 fn delays_share_composition_controls_and_sleep_until_their_deadline() {
     use std::time::Duration;
-    let (mut session, mut vm) = setup(
+    let mut vm = setup(
         r#"fn opening() {
         let node = text("timed"); stage.replace(node);
         let mut rejected = false;
@@ -332,20 +336,17 @@ fn delays_share_composition_controls_and_sleep_until_their_deadline() {
     }"#,
         Context::Ordinary,
     );
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Waiting(_)
-    ));
+    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
     assert_eq!(vm.activities_poll_after(), Some(Duration::from_secs(1)));
     assert!(
         !vm.continuous_time_pending(),
         "the initial delay is a pure deadline"
     );
     let chunks = vm.vm.heap().stats().chunk_allocations;
-    assert!(!advance_clock(&mut vm, &session, 0.5, 1).woke);
+    assert!(!advance_clock(&mut vm, 0.5, 1).woke);
     assert_eq!(vm.vm.heap().stats().chunk_allocations, chunks);
     assert_eq!(vm.activities_poll_after(), Some(Duration::from_millis(500)));
-    advance_clock(&mut vm, &session, 1.25, 1);
+    advance_clock(&mut vm, 1.25, 1);
     assert_eq!(
         vm.stage().node(vm.stage().root().unwrap()).unwrap().props.x,
         0.,
@@ -359,24 +360,16 @@ fn delays_share_composition_controls_and_sleep_until_their_deadline() {
         vm.continuous_time_pending(),
         "the following tween samples continuously"
     );
-    advance_clock(&mut vm, &session, 1.5, 1);
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Returned(_)
-    ));
-    assert_eq!(vm.retain_return(&session).unwrap().as_bool(), Some(true));
+    advance_clock(&mut vm, 1.5, 1);
+    assert!(matches!(drive(&mut vm), RunOutcome::Returned(_)));
+    assert_eq!(returned(&mut vm).as_bool(), Some(true));
     assert_eq!(vm.activities_poll_after(), None);
 }
 
-pub(super) fn advance_clock(
-    vm: &mut SessionVm,
-    session: &Session,
-    seconds: f64,
-    budget: u32,
-) -> ActivityProgress {
+pub(super) fn advance_clock(vm: &mut Session, seconds: f64, budget: u32) -> ActivityProgress {
     let mut total = ActivityProgress::default();
     for _ in 0..100_000 {
-        let progress = vm.advance_time(session, seconds, budget).unwrap();
+        let progress = vm.advance_time(seconds, budget).unwrap();
         assert!(progress.work <= budget);
         total.work += progress.work;
         total.woke |= progress.woke;
@@ -403,15 +396,12 @@ fn image_warp_tweens_share_offsets_and_reject_invalid_geometry() {
         narrator("ordinary image");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Waiting(_)
-    ));
+    let mut vm = models::prepared(code, false);
+    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
     let mut offsets = None;
     for step in 1..4 {
-        advance_clock(&mut vm, &session, f64::from(step) / 2., 1);
-        vm.sync_stage(&session).unwrap();
+        advance_clock(&mut vm, f64::from(step) / 2., 1);
+        vm.sync_stage().unwrap();
         let node = vm.stage().node(vm.stage().root().unwrap()).unwrap();
         let reel_ui::stage::NodeKind::Image {
             warp: Some(grid), ..
@@ -425,12 +415,9 @@ fn image_warp_tweens_share_offsets_and_reject_invalid_geometry() {
         assert!(std::ptr::eq(first.as_ptr(), grid.offsets.as_ptr()));
         assert_eq!(vm.stage.projection_pool.usage().tickets, 1);
     }
-    advance_clock(&mut vm, &session, 2., 1);
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Waiting(_)
-    ));
-    vm.sync_stage(&session).unwrap();
+    advance_clock(&mut vm, 2., 1);
+    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
+    vm.sync_stage().unwrap();
     let node = vm.stage().node(vm.stage().root().unwrap()).unwrap();
     assert!(matches!(
         &node.kind,
@@ -452,20 +439,13 @@ fn author_tween_await_clock_projection_and_steady_heap_cost() {
         if await action.run() != "Completed" { throw "reuse"; }
         true
     }"#;
-    let (mut session, mut vm) = setup(code, Context::Ordinary);
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Waiting(_)
-    ));
+    let mut vm = setup(code, Context::Ordinary);
+    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
     collect(&mut vm);
     let chunks = vm.vm.heap().stats().chunk_allocations;
     let started = std::time::Instant::now();
     for step in 1..=256 {
-        assert!(
-            !vm.advance_time(&session, step as f64 / 256., 64)
-                .unwrap()
-                .woke
-        );
+        assert!(!vm.advance_time(step as f64 / 256., 64).unwrap().woke);
     }
     assert_eq!(
         vm.vm.heap().stats().chunk_allocations,
@@ -476,23 +456,17 @@ fn author_tween_await_clock_projection_and_steady_heap_cost() {
         "256 tween updates: {:?}, 0 VM payload chunk allocations",
         started.elapsed()
     );
-    vm.sync_stage(&session).unwrap();
+    vm.sync_stage().unwrap();
     let node = vm.stage().node(vm.stage().root().unwrap()).unwrap();
     assert_eq!(
         (node.props.x, node.props.opacity, node.props.rotation),
         (120., 0.5, 180.)
     );
-    assert!(vm.advance_time(&session, 2., 64).unwrap().woke);
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Waiting(_)
-    ));
-    assert!(vm.advance_time(&session, 4., 64).unwrap().woke);
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Returned(_)
-    ));
-    assert_eq!(vm.retain_return(&session).unwrap().as_bool(), Some(true));
+    assert!(vm.advance_time(2., 64).unwrap().woke);
+    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
+    assert!(vm.advance_time(4., 64).unwrap().woke);
+    assert!(matches!(drive(&mut vm), RunOutcome::Returned(_)));
+    assert_eq!(returned(&mut vm).as_bool(), Some(true));
     assert!(!vm.activities_need_time());
 }
 
@@ -506,16 +480,16 @@ fn quadratic_curves_keep_distinct_midpoints_and_exact_endpoints() {
         }
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, false);
     let allocations = vm.vm.heap().stats().chunk_allocations;
     for (time, expected) in [
         (0.25, [6.25, 43.75, 12.5]),
         (0.75, [56.25, 93.75, 87.5]),
         (1., [100.; 3]),
     ] {
-        advance_clock(&mut vm, &session, time, 32);
-        vm.sync_stage(&session).unwrap();
+        advance_clock(&mut vm, time, 32);
+        vm.sync_stage().unwrap();
         for (curve, expected) in ["quad_in", "quad_out", "quad_in_out"]
             .into_iter()
             .zip(expected)
@@ -577,23 +551,20 @@ fn activity_controls_takeover_direct_writes_and_retirement() {
         if !cancelled { throw "retirement"; }
         true
     }"#;
-    let (mut session, mut vm) = setup(code, Context::Ordinary);
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Waiting(_)
-    ));
+    let mut vm = setup(code, Context::Ordinary);
+    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
     assert!(!vm.activities_need_time());
-    assert!(!vm.advance_time(&session, 100., 64).unwrap().woke);
-    advance_dialogue(&mut vm, &mut session);
+    assert!(!vm.advance_time(100., 64).unwrap().woke);
+    advance_dialogue(&mut vm);
     assert!(vm.activities_need_time());
-    vm.advance_time(&session, 100.5, 64).unwrap();
-    reveal_and_advance(&mut session);
-    let outcome = drive(&mut vm, &mut session);
+    vm.advance_time(100.5, 64).unwrap();
+    reveal_and_advance(&mut vm.reading);
+    let outcome = drive(&mut vm);
     if let RunOutcome::Fault(id) = outcome {
         panic!("{:?}", vm.vm.delivery_fault(id));
     }
     assert!(matches!(outcome, RunOutcome::Returned(_)), "{outcome:?}");
-    assert_eq!(vm.retain_return(&session).unwrap().as_bool(), Some(true));
+    assert_eq!(returned(&mut vm).as_bool(), Some(true));
     assert!(!vm.activities_need_time());
 }
 
@@ -612,21 +583,18 @@ fn many_activities_use_bounded_time_slices_and_release_terminal_graphs() {
         for node in nodes { if node.y != 100 { throw "partial frame"; } }
         true
     }"#;
-    let (mut session, mut vm) = setup(code, Context::Ordinary);
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Waiting(_)
-    ));
+    let mut vm = setup(code, Context::Ordinary);
+    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
     collect(&mut vm);
     let roots = vm.vm.heap().stats().roots;
     let chunks = vm.vm.heap().stats().chunk_allocations;
-    let first = vm.advance_time(&session, 1., 1).unwrap();
+    let first = vm.advance_time(1., 1).unwrap();
     assert_eq!(first.work, 1);
     assert!(first.pending);
     // A time pass is sampled once, even when the host clock advances between slices.
     let mut work = first.work;
     loop {
-        let step = vm.advance_time(&session, 1.5, 7).unwrap();
+        let step = vm.advance_time(1.5, 7).unwrap();
         assert!(step.work <= 7);
         work += step.work;
         if !step.pending {
@@ -637,7 +605,7 @@ fn many_activities_use_bounded_time_slices_and_release_terminal_graphs() {
         (160..=168).contains(&work),
         "one sample per graph node when hosts haven't changed: {work}"
     );
-    vm.sync_stage(&session).unwrap();
+    vm.sync_stage().unwrap();
     for node in vm
         .stage()
         .nodes()
@@ -646,10 +614,10 @@ fn many_activities_use_bounded_time_slices_and_release_terminal_graphs() {
         assert_eq!(node.props.y, 50.);
     }
     assert_eq!(vm.vm.heap().stats().chunk_allocations, chunks);
-    assert!(vm.advance_time(&session, 1.4, 1).is_err());
+    assert!(vm.advance_time(1.4, 1).is_err());
     let mut woke = false;
     loop {
-        let step = vm.advance_time(&session, 2., 7).unwrap();
+        let step = vm.advance_time(2., 7).unwrap();
         woke |= step.woke;
         if !step.pending {
             break;
@@ -658,11 +626,8 @@ fn many_activities_use_bounded_time_slices_and_release_terminal_graphs() {
     assert!(woke);
     assert!(!vm.activities_need_time());
     assert!(vm.vm.heap().stats().roots < roots);
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Returned(_)
-    ));
-    assert_eq!(vm.retain_return(&session).unwrap().as_bool(), Some(true));
+    assert!(matches!(drive(&mut vm), RunOutcome::Returned(_)));
+    assert_eq!(returned(&mut vm).as_bool(), Some(true));
 }
 
 #[test]
@@ -682,16 +647,13 @@ fn a_long_sequence_samples_only_its_scheduled_leaf() {
         if !cancelled { throw "future retirement did not cancel the sequence"; }
         narrator("cancelled");
     }"#;
-    let (mut session, mut vm) = setup(source, Context::Ordinary);
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Waiting(_)
-    ));
-    let step = advance_clock(&mut vm, &session, 1., 1);
+    let mut vm = setup(source, Context::Ordinary);
+    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
+    let step = advance_clock(&mut vm, 1., 1);
     assert!(step.work <= 4, "future leaves were visited: {}", step.work);
-    advance_dialogue(&mut vm, &mut session);
+    advance_dialogue(&mut vm);
     assert!(matches!(
-        session.view().interaction,
+        vm.reading.view().interaction,
         Some(crate::InteractionView::Dialogue(dialogue)) if dialogue.text() == "cancelled"
     ));
 }
@@ -713,22 +675,19 @@ fn composition_large_and_small_clock_steps_agree_on_delayed_takeover() {
         true
     }"#;
     for times in [&[1.5][..], &[0.25, 0.5, 1., 1.25, 1.5][..]] {
-        let (mut session, mut vm) = setup(source, Context::Ordinary);
-        assert!(matches!(
-            drive(&mut vm, &mut session),
-            RunOutcome::Waiting(_)
-        ));
+        let mut vm = setup(source, Context::Ordinary);
+        assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
         for &time in times {
-            advance_clock(&mut vm, &session, time, 1);
+            advance_clock(&mut vm, time, 1);
             collect(&mut vm);
         }
-        vm.sync_stage(&session).unwrap();
+        vm.sync_stage().unwrap();
         let props = &vm.stage().node(vm.stage().root().unwrap()).unwrap().props;
         assert_eq!((props.x, props.y), (125., 10.));
-        assert!(advance_clock(&mut vm, &session, 2., 1).woke);
-        let outcome = drive(&mut vm, &mut session);
+        assert!(advance_clock(&mut vm, 2., 1).woke);
+        let outcome = drive(&mut vm);
         assert!(matches!(outcome, RunOutcome::Returned(_)), "{outcome:?}");
-        assert_eq!(vm.retain_return(&session).unwrap().as_bool(), Some(true));
+        assert_eq!(returned(&mut vm).as_bool(), Some(true));
     }
 }
 
@@ -776,14 +735,14 @@ fn composed_controls_conflicts_empty_actions_and_failure_terminate_whole_roots()
         if !failed || node.x == 999 || node.y != 30 { throw "segment failure"; }
         true
     }"#;
-    let (mut session, mut vm) = setup(source, Context::Ordinary);
-    let outcome = drive(&mut vm, &mut session);
+    let mut vm = setup(source, Context::Ordinary);
+    let outcome = drive(&mut vm);
     assert!(matches!(outcome, RunOutcome::Waiting(_)), "{outcome:?}");
-    assert!(advance_clock(&mut vm, &session, 1., 1).woke);
-    let outcome = drive(&mut vm, &mut session);
+    assert!(advance_clock(&mut vm, 1., 1).woke);
+    let outcome = drive(&mut vm);
     assert!(matches!(outcome, RunOutcome::Returned(_)), "{outcome:?}");
     assert!(!vm.activities.has_active());
-    assert_eq!(vm.retain_return(&session).unwrap().as_bool(), Some(true));
+    assert_eq!(returned(&mut vm).as_bool(), Some(true));
 }
 
 #[test]
@@ -802,15 +761,12 @@ fn nested_loops_reuse_the_graph_and_pause_the_whole_timeline() {
         if await activity != "Stopped" { throw "stop loop"; }
         true
     }"#;
-    let (mut session, mut vm) = setup(source, Context::Ordinary);
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Waiting(_)
-    ));
+    let mut vm = setup(source, Context::Ordinary);
+    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
     collect(&mut vm);
     let before = vm.vm.heap().stats();
     for step in 1..=128 {
-        advance_clock(&mut vm, &session, step as f64 / 8., 3);
+        advance_clock(&mut vm, step as f64 / 8., 3);
         if step % 8 == 0 {
             collect(&mut vm);
         }
@@ -821,28 +777,25 @@ fn nested_loops_reuse_the_graph_and_pause_the_whole_timeline() {
         "loops allocate no VM payload chunks"
     );
     assert_eq!(after.live_objects, before.live_objects);
-    advance_clock(&mut vm, &session, 16.25, 1);
-    advance_dialogue(&mut vm, &mut session);
+    advance_clock(&mut vm, 16.25, 1);
+    advance_dialogue(&mut vm);
     assert!(!vm.activities_need_time());
-    advance_clock(&mut vm, &session, 30., 1);
-    vm.sync_stage(&session).unwrap();
+    advance_clock(&mut vm, 30., 1);
+    vm.sync_stage().unwrap();
     assert_eq!(
         vm.stage().node(vm.stage().root().unwrap()).unwrap().props.x,
         5.
     );
-    advance_dialogue(&mut vm, &mut session);
-    advance_clock(&mut vm, &session, 30.25, 1);
-    vm.sync_stage(&session).unwrap();
+    advance_dialogue(&mut vm);
+    advance_clock(&mut vm, 30.25, 1);
+    vm.sync_stage().unwrap();
     assert_eq!(
         vm.stage().node(vm.stage().root().unwrap()).unwrap().props.x,
         10.
     );
-    reveal_and_advance(&mut session);
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Returned(_)
-    ));
-    assert_eq!(vm.retain_return(&session).unwrap().as_bool(), Some(true));
+    reveal_and_advance(&mut vm.reading);
+    assert!(matches!(drive(&mut vm), RunOutcome::Returned(_)));
+    assert_eq!(returned(&mut vm).as_bool(), Some(true));
 }
 
 #[test]
@@ -855,13 +808,13 @@ fn deep_graph_admission_and_execution_survive_gc_between_every_work_slice() {
         if await action.run() != "Completed" || node.x != 10 { throw "deep graph"; }
         true
     }"#;
-    let (mut session, mut vm) = setup(source, Context::Ordinary);
+    let mut vm = setup(source, Context::Ordinary);
     let mut slices = 0;
     loop {
-        match next(&mut vm, &mut session) {
+        match next(&mut vm) {
             RunOutcome::HostCall(ticket) => {
                 let dispatch = vm
-                    .dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(1))
+                    .dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(1))
                     .unwrap();
                 if matches!(dispatch, NativeDispatch::Decoding { .. }) {
                     slices += 1;
@@ -879,7 +832,7 @@ fn deep_graph_admission_and_execution_survive_gc_between_every_work_slice() {
     }
     let mut woke = false;
     for _ in 0..10_000 {
-        let progress = vm.advance_time(&session, 1., 1).unwrap();
+        let progress = vm.advance_time(1., 1).unwrap();
         collect(&mut vm);
         woke |= progress.woke;
         if !progress.pending {
@@ -887,11 +840,8 @@ fn deep_graph_admission_and_execution_survive_gc_between_every_work_slice() {
         }
     }
     assert!(woke);
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Returned(_)
-    ));
-    assert_eq!(vm.retain_return(&session).unwrap().as_bool(), Some(true));
+    assert!(matches!(drive(&mut vm), RunOutcome::Returned(_)));
+    assert_eq!(returned(&mut vm).as_bool(), Some(true));
 }
 
 #[test]
@@ -935,18 +885,12 @@ fn bound_animation_sources_share_claims_and_release_old_connections() {
         if !failed || limit.value != 10 || panel.width != 10 { throw "failed animation transaction"; }
         true
     }"#;
-    let (mut session, mut vm) = setup(code, Context::Ordinary);
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Waiting(_)
-    ));
+    let mut vm = setup(code, Context::Ordinary);
+    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
     collect(&mut vm);
-    advance_clock(&mut vm, &session, 0.5, 7);
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Returned(_)
-    ));
-    assert_eq!(vm.retain_return(&session).unwrap().as_bool(), Some(true));
+    advance_clock(&mut vm, 0.5, 7);
+    assert!(matches!(drive(&mut vm), RunOutcome::Returned(_)));
+    assert_eq!(returned(&mut vm).as_bool(), Some(true));
     assert!(!vm.activities_need_time());
 }
 
@@ -974,22 +918,22 @@ fn skipping_finishes_story_sequences_with_a_small_budget_without_finishing_ui_or
         narrator("finished");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, false);
-    session.set_skip_reading(true, true, false);
-    let progress = advance_clock(&mut vm, &session, 0., 1);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, false);
+    vm.reading.set_skip_reading(true, true, false);
+    let progress = advance_clock(&mut vm, 0., 1);
     assert!(
         progress.work < 200,
         "finish must not iterate a million repetitions"
     );
-    let id = session.view().interaction.unwrap().id();
+    let id = vm.reading.view().interaction.unwrap().id();
     for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+        vm.reading
+            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
             .unwrap();
     }
-    models::drive(&mut vm, &mut session, false);
-    let Some(crate::InteractionView::Dialogue(d)) = session.view().interaction else {
+    models::drive(&mut vm, false);
+    let Some(crate::InteractionView::Dialogue(d)) = vm.reading.view().interaction else {
         panic!("dialogue")
     };
     assert_eq!(d.text(), "finished");
@@ -1014,8 +958,8 @@ fn skip_finishes_effects_only_in_the_selected_reading() {
         stage.replace(text("done"));
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, false);
     assert!(
         vm.stage()
             .nodes()
@@ -1033,31 +977,31 @@ fn protected_dialogue_defers_the_finish_policy() {
         if await motion != "Completed" || node.x != 10 { throw "finish policy"; }
         stage.replace(text("done"));
     }"#;
-    let (mut session, mut vm) = models::prepared(code, true);
-    models::drive(&mut vm, &mut session, false);
-    session.set_skip_reading(true, true, false);
-    advance_clock(&mut vm, &session, 1., 16);
-    vm.sync_stage(&session).unwrap();
+    let mut vm = models::prepared(code, true);
+    models::drive(&mut vm, false);
+    vm.reading.set_skip_reading(true, true, false);
+    advance_clock(&mut vm, 1., 16);
+    vm.sync_stage().unwrap();
     assert_eq!(
         vm.stage().node(vm.stage().root().unwrap()).unwrap().props.x,
         0.1
     );
-    let id = session.view().interaction.unwrap().id();
-    session
+    let id = vm.reading.view().interaction.unwrap().id();
+    vm.reading
         .advance_reveal(
-            session.root_owner(),
+            vm.reading.root_owner(),
             id,
             std::time::Duration::from_secs(10),
             30.,
         )
         .unwrap();
     assert_eq!(
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+        vm.reading
+            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
             .unwrap(),
         crate::InputOutcome::Completed,
     );
-    models::drive(&mut vm, &mut session, false);
+    models::drive(&mut vm, false);
     assert!(
         vm.stage()
             .nodes()
@@ -1099,19 +1043,19 @@ fn camera_source_asb_binding_animation_takeover_and_retirement() {
         narrator("done");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, false);
     collect(&mut vm);
     let started = std::time::Instant::now();
     for step in 1..=256 {
         let chunks = vm.vm.heap().stats().chunk_allocations;
-        advance_clock(&mut vm, &session, step as f64 / 256., 64);
+        advance_clock(&mut vm, step as f64 / 256., 64);
         assert_eq!(
             vm.vm.heap().stats().chunk_allocations,
             chunks,
             "camera tween must not allocate VM payload chunks per sample"
         );
-        models::drive(&mut vm, &mut session, false);
+        models::drive(&mut vm, false);
     }
     let camera = vm
         .stage()
@@ -1135,7 +1079,7 @@ fn camera_source_asb_binding_animation_takeover_and_retirement() {
         "camera encoded=false: 256 tween samples with derived projection {:?}; tween sample VM chunk growth=0",
         started.elapsed()
     );
-    advance_dialogue(&mut vm, &mut session);
+    advance_dialogue(&mut vm);
     assert!(
         !vm.stage()
             .nodes()
@@ -1149,24 +1093,15 @@ fn camera_public_example_executes_source_and_asb() {
     let source = include_str!("../../../tests/fixtures/scripts/author_camera.aside")
         .replace("fn main()", "fn opening()");
 
-    let (mut session, mut vm) = models::prepared(&source, false);
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Waiting(_)
-    ));
-    vm.sync_stage(&session).unwrap();
+    let mut vm = models::prepared(&source, false);
+    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
+    vm.sync_stage().unwrap();
     assert_eq!(vm.presentation_request(), 1);
-    vm.accept_presentation(&session, 1).unwrap();
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Waiting(_)
-    ));
-    advance_clock(&mut vm, &session, 5.4, 8);
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Returned(_)
-    ));
-    vm.sync_stage(&session).unwrap();
+    vm.accept_presentation(1).unwrap();
+    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
+    advance_clock(&mut vm, 5.4, 8);
+    assert!(matches!(drive(&mut vm), RunOutcome::Returned(_)));
+    vm.sync_stage().unwrap();
     let view = vm
         .stage()
         .nodes()
@@ -1206,11 +1141,10 @@ fn main() {
 "##
     .replace("fn main()", "fn opening()");
 
-    let (mut session, mut vm) = models::prepared(&source, false);
-    models::drive(&mut vm, &mut session, false);
-    vm.accept_presentation(&session, vm.presentation_request())
-        .unwrap();
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(&source, false);
+    models::drive(&mut vm, false);
+    vm.accept_presentation(vm.presentation_request()).unwrap();
+    models::drive(&mut vm, false);
     let allocations = vm.vm.heap().stats().chunk_allocations;
     let root = vm.stage().node(vm.stage().root().unwrap()).unwrap();
     let markers = root
@@ -1231,8 +1165,8 @@ fn main() {
         ),
         (2., [1.; 3]),
     ] {
-        advance_clock(&mut vm, &session, time, 4);
-        vm.sync_stage(&session).unwrap();
+        advance_clock(&mut vm, time, 4);
+        vm.sync_stage().unwrap();
         for (&marker, progress) in markers.iter().zip(expected) {
             let actual = vm.stage().node(marker).unwrap().props.x;
             let expected = 160. + 560. * progress;
@@ -1252,7 +1186,7 @@ fn main() {
         "sine sampling must not allocate VM payload chunks"
     );
     assert!(!vm.activities_need_time());
-    models::drive(&mut vm, &mut session, false);
+    models::drive(&mut vm, false);
 }
 
 #[test]
@@ -1275,7 +1209,7 @@ fn quart_elastic_easing_source_asb_overshoot_pause_and_terminal_values() {
         }
         narrator("done");
     }"#;
-    let positions = |vm: &SessionVm| {
+    let positions = |vm: &Session| {
         vm.stage()
             .node(vm.stage().root().unwrap())
             .unwrap()
@@ -1285,12 +1219,12 @@ fn quart_elastic_easing_source_asb_overshoot_pause_and_terminal_values() {
             .collect::<Vec<_>>()
     };
 
-    let (mut session, mut vm) = models::prepared(source, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(source, false);
+    models::drive(&mut vm, false);
     assert_eq!(positions(&vm), vec![0.; 6]);
     let allocations = vm.vm.heap().stats().chunk_allocations;
-    advance_clock(&mut vm, &session, 0.25, 1);
-    vm.sync_stage(&session).unwrap();
+    advance_clock(&mut vm, 0.25, 1);
+    vm.sync_stage().unwrap();
     let sampled = positions(&vm);
     for (actual, expected) in sampled.iter().zip([
         0.390625,
@@ -1302,21 +1236,21 @@ fn quart_elastic_easing_source_asb_overshoot_pause_and_terminal_values() {
     ]) {
         assert!((actual - expected).abs() < 1e-9, "{sampled:?}");
     }
-    advance_clock(&mut vm, &session, 0.4, 1);
-    vm.sync_stage(&session).unwrap();
+    advance_clock(&mut vm, 0.4, 1);
+    vm.sync_stage().unwrap();
     assert!(positions(&vm)[4] > 100., "elastic destination overshoot");
     assert_eq!(vm.vm.heap().stats().chunk_allocations, allocations);
-    advance_dialogue(&mut vm, &mut session);
+    advance_dialogue(&mut vm);
     let paused = positions(&vm);
-    advance_clock(&mut vm, &session, 10.4, 1);
-    models::drive(&mut vm, &mut session, false);
+    advance_clock(&mut vm, 10.4, 1);
+    models::drive(&mut vm, false);
     assert_eq!(positions(&vm), paused);
-    advance_dialogue(&mut vm, &mut session);
-    advance_clock(&mut vm, &session, 11., 1);
-    vm.sync_stage(&session).unwrap();
+    advance_dialogue(&mut vm);
+    advance_clock(&mut vm, 11., 1);
+    vm.sync_stage().unwrap();
     assert_eq!(positions(&vm), vec![100.; 6]);
-    advance_dialogue(&mut vm, &mut session);
-    assert!(matches!(session.view().interaction,
+    advance_dialogue(&mut vm);
+    assert!(matches!(vm.reading.view().interaction,
             Some(crate::InteractionView::Dialogue(dialogue)) if dialogue.text() == "done"));
     assert!(!vm.activities_need_time());
 }

@@ -35,11 +35,11 @@ pub(in crate::aside) enum HostTag {
 #[cfg(test)]
 mod tests {
     use super::HostTag;
-    use crate::aside::{SessionVm, VmLimits, masks, results, scopes, source, stage};
-    use crate::{Epoch, Session, SessionId};
+    use crate::aside::{Session, VmLimits, masks, results, scopes, source, stage};
+    use crate::{Epoch, Reading, SessionId};
     use aside_vm::Value;
 
-    fn dummy_host(vm: &mut SessionVm, tag: HostTag) -> Value {
+    fn dummy_host(vm: &mut Session, tag: HostTag) -> Value {
         let heap = vm.vm.heap_mut();
         let fields = heap.alloc_dict().unwrap();
         heap.alloc_host(fields, &[Value::int(tag as i64)], None)
@@ -48,9 +48,9 @@ mod tests {
 
     #[test]
     fn previously_colliding_host_tags_reject_cross_module_validators() {
-        let session = Session::new(SessionId(1), Epoch(1)).unwrap();
+        let session = Reading::new(SessionId(1), Epoch(1)).unwrap();
         let story = source::compile_story("pub fn opening() {}", "tag", 1, "opening").unwrap();
-        let mut vm = SessionVm::load(&session, story.program, VmLimits::default()).unwrap();
+        let mut vm = Session::load(session, story.program, VmLimits::default()).unwrap();
 
         let character = dummy_host(&mut vm, HostTag::Character);
         let speech = dummy_host(&mut vm, HostTag::Speech);

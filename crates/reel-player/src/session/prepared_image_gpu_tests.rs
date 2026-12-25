@@ -11,7 +11,7 @@ use reel_ui::{
     stage::CameraView,
 };
 
-fn frame(ui: &SessionUi, bridge: &mut PresentationBridge, id: u64) -> RenderFrame {
+fn frame(ui: &Game, bridge: &mut PresentationBridge, id: u64) -> RenderFrame {
     let pool = BudgetPool::new(
         BudgetCategory::CpuOutput,
         QueueLimits {
@@ -71,7 +71,7 @@ fn scene(
     directory: &std::path::Path,
     tiled: bool,
 ) -> (
-    SessionUi,
+    Game,
     PresentationBridge,
     WidgetId,
     Stage,
@@ -130,7 +130,7 @@ fn scene(
         )
         .unwrap();
     stage.replace(camera).unwrap();
-    let mut ui = SessionUi::new(
+    let mut ui = Game::empty(
         super::super::tests::session(),
         crate::assets::Assets::directory(
             AssetOptions {

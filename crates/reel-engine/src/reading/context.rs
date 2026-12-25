@@ -1,6 +1,6 @@
 //! Reading contents move between the foreground and suspended parent contexts.
 use super::*;
-use crate::Session;
+use crate::Reading;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ReadingId(pub u64);
@@ -11,7 +11,7 @@ pub(crate) struct ParkedReading {
     pub data: ReadingData,
 }
 
-impl Session {
+impl Reading {
     /// The foreground reading can finish eligible effects between its stopping points.
     pub(crate) fn skipping_effects(&self) -> Option<ReadingId> {
         if !self.reading_data.control.skipping() {

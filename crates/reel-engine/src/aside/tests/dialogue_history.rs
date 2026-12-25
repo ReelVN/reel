@@ -2,9 +2,9 @@ use super::*;
 use crate::{HistoryInput, InteractionView};
 use reel_ui::stage::NodeKind;
 
-fn advance(vm: &mut SessionVm, session: &mut Session) {
-    reveal_and_advance(session);
-    models::drive(vm, session, true);
+fn advance(vm: &mut Session) {
+    reveal_and_advance(&mut vm.reading);
+    models::drive(vm, true);
     collect(vm);
 }
 
@@ -24,19 +24,19 @@ fn native_dialogue_publication_bounds_history_without_losing_new_groups() {
     }
     "#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
     for index in 0..260 {
-        let Some(InteractionView::Dialogue(dialogue)) = session.view().interaction else {
+        let Some(InteractionView::Dialogue(dialogue)) = vm.reading.view().interaction else {
             panic!("ordinary dialogue");
         };
         assert_eq!(dialogue.text(), format!("ordinary line {index}"));
-        let newest = session.view().history.last().unwrap();
+        let newest = vm.reading.view().history.last().unwrap();
         assert_eq!(newest.interaction_id(), dialogue.id());
-        assert!(session.view().history.len() <= 200);
-        advance(&mut vm, &mut session);
+        assert!(vm.reading.view().history.len() <= 200);
+        advance(&mut vm);
     }
-    assert!(session.view().history.len() >= 175);
+    assert!(vm.reading.view().history.len() >= 175);
 }
 
 #[test]
@@ -69,19 +69,18 @@ fn history_configuration_controls_live_readings_and_validates_before_changes() {
     }
     "#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
-    assert_eq!(session.history_limits().max_lines, 0);
-    assert_eq!(session.history_limits().max_bytes, 2097152);
-    assert!(session.view().history.is_empty());
-    assert_eq!(session.storage_usage().reserved_history_slots, 0);
-    let Some(InteractionView::Dialogue(dialogue)) = session.view().interaction else {
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
+    assert_eq!(vm.reading.history_limits().max_lines, 0);
+    assert_eq!(vm.reading.history_limits().max_bytes, 2097152);
+    assert!(vm.reading.view().history.is_empty());
+    let Some(InteractionView::Dialogue(dialogue)) = vm.reading.view().interaction else {
         panic!("open dialogue remains available with history disabled");
     };
     assert_eq!(dialogue.text(), "finished appended");
     assert!(dialogue.open);
     let active = dialogue.id();
-    let next = session.next_interaction;
+    let next = vm.reading.next_interaction;
     let mut line = DialogueLineInput {
         speaker_id: None,
         speaker_name: "",
@@ -89,19 +88,18 @@ fn history_configuration_controls_live_readings_and_validates_before_changes() {
         text: "unretained record".into(),
         history: HistoryInput::Omit,
     };
-    session.record_history(&[line], "en").unwrap();
-    assert_eq!(session.next_interaction, next);
+    vm.reading.record_history(&[line], "en").unwrap();
+    assert_eq!(vm.reading.next_interaction, next);
     line.history = HistoryInput::Display;
-    session.record_history(&[line], "en").unwrap();
-    assert_eq!(session.next_interaction, next.map(|next| next + 1));
+    vm.reading.record_history(&[line], "en").unwrap();
+    assert_eq!(vm.reading.next_interaction, next.map(|next| next + 1));
     line.content_id = "";
     assert_eq!(
-        session.record_history(&[line], "en"),
+        vm.reading.record_history(&[line], "en"),
         Err(SessionError::EmptyContentId)
     );
-    assert_eq!(session.next_interaction, next.map(|next| next + 1));
-    assert_eq!(session.view().interaction.unwrap().id(), active);
-    assert_eq!(session.storage_usage().reserved_history_slots, 0);
+    assert_eq!(vm.reading.next_interaction, next.map(|next| next + 1));
+    assert_eq!(vm.reading.view().interaction.unwrap().id(), active);
 }
 
 #[test]
@@ -156,10 +154,10 @@ fn retaining_history_rows_preserves_partial_groups_views_and_aliases() {
     }
     "#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
-    advance(&mut vm, &mut session);
-    let active = session.view().interaction.unwrap().id();
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
+    advance(&mut vm);
+    let active = vm.reading.view().interaction.unwrap().id();
     let kept = ["retained first", "retained second", "retained last"].map(|text| {
         vm.stage()
             .nodes()
@@ -177,12 +175,12 @@ fn retaining_history_rows_preserves_partial_groups_views_and_aliases() {
     let button = vm.stage().nodes().find(|node| {
             matches!(&node.kind, NodeKind::Button { label: Some(label), .. } if label == "retain")
         }).unwrap().id;
-    assert!(vm.click(&mut session, button).unwrap());
-    models::drive(&mut vm, &mut session, true);
+    assert!(vm.click(button).unwrap());
+    models::drive(&mut vm, true);
     collect(&mut vm);
-    assert_eq!(session.view().interaction.unwrap().id(), active);
-    assert_eq!(session.view().history.len(), 2);
-    assert_eq!(session.view().history[0].lines()[0].id().index(), 2);
+    assert_eq!(vm.reading.view().interaction.unwrap().id(), active);
+    assert_eq!(vm.reading.view().history.len(), 2);
+    assert_eq!(vm.reading.view().history[0].lines()[0].id().index(), 2);
     assert!(
         kept.iter().all(|&id| vm.stage().node(id).is_some()),
         "kept {kept:?}, current {:?}",
@@ -197,9 +195,9 @@ fn retaining_history_rows_preserves_partial_groups_views_and_aliases() {
             .nodes()
             .any(|n| n.kind == NodeKind::Text("first retained first; rows 2".into()))
     );
-    advance(&mut vm, &mut session);
+    advance(&mut vm);
     assert_eq!(
-        session
+        vm.reading
             .view()
             .history
             .iter()
@@ -207,7 +205,7 @@ fn retaining_history_rows_preserves_partial_groups_views_and_aliases() {
             .sum::<usize>(),
         4
     );
-    let Some(crate::InteractionView::Dialogue(dialogue)) = session.view().interaction else {
+    let Some(crate::InteractionView::Dialogue(dialogue)) = vm.reading.view().interaction else {
         panic!()
     };
     assert_eq!(dialogue.text(), "finished");
@@ -240,34 +238,32 @@ fn clear_history_preserves_observers_and_current_display() {
     }
     "#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
-    assert_eq!(session.view().history.len(), 2);
-    let active = session.view().interaction.unwrap().id();
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
+    assert_eq!(vm.reading.view().history.len(), 2);
+    let active = vm.reading.view().interaction.unwrap().id();
     let button = vm.stage().nodes().find(|node| {
             matches!(&node.kind, NodeKind::Button { label: Some(label), .. } if label == "clear")
         }).unwrap().id;
-    assert!(vm.click(&mut session, button).unwrap());
-    models::drive(&mut vm, &mut session, true);
-    assert_eq!(session.view().interaction.unwrap().id(), active);
-    assert!(session.view().history.is_empty());
-    assert_eq!(session.storage_usage().reserved_history_slots, 0);
-    assert_eq!(session.storage_usage().retained_history_text_bytes, 0);
+    assert!(vm.click(button).unwrap());
+    models::drive(&mut vm, true);
+    assert_eq!(vm.reading.view().interaction.unwrap().id(), active);
+    assert!(vm.reading.view().history.is_empty());
     assert!(
         vm.stage()
             .nodes()
             .any(|node| node.kind == NodeKind::Text("groups 0".into()))
     );
     collect(&mut vm);
-    advance(&mut vm, &mut session);
-    assert_eq!(session.view().history.len(), 1);
-    assert_eq!(session.view().history[0].text(), "next chapter");
-    assert!(session.read_progress().ids().next().is_some());
+    advance(&mut vm);
+    assert_eq!(vm.reading.view().history.len(), 1);
+    assert_eq!(vm.reading.view().history[0].text(), "next chapter");
+    assert!(vm.reading.read_progress().ids().next().is_some());
 }
 
 #[test]
 fn host_history_clear_detects_replacement_of_equal_length() {
-    let (mut session, mut vm) = models::prepared(
+    let mut vm = models::prepared(
         r#"
         let history = game.history();
         fn opening() {
@@ -281,10 +277,10 @@ fn host_history_clear_detects_replacement_of_equal_length() {
     "#,
         true,
     );
-    models::drive(&mut vm, &mut session, true);
-    let interaction = session.view().interaction.unwrap().id();
-    session.clear_history(0);
-    session
+    models::drive(&mut vm, true);
+    let interaction = vm.reading.view().interaction.unwrap().id();
+    vm.reading.clear_history(0);
+    vm.reading
         .record_history(
             &[DialogueLineInput {
                 speaker_id: None,
@@ -296,11 +292,11 @@ fn host_history_clear_detects_replacement_of_equal_length() {
             "en",
         )
         .unwrap();
-    vm.sync_narrative(&session).unwrap();
-    assert_eq!(session.view().interaction.unwrap().id(), interaction);
+    vm.sync_narrative().unwrap();
+    assert_eq!(vm.reading.view().interaction.unwrap().id(), interaction);
     collect(&mut vm);
-    advance(&mut vm, &mut session);
-    let Some(crate::InteractionView::Dialogue(dialogue)) = session.view().interaction else {
+    advance(&mut vm);
+    let Some(crate::InteractionView::Dialogue(dialogue)) = vm.reading.view().interaction else {
         panic!()
     };
     assert_eq!(dialogue.text(), "finished");
@@ -327,11 +323,11 @@ fn successive_retention_within_the_same_group_preserves_its_projection() {
         }
     "#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
-    advance(&mut vm, &mut session);
-    assert_eq!(session.view().history[0].lines().len(), 1);
-    assert_eq!(session.view().history[0].lines()[0].id().index(), 2);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
+    advance(&mut vm);
+    assert_eq!(vm.reading.view().history[0].lines().len(), 1);
+    assert_eq!(vm.reading.view().history[0].lines()[0].id().index(), 2);
 }
 
 #[test]
@@ -374,22 +370,22 @@ fn independent_history_keeps_display_identity_and_callbacks() {
     }
     "#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
-    assert_eq!(session.view().history.len(), 1);
-    advance(&mut vm, &mut session);
-    let Some(crate::InteractionView::Dialogue(d)) = session.view().interaction else {
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
+    assert_eq!(vm.reading.view().history.len(), 1);
+    advance(&mut vm);
+    let Some(crate::InteractionView::Dialogue(d)) = vm.reading.view().interaction else {
         panic!()
     };
     assert_eq!(d.lines().len(), 3);
     assert_eq!(d.lines()[2].resolved_text(), "glitch");
-    let group = &session.view().history[1];
+    let group = &vm.reading.view().history[1];
     assert_eq!(group.lines().len(), 2);
     assert_eq!(group.lines()[0].id().index(), 1);
     assert_eq!(group.lines()[1].resolved_text(), "clean");
     assert!(!group.lines()[1].content().styled().spans().is_empty());
-    advance(&mut vm, &mut session);
-    let id = session.view().interaction.unwrap().id();
+    advance(&mut vm);
+    let id = vm.reading.view().interaction.unwrap().id();
     let button = vm
         .stage()
         .nodes()
@@ -399,14 +395,14 @@ fn independent_history_keeps_display_identity_and_callbacks() {
         })
         .unwrap()
         .id;
-    assert!(vm.click(&mut session, button).unwrap());
-    models::drive(&mut vm, &mut session, true);
-    assert_eq!(session.view().interaction.unwrap().id(), id);
-    assert_eq!(session.view().history.len(), 4);
-    advance(&mut vm, &mut session);
-    advance(&mut vm, &mut session);
-    assert_eq!(session.view().history.len(), 5);
-    let Some(crate::InteractionView::Dialogue(d)) = session.view().interaction else {
+    assert!(vm.click(button).unwrap());
+    models::drive(&mut vm, true);
+    assert_eq!(vm.reading.view().interaction.unwrap().id(), id);
+    assert_eq!(vm.reading.view().history.len(), 4);
+    advance(&mut vm);
+    advance(&mut vm);
+    assert_eq!(vm.reading.view().history.len(), 5);
+    let Some(crate::InteractionView::Dialogue(d)) = vm.reading.view().interaction else {
         panic!()
     };
     assert_eq!(d.text(), "finished");

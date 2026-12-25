@@ -28,14 +28,12 @@ fn scope_finish_returns_original_value_and_retires_nested_work_before_continuing
     }"#;
 
     for slice_exit_request in [false, true] {
-        let (mut session, mut vm) = prepared(code, false);
+        let mut vm = prepared(code, false);
         if slice_exit_request {
-            step_to_scope_exit(&mut vm, &mut session, |exit| {
-                matches!(exit, ScopeExit::Finish)
-            });
+            step_to_scope_exit(&mut vm, |exit| matches!(exit, ScopeExit::Finish));
             collect(&mut vm);
         }
-        drive(&mut vm, &mut session, true);
+        drive(&mut vm, true);
         collect(&mut vm);
         assert!(vm.scopes.live.is_empty());
         assert!(vm.scheduler.callbacks().is_empty());
@@ -62,11 +60,11 @@ fn waiting_scope_parks_until_input_finishes_it() {
         root.add(text(result));
     }"#;
 
-    let (mut session, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut session, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     let button = stage_driver::button(&vm, "Close");
-    assert!(vm.click(&mut session, button).unwrap());
-    drive(&mut vm, &mut session, true);
+    assert!(vm.click(button).unwrap());
+    drive(&mut vm, true);
     assert!(vm.scopes.live.is_empty());
     assert!(
         vm.stage()
@@ -90,13 +88,13 @@ fn stage_show_waits_for_input_and_retires_the_page_before_returning() {
         root.add(text(result.choice));
     }"#;
 
-    let (mut session, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut session, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     collect(&mut vm);
     assert_eq!(vm.stage().nodes().count(), 3);
     let button = stage_driver::button(&vm, "Choose");
-    assert!(vm.click(&mut session, button).unwrap());
-    drive(&mut vm, &mut session, true);
+    assert!(vm.click(button).unwrap());
+    drive(&mut vm, true);
     collect(&mut vm);
     assert!(vm.scopes.live.is_empty());
     assert!(vm.scheduler.callbacks().is_empty());
@@ -146,13 +144,13 @@ fn stage_show_cleans_up_on_early_finish_builder_fault_failed_mount_and_parent_re
         permanent.x = 42;
     }"#;
 
-    let (mut session, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut session, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     assert_eq!(vm.stage().nodes().count(), 4);
     assert_eq!(vm.scopes.live.len(), 1);
     let button = stage_driver::button(&vm, "Remove");
-    assert!(vm.click(&mut session, button).unwrap());
-    drive(&mut vm, &mut session, true);
+    assert!(vm.click(button).unwrap());
+    drive(&mut vm, true);
     assert!(vm.scopes.live.is_empty());
     assert_eq!(vm.stage().nodes().count(), 2);
     assert!(
@@ -180,14 +178,14 @@ fn scope_finish_from_ui_replaces_a_waiting_dialogue_and_preserves_the_outer_flow
         narrator("The outer flow can speak again.");
     }"#;
 
-    let (mut session, mut vm) = prepared(code, false);
+    let mut vm = prepared(code, false);
     for _ in 0..3 {
-        drive(&mut vm, &mut session, true);
-        assert!(session.view().interaction.is_some());
+        drive(&mut vm, true);
+        assert!(vm.reading.view().interaction.is_some());
         let button = stage_driver::button(&vm, "Leave");
-        assert!(vm.click(&mut session, button).unwrap());
+        assert!(vm.click(button).unwrap());
     }
-    drive(&mut vm, &mut session, true);
+    drive(&mut vm, true);
     collect(&mut vm);
     assert!(vm.scopes.live.is_empty());
     assert!(vm.scheduler.callbacks().is_empty());
@@ -197,5 +195,5 @@ fn scope_finish_from_ui_replaces_a_waiting_dialogue_and_preserves_the_outer_flow
             .nodes()
             .any(|node| node.kind == NodeKind::Text("three returns".into()))
     );
-    assert!(session.view().interaction.is_some());
+    assert!(vm.reading.view().interaction.is_some());
 }

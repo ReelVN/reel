@@ -2,10 +2,11 @@
 #[path = "support/allocations.rs"]
 mod allocations;
 
+use reel_engine::aside::{Step, Progress};
 use allocations::drive;
 use reel_engine::{
-    Epoch, Session, SessionId,
-    aside::{NativeBudget, SessionVm, VmLimits, source},
+    Epoch, Reading, SessionId,
+    aside::{Session, VmLimits, source},
 };
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 use std::{alloc::System, time::Instant};
@@ -23,7 +24,7 @@ fn moving_images_reuse_fixed_property_storage() {
         ),
         (16, "image(\"scene.png\")"),
     ] {
-        let mut session = Session::new(SessionId(1), Epoch(1)).unwrap();
+        let session = Reading::new(SessionId(1), Epoch(1)).unwrap();
         let script = format!(
             r#"fn opening() {{
             let root = stack();
@@ -37,18 +38,14 @@ fn moving_images_reuse_fixed_property_storage() {
         }}"#
         );
         let story = source::compile_story(&script, "image_projection", 1, "opening").unwrap();
-        let entries = [story.initializer, story.entry];
-        let mut vm = SessionVm::load_story(&session, story, VmLimits::default()).unwrap();
-        for entry in entries {
-            vm.start(&session, entry).unwrap();
-            drive(&mut vm, &mut session, NativeBudget::RetryMinimum(64));
-        }
-        sample(&mut vm, &session, 1.);
+        let mut vm = Session::open(session, story, VmLimits::default()).unwrap();
+        drive(&mut vm, &mut None);
+        sample(&mut vm, 1.);
         let before = vm.vm().heap().stats();
         let region = Region::new(GLOBAL);
         let started = Instant::now();
         for frame in 1..=1200 {
-            sample(&mut vm, &session, 1. + f64::from(frame) / 60.);
+            sample(&mut vm, 1. + f64::from(frame) / 60.);
         }
         let elapsed = started.elapsed();
         let allocations = region.change();
@@ -82,7 +79,9 @@ fn moving_images_reuse_fixed_property_storage() {
     }
 }
 
-fn sample(vm: &mut SessionVm, session: &Session, time: f64) {
-    while vm.advance_time(session, time, 64).unwrap().pending {}
-    vm.sync_stage(session).unwrap();
+fn sample(vm: &mut Session, time: f64) {
+    while matches!(vm.step(Step::Time {seconds:time,work:64},||0).unwrap(), Progress::Time(p) if p.pending)
+    {
+    }
+    vm.sync_stage().unwrap();
 }

@@ -26,7 +26,7 @@ pub fn decode_story(bytes: &[u8]) -> Result<CompiledStory, reel_package::Error> 
     )?)
 }
 /// Transfer a verified package and its declared initializer and game entry into
-/// the story admitted by [`crate::aside_session::AsideSessionUi::from_compiled`].
+/// the story admitted by [`crate::session::Game::from_compiled`].
 /// Runtime native admission remains the driver's responsibility.
 pub fn story_from_package(
     package: reel_package::CodePackage,

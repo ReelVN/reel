@@ -4,7 +4,7 @@ use crate::{
     player::{DRAWING_LIMITS, DRAWING_STEP},
 };
 use reel_engine::aside::{
-    SessionVm,
+    Session,
     transitions::{TransitionAcceptance, TransitionId, TransitionMask, TransitionReceipt},
 };
 use reel_ui::{
@@ -82,7 +82,7 @@ pub(crate) struct Transitions {
     revision: u64,
 }
 impl Transitions {
-    pub fn pending(&self, vm: &SessionVm) -> bool {
+    pub fn pending(&self, vm: &Session) -> bool {
         vm.transition_frame_pending() || !self.retaining.is_empty() || !self.ready()
     }
     pub fn ready(&self) -> bool {
@@ -102,13 +102,13 @@ impl Transitions {
             masks.images.release_idle();
         }
     }
-    pub fn revision_changed(&mut self, vm: &SessionVm) -> bool {
+    pub fn revision_changed(&mut self, vm: &Session) -> bool {
         let revision = vm.transition_revision();
         let changed = self.revision != revision;
         self.revision = revision;
         changed
     }
-    pub fn maintain(&mut self, vm: &mut SessionVm, assets: &Assets) -> Result<(), Error> {
+    pub fn maintain(&mut self, vm: &mut Session, assets: &Assets) -> Result<(), Error> {
         let mut index = 0;
         while index < self.retaining.len() {
             if !vm.transition_request_pending(self.retaining[index].id)? {
@@ -129,7 +129,7 @@ impl Transitions {
                         .and_then(|_| work.build.finish())
                         .map(Arc::new)
                         .map_err(|error| format!("retaining transition drawing: {error:?}"));
-                    vm.complete_transition_request(work.id, retained)?;
+                    vm.step(reel_engine::aside::Step::Retained(work.id, retained), || 0)?;
                 }
             }
         }
@@ -230,7 +230,7 @@ impl Transitions {
 
     pub fn gate(
         &mut self,
-        vm: &SessionVm,
+        vm: &Session,
         bridge: &mut PresentationBridge,
         root: WidgetId,
         projection: crate::session::ProjectionStamp,
@@ -244,8 +244,7 @@ impl Transitions {
             self.gate_refreshes += 1;
         }
         for view in vm.transition_views() {
-            if let Some(widget) =
-                crate::session::SessionUi::transition_target(bridge, root, view.target)
+            if let Some(widget) = crate::session::Game::transition_target(bridge, root, view.target)
                 && !self.gates.contains(&widget)
             {
                 self.gates.push(widget);
@@ -257,7 +256,7 @@ impl Transitions {
     }
     pub fn record(
         &self,
-        vm: &SessionVm,
+        vm: &Session,
         bridge: &PresentationBridge,
         root: WidgetId,
         source: &RecordedSource,
@@ -266,8 +265,7 @@ impl Transitions {
         let mut receipt = RecordedTransitions::default();
         let mut frames = Vec::new();
         for view in vm.transition_views() {
-            let Some(widget) =
-                crate::session::SessionUi::transition_target(bridge, root, view.target)
+            let Some(widget) = crate::session::Game::transition_target(bridge, root, view.target)
             else {
                 continue;
             };
@@ -296,7 +294,7 @@ impl Transitions {
 
     pub fn accepted(
         &mut self,
-        vm: &mut SessionVm,
+        vm: &mut Session,
         receipt: &RecordedTransitions,
         frame: &RenderFrame,
         assets: &Assets,
@@ -320,9 +318,12 @@ impl Transitions {
                     budget: DRAWING_STEP,
                 }),
                 Err(error) => {
-                    vm.complete_transition_request(
-                        id,
-                        Err(format!("retaining transition drawing: {error:?}")),
+                    vm.step(
+                        reel_engine::aside::Step::Retained(
+                            id,
+                            Err(format!("retaining transition drawing: {error:?}")),
+                        ),
+                        || 0,
                     )?;
                 }
             }
@@ -388,7 +389,7 @@ mod tests {
             Box::new(ControlledIo(io))
         });
         let io = controlled_io.unwrap();
-        let mut driver = crate::aside_session::AsideSessionUi::from_compiled(
+        let mut driver = crate::session::Game::from_compiled(
             crate::session::tests::session(),
             reel_engine::aside::source::compile_story(
                 r##"fn main() {
@@ -410,15 +411,15 @@ mod tests {
         )
         .unwrap();
         for _ in 0..1000 {
-            driver.tick(Default::default(), 256, || 0).unwrap();
-            if driver.adapter().stage_ready() && !driver.has_runnable_tasks() {
+            driver.run_script(Default::default(), 256, || 0).unwrap();
+            if driver.session.stage_ready() && !driver.has_runnable_tasks() {
                 break;
             }
         }
-        let view = driver.adapter().transition_views().next().unwrap();
+        let view = driver.session.transition_views().next().unwrap();
         assert_eq!(view.phase(), TransitionPhase::OldPending);
         assert!(view.previous.is_none());
-        let (mut bridge, root) = crate::session::tests::mount(driver.ui());
+        let (mut bridge, root) = crate::session::tests::mount(&driver);
         driver.sync(&mut bridge, root).unwrap();
         assert_eq!(io.borrow().read_usage().requests, 0);
         assert!(driver.transition_resources().is_empty());
@@ -428,7 +429,7 @@ mod tests {
             .expect("recording the old drawing requires no mask");
         assert!(receipt.needs_transition_drawing());
 
-        driver.cancel().unwrap();
+        driver.close().unwrap();
         assets.maintain();
         assert_eq!(io.borrow().read_usage().requests, 0);
         assert!(!io.borrow_mut().complete_next_read());
@@ -465,8 +466,8 @@ mod tests {
 
     #[test]
     fn transition_gates_reuse_stable_projections_and_apply_accepted_releases() {
-        let mut driver = crate::aside_session::AsideSessionUi::from_source(
-            reel_engine::Session::new(reel_engine::SessionId(881), reel_engine::Epoch(1)).unwrap(),
+        let mut driver = crate::session::Game::from_source(
+            reel_engine::Reading::new(reel_engine::SessionId(881), reel_engine::Epoch(1)).unwrap(),
             "fn main(){stage.replace(stack()); await completion();}",
             "gate",
             1,
@@ -477,19 +478,19 @@ mod tests {
         .unwrap();
         for _ in 0..1000 {
             driver
-                .tick(reel_engine::aside::SliceBudget::default(), 256, || 0)
+                .run_script(reel_engine::aside::SliceBudget::default(), 256, || 0)
                 .unwrap();
-            if driver.adapter().stage_ready() && !driver.has_runnable_tasks() {
+            if driver.session.stage_ready() && !driver.has_runnable_tasks() {
                 break;
             }
         }
-        let (mut bridge, root) = crate::session::tests::mount(driver.ui());
+        let (mut bridge, root) = crate::session::tests::mount(&driver);
         driver.sync(&mut bridge, root).unwrap();
         let mut transitions = Transitions::default();
-        let stamp = driver.ui().projection_stamp();
+        let stamp = driver.projection_stamp();
         for _ in 0..4096 {
             transitions
-                .gate(driver.adapter(), &mut bridge, root, stamp)
+                .gate(&driver.session, &mut bridge, root, stamp)
                 .unwrap();
         }
         assert_eq!(transitions.gate_refreshes, 1);
@@ -499,11 +500,11 @@ mod tests {
         );
         transitions.clear_gates();
         transitions
-            .gate(driver.adapter(), &mut bridge, root, stamp)
+            .gate(&driver.session, &mut bridge, root, stamp)
             .unwrap();
         assert_eq!(transitions.gate_refreshes, 2);
         transitions
-            .gate(driver.adapter(), &mut bridge, root, stamp)
+            .gate(&driver.session, &mut bridge, root, stamp)
             .unwrap();
         assert_eq!(transitions.gate_refreshes, 2);
     }

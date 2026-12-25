@@ -179,7 +179,7 @@ fn publish_row(heap: &mut Heap, row: Value, item: Value, index: Value) -> Result
     observable::publish(heap, row, RowField::Index as u32, index)
 }
 
-impl SessionVm {
+impl Session {
     fn begin_list_index(
         &mut self,
         ticket: HostTicket,

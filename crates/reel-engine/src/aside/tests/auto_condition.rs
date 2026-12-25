@@ -23,29 +23,32 @@ fn auto_condition_binding_replacement_preserves_reading_policy() {
         }
     "#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, false);
-    assert!(session.reading().automatic());
-    assert!(!session.reading().auto_ready());
-    let revision = session.reading().revision();
-    let click = |vm: &mut SessionVm, session: &mut Session, label: &str| {
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, false);
+    assert!(vm.reading.reading().automatic());
+    assert!(!vm.reading.reading().auto_ready());
+    let revision = vm.reading.reading().revision();
+    let click = |vm: &mut Session, label: &str| {
         let id = stage_driver::button(vm, label);
-        vm.click(session, id).unwrap();
-        models::drive(vm, session, false);
+        vm.click(id).unwrap();
+        models::drive(vm, false);
     };
-    click(&mut vm, &mut session, "toggle");
-    assert!(session.reading().auto_ready());
-    assert_eq!(session.reading().revision(), revision);
-    click(&mut vm, &mut session, "toggle");
-    assert!(!session.reading().auto_ready());
-    click(&mut vm, &mut session, "detach");
-    assert!(session.reading().auto_ready());
-    click(&mut vm, &mut session, "toggle");
-    click(&mut vm, &mut session, "toggle");
+    click(&mut vm, "toggle");
+    assert!(vm.reading.reading().auto_ready());
+    assert_eq!(vm.reading.reading().revision(), revision);
+    click(&mut vm, "toggle");
+    assert!(!vm.reading.reading().auto_ready());
+    click(&mut vm, "detach");
+    assert!(vm.reading.reading().auto_ready());
+    click(&mut vm, "toggle");
+    click(&mut vm, "toggle");
     assert!(
-        session.reading().auto_ready(),
+        vm.reading.reading().auto_ready(),
         "old dependency must be detached"
     );
-    assert!(session.reading().automatic());
-    assert_eq!(session.reading().delay(), std::time::Duration::from_secs(2));
+    assert!(vm.reading.reading().automatic());
+    assert_eq!(
+        vm.reading.reading().delay(),
+        std::time::Duration::from_secs(2)
+    );
 }

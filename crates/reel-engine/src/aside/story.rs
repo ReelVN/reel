@@ -233,7 +233,7 @@ impl StoryRunner {
     pub(super) fn completed(
         &mut self,
         heap: &Heap,
-        session: &mut Session,
+        session: &mut Reading,
         outcome: &CompletionOutcome,
     ) -> Result<()> {
         if let Some(c) = self.active.as_mut()
@@ -303,7 +303,7 @@ impl Chapter {
         data::Edit::capture(heap, self.state, &self.original, site.state)
     }
 
-    fn trim(&mut self, session: &Session) {
+    fn trim(&mut self, session: &Reading) {
         let history = &session.reading_data.history;
         while self.history.front().is_some_and(|(id, _)| {
             history
@@ -341,7 +341,7 @@ impl Chapter {
         })
     }
 
-    fn save(&self, heap: &Heap, session: &Session, target: Option<u64>) -> Result<StorySave> {
+    fn save(&self, heap: &Heap, session: &Reading, target: Option<u64>) -> Result<StorySave> {
         let (count, pending_target, mut history_prefix, reading_presentation) =
             if let Some(group) = target {
                 let &(_, index) = self.history.iter().find(|p| p.0 == group).ok_or(MISMATCH)?;
@@ -405,36 +405,35 @@ impl Chapter {
     }
 }
 
-impl SessionVm {
+impl Session {
     /// Capture a pending story interaction without saving the caller or retaining VM handles.
-    pub fn story_save(&mut self, session: &Session) -> Result<StorySave> {
-        self.live(session)?;
+    pub fn story_save(&mut self, devices: &MediaOutput) -> Result<StorySave> {
+        self.live()?;
         self.story.settle(self.vm.heap_mut())?;
         if !self.story.can_save() {
             return Err(AdapterError::Input("story is not at a saveable input"));
         }
-        let mut save = self
-            .story
-            .active
-            .as_ref()
-            .unwrap()
-            .save(self.vm.heap(), session, None)?;
-        save.positions = self.media.positions();
-        Ok(save)
-    }
-
-    /// Return to a retained history group using its completed event prefix.
-    pub fn history_jump(&mut self, session: &mut Session, group: u64) -> Result<()> {
-        if !self.story.can_jump(group) {
-            return Err(AdapterError::Input("rollback is unavailable"));
-        }
-        let save =
+        let mut save =
             self.story
                 .active
                 .as_ref()
                 .unwrap()
-                .save(self.vm.heap(), session, Some(group))?;
-        self.begin_jump(session, save)?;
+                .save(self.vm.heap(), &self.reading, None)?;
+        save.positions = self.media.positions(devices);
+        Ok(save)
+    }
+
+    /// Return to a retained history group using its completed event prefix.
+    pub fn history_jump(&mut self, devices: &mut MediaOutput, group: u64) -> Result<()> {
+        if !self.story.can_jump(group) {
+            return Err(AdapterError::Input("rollback is unavailable"));
+        }
+        let save = self.story.active.as_ref().unwrap().save(
+            self.vm.heap(),
+            &mut self.reading,
+            Some(group),
+        )?;
+        self.begin_jump(devices, save)?;
         self.story.jump.as_mut().unwrap().rollback = true;
         Ok(())
     }
@@ -482,7 +481,6 @@ impl SessionVm {
     }
     pub(super) fn dispatch_story(
         &mut self,
-        session: &mut Session,
         ticket: HostTicket,
         kind: Kind,
     ) -> Result<NativeDispatch> {
@@ -527,7 +525,7 @@ impl SessionVm {
                 self.respond(ticket, HostResponse::Pending(wait))?;
                 match self.start_chapter(play, entry, self.root_owner) {
                     Ok((mut chapter, task)) => {
-                        chapter.chapter_start = session.next_interaction.unwrap_or(u64::MAX);
+                        chapter.chapter_start = self.reading.next_interaction.unwrap_or(u64::MAX);
                         self.scheduler.set_main(Some(task));
                         self.story.active = Some(chapter);
                     }
@@ -539,7 +537,7 @@ impl SessionVm {
                 }
             }
             Kind::StoryRecord if self.story.active.is_some() => {
-                self.dispatch_scope(session, ticket, "reel::story::record")?
+                self.dispatch_scope(ticket, "reel::story::record")?
             }
             _ => {
                 let c = self.story.active.as_mut().ok_or(MISMATCH)?;
@@ -591,6 +589,7 @@ impl SessionVm {
     }
     pub(super) fn gate_story_call(
         &mut self,
+        devices: &mut MediaOutput,
         ticket: HostTicket,
         binding: &registry::Binding,
     ) -> Result<bool> {
@@ -682,7 +681,7 @@ impl SessionVm {
             };
             if matches!(op, Some(Kind::Playback(media::PlaybackCall::Await))) {
                 self.media
-                    .consumed(self.vm.heap_mut(), arg.unwrap(), &response)?;
+                    .consumed(devices, self.vm.heap_mut(), arg.unwrap(), &response)?;
             }
             self.respond(ticket, response)?;
             self.story.active.as_mut().unwrap().cursor += 1;

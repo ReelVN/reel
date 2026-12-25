@@ -20,7 +20,7 @@ aside_host::native_documentation! {
     pub(super) const DOCUMENTATION;
 }
 
-impl SessionVm {
+impl Session {
     pub(super) fn dispatch_when(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
         match ticket.input {
             NativeInput::Entry => {

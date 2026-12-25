@@ -2,7 +2,7 @@
 use super::*;
 use crate::stage_widget::popup::PopupSource;
 use reel_ui::{
-    kurbo::Affine,
+    kurbo::{Affine, Vec2},
     stage::{NodeId, StageIdentity},
     widgets::Popup,
 };
@@ -17,7 +17,7 @@ pub(super) struct LayerRecord {
     transform: Affine,
     position: Point,
 }
-impl SessionUi {
+impl Game {
     pub(super) fn stage_for_node(
         bridge: &PresentationBridge,
         root: WidgetId,

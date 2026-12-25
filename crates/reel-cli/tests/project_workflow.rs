@@ -1,4 +1,6 @@
 //! Exercise the author workflow from project directories without starting a window.
+#[path = "support/run.rs"]
+pub mod run;
 #[path = "support/cli.rs"]
 mod cli;
 
@@ -159,12 +161,12 @@ fn dev_entry_executes_and_logs_headlessly() {
     const ARTIFACT: &str = "REEL_TEST_DEV_ENTRY_ARTIFACT";
     if let Some(artifact) = std::env::var_os(ARTIFACT) {
         use reel_engine::aside::{SliceBudget, VmLimits};
-        use reel_engine::{Epoch, Session, SessionId};
-        use reel_player::aside_session::{AsideSessionUi, StoryProgress};
+        use reel_engine::{Epoch, Reading, SessionId};
+        use reel_player::session::{Game, Progress};
 
         let story = reel_player::distribution::decode_story(&fs::read(artifact).unwrap()).unwrap();
-        let session = Session::new(SessionId(1), Epoch(1)).unwrap();
-        let mut driver = AsideSessionUi::from_compiled(
+        let session = Reading::new(SessionId(1), Epoch(1)).unwrap();
+        let mut driver = Game::from_compiled(
             session,
             story,
             "en",
@@ -174,10 +176,10 @@ fn dev_entry_executes_and_logs_headlessly() {
         )
         .unwrap();
         for _ in 0..1000 {
-            match driver.tick(SliceBudget::default(), 32, || 0).unwrap() {
-                StoryProgress::Finished => return,
-                StoryProgress::Faulted(_) => panic!("{:?}", driver.fault().unwrap()),
-                StoryProgress::HostFailed(_) => panic!("{:?}", driver.host_failure()),
+            match driver.run_script(SliceBudget::default(), 32, || 0).unwrap() {
+                Progress::Finished => return,
+                Progress::Faulted(_) => panic!("{:?}", driver.session.fault().unwrap()),
+
                 _ => {}
             }
         }
@@ -767,55 +769,14 @@ fn project_commands_prepare_inline_languages_and_preserve_older_builds() {
 mod projects {
     //! Real filesystem projects share compilation, ASB execution and source diagnostics.
     use super::{command, json_report, success, temporary, write};
-    use reel_engine::{
-        Epoch, Session, SessionId,
-        aside::{RunOutcome, SessionStep, SessionVm, SliceBudget, VmLimits},
-    };
     use std::fs;
 
     fn execute(
         story: reel_engine::aside::source::CompiledStory,
-    ) -> (bool, reel_engine::aside::GameSettings) {
-        let mut session = Session::new(SessionId(1), Epoch(1)).unwrap();
-        let mut vm = SessionVm::load(&session, story.program, VmLimits::default()).unwrap();
-        for function in [story.initializer, story.entry] {
-            vm.start(&session, function).unwrap();
-            for _ in 0..10_000 {
-                match vm
-                    .step(
-                        &mut session,
-                        reel_engine::aside::SessionBudget::Exact(SliceBudget::default()),
-                        || 0,
-                    )
-                    .unwrap()
-                {
-                    SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                        vm.dispatch(
-                            &mut session,
-                            ticket,
-                            "en",
-                            reel_engine::aside::NativeBudget::RetryMinimum(8),
-                        )
-                        .unwrap();
-                    }
-                    SessionStep::Vm(RunOutcome::Returned(_)) => {
-                        if function == story.entry {
-                            return (
-                                vm.retain_return(&session).unwrap().as_bool() == Some(true),
-                                (**vm.game_settings()).clone(),
-                            );
-                        }
-                        vm.discard_delivery(&mut session).unwrap();
-                        break;
-                    }
-                    SessionStep::Vm(RunOutcome::Fault(id)) => {
-                        panic!("{:?}", vm.vm().delivery_fault(id).unwrap())
-                    }
-                    _ => {}
-                }
-            }
-        }
-        panic!("project did not return");
+    ) -> reel_engine::aside::GameSettings {
+        let vm = crate::run::open(story);
+        assert_eq!(vm.state(), reel_engine::aside::StoryState::Finished);
+        (**vm.game_settings()).clone()
     }
 
     #[test]
@@ -847,16 +808,14 @@ fn main() {
     b.bump();
     if a.model != b.model { throw "identity"; }
     if a.label != text { throw "native identity"; }
-    a.model.value == 2
+    if a.model.value != 2 {throw "module state";}
 }"#,
         );
         let loaded =
             reel_cli::project::load(root).unwrap_or_else(|error| panic!("{:?}", error.failure));
         assert_eq!(loaded.sources().len(), 2);
         let checked = loaded.check().unwrap();
-        let (result, settings) =
-            execute(reel_cli::into_story(checked, reel_cli::project::ENTRY).unwrap());
-        assert!(result);
+        let settings = execute(reel_cli::into_story(checked, reel_cli::project::ENTRY).unwrap());
         assert_eq!(settings.title, "窗边");
         assert_eq!(settings.canvas_size, Some([800, 600]));
         assert_eq!(settings.fonts, ["body.ttf", "cjk.ttf"]);
@@ -871,9 +830,7 @@ fn main() {
         let bytes = fs::read(destination.join("story.asb")).unwrap();
         let package = reel_package::decode(&bytes, Default::default()).unwrap();
         assert_eq!(package.metadata().modules.len(), 2);
-        let (result, settings) =
-            execute(reel_player::distribution::story_from_package(package).unwrap());
-        assert!(result);
+        let settings = execute(reel_player::distribution::story_from_package(package).unwrap());
         assert_eq!(settings.title, "窗边");
         assert_eq!(settings.fonts, ["body.ttf", "cjk.ttf"]);
     }
@@ -894,13 +851,12 @@ fn main() {
         write(
             root,
             "src/main.aside",
-            "use ui::View; fn main() { let build = View().factory(); build().width == 12 }",
+            "use ui::View; fn main() { let build = View().factory(); if build().width != 12 {throw \"typed call\";} }",
         );
         let loaded =
             reel_cli::project::load(root).unwrap_or_else(|error| panic!("{:?}", error.failure));
         let checked = loaded.check().unwrap();
-        let (result, _) = execute(reel_cli::into_story(checked, reel_cli::project::ENTRY).unwrap());
-        assert!(result);
+        execute(reel_cli::into_story(checked, reel_cli::project::ENTRY).unwrap());
     }
 
     #[test]

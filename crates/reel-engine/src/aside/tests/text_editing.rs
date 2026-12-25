@@ -6,7 +6,7 @@ use reel_ui::{
 };
 
 #[track_caller]
-fn editor_id(vm: &SessionVm) -> NodeId {
+fn editor_id(vm: &Session) -> NodeId {
     vm.stage()
         .nodes()
         .find(|node| matches!(node.kind, NodeKind::TextInput { .. }))
@@ -15,7 +15,7 @@ fn editor_id(vm: &SessionVm) -> NodeId {
 }
 
 #[track_caller]
-fn input_options(vm: &SessionVm, node: NodeId) -> &TextInputOptions {
+fn input_options(vm: &Session, node: NodeId) -> &TextInputOptions {
     let NodeKind::TextInput { options, .. } = &vm.stage().node(node).unwrap().kind else {
         panic!("expected a text input at {node:?}")
     };
@@ -54,38 +54,32 @@ fn editing_policy_uses_shared_schema_bindings_from_source_and_asb() {
         narrator("waiting");
     }"##;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    drive(&mut vm, &mut session);
+    let mut vm = models::prepared(code, false);
+    drive(&mut vm);
     let editor = editor_id(&vm);
     let edit = |before: &str, after: &str, revision: u64| NodeText {
         node: editor,
         event: TextInputEvent::replace_all(before, after, revision),
     };
-    assert!(vm.text_input(&mut session, &edit("", "user", 0)).unwrap());
-    drive(&mut vm, &mut session);
-    vm.click(&mut session, button(&vm, "lock")).unwrap();
-    drive(&mut vm, &mut session);
+    assert!(vm.text_input(&edit("", "user", 0)).unwrap());
+    drive(&mut vm);
+    vm.click(button(&vm, "lock")).unwrap();
+    drive(&mut vm);
+    assert!(!vm.text_input(&edit("user", "queued edit", 0)).unwrap());
     assert!(
-        !vm.text_input(&mut session, &edit("user", "queued edit", 0))
-            .unwrap()
-    );
-    assert!(
-        vm.text_input(
-            &mut session,
-            &NodeText {
-                node: editor,
-                event: TextInputEvent::Submitted {
-                    value: "user".into(),
-                    replay: None
-                }
+        vm.text_input(&NodeText {
+            node: editor,
+            event: TextInputEvent::Submitted {
+                value: "user".into(),
+                replay: None
             }
-        )
+        })
         .unwrap()
     );
-    drive(&mut vm, &mut session);
-    vm.click(&mut session, button(&vm, "author")).unwrap();
-    drive(&mut vm, &mut session);
-    let assert_config = |vm: &SessionVm| {
+    drive(&mut vm);
+    vm.click(button(&vm, "author")).unwrap();
+    drive(&mut vm);
+    let assert_config = |vm: &Session| {
         let node = vm.stage().node(editor).unwrap();
         let NodeKind::TextInput { value, options, .. } = &node.kind else {
             panic!()
@@ -103,13 +97,10 @@ fn editing_policy_uses_shared_schema_bindings_from_source_and_asb() {
         assert_eq!(node_y(vm, "status"), 1.);
     };
     assert_config(&vm);
-    vm.click(&mut session, button(&vm, "unlock")).unwrap();
-    drive(&mut vm, &mut session);
-    assert!(
-        vm.text_input(&mut session, &edit("author\nvalue", "new", 1))
-            .unwrap()
-    );
-    drive(&mut vm, &mut session);
+    vm.click(button(&vm, "unlock")).unwrap();
+    drive(&mut vm);
+    assert!(vm.text_input(&edit("author\nvalue", "new", 1)).unwrap());
+    drive(&mut vm);
     assert_eq!(text_x(&vm, "status"), 2.);
     let options = input_options(&vm, editor);
     assert!(options.placeholder.is_none());
@@ -145,8 +136,8 @@ fn input_history_coalesces_typed_edits_and_keeps_typed_methods_and_selection() {
     }
     fn editor_value(input: TextInputNode) -> string { return input.value; }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    drive(&mut vm, &mut session);
+    let mut vm = models::prepared(code, false);
+    drive(&mut vm);
     let editor = editor_id(&vm);
     let mut previous = String::new();
     for text in ["A", "é", "中"] {
@@ -160,34 +151,31 @@ fn input_history_coalesces_typed_edits_and_keeps_typed_methods_and_selection() {
             focus: value.len(),
         };
         assert!(
-            vm.text_input(
-                &mut session,
-                &NodeText {
-                    node: editor,
-                    event: TextInputEvent::Changed {
-                        previous: previous.clone().into(),
-                        value: value.clone().into(),
-                        edit: TextEdit {
-                            range: previous.len()..previous.len(),
-                            before,
-                            after,
-                            kind: TextEditKind::Insert,
-                            revision: 0,
-                            replay: None,
-                        },
-                    }
+            vm.text_input(&NodeText {
+                node: editor,
+                event: TextInputEvent::Changed {
+                    previous: previous.clone().into(),
+                    value: value.clone().into(),
+                    edit: TextEdit {
+                        range: previous.len()..previous.len(),
+                        before,
+                        after,
+                        kind: TextEditKind::Insert,
+                        revision: 0,
+                        replay: None,
+                    },
                 }
-            )
+            })
             .unwrap()
         );
-        drive(&mut vm, &mut session);
+        drive(&mut vm);
         previous = value;
     }
     let host = vm.stage.value(vm.vm.heap(), editor).unwrap();
     assert_eq!(vm.stage.text_history_entries(editor), Some(1));
     assert_eq!(text_x(&vm, "status"), 3.);
-    vm.click(&mut session, button(&vm, "select")).unwrap();
-    drive(&mut vm, &mut session);
+    vm.click(button(&vm, "select")).unwrap();
+    drive(&mut vm);
     assert_eq!(
         vm.vm.heap().host_payload(host, 4).unwrap().as_int(),
         Some(2)
@@ -202,29 +190,29 @@ fn input_history_coalesces_typed_edits_and_keeps_typed_methods_and_selection() {
         }
     );
     assert_eq!(options.selection_revision, 2);
-    vm.click(&mut session, button(&vm, "undo")).unwrap();
-    drive(&mut vm, &mut session);
+    vm.click(button(&vm, "undo")).unwrap();
+    drive(&mut vm);
     let NodeKind::TextInput { value, options, .. } = &vm.stage().node(editor).unwrap().kind else {
         unreachable!()
     };
     assert_eq!(value.as_ref(), "");
     assert_eq!(options.selection, TextSelection::default());
     assert_eq!(text_x(&vm, "status"), 4.);
-    vm.click(&mut session, button(&vm, "redo")).unwrap();
-    drive(&mut vm, &mut session);
+    vm.click(button(&vm, "redo")).unwrap();
+    drive(&mut vm);
     let NodeKind::TextInput { value, .. } = &vm.stage().node(editor).unwrap().kind else {
         unreachable!()
     };
     assert_eq!(value.as_ref(), "Aé中");
     assert_eq!(text_x(&vm, "status"), 5.);
-    vm.click(&mut session, button(&vm, "replace")).unwrap();
-    drive(&mut vm, &mut session);
+    vm.click(button(&vm, "replace")).unwrap();
+    drive(&mut vm);
     assert!(vm.stage.text_history_entries(editor).is_none());
 }
 
 #[test]
 fn resumed_undo_respects_the_exact_budget_and_keeps_its_ticket() {
-    let (mut session, mut vm) = models::prepared(
+    let mut vm = models::prepared(
         r#"fn opening() {
             let status = text("status");
             let editor = text_input(value: "甲乙丙丁戊己", on_change: || { status.x += 1; });
@@ -239,76 +227,76 @@ fn resumed_undo_respects_the_exact_budget_and_keeps_its_ticket() {
         }"#,
         false,
     );
-    drive(&mut vm, &mut session);
+    drive(&mut vm);
     let node = editor_id(&vm);
     let edit = NodeText {
         node,
         event: TextInputEvent::replace_all("甲乙丙丁戊己", "", 0),
     };
-    assert!(vm.text_input(&mut session, &edit).unwrap());
-    drive(&mut vm, &mut session);
+    assert!(vm.text_input(&edit).unwrap());
+    drive(&mut vm);
 
-    let next_call = |vm: &mut SessionVm, session: &mut Session| {
-        let RunOutcome::HostCall(ticket) = next(vm, session) else {
+    let next_call = |vm: &mut Session| {
+        let RunOutcome::HostCall(ticket) = next(vm) else {
             panic!("expected an editor native call")
         };
         ticket
     };
-    vm.click(&mut session, button(&vm, "undo")).unwrap();
-    let entry = next_call(&mut vm, &mut session);
+    vm.click(button(&vm, "undo")).unwrap();
+    let entry = next_call(&mut vm);
     assert_eq!(
-        vm.dispatch(&mut session, entry, "en", NativeBudget::Exact(64))
+        vm.dispatch(&mut None, entry, "en", NativeBudget::Exact(64))
             .unwrap(),
         NativeDispatch::Decoding { work: 64 }
     );
     // The first 16 bytes end inside the last character. Both remaining bytes
     // must be copied once, even if the same ticket is retried several times.
-    let resumed = next_call(&mut vm, &mut session);
+    let resumed = next_call(&mut vm);
     for grant in [0, 31, 32, 48] {
         assert_eq!(
-            vm.dispatch(&mut session, resumed, "en", NativeBudget::Exact(grant))
+            vm.dispatch(&mut None, resumed, "en", NativeBudget::Exact(grant))
                 .unwrap(),
             NativeDispatch::BudgetYield {
                 work: 0,
                 required_work: 49
             }
         );
-        assert_eq!(next_call(&mut vm, &mut session), resumed);
+        assert_eq!(next_call(&mut vm), resumed);
     }
     assert_eq!(
-        vm.dispatch(&mut session, resumed, "en", NativeBudget::Exact(49))
+        vm.dispatch(&mut None, resumed, "en", NativeBudget::Exact(49))
             .unwrap(),
         NativeDispatch::Decoding { work: 49 }
     );
-    let last = next_call(&mut vm, &mut session);
+    let last = next_call(&mut vm);
     assert_eq!(
-        vm.dispatch(&mut session, last, "en", NativeBudget::RetryMinimum(0))
+        vm.dispatch(&mut None, last, "en", NativeBudget::RetryMinimum(0))
             .unwrap(),
         NativeDispatch::Decoding { work: 49 }
     );
-    drive(&mut vm, &mut session);
+    drive(&mut vm);
     assert!(matches!(&vm.stage().node(node).unwrap().kind,
         NodeKind::TextInput { value, .. } if value.as_ref() == "甲乙丙丁戊己"));
     assert_eq!(text_x(&vm, "status"), 2.);
 
-    vm.click(&mut session, button(&vm, "redo")).unwrap();
-    let empty = next_call(&mut vm, &mut session);
+    vm.click(button(&vm, "redo")).unwrap();
+    let empty = next_call(&mut vm);
     assert_eq!(
-        vm.dispatch(&mut session, empty, "en", NativeBudget::Exact(64))
+        vm.dispatch(&mut None, empty, "en", NativeBudget::Exact(64))
             .unwrap(),
         NativeDispatch::Decoding { work: 32 }
     );
-    drive(&mut vm, &mut session);
+    drive(&mut vm);
     assert!(matches!(&vm.stage().node(node).unwrap().kind,
         NodeKind::TextInput { value, .. } if value.is_empty()));
     assert_eq!(text_x(&vm, "status"), 3.);
 
     // A replacement published between slices retires the old journal. Its
     // suspended undo must report a conflict, even if the new journal is empty.
-    vm.click(&mut session, button(&vm, "interrupted")).unwrap();
-    let entry = next_call(&mut vm, &mut session);
+    vm.click(button(&vm, "interrupted")).unwrap();
+    let entry = next_call(&mut vm);
     assert_eq!(
-        vm.dispatch(&mut session, entry, "en", NativeBudget::Exact(64))
+        vm.dispatch(&mut None, entry, "en", NativeBudget::Exact(64))
             .unwrap(),
         NativeDispatch::Decoding { work: 64 }
     );
@@ -318,14 +306,14 @@ fn resumed_undo_respects_the_exact_budget_and_keeps_its_ticket() {
     heap.publish_host_properties(&[(aside_vm::PropertyId { host, field: 0 }, replacement)])
         .unwrap();
     vm.stage.sync(heap).unwrap();
-    drive(&mut vm, &mut session);
+    drive(&mut vm);
     assert!(matches!(&vm.stage().node(node).unwrap().kind,
         NodeKind::TextInput { value, .. } if value.as_ref() == "new"));
     assert_eq!(node_y(&vm, "status"), 1.);
     assert_eq!(text_x(&vm, "status"), 3.);
 }
 
-fn node_y(vm: &SessionVm, caption: &str) -> f64 {
+fn node_y(vm: &Session, caption: &str) -> f64 {
     vm.stage()
         .nodes()
         .find(|n| matches!(&n.kind, NodeKind::Text(t) if t.as_ref() == caption))
@@ -334,7 +322,7 @@ fn node_y(vm: &SessionVm, caption: &str) -> f64 {
         .y
 }
 
-fn text_x(vm: &SessionVm, caption: &str) -> f64 {
+fn text_x(vm: &Session, caption: &str) -> f64 {
     vm.stage()
         .nodes()
         .find(|n| matches!(&n.kind, NodeKind::Text(t) if t.as_ref() == caption))
@@ -344,6 +332,6 @@ fn text_x(vm: &SessionVm, caption: &str) -> f64 {
 }
 
 #[track_caller]
-fn drive(vm: &mut SessionVm, session: &mut Session) {
-    drive_stage(vm, session, 100_000, 1, StageGc::AfterProjection);
+fn drive(vm: &mut Session) {
+    drive_stage(vm, 100_000, 1, StageGc::AfterProjection);
 }

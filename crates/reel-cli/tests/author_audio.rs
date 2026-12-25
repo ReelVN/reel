@@ -5,15 +5,14 @@
 ))]
 
 use reel_engine::{
-    Epoch, Session, SessionId,
+    Epoch, Reading, SessionId,
     aside::{SliceBudget, VmLimits},
 };
 use reel_media::DesktopAudio;
 use reel_player::{
-    aside_session::{AsideSessionUi, StoryState},
+    session::{Game, StoryState},
     assets::{AssetOptions, Assets},
     media::{MediaOptions, MediaPlayer},
-    story_runtime::StoryRuntime,
 };
 use std::time::{Duration, Instant};
 
@@ -56,8 +55,8 @@ fn author_audio_source_and_asb_complete_on_native_output() {
                     .map_err(|error| error.to_string())
             },
         );
-        let driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
+        let driver = Game::from_compiled(
+            Reading::new(SessionId(1), Epoch(1)).unwrap(),
             story,
             "en",
             VmLimits::default(),
@@ -65,9 +64,8 @@ fn author_audio_source_and_asb_complete_on_native_output() {
             Default::default(),
         )
         .unwrap()
-        .with_media(Box::new(backend))
-        .unwrap();
-        let mut runtime = StoryRuntime::new(driver, None);
+        .with_media(Box::new(backend));
+        let mut runtime = driver;
         let start = Instant::now();
         while runtime.needs_tick() {
             runtime
@@ -75,12 +73,12 @@ fn author_audio_source_and_asb_complete_on_native_output() {
                 .unwrap();
             assert!(
                 matches!(
-                    runtime.driver().state(),
+                    runtime.session.state(),
                     StoryState::Running | StoryState::Finished
                 ),
                 "native audio state: {:?}, fault: {:?}",
-                runtime.driver().state(),
-                runtime.driver().fault()
+                runtime.session.state(),
+                runtime.session.fault()
             );
             assert!(
                 start.elapsed() < Duration::from_secs(10),
@@ -88,7 +86,7 @@ fn author_audio_source_and_asb_complete_on_native_output() {
             );
             std::thread::sleep(Duration::from_millis(1));
         }
-        assert_eq!(runtime.driver().state(), StoryState::Finished);
-        assert!(!runtime.driver().cleanup_pending());
+        assert_eq!(runtime.session.state(), StoryState::Finished);
+        assert!(!runtime.session.cleanup_pending());
     }
 }

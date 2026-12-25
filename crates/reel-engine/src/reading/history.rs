@@ -229,6 +229,7 @@ impl HistoryLog {
         self.len -= index;
     }
 
+    #[cfg(test)]
     pub(crate) fn capacity(&self) -> usize {
         self.pages.iter().map(|page| page.rows.capacity()).sum()
     }
@@ -332,7 +333,7 @@ mod tests {
     const MAX_BYTES: usize = 1024 * 1024;
     const TRIM_LINES: usize = MAX_LINES / 8;
     use crate::{
-        DialogueLineId, Epoch, HistoryGroupId, InteractionId, Session, SessionId, SessionIdentity,
+        DialogueLineId, Epoch, HistoryGroupId, InteractionId, Reading, SessionId, SessionIdentity,
         TextContent,
     };
 
@@ -442,7 +443,7 @@ mod tests {
 
     #[test]
     fn large_groups_trim_actual_lines_without_changing_display_or_ids() {
-        let mut session = Session::new(SessionId(1), Epoch(1)).unwrap();
+        let mut session = Reading::new(SessionId(1), Epoch(1)).unwrap();
         let inputs = (0..240)
             .map(|_| crate::DialogueLineInput {
                 speaker_id: None,

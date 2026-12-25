@@ -1,25 +1,22 @@
 //! Host continuation wakes preserve producer cadence; actual input samples time.
-use super::tests::driver::reveal_and_advance;
+use super::scheduling::driver::reveal_and_advance;
 use super::*;
-use reel_engine::{Epoch, Session, SessionId, aside::VmLimits};
+use reel_engine::{Epoch, Reading, SessionId, aside::VmLimits};
 
-fn runtime(code: &str) -> StoryRuntime {
-    StoryRuntime::new(
-        AsideSessionUi::from_source(
-            Session::new(SessionId(78), Epoch(1)).unwrap(),
-            code,
-            "clock_sampling",
-            1,
-            "main",
-            "en",
-            VmLimits::default(),
-        )
-        .unwrap(),
-        None,
+fn runtime(code: &str) -> Game {
+    Game::from_source(
+        Reading::new(SessionId(78), Epoch(1)).unwrap(),
+        code,
+        "clock_sampling",
+        1,
+        "main",
+        "en",
+        VmLimits::default(),
     )
+    .unwrap()
 }
 
-fn settle(story: &mut StoryRuntime, now: u64) {
+fn settle(story: &mut Game, now: u64) {
     for _ in 0..10_000 {
         story.tick(SliceBudget::default(), || now).unwrap();
         if !story.needs_work() {
@@ -85,9 +82,7 @@ fn animation_cadence_follows_high_refresh_displays_and_explicit_game_rates() {
                 "fn main(){{ game.configure(frame_rate:{configured}); {producer} narrator(\"waiting\"); }}"
             ));
             story
-                .driver_mut()
-                .unwrap()
-                .adapter_mut()
+                .session
                 .set_window_info(std::sync::Arc::new(reel_core::window::WindowInfo {
                     refresh_rate_millihertz: Some(display),
                     ..Default::default()
@@ -114,8 +109,6 @@ fn animation_cadence_follows_high_refresh_displays_and_explicit_game_rates() {
 
 #[test]
 fn visual_loop_does_not_hide_a_timer_or_finite_action() {
-    use reel_core::clock::MonoTime;
-
     for action in ["delay(0.009)", "tween(actor, y: 9, duration: 0.009)"] {
         let mut story = runtime(&format!(
             r#"fn main() {{
@@ -128,17 +121,18 @@ fn visual_loop_does_not_hide_a_timer_or_finite_action() {
             }}"#
         ));
         settle(&mut story, 0);
-        assert_eq!(story.wake_deadline(MonoTime(0)), Some(MonoTime(9_000_000)));
-        assert!(story.driver().ui().session().view().history.is_empty());
+        assert_eq!(
+            story.wake_deadline(reel_core::clock::MonoTime(0)),
+            Some(reel_core::clock::MonoTime(9_000_000))
+        );
+        assert!(story.session.reader().view().history.is_empty());
         settle(&mut story, 9_000_001);
-        assert_eq!(story.driver().ui().session().view().history.len(), 1);
+        assert_eq!(story.session.reader().view().history.len(), 1);
     }
 }
 
 #[test]
 fn native_animation_uses_presentation_cadence_during_fast_story_clocks() {
-    use reel_core::clock::MonoTime;
-
     let mut story = runtime(
         r#"fn main() {
             game.configure(frame_rate:60);
@@ -148,8 +142,14 @@ fn native_animation_uses_presentation_cadence_during_fast_story_clocks() {
         }"#,
     );
     settle(&mut story, 0);
-    assert_eq!(story.wake_deadline(MonoTime(0)), Some(MonoTime(1_000_000)));
-    assert_eq!(story.animation_deadline(), Some(MonoTime(16_666_667)));
+    assert_eq!(
+        story.wake_deadline(reel_core::clock::MonoTime(0)),
+        Some(reel_core::clock::MonoTime(1_000_000))
+    );
+    assert_eq!(
+        story.animation_deadline(),
+        Some(reel_core::clock::MonoTime(16_666_667))
+    );
 }
 
 #[test]
@@ -163,7 +163,7 @@ fn continuation_and_collection_wakes_do_not_oversample_a_running_clock() {
     );
     settle(&mut story, 0);
     settle(&mut story, 16_666_667);
-    let before = story.driver().adapter().vm().stats();
+    let before = story.session.vm().stats();
     assert_eq!(story.clock.sampled_ns(), 16_666_667);
     for time in 17..33 {
         story
@@ -173,12 +173,12 @@ fn continuation_and_collection_wakes_do_not_oversample_a_running_clock() {
         assert_eq!(story.clock.sampled_ns(), 16_666_667);
     }
     assert_eq!(
-        story.driver().adapter().vm().stats().native_entries,
+        story.session.vm().stats().native_entries,
         before.native_entries
     );
     settle(&mut story, 33_333_334);
     assert_eq!(story.clock.sampled_ns(), 33_333_334);
-    let stage = story.driver().adapter().stage();
+    let stage = story.session.stage();
     let x = stage.node(stage.root().unwrap()).unwrap().props.x;
     assert_eq!(x, 2. / 60.);
     // Compact derived reads need no native entry; the projected elapsed time
@@ -220,12 +220,12 @@ fn input_wakes_start_short_delays_at_current_time_with_or_without_a_running_cloc
         assert_eq!(story.clock.sampled_ns(), 0);
         settle(&mut story, event_time);
         assert_eq!(story.clock.sampled_ns(), event_time);
-        assert_eq!(story.driver().ui().session().view().history.len(), 1);
+        assert_eq!(story.session.reader().view().history.len(), 1);
         settle(&mut story, event_time + 2_999_999);
-        assert_eq!(story.driver().ui().session().view().history.len(), 1);
+        assert_eq!(story.session.reader().view().history.len(), 1);
         settle(&mut story, event_time + 3_000_000);
         assert_eq!(
-            story.driver().ui().session().view().history.len(),
+            story.session.reader().view().history.len(),
             2,
             "timed={timed}, logical={}, wake={:?}",
             story.clock.sampled_ns(),
@@ -245,13 +245,15 @@ fn capture_waits_for_an_installed_service_and_schedules_failure_without_one() {
     );
     story.set_frame_capture_enabled(true);
     settle(&mut story, 0);
-    assert!(story.driver().adapter().has_capture_requests());
+    assert!(story.session.has_capture_requests());
     assert!(story.needs_tick());
-    assert_eq!(story.wake_deadline(MonoTime(0)), None);
+    assert_eq!(story.wake_deadline(reel_core::clock::MonoTime(0)), None);
     story.set_frame_capture_enabled(false);
-    let wake = story.wake_deadline(MonoTime(0)).expect("local rejection");
+    let wake = story
+        .wake_deadline(reel_core::clock::MonoTime(0))
+        .expect("local rejection");
     settle(&mut story, wake.0);
-    assert_eq!(story.driver().state(), StoryState::Finished);
+    assert_eq!(story.session.state(), StoryState::Finished);
 }
 
 #[test]
@@ -270,9 +272,7 @@ fn maintenance_progress_keeps_the_clock_turn_pending_for_ready_script() {
     );
     story.set_window_control_enabled(true);
     story
-        .driver_mut()
-        .unwrap()
-        .adapter_mut()
+        .session
         .set_window_info(std::sync::Arc::new(reel_core::window::WindowInfo {
             capabilities: reel_core::window::WindowCapabilities {
                 fullscreen: true,
@@ -281,42 +281,37 @@ fn maintenance_progress_keeps_the_clock_turn_pending_for_ready_script() {
             ..Default::default()
         }));
     for _ in 0..20_000 {
-        if !story.needs_work() && !story.driver().has_runnable_tasks() {
+        if !story.needs_work() && !story.has_runnable_tasks() {
             break;
         }
         story.wake_ready();
         story.tick(SliceBudget::default(), || 0).unwrap();
     }
-    assert!(!story.driver().has_runnable_tasks());
-    let request = story
-        .driver_mut()
-        .unwrap()
-        .adapter_mut()
-        .take_window_request(true)
-        .unwrap()
-        .unwrap();
+    assert!(!story.has_runnable_tasks());
+    let request = story.session.take_window_request(true).unwrap().unwrap();
     story
-        .driver_mut()
-        .unwrap()
-        .adapter_mut()
-        .complete_window_request(
-            request.id,
-            Ok(reel_engine::aside::window::WindowReply::Configured(
-                std::sync::Arc::new(Default::default()),
-            )),
+        .session
+        .step(
+            reel_engine::aside::Step::Window(
+                request.id,
+                Ok(reel_engine::aside::window::WindowReply::Configured(
+                    std::sync::Arc::new(Default::default()),
+                )),
+            ),
+            || 0,
         )
         .unwrap();
     story.wake_input();
     story.advance_clock(16_000_000).unwrap();
-    assert!(story.driver().adapter().stage_ready());
-    let before = story.driver().adapter().vm().stats().slices;
+    assert!(story.session.stage_ready());
+    let before = story.session.vm().stats().slices;
     story.tick(SliceBudget::default(), || 16_000_000).unwrap();
     assert_eq!(
-        story.driver().adapter().vm().stats().slices,
+        story.session.vm().stats().slices,
         before,
         "bounded wait maintenance precedes VM execution"
     );
-    assert!(story.driver().has_runnable_tasks());
+    assert!(story.has_runnable_tasks());
     assert!(
         story.clock_batch.is_some(),
         "maintenance without a VM slice cannot release the next clock batch"
@@ -329,13 +324,12 @@ fn maintenance_progress_keeps_the_clock_turn_pending_for_ready_script() {
     settle(&mut story, 16_000_001);
     story.tick(SliceBudget::default(), || 16_000_001).unwrap();
     assert_eq!(story.clock.sampled_ns(), 16_000_001);
-    assert!(matches!(story.driver().ui().session().view().interaction,
+    assert!(matches!(story.session.reader().view().interaction,
         Some(reel_engine::InteractionView::Dialogue(dialogue)) if dialogue.text()=="done"));
 }
 
 #[test]
 fn budgeted_reactive_continuations_keep_one_sample_and_publish_the_whole_batch() {
-    use reel_core::clock::MonoTime;
     use std::cell::Cell;
     let mut story = runtime(
         r#"
@@ -351,7 +345,7 @@ fn budgeted_reactive_continuations_keep_one_sample_and_publish_the_whole_batch()
     "#,
     );
     settle(&mut story, 0);
-    let before = story.driver().adapter().vm().stats();
+    let before = story.session.vm().stats();
     // Charge deterministic CPU time to each budget check. The host still regains
     // control after each 2 ms slice and publishes only a complete reactive batch.
     let now = Cell::new(16_666_667u64);
@@ -382,13 +376,15 @@ fn budgeted_reactive_continuations_keep_one_sample_and_publish_the_whole_batch()
         if !story.needs_work() {
             break;
         }
-        let deadline = story.wake_deadline(MonoTime(now.get())).unwrap();
+        let deadline = story
+            .wake_deadline(reel_core::clock::MonoTime(now.get()))
+            .unwrap();
         let delay = deadline.0.saturating_sub(now.get());
         delayed += usize::from(delay != 0);
         wait_ns += delay;
         now.set(now.get() + delay);
-        if story.driver().adapter().stage_ready() {
-            let stage = story.driver().adapter().stage();
+        if story.session.stage_ready() {
+            let stage = story.session.stage();
             for &child in &stage.node(stage.root().unwrap()).unwrap().children {
                 assert!((stage.node(child).unwrap().props.x - 1.0 / 60.0).abs() < 1e-9);
             }
@@ -399,14 +395,14 @@ fn budgeted_reactive_continuations_keep_one_sample_and_publish_the_whole_batch()
         wait_ns, 0,
         "ready continuations do not sleep between host turns"
     );
-    assert!(story.driver().adapter().stage_ready());
-    let stage = story.driver().adapter().stage();
+    assert!(story.session.stage_ready());
+    let stage = story.session.stage();
     let root = stage.node(stage.root().unwrap()).unwrap();
     assert_eq!(root.children.len(), 128);
     for &child in &root.children {
         assert!((stage.node(child).unwrap().props.x - 1.0 / 60.0).abs() < 1e-9);
     }
-    let stats = story.driver().adapter().vm().stats();
+    let stats = story.session.vm().stats();
     println!(
         "reactive_schedule nodes=128 host_turns={turns} delayed_turns={delayed} wait_ns={wait_ns} vm_slices={} native_entries={} sample_ns={}",
         stats.slices - before.slices,
@@ -417,26 +413,28 @@ fn budgeted_reactive_continuations_keep_one_sample_and_publish_the_whole_batch()
 
 #[test]
 fn ready_collection_wakes_immediately_but_external_waits_and_future_clocks_sleep() {
-    use reel_core::clock::MonoTime;
     for code in [
         "fn main() { await completion(); }",
         "fn main() { let timer=clock(interval:1); await completion(); }",
     ] {
         let mut story = runtime(code);
         settle(&mut story, 0);
-        let future = story.wake_deadline(MonoTime(100));
+        let future = story.wake_deadline(reel_core::clock::MonoTime(100));
         assert!(future.is_none_or(|deadline| deadline.0 > 100));
         story
             .schedule_collection(CollectionTurn::Collector)
             .unwrap();
-        assert_eq!(story.wake_deadline(MonoTime(100)), Some(MonoTime(100)));
+        assert_eq!(
+            story.wake_deadline(reel_core::clock::MonoTime(100)),
+            Some(reel_core::clock::MonoTime(100))
+        );
         settle(&mut story, 100);
-        assert_eq!(story.wake_deadline(MonoTime(100)), future);
+        assert_eq!(story.wake_deadline(reel_core::clock::MonoTime(100)), future);
         story
             .schedule_collection(CollectionTurn::Collector)
             .unwrap();
         story.suspend(100).unwrap();
-        assert_eq!(story.wake_deadline(MonoTime(100)), None);
+        assert_eq!(story.wake_deadline(reel_core::clock::MonoTime(100)), None);
         assert_eq!(story.tick_interval(), Duration::MAX);
     }
 }

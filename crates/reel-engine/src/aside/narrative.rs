@@ -573,7 +573,7 @@ impl Narrative {
         })
     }
 
-    fn sync_reading(&mut self, heap: &mut Heap, session: &Session) -> Result<(), AdapterError> {
+    fn sync_reading(&mut self, heap: &mut Heap, session: &Reading) -> Result<(), AdapterError> {
         let reading = session.reading();
         let fields = [
             (ReadingField::Auto, Value::bool(reading.automatic())),
@@ -870,7 +870,7 @@ impl Narrative {
 
     fn select_choice(
         &self,
-        session: &mut Session,
+        session: &mut Reading,
         owner: OwnerHandle,
         heap: &Heap,
         input: Value,
@@ -953,7 +953,7 @@ impl Narrative {
         Ok(())
     }
 
-    pub(super) fn sync(&mut self, heap: &mut Heap, session: &Session) -> Result<(), AdapterError> {
+    pub(super) fn sync(&mut self, heap: &mut Heap, session: &Reading) -> Result<(), AdapterError> {
         let active = session.view().interaction;
         let changed = self.interaction.id() != active.map(|view| view.id());
         if changed {
@@ -995,55 +995,52 @@ impl Narrative {
     }
 }
 
-impl SessionVm {
+impl Session {
     #[cfg(test)]
     pub(crate) fn display_page(&self) -> Option<&crate::reading::DisplayPage> {
         self.narratives.current.as_ref().map(|model| &model.page)
     }
 
-    pub(super) fn sync_auto_condition(
-        &mut self,
-        session: &mut Session,
-    ) -> Result<(), AdapterError> {
+    pub(super) fn sync_auto_condition(&mut self) -> Result<(), AdapterError> {
         if let Some(model) = &self.narratives.current {
-            session.set_auto_condition(model.condition(self.vm.heap())?);
+            self.reading
+                .set_auto_condition(model.condition(self.vm.heap())?);
         }
-        self.sync_context_conditions(session)?;
+        self.sync_context_conditions()?;
         Ok(())
     }
 
     /// Publish reading controls and accepted narrative input at the stable input boundary.
-    pub fn sync_reading(&mut self, session: &Session) -> Result<(), AdapterError> {
-        self.same_session(session)?;
-        if self.phase.active()
+    pub(super) fn sync_reading(&mut self) -> Result<(), AdapterError> {
+        if self.active()
             && self.scheduler.batch_closed()
             && self.scheduler.derived().is_none()
             && self.narratives.current.is_some()
         {
-            self.sync_narrative(session)?;
+            self.sync_narrative()?;
         }
         Ok(())
     }
 
-    pub(super) fn sync_narrative(&mut self, session: &Session) -> Result<(), AdapterError> {
+    pub(super) fn sync_narrative(&mut self) -> Result<(), AdapterError> {
         if let Some(model) = &mut self.narratives.current {
-            model.sync(self.vm.heap_mut(), session)?;
+            model.sync(self.vm.heap_mut(), &self.reading)?;
         }
         Ok(())
     }
-    pub(super) fn sync_history_media(
-        &mut self,
-        session: &Session,
-        id: InteractionId,
-    ) -> Result<(), AdapterError> {
-        self.sync_narrative(session)?;
+    pub(super) fn sync_history_media(&mut self, id: InteractionId) -> Result<(), AdapterError> {
+        self.sync_narrative()?;
         if let Some(history) = self
             .narratives
             .current
             .as_mut()
             .and_then(|model| model.history.as_mut())
         {
-            history.sync_line_media(self.vm.heap_mut(), session.view().history, id.generation())?;
+            history.sync_line_media(
+                self.vm.heap_mut(),
+                self.reading.view().history,
+                id.generation(),
+            )?;
         }
         Ok(())
     }
@@ -1078,7 +1075,6 @@ impl SessionVm {
     }
     pub(super) fn dispatch_narrative(
         &mut self,
-        session: &mut Session,
         ticket: HostTicket,
         command: Command,
     ) -> Result<(), AdapterError> {
@@ -1091,10 +1087,10 @@ impl SessionVm {
             | Command::History
             | Command::ClearReadProgress => {
                 let sync = sync || self.narratives.current.is_none();
-                let model = self
-                    .narratives
-                    .selected(heap, self.root_owner, session.reading_id)?;
-                (session.reading_id, model, sync)
+                let model =
+                    self.narratives
+                        .selected(heap, self.root_owner, self.reading.reading_id)?;
+                (self.reading.reading_id, model, sync)
             }
             Command::ClearHistory
             | Command::SetAuto
@@ -1103,7 +1099,7 @@ impl SessionVm {
             | Command::ClearDialogue
             | Command::SelectChoice => {
                 heap.host_fields(args[0])?;
-                let (id, model) = self.narratives.receiver(session.reading_id, args[0])?;
+                let (id, model) = self.narratives.receiver(self.reading.reading_id, args[0])?;
                 (id, model, sync)
             }
         };
@@ -1112,36 +1108,38 @@ impl SessionVm {
             _ => None,
         };
         let owner = callback.map_or(self.owner, |callback| callback.owner);
-        let previous_delay = session.reading().delay();
-        let value = session.with_reading(id, |session| -> Result<Value, AdapterError> {
-            // Clearing preserves the current speech even if it has not been projected yet.
-            if sync && matches!(command, Command::ClearDialogue) {
-                model.sync(heap, session)?;
-            }
-            let value = model.apply(session, command, heap, args, owner)?;
-            if sync {
-                match command {
-                    Command::SetAuto | Command::SetSkip | Command::Pause => {
-                        model.sync_reading(heap, session)?
-                    }
-                    _ => model.sync(heap, session)?,
+        let previous_delay = self.reading.reading().delay();
+        let value = self
+            .reading
+            .with_reading(id, |context| -> Result<Value, AdapterError> {
+                // Clearing preserves the current speech even if it has not been projected yet.
+                if sync && matches!(command, Command::ClearDialogue) {
+                    model.sync(heap, context)?;
                 }
-            }
-            Ok(value)
-        })??;
+                let value = model.apply(context, command, heap, args, owner)?;
+                if sync {
+                    match command {
+                        Command::SetAuto | Command::SetSkip | Command::Pause => {
+                            model.sync_reading(heap, context)?
+                        }
+                        _ => model.sync(heap, context)?,
+                    }
+                }
+                Ok(value)
+            })??;
         match command {
-            Command::SetSkip if id == session.reading_id => {
+            Command::SetSkip if id == self.reading.reading_id => {
                 self.narratives.skip_input =
                     callback
                         .and_then(|callback| callback.node())
                         .filter(|node| {
-                            session.reading().skipping()
+                            self.reading.reading().skipping()
                                 && self.stage.scene.node(*node).is_some_and(|node| {
                                     matches!(node.kind, reel_ui::stage::NodeKind::Input { .. })
                                 })
                         });
             }
-            Command::ClearReadProgress if !session.reading().skipping() => {
+            Command::ClearReadProgress if !self.reading.reading().skipping() => {
                 self.narratives.skip_input = None
             }
             _ => {}
@@ -1150,11 +1148,11 @@ impl SessionVm {
         // Auto delay is global. Clearing progress also resets read flags and skip
         // state on dialogue retained by parked contexts.
         match command {
-            Command::SetAuto if session.reading().delay() != previous_delay => {
+            Command::SetAuto if self.reading.reading().delay() != previous_delay => {
                 self.narratives
-                    .sync_delay(self.vm.heap_mut(), session.reading().delay())?;
+                    .sync_delay(self.vm.heap_mut(), self.reading.reading().delay())?;
             }
-            Command::ClearReadProgress => self.sync_parked_narratives(session)?,
+            Command::ClearReadProgress => self.sync_parked_narratives()?,
             _ => {}
         }
         Ok(())
@@ -1164,7 +1162,7 @@ impl SessionVm {
 impl Narrative {
     fn apply(
         &mut self,
-        session: &mut Session,
+        session: &mut Reading,
         command: Command,
         heap: &mut Heap,
         args: &[Value],

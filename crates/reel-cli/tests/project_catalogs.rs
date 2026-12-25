@@ -1,4 +1,6 @@
 //! Inline source translations share the seekable package protocol in every profile.
+#[path = "support/run.rs"]
+pub mod run;
 use reel_cli::{
     BuildProfile, build, build_export,
     distribution::{self, ExportOptions, Mount},
@@ -325,12 +327,8 @@ fn exports_keep_inline_translations_in_editable_source_and_reject_collisions() {
 
 mod localization {
     //! Creator translations remain in source and enter the ordinary compile/runtime path.
-    use aside_vm::executor::RunOutcome;
     use reel_cli::{into_story, project};
-    use reel_engine::{
-        Epoch, Session, SessionId,
-        aside::{SessionBudget, SessionStep, SessionVm, SliceBudget, VmLimits},
-    };
+    use reel_engine::Session;
     use reel_ui::stage::NodeKind;
     use std::{fs, path::Path};
     fn write(root: &Path, path: &str, source: &str) {
@@ -338,53 +336,8 @@ mod localization {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, source).unwrap();
     }
-    fn run(checked: reel_cli::Checked) -> SessionVm {
-        let story = into_story(checked, project::ENTRY).unwrap();
-        let entry = story.entry;
-        let initializer = story.initializer;
-        let mut session = Session::new(SessionId(901), Epoch(1)).unwrap();
-        let mut vm = SessionVm::load_story(&session, story, VmLimits::default()).unwrap();
-        for function in [initializer, entry] {
-            vm.start(&session, function).unwrap();
-            for step in 0..100_000 {
-                assert!(step < 99_999, "source catalog runtime stalled");
-                vm.maintain_localization().unwrap();
-                match vm
-                    .step(
-                        &mut session,
-                        SessionBudget::RetryMinimum(SliceBudget::default()),
-                        || 0,
-                    )
-                    .unwrap()
-                {
-                    SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                        vm.dispatch(
-                            &mut session,
-                            ticket,
-                            "en",
-                            reel_engine::aside::NativeBudget::RetryMinimum(64),
-                        )
-                        .unwrap();
-                    }
-                    SessionStep::Vm(RunOutcome::Returned(_)) => {
-                        vm.discard_delivery(&mut session).unwrap();
-                    }
-                    SessionStep::Vm(RunOutcome::Fault(fault)) => panic!(
-                        "source translation fault {:?}",
-                        vm.vm().delivery_fault(fault).unwrap()
-                    ),
-                    SessionStep::Vm(RunOutcome::ResourceBlocked(error)) => {
-                        panic!("source translation resource {error:?}")
-                    }
-                    SessionStep::Idle if !vm.has_runnable_tasks() && !vm.localization_pending() => {
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-        }
-        vm.sync_stage(&session).unwrap();
-        vm
+    fn run(checked: reel_cli::Checked) -> Session {
+        crate::run::open(into_story(checked, project::ENTRY).unwrap())
     }
     #[test]
     fn imported_translations_retain_their_author_module_and_alias_identity() {

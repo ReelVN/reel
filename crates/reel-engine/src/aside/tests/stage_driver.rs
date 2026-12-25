@@ -2,7 +2,7 @@ use super::*;
 use reel_ui::stage::{NodeId, NodeKind};
 
 #[track_caller]
-pub(super) fn button(vm: &SessionVm, name: &str) -> NodeId {
+pub(super) fn button(vm: &Session, name: &str) -> NodeId {
     vm.stage()
         .nodes()
         .find(|node| {
@@ -19,23 +19,17 @@ pub(super) enum StageGc {
 }
 
 #[track_caller]
-pub(super) fn drive_stage(
-    vm: &mut SessionVm,
-    session: &mut Session,
-    step_limit: usize,
-    native_work: u32,
-    gc: StageGc,
-) {
+pub(super) fn drive_stage(vm: &mut Session, step_limit: usize, native_work: u32, gc: StageGc) {
     let budget = SessionBudget::RetryMinimum(instructions(7));
     for _ in 0..step_limit {
-        match vm.step(session, budget, || 0).unwrap() {
+        match vm.run_slice(&mut None, budget, || 0).unwrap() {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                dispatch_or_reject(vm, session, ticket, native_work);
+                dispatch_or_reject(vm, ticket, native_work);
                 if matches!(gc, StageGc::AfterDispatch) {
                     collect(vm);
                 }
             }
-            SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery(session).unwrap(),
+            SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery().unwrap(),
             SessionStep::Vm(RunOutcome::Fault(id)) => {
                 let fault = vm.vm.delivery_fault(id).unwrap().unwrap();
                 panic!(
@@ -49,7 +43,7 @@ pub(super) fn drive_stage(
             SessionStep::Idle | SessionStep::Vm(RunOutcome::Waiting(_))
                 if !vm.has_runnable_tasks() && !vm.activities_pending() =>
             {
-                vm.sync_stage(session).unwrap();
+                vm.sync_stage().unwrap();
                 if matches!(gc, StageGc::AfterProjection) {
                     collect(vm);
                 }
@@ -62,21 +56,16 @@ pub(super) fn drive_stage(
 }
 
 #[track_caller]
-pub(super) fn step_one_instruction(vm: &mut SessionVm, session: &mut Session) -> SessionStep {
-    vm.step(session, SessionBudget::Exact(instructions(1)), || 0)
+pub(super) fn step_one_instruction(vm: &mut Session) -> SessionStep {
+    vm.run_slice(&mut None, SessionBudget::Exact(instructions(1)), || 0)
         .unwrap()
 }
 
 #[track_caller]
-pub(super) fn revoke_and_drain(
-    vm: &mut SessionVm,
-    session: &mut Session,
-    root_work: u32,
-    slice: SliceBudget,
-) {
-    vm.revoke(session).unwrap();
+pub(super) fn revoke_and_drain(vm: &mut Session, root_work: u32, slice: SliceBudget) {
+    vm.revoke(&mut None).unwrap();
     while vm.cleanup_pending() {
-        vm.cleanup_step(session, root_work, SessionBudget::Exact(slice), || 0)
+        vm.cleanup_step(root_work, SessionBudget::Exact(slice), || 0)
             .unwrap();
     }
 }

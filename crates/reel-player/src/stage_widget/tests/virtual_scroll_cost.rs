@@ -1,10 +1,10 @@
 use super::*;
-use crate::aside_session::{AsideSessionUi, StoryProgress};
-use reel_engine::aside::{RunOutcome, SliceBudget, VmLimits, source};
-fn settle(driver: &mut AsideSessionUi) {
+use crate::session::{Game, Progress};
+use reel_engine::aside::{SliceBudget, VmLimits, source};
+fn settle(driver: &mut Game) {
     for _ in 0..1_000_000 {
         match driver
-            .tick(
+            .run_script(
                 SliceBudget {
                     instructions: 1000,
                     ..Default::default()
@@ -14,13 +14,13 @@ fn settle(driver: &mut AsideSessionUi) {
             )
             .unwrap()
         {
-            StoryProgress::Idle | StoryProgress::Vm(RunOutcome::Waiting(_))
-                if !driver.has_runnable_tasks() && !driver.activities_pending() =>
+            Progress::Idle | Progress::Waiting
+                if !driver.has_runnable_tasks() && !driver.session.activities_pending() =>
             {
                 return;
             }
-            StoryProgress::HostFailed(_) => panic!("{:?}", driver.host_failure()),
-            StoryProgress::Faulted(_) => panic!("{:?}", driver.fault()),
+
+            Progress::Faulted(_) => panic!("{:?}", driver.session.fault()),
             _ => {}
         }
     }
@@ -43,8 +43,8 @@ fn virtual_scroll_to_far_target_has_bounded_actual_text_layout() {
         }}"#
         );
         let compiled = source::compile_story(&code, "scroll_cost", 1, "main").unwrap();
-        let mut driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
+        let mut driver = Game::from_compiled(
+            Reading::new(SessionId(1), Epoch(1)).unwrap(),
             compiled,
             "en",
             VmLimits::default(),
@@ -96,13 +96,13 @@ fn virtual_scroll_to_far_target_has_bounded_actual_text_layout() {
                 )),
                 NoticeResult::Accepted
             );
-            driver.presented(&bridge, &stamp).unwrap();
+            driver.presented_frame(&bridge, &stamp, None, 0).unwrap();
             settle(&mut driver);
         }
         let elapsed = started.elapsed();
         assert!(
             driver
-                .adapter()
+                .session
                 .stage()
                 .nodes()
                 .any(|n| n.props.opacity == 0.75)
@@ -126,7 +126,7 @@ fn virtual_scroll_to_far_target_has_bounded_actual_text_layout() {
             "scroll-to real-font total={total} widgets={} text_layouts={} accepted_cpu={elapsed:?}",
             count.0, count.1
         );
-        driver.cancel().unwrap();
+        driver.close().unwrap();
     }
     assert_eq!(counts[0], counts[1]);
     assert_eq!(counts[1], counts[2]);

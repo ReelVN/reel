@@ -17,7 +17,7 @@ mod gpu_tests;
 
 pub(super) fn fixture() -> (
     tempfile::TempDir,
-    SessionUi,
+    Game,
     PresentationBridge,
     WidgetId,
     Stage,
@@ -30,7 +30,7 @@ fn fixture_with_encoding(
     encoding: TileEncoding,
 ) -> (
     tempfile::TempDir,
-    SessionUi,
+    Game,
     PresentationBridge,
     WidgetId,
     Stage,
@@ -122,7 +122,7 @@ fn fixture_with_encoding(
         )
         .unwrap();
     stage.replace(root).unwrap();
-    let mut ui = SessionUi::new(
+    let mut ui = Game::empty(
         super::tests::session(),
         crate::assets::Assets::directory(
             AssetOptions {
@@ -163,7 +163,7 @@ fn bc_tiles_load_as_blocks_and_bind_each_visible_draw() {
     let mut image = None;
     StageWidget::visit_images(
         bridge.root(),
-        SessionUi::stage_widget(&bridge, widget).unwrap(),
+        Game::stage_widget(&bridge, widget).unwrap(),
         |_, measured| {
             image.get_or_insert(measured);
         },
@@ -265,14 +265,14 @@ fn bc_tiles_load_as_blocks_and_bind_each_visible_draw() {
     assert_eq!(pool.usage().bytes, 0);
 }
 fn settle(
-    ui: &mut SessionUi,
+    ui: &mut Game,
     bridge: &mut PresentationBridge,
     widget: WidgetId,
     wake: &mpsc::Receiver<()>,
 ) {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        ui.sync(bridge, widget).unwrap();
+        ui.sync_view(bridge, widget).unwrap();
         if !ui.images_pending() && !ui.images.assets.needs_poll() {
             return;
         }
@@ -402,7 +402,7 @@ fn prepared_atlas_windows_select_and_paint_only_their_source_region() {
         );
     }
 }
-fn pan(ui: &mut SessionUi, stage: &mut Stage, image: reel_ui::stage::NodeId, x: f64, scale: f64) {
+fn pan(ui: &mut Game, stage: &mut Stage, image: reel_ui::stage::NodeId, x: f64, scale: f64) {
     let old = stage.node(image).unwrap();
     let mut props = old.props.clone();
     props.x = x;
@@ -443,7 +443,7 @@ fn huge_image_cold_warm_pan_zoom_and_retirement_use_visible_residency() {
             };
             stage.update(image, kind, props).unwrap();
             ui.set_stage(&stage);
-            ui.sync(&mut bridge, widget).unwrap();
+            ui.sync_view(&mut bridge, widget).unwrap();
             assert!(!ui.images_pending());
             assert_eq!(
                 (ui.images.stage_requests, ui.images.tile_requests),
@@ -454,7 +454,7 @@ fn huge_image_cold_warm_pan_zoom_and_retirement_use_visible_residency() {
                 &resources
             ));
         }
-        ui.clear_presented();
+        ui.clear_presented().unwrap();
         settle(&mut ui, &mut bridge, widget, &wake);
         assert!(ui.images.stage_requests > requests.0);
         assert!(ui.images.tile_requests > requests.1);
@@ -533,7 +533,7 @@ fn huge_image_cold_warm_pan_zoom_and_retirement_use_visible_residency() {
     );
     let warm = ui.images.loads;
     pan(&mut ui, &mut stage, image, -20_000., 1.);
-    ui.sync(&mut bridge, widget).unwrap();
+    ui.sync_view(&mut bridge, widget).unwrap();
     assert!(ui.images_pending());
     assert!(
         bridge.accepted_key().is_some(),
@@ -586,7 +586,7 @@ fn missing_visible_tile_keeps_constructor_source_diagnostic() {
     fs::remove_file(directory.path().join("long.reel-image.tiles/0/0-0.png")).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        match ui.sync(&mut bridge, widget) {
+        match ui.sync_view(&mut bridge, widget) {
             Err(error) => {
                 let error = error.to_string();
                 assert!(error.contains("long.aside:4:17"), "{error}");
@@ -657,7 +657,7 @@ fn two_dimensional_shared_sources_use_composed_ancestor_rotation_zoom_and_hidden
         )
         .unwrap();
     stage.replace(root).unwrap();
-    let mut ui = SessionUi::new(super::tests::session(), assets).unwrap();
+    let mut ui = Game::empty(super::tests::session(), assets).unwrap();
     ui.set_stage(&stage);
     ui.images.manifests.insert(
         "world.reel-image".into(),
@@ -670,7 +670,7 @@ fn two_dimensional_shared_sources_use_composed_ancestor_rotation_zoom_and_hidden
         .unwrap(),
     );
     let (mut bridge, widget) = super::tests::mount(&ui);
-    ui.sync(&mut bridge, widget).unwrap();
+    ui.sync_view(&mut bridge, widget).unwrap();
     let tiles = &ui.images.tiles;
     assert!(tiles["world.reel-image.tiles/0/78-70.png"].required);
     assert!(tiles["world.reel-image.tiles/0/161-159.png"].required);
@@ -691,7 +691,7 @@ fn two_dimensional_shared_sources_use_composed_ancestor_rotation_zoom_and_hidden
     props.scale_y = 0.5;
     stage.update(root, old.kind.clone(), props).unwrap();
     ui.set_stage(&stage);
-    ui.sync(&mut bridge, widget).unwrap();
+    ui.sync_view(&mut bridge, widget).unwrap();
     assert!(!ui.images.tiles.is_empty());
     assert!(
         ui.images.tiles.keys().all(|key| key.contains(".tiles/1/")),
@@ -707,7 +707,7 @@ fn two_dimensional_shared_sources_use_composed_ancestor_rotation_zoom_and_hidden
         .unwrap()
         .first_level = 2;
     ui.set_stage(&stage);
-    ui.sync(&mut bridge, widget).unwrap();
+    ui.sync_view(&mut bridge, widget).unwrap();
     assert!(
         !ui.images.tiles.is_empty() && ui.images.tiles.keys().all(|key| key.contains(".tiles/2/")),
         "runtime demand never selects levels omitted by resource preparation"
@@ -719,7 +719,7 @@ fn two_dimensional_shared_sources_use_composed_ancestor_rotation_zoom_and_hidden
         stage.update(id, old.kind.clone(), props).unwrap();
     }
     ui.set_stage(&stage);
-    ui.sync(&mut bridge, widget).unwrap();
+    ui.sync_view(&mut bridge, widget).unwrap();
     assert!(ui.images.tiles.is_empty());
     assert!(!ui.images_pending());
     let old = stage.node(root).unwrap();
@@ -728,6 +728,6 @@ fn two_dimensional_shared_sources_use_composed_ancestor_rotation_zoom_and_hidden
     props.height = Some(0.);
     stage.update(root, old.kind.clone(), props).unwrap();
     ui.set_stage(&stage);
-    ui.sync(&mut bridge, widget).unwrap();
+    ui.sync_view(&mut bridge, widget).unwrap();
     assert!(ui.images.tiles.is_empty());
 }

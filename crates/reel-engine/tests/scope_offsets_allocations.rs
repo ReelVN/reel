@@ -2,13 +2,11 @@
 #[path = "support/allocations.rs"]
 mod allocations;
 
+use reel_engine::aside::{Step, Progress};
 use allocations::drive;
 use reel_engine::{
-    Epoch, InputAction, Session, SessionId,
-    aside::{
-        self, NativeBudget, RunOutcome, SessionBudget, SessionStep, SessionVm, SliceBudget,
-        VmLimits,
-    },
+    Epoch, InputAction, Reading, SessionId,
+    aside::{self, Session, VmLimits},
 };
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 use std::{alloc::System, time::Instant};
@@ -21,7 +19,7 @@ fn scope_offsets_reuse_storage_for_idle_projection_motion_and_removal() {
     let mut baseline = None;
     let mut removal_baseline = None;
     for layers in [0, 1, 64, 256] {
-        let (mut session, mut vm) = prepared(&format!(
+        let mut vm = prepared(&format!(
             r#"fn opening() {{
                 let panel=stack(x:10,width:40,height:20);stage.replace(panel);
                 tween(panel,x:110,duration:100).run();
@@ -36,13 +34,13 @@ fn scope_offsets_reuse_storage_for_idle_projection_motion_and_removal() {
                 narrator("removed");
             }}"#
         ));
-        sample(&mut vm, &session, 1.);
+        sample(&mut vm, 1.);
         let revision = vm.stage().revision();
         let heap = vm.vm().heap().stats();
         let region = Region::new(GLOBAL);
         let started = Instant::now();
         for _ in 0..1000 {
-            vm.sync_stage(&session).unwrap();
+            vm.sync_stage().unwrap();
         }
         let idle_time = started.elapsed();
         let idle = region.change();
@@ -54,7 +52,7 @@ fn scope_offsets_reuse_storage_for_idle_projection_motion_and_removal() {
         let region = Region::new(GLOBAL);
         let started = Instant::now();
         for frame in 1..=120 {
-            sample(&mut vm, &session, 1. + f64::from(frame) / 60.);
+            sample(&mut vm, 1. + f64::from(frame) / 60.);
         }
         let motion_time = started.elapsed();
         let motion = region.change();
@@ -89,80 +87,45 @@ fn scope_offsets_reuse_storage_for_idle_projection_motion_and_removal() {
             heap.peak_charged_bytes,
         );
 
-        let interaction = session.view().interaction.unwrap().id();
+        let interaction = vm.reader().view().interaction.unwrap().id();
         for _ in 0..2 {
-            session
-                .handle_local_input(session.root_owner(), InputAction::Advance(interaction))
-                .unwrap();
+            vm.step(
+                reel_engine::aside::Step::Read {
+                    owner: vm.reader().root_owner(),
+                    action: InputAction::Advance(interaction),
+                },
+                || 0,
+            )
+            .unwrap();
         }
-        let mut removed = false;
-        for _ in 0..1000 {
-            match vm
-                .step(
-                    &mut session,
-                    SessionBudget::RetryMinimum(SliceBudget::default()),
-                    || 0,
-                )
-                .unwrap()
-            {
-                SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                    let package = vm.vm().program().package();
-                    let closing = package.symbols
-                        [package.natives[ticket.native.index()].symbol.index()]
-                        == "reel::scope"
-                        && ticket.input == aside_vm::executor::NativeInput::CallbackReturned;
-                    let region = Region::new(GLOBAL);
-                    let started = Instant::now();
-                    vm.dispatch(
-                        &mut session,
-                        ticket,
-                        "en",
-                        reel_engine::aside::NativeBudget::RetryMinimum(64),
-                    )
-                    .unwrap();
-                    if closing {
-                        let elapsed = started.elapsed();
-                        let removal = region.change();
-                        let counts = (removal.allocations, removal.reallocations);
-                        if let Some(baseline) = removal_baseline {
-                            assert_eq!(counts, baseline, "layer cleanup added allocations");
-                        } else {
-                            removal_baseline = Some(counts);
-                        }
-                        assert_eq!(
-                            vm.vm().heap().stats().chunk_allocations,
-                            heap.chunk_allocations
-                        );
-                        eprintln!(
-                            "offsets={layers}; remove={elapsed:?}, allocations={} reallocations={}",
-                            removal.allocations, removal.reallocations
-                        );
-                        removed = true;
-                        break;
-                    }
-                }
-                SessionStep::Progress | SessionStep::Vm(RunOutcome::BudgetYield(_)) => {}
-                other => panic!("scope did not return: {other:?}"),
-            }
+        let region = Region::new(GLOBAL);
+        drive(&mut vm, &mut None);
+        let removal = region.change();
+        let counts = (removal.allocations, removal.reallocations);
+        if let Some(baseline) = removal_baseline {
+            assert_eq!(counts, baseline, "layer cleanup added allocations");
+        } else {
+            removal_baseline = Some(counts);
         }
-        assert!(removed);
-        drive(&mut vm, &mut session, NativeBudget::Exact(64));
+        assert_eq!(
+            vm.vm().heap().stats().chunk_allocations,
+            heap.chunk_allocations
+        );
         assert_eq!(vm.stage().nodes().next().unwrap().props.x, 13.);
     }
 }
 
-fn sample(vm: &mut SessionVm, session: &Session, time: f64) {
-    while vm.advance_time(session, time, 4096).unwrap().pending {}
-    vm.sync_stage(session).unwrap();
+fn sample(vm: &mut Session, time: f64) {
+    while matches!(vm.step(Step::Time {seconds:time,work:4096},||0).unwrap(), Progress::Time(p) if p.pending)
+    {
+    }
+    vm.sync_stage().unwrap();
 }
 
-fn prepared(code: &str) -> (Session, SessionVm) {
-    let mut session = Session::new(SessionId(1), Epoch(1)).unwrap();
+fn prepared(code: &str) -> Session {
+    let session = Reading::new(SessionId(1), Epoch(1)).unwrap();
     let story = aside::source::compile_story(code, "offset_allocations", 1, "opening").unwrap();
-    let mut vm = SessionVm::load(&session, story.program, VmLimits::default()).unwrap();
-    for entry in [story.initializer, story.entry] {
-        vm.start(&session, entry).unwrap();
-        drive(&mut vm, &mut session, NativeBudget::RetryMinimum(64));
-    }
-    (session, vm)
+    let mut vm = Session::open(session, story, VmLimits::default()).unwrap();
+    drive(&mut vm, &mut None);
+    vm
 }

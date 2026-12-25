@@ -1,13 +1,12 @@
 //! Story and device setup shared by desktop windows and Android activities.
 use crate::{
-    aside_session::AsideSessionUi,
+    session::Game,
     hal::Host,
     player::{Player, PlayerOptions, PointerKind},
-    story_runtime::StoryRuntime,
 };
 use reel_core::wake::WakeSignal;
 use reel_engine::{
-    Epoch, Session, SessionId,
+    Epoch, Reading, SessionId,
     aside::{GameSettings, VmLimits, source::CompiledStory},
 };
 use reel_render::{
@@ -22,10 +21,10 @@ pub(super) fn prepare_story(
     story: CompiledStory,
     options: &PlayerOptions,
     assets: Result<crate::assets::Assets, reel_core::io::IoError>,
-) -> Result<AsideSessionUi, Error> {
-    let session = Session::new(SessionId(1), Epoch(1))?;
+) -> Result<Game, Error> {
+    let session = Reading::new(SessionId(1), Epoch(1))?;
     let assets = assets.map_err(|error| format!("cannot open story resources: {error:?}"))?;
-    let mut driver = AsideSessionUi::from_compiled(
+    let mut driver = Game::from_compiled(
         session,
         story,
         &options.locale,
@@ -33,27 +32,24 @@ pub(super) fn prepare_story(
         assets,
         options.catalogs.clone(),
     )?;
-    driver
-        .adapter_mut()
-        .inherit_game_settings(Arc::new(GameSettings {
-            title: options.title.clone(),
-            ..GameSettings::default()
-        }));
+    driver.session.inherit_game_settings(Arc::new(GameSettings {
+        title: options.title.clone(),
+        ..GameSettings::default()
+    }));
     Ok(driver)
 }
 
-pub(super) fn story_runtime(
-    driver: AsideSessionUi,
+pub(super) fn attach_services(
+    driver: Game,
     options: &PlayerOptions,
     wake: WakeSignal,
-) -> Result<StoryRuntime, Error> {
+) -> Result<Game, Error> {
     let root = options
         .save_directory
         .as_deref()
         .ok_or("native save directory is missing")?;
     let save_bytes = options.save_bytes;
-    let media =
-        crate::media::desktop_media(driver.ui().assets(), options.media.clone(), wake.clone());
+    let media = crate::media::desktop_media(driver.assets(), options.media.clone(), wake.clone());
     let service = crate::saves::SaveService::new(
         Arc::new(crate::saves::DirectorySaves::new(root, save_bytes)),
         reel_core::budget::QueueLimits {
@@ -62,7 +58,9 @@ pub(super) fn story_runtime(
         },
         WakeSignal::new(move || wake.wake()),
     );
-    StoryRuntime::new(driver, Some(service)).with_media_for_all_sessions(media)
+    Ok(driver
+        .with_storage(Some(service))
+        .with_media_for_all_sessions(media))
 }
 
 pub(super) fn window_backend(gpu: Gpu, surface: wgpu::Surface<'static>) -> WgpuBackend {
@@ -84,7 +82,10 @@ pub(super) fn pace_uploads(backend: &mut WgpuBackend, refresh_rate_millihertz: O
 
 pub(super) fn memory_warning(player: &mut Player<WgpuBackend>) {
     // Release optional source leases before looking for cache-only textures.
-    player.session.release_idle();
+    if let Some(game) = &mut player.content {
+        game.release_idle_images();
+        game.assets().release_idle();
+    }
     player.backend.renderer_mut().release_idle();
 }
 

@@ -4,7 +4,7 @@ mod motion;
 #[path = "image_playback.rs"]
 mod playback;
 use crate::{
-    aside_session::{AsideSessionUi, StoryProgress, StoryState},
+    session::{Game, Progress, StoryState},
     assets::AssetOptions,
 };
 use reel_core::{
@@ -45,7 +45,7 @@ fn main() {
 }
 "#;
 
-fn fixture() -> (AsideSessionUi, PresentationBridge, WidgetId, Receiver<()>) {
+fn fixture() -> (Game, PresentationBridge, WidgetId, Receiver<()>) {
     fixture_with_assets(crate::assets::Assets::directory(
         AssetOptions::default(),
         crate::assets::tests::fixture_directory(),
@@ -53,14 +53,14 @@ fn fixture() -> (AsideSessionUi, PresentationBridge, WidgetId, Receiver<()>) {
 }
 fn fixture_with_assets(
     assets: crate::assets::Assets,
-) -> (AsideSessionUi, PresentationBridge, WidgetId, Receiver<()>) {
+) -> (Game, PresentationBridge, WidgetId, Receiver<()>) {
     fixture_with_source(STORY, assets)
 }
 fn fixture_with_source(
     source: &str,
     assets: crate::assets::Assets,
-) -> (AsideSessionUi, PresentationBridge, WidgetId, Receiver<()>) {
-    let mut driver = AsideSessionUi::from_compiled(
+) -> (Game, PresentationBridge, WidgetId, Receiver<()>) {
+    let mut driver = Game::from_compiled(
         super::tests::session(),
         reel_engine::aside::source::compile_story(source, "main", 1, "main").unwrap(),
         "en",
@@ -73,38 +73,36 @@ fn fixture_with_source(
     driver.set_resource_waker(Arc::new(move || {
         let _ = send.send(());
     }));
-    let (bridge, root) = super::tests::mount(driver.ui());
+    let (bridge, root) = super::tests::mount(&driver);
     (driver, bridge, root, receive)
 }
-fn drive(driver: &mut AsideSessionUi) {
+fn drive(driver: &mut Game) {
     for _ in 0..10000 {
-        match driver.tick(SliceBudget::default(), 256, || 0).unwrap() {
-            StoryProgress::Finished => return,
-            StoryProgress::Faulted(_) => panic!("{:?}", driver.fault().unwrap()),
-            StoryProgress::HostFailed(_) => panic!("{:?}", driver.host_failure()),
+        match driver
+            .run_script(SliceBudget::default(), 256, || 0)
+            .unwrap()
+        {
+            Progress::Finished => return,
+            Progress::Faulted(_) => panic!("{:?}", driver.session.fault().unwrap()),
+
             _ => {}
         }
-        if driver.adapter().stage_ready() && !driver.has_runnable_tasks() {
+        if driver.session.stage_ready() && !driver.has_runnable_tasks() {
             return;
         }
     }
     panic!("story failed to yield")
 }
-fn settle(
-    driver: &mut AsideSessionUi,
-    bridge: &mut PresentationBridge,
-    root: WidgetId,
-    wake: &Receiver<()>,
-) {
+fn settle(driver: &mut Game, bridge: &mut PresentationBridge, root: WidgetId, wake: &Receiver<()>) {
     driver.sync(bridge, root).unwrap();
-    while driver.ui().images_pending() {
+    while driver.images_pending() {
         wake.recv_timeout(Duration::from_secs(10))
             .expect("background completion must wake host");
         driver.sync(bridge, root).unwrap();
     }
 }
 fn frame(
-    driver: &mut AsideSessionUi,
+    driver: &mut Game,
     bridge: &mut PresentationBridge,
     root: WidgetId,
     id: u64,
@@ -121,7 +119,7 @@ fn frame(
     )
 }
 fn frame_with_info(
-    driver: &mut AsideSessionUi,
+    driver: &mut Game,
     bridge: &mut PresentationBridge,
     root: WidgetId,
     id: u64,
@@ -130,7 +128,7 @@ fn frame_with_info(
     frame_with_receipt(driver, bridge, root, id, info).0
 }
 fn frame_with_receipt(
-    driver: &mut AsideSessionUi,
+    driver: &mut Game,
     bridge: &mut PresentationBridge,
     root: WidgetId,
     id: u64,
@@ -150,8 +148,7 @@ fn frame_with_receipt(
     let key = source.key();
 
     let resources =
-        ResourceSnapshot::capture(driver.ui().image_resources().iter().cloned().map(Ok), &pool)
-            .unwrap();
+        ResourceSnapshot::capture(driver.image_resources().iter().cloned().map(Ok), &pool).unwrap();
     let mut build = FrameBuild::new(
         source,
         resources,
@@ -178,7 +175,7 @@ fn frame_with_receipt(
         )),
         NoticeResult::Accepted
     );
-    driver.presented(bridge, &receipt).unwrap();
+    driver.presented_frame(bridge, &receipt, None, 0).unwrap();
     (frame, receipt)
 }
 fn image_ids(bridge: &PresentationBridge, root: WidgetId) -> Vec<WidgetId> {
@@ -194,12 +191,7 @@ fn image_ids(bridge: &PresentationBridge, root: WidgetId) -> Vec<WidgetId> {
     walk(bridge.root().get_widget(root).unwrap(), &mut ids);
     ids
 }
-fn advance(
-    driver: &mut AsideSessionUi,
-    bridge: &mut PresentationBridge,
-    root: WidgetId,
-    id: &mut u64,
-) {
+fn advance(driver: &mut Game, bridge: &mut PresentationBridge, root: WidgetId, id: &mut u64) {
     for _ in 0..2 {
         let widget = bridge
             .root()
@@ -207,7 +199,7 @@ fn advance(
             .unwrap()
             .downcast::<SessionWidget>()
             .unwrap();
-        let point = widget.dialogue_rect.center() - Vec2::new(0., widget.scroll.get());
+        let point = widget.viewport.to_rect().center();
         for kind in ["move", "down", "up"] {
             driver
                 .handle_pointer(bridge, super::tests::mouse(kind, (point.x, point.y)))
@@ -278,18 +270,16 @@ fn replacing_assets_reloads_intrinsic_images_without_replacing_the_script_tree()
     let first = frame(&mut driver, &mut bridge, root, 1);
     let original = image_pixel_ids(&first);
     assert_eq!(original.len(), 1);
-    assert!(driver.ui().current_presentation_ready());
+    assert!(driver.current_presentation_ready());
 
-    driver
-        .ui_mut()
-        .set_assets(crate::assets::tests::memory_assets());
+    driver.set_assets(crate::assets::tests::memory_assets());
     let (send, wake) = mpsc::channel();
     driver.set_resource_waker(Arc::new(move || {
         let _ = send.send(());
     }));
     driver.sync(&mut bridge, root).unwrap();
-    assert!(driver.ui().images_pending());
-    assert!(!driver.ui().current_presentation_ready());
+    assert!(driver.images_pending());
+    assert!(!driver.current_presentation_ready());
     assert_eq!(bridge.accepted_key(), Some(&first.key()));
     assert!(
         driver
@@ -299,11 +289,11 @@ fn replacing_assets_reloads_intrinsic_images_without_replacing_the_script_tree()
     );
 
     settle(&mut driver, &mut bridge, root, &wake);
-    assert!(!driver.ui().current_presentation_ready());
+    assert!(!driver.current_presentation_ready());
     let replacement = frame(&mut driver, &mut bridge, root, 3);
     assert_ne!(image_pixel_ids(&replacement), original);
     assert_eq!(image_pixel_ids(&first), original);
-    assert!(driver.ui().current_presentation_ready());
+    assert!(driver.current_presentation_ready());
 }
 
 #[test]
@@ -323,15 +313,15 @@ fn releasing_a_button_during_a_cold_skin_load_keeps_the_accepted_gesture() {
     let accepted = frame(&mut driver, &mut bridge, root, 1);
     let base = image_pixel_ids(&accepted);
     assert_eq!(base.len(), 1);
-    assert_eq!(driver.ui().images.loads, 1);
+    assert_eq!(driver.images.loads, 1);
 
     let pointer = |kind| super::tests::mouse(kind, (50., 30.));
     driver.handle_pointer(&mut bridge, pointer("move")).unwrap();
     driver.handle_pointer(&mut bridge, pointer("down")).unwrap();
     drive(&mut driver);
     driver.sync(&mut bridge, root).unwrap();
-    assert!(driver.ui().images.is_required("assets/sun.jpg"));
-    assert!(driver.ui().images_pending());
+    assert!(driver.images.is_required("assets/sun.jpg"));
+    assert!(driver.images_pending());
     assert!(
         driver
             .record(&mut bridge, root, FrameId(2))
@@ -342,15 +332,15 @@ fn releasing_a_button_during_a_cold_skin_load_keeps_the_accepted_gesture() {
     driver.handle_pointer(&mut bridge, pointer("up")).unwrap();
     drive(&mut driver);
     settle(&mut driver, &mut bridge, root, &wake);
-    assert!(driver.adapter().stage().nodes().any(|node| {
+    assert!(driver.session.stage().nodes().any(|node| {
         matches!(&node.kind, reel_ui::stage::NodeKind::Button { label, .. }
             if label.as_deref() == Some("Clicked"))
     }));
-    assert!(!driver.ui().images.is_required("assets/sun.jpg"));
+    assert!(!driver.images.is_required("assets/sun.jpg"));
     let released = frame(&mut driver, &mut bridge, root, 3);
     assert_eq!(image_pixel_ids(&released), base);
     assert_eq!(image_pixel_ids(&accepted), base);
-    assert_eq!(driver.ui().images.loads, 2);
+    assert_eq!(driver.images.loads, 2);
 }
 
 #[test]
@@ -373,19 +363,19 @@ fn main() {
         fixture_with_source(source, crate::assets::tests::memory_assets());
     drive(&mut driver);
     settle(&mut driver, &mut bridge, root, &wake);
-    assert_eq!(driver.ui().images.loads, 1);
-    assert_eq!(driver.ui().images.pool.usage().bytes, 160 * 90 * 4);
-    assert!(driver.ui().images.is_required("assets/panels.png"));
-    assert!(!driver.ui().images.is_required("assets/sun.jpg"));
-    assert!(!driver.ui().images.is_required("missing-offscreen.png"));
+    assert_eq!(driver.images.loads, 1);
+    assert_eq!(driver.images.pool.usage().bytes, 160 * 90 * 4);
+    assert!(driver.images.is_required("assets/panels.png"));
+    assert!(!driver.images.is_required("assets/sun.jpg"));
+    assert!(!driver.images.is_required("missing-offscreen.png"));
     let mut id = 1;
     let first = frame(&mut driver, &mut bridge, root, id);
     let retained = image_pixel_ids(&first);
     advance(&mut driver, &mut bridge, root, &mut id);
     drive(&mut driver);
     driver.sync(&mut bridge, root).unwrap();
-    assert!(driver.ui().images_pending());
-    assert_eq!(driver.ui().images.loads, 2);
+    assert!(driver.images_pending());
+    assert_eq!(driver.images.loads, 2);
     assert!(
         driver
             .record(&mut bridge, root, FrameId(id + 1))
@@ -395,12 +385,12 @@ fn main() {
     assert_eq!(image_pixel_ids(&first), retained);
     settle(&mut driver, &mut bridge, root, &wake);
     let _ = frame(&mut driver, &mut bridge, root, id + 1);
-    assert!(driver.ui().images.is_required("assets/sun.jpg"));
-    assert!(!driver.ui().images.is_required("missing-offscreen.png"));
+    assert!(driver.images.is_required("assets/sun.jpg"));
+    assert!(!driver.images.is_required("missing-offscreen.png"));
     for _ in 0..4 {
         driver.sync(&mut bridge, root).unwrap();
     }
-    assert_eq!(driver.ui().images.loads, 2);
+    assert_eq!(driver.images.loads, 2);
 }
 
 #[test]
@@ -427,7 +417,7 @@ fn main() {
     drive(&mut driver);
     settle(&mut driver, &mut bridge, root, &wake);
     let _first = frame(&mut driver, &mut bridge, root, 1);
-    assert_eq!(driver.ui().images.loads, 1);
+    assert_eq!(driver.images.loads, 1);
     driver
         .handle_pointer(
             &mut bridge,
@@ -446,7 +436,7 @@ fn main() {
         )
         .unwrap();
     driver.sync(&mut bridge, root).unwrap();
-    assert!(driver.ui().images_pending());
+    assert!(driver.images_pending());
     assert!(
         driver
             .record(&mut bridge, root, FrameId(2))
@@ -454,9 +444,9 @@ fn main() {
             .is_none()
     );
     settle(&mut driver, &mut bridge, root, &wake);
-    assert_eq!(driver.ui().images.loads, 2);
-    assert!(driver.ui().images.is_required("assets/sun.jpg"));
-    assert!(!driver.ui().images.is_required("assets/panels.png"));
+    assert_eq!(driver.images.loads, 2);
+    assert!(driver.images.is_required("assets/sun.jpg"));
+    assert!(!driver.images.is_required("assets/panels.png"));
     let _ = frame(&mut driver, &mut bridge, root, 2);
 }
 
@@ -482,27 +472,27 @@ fn main() {
         fixture_with_source(source, crate::assets::tests::memory_assets());
     drive(&mut driver);
     settle(&mut driver, &mut bridge, root, &wake);
-    assert_eq!(driver.ui().images.loads, 0);
-    assert!(!driver.ui().images.is_required("assets/sun.jpg"));
-    let requests = driver.ui().images.stage_requests;
+    assert_eq!(driver.images.loads, 0);
+    assert!(!driver.images.is_required("assets/sun.jpg"));
+    let requests = driver.images.stage_requests;
     let mut id = 1;
     let _ = frame(&mut driver, &mut bridge, root, id);
     advance(&mut driver, &mut bridge, root, &mut id);
     drive(&mut driver);
     settle(&mut driver, &mut bridge, root, &wake);
-    assert!(driver.ui().images.stage_requests > requests);
-    assert_eq!(driver.ui().images.loads, 1);
-    assert!(driver.ui().images.is_required("assets/sun.jpg"));
-    let resources = driver.ui().stage.as_ref().unwrap().resources.clone();
-    let requests = driver.ui().images.stage_requests;
+    assert!(driver.images.stage_requests > requests);
+    assert_eq!(driver.images.loads, 1);
+    assert!(driver.images.is_required("assets/sun.jpg"));
+    let resources = driver.stage.as_ref().unwrap().resources.clone();
+    let requests = driver.images.stage_requests;
     id += 1;
     let _ = frame(&mut driver, &mut bridge, root, id);
     advance(&mut driver, &mut bridge, root, &mut id);
     drive(&mut driver);
     settle(&mut driver, &mut bridge, root, &wake);
-    assert_eq!(driver.ui().images.stage_requests, requests);
+    assert_eq!(driver.images.stage_requests, requests);
     assert!(Arc::ptr_eq(
-        &driver.ui().stage.as_ref().unwrap().resources,
+        &driver.stage.as_ref().unwrap().resources,
         &resources
     ));
     assert!(!image_pixel_ids(&frame(&mut driver, &mut bridge, root, id + 2)).is_empty());
@@ -579,7 +569,7 @@ fn effect_shader_admission_reuses_io_and_leases_for_parameter_changes() {
             )
             .unwrap();
         stage.replace(node).unwrap();
-        let mut ui = SessionUi::new(
+        let mut ui = Game::empty(
             super::tests::session(),
             crate::assets::Assets::directory(
                 AssetOptions::default(),
@@ -594,11 +584,11 @@ fn effect_shader_admission_reuses_io_and_leases_for_parameter_changes() {
         }));
         ui.set_stage(&stage);
         let (mut bridge, root) = super::tests::mount(&ui);
-        ui.sync(&mut bridge, root).unwrap();
+        ui.sync_view(&mut bridge, root).unwrap();
         assert!(ui.images_block_presentation());
         while ui.images_pending() {
             wake.recv_timeout(Duration::from_secs(10)).unwrap();
-            ui.sync(&mut bridge, root).unwrap();
+            ui.sync_view(&mut bridge, root).unwrap();
         }
         assert_eq!(ui.images.loads, 2);
         assert_eq!(ui.image_resources().len(), 2);
@@ -671,7 +661,7 @@ fn effect_shader_admission_reuses_io_and_leases_for_parameter_changes() {
             }
             stage.update(node, NodeKind::Stack, props).unwrap();
             ui.set_stage(&stage);
-            ui.sync(&mut bridge, root).unwrap();
+            ui.sync_view(&mut bridge, root).unwrap();
             assert!(!ui.images_pending());
             assert_eq!(ui.images.stage_requests, requests);
             assert!(Arc::ptr_eq(
@@ -706,12 +696,7 @@ fn effect_shader_admission_reuses_io_and_leases_for_parameter_changes() {
     }
 }
 fn image_pipeline(
-    (mut driver, mut bridge, root, wake): (
-        AsideSessionUi,
-        PresentationBridge,
-        WidgetId,
-        Receiver<()>,
-    ),
+    (mut driver, mut bridge, root, wake): (Game, PresentationBridge, WidgetId, Receiver<()>),
 ) {
     drive(&mut driver);
     settle(&mut driver, &mut bridge, root, &wake);
@@ -728,9 +713,9 @@ fn image_pipeline(
     );
     let ids = image_ids(&bridge, root);
     assert_eq!(ids.len(), 6);
-    assert_eq!(driver.ui().images.loads, 1);
-    assert_eq!(driver.ui().image_resources().len(), 1);
-    let resident = driver.ui().images.pool.clone();
+    assert_eq!(driver.images.loads, 1);
+    assert_eq!(driver.image_resources().len(), 1);
+    let resident = driver.images.pool.clone();
     assert_eq!(resident.usage().bytes, 160 * 90 * 4);
     let pixel_ids = image_pixel_ids(&first);
     assert_eq!(pixel_ids.len(), 6);
@@ -796,9 +781,9 @@ fn image_pipeline(
     advance(&mut driver, &mut bridge, root, &mut id);
     drive(&mut driver);
     driver.sync(&mut bridge, root).unwrap();
-    assert!(driver.ui().images_pending());
+    assert!(driver.images_pending());
     assert_eq!(image_ids(&bridge, root), ids);
-    assert_eq!(driver.ui().image_resources().len(), 1);
+    assert_eq!(driver.image_resources().len(), 1);
     assert!(
         driver
             .record(&mut bridge, root, FrameId(id + 1))
@@ -808,15 +793,17 @@ fn image_pipeline(
     );
     assert_eq!(image_transforms(&first), transforms);
     assert_eq!(image_pixel_ids(&first), pixel_ids);
-    driver.presented(&bridge, &first_receipt).unwrap();
+    driver
+        .presented_frame(&bridge, &first_receipt, None, 0)
+        .unwrap();
     assert!(
-        driver.ui().binding.borrow().accepted.is_none(),
+        driver.binding.borrow().accepted.is_none(),
         "presenting the retained scene must not re-enable story input"
     );
     settle(&mut driver, &mut bridge, root, &wake);
     assert_eq!(image_ids(&bridge, root), ids);
-    assert_eq!(driver.ui().images.loads, 2);
-    assert_eq!(driver.ui().image_resources().len(), 2);
+    assert_eq!(driver.images.loads, 2);
+    assert_eq!(driver.image_resources().len(), 2);
     assert_eq!(resident.usage().bytes, (160 * 90 + 96 * 96) * 4);
     id += 2;
     let changed = frame(&mut driver, &mut bridge, root, id);
@@ -830,7 +817,7 @@ fn image_pipeline(
     );
     advance(&mut driver, &mut bridge, root, &mut id);
     drive(&mut driver);
-    assert_eq!(driver.state(), StoryState::Finished);
+    assert_eq!(driver.session.state(), StoryState::Finished);
     driver.sync(&mut bridge, root).unwrap();
     let final_frame = frame(&mut driver, &mut bridge, root, id + 1);
     assert_eq!(image_ids(&bridge, root), ids);
@@ -840,20 +827,19 @@ fn image_pipeline(
         driver.sync(&mut bridge, root).unwrap();
     }
     assert_eq!(
-        driver.ui().images.loads,
-        2,
+        driver.images.loads, 2,
         "idle synchronization must not start more decodes"
     );
-    assert!(!driver.ui().images_pending());
+    assert!(!driver.images_pending());
     #[cfg(feature = "window")]
-    assert!(!driver.ui().images_need_poll());
+    assert!(!driver.images_need_poll());
     eprintln!(
         "decodes={}, shared nodes={}, resident={:?}",
-        driver.ui().images.loads,
+        driver.images.loads,
         ids.len(),
         resident.usage()
     );
-    driver.cancel().unwrap();
+    driver.close().unwrap();
     assert!(
         final_frame
             .resources()
@@ -862,11 +848,11 @@ fn image_pipeline(
             .all(|lease| !lease.is_retired())
     );
     driver.sync(&mut bridge, root).unwrap();
-    assert!(driver.ui().image_resources().is_empty());
+    assert!(driver.image_resources().is_empty());
     assert!(image_ids(&bridge, root).is_empty());
     let closed_frame = frame(&mut driver, &mut bridge, root, id + 2);
     assert!(image_transforms(&closed_frame).is_empty());
-    assert_eq!(driver.state(), StoryState::Finished);
+    assert_eq!(driver.session.state(), StoryState::Finished);
     drop(driver);
     drop(bridge);
     drop(first);
@@ -887,36 +873,19 @@ fn cancelled_story_sync_clears_published_images_and_keeps_only_submitted_leases(
         settle(&mut driver, &mut bridge, root, &wake);
         let mut id = 1;
         let submitted = frame(&mut driver, &mut bridge, root, id);
-        let resident = driver.ui().images.pool.clone();
+        let resident = driver.images.pool.clone();
         if replacement_pending {
             advance(&mut driver, &mut bridge, root, &mut id);
             drive(&mut driver);
             driver.sync(&mut bridge, root).unwrap();
-            assert!(driver.ui().images_pending());
+            assert!(driver.images_pending());
         }
-        driver.cancel().unwrap();
+        driver.close().unwrap();
         driver.sync(&mut bridge, root).unwrap();
-        assert_eq!(driver.state(), StoryState::Cancelled);
-        assert!(!driver.ui().images_pending());
-        assert!(driver.ui().image_resources().is_empty());
+        assert_eq!(driver.session.state(), StoryState::Cancelled);
+        assert!(!driver.images_pending());
+        assert!(driver.image_resources().is_empty());
         assert!(image_ids(&bridge, root).is_empty());
-        let widget = bridge
-            .root()
-            .get_widget(root)
-            .unwrap()
-            .downcast::<SessionWidget>()
-            .unwrap();
-        assert_eq!(
-            widget.projection.status,
-            reel_engine::SessionStatus::Cancelled
-        );
-        assert!(widget.projection.lines.is_empty());
-        assert!(widget.projection.choices.is_empty());
-        assert!(
-            widget.preview.is_none(),
-            "cancellation must not inject diagnostic UI"
-        );
-        assert!(widget.lines.is_empty() && widget.choices.is_empty());
         let cancelled = frame(&mut driver, &mut bridge, root, id + 1);
         assert!(image_transforms(&cancelled).is_empty());
         assert!(
@@ -936,8 +905,8 @@ fn cancelled_story_sync_clears_published_images_and_keeps_only_submitted_leases(
         // image aliases were released, rather than merely hiding pending state.
         assert_eq!(resident.usage().bytes, 0);
         driver.sync(&mut bridge, root).unwrap();
-        assert!(!driver.ui().images_pending());
-        assert!(driver.ui().image_resources().is_empty());
+        assert!(!driver.images_pending());
+        assert!(driver.image_resources().is_empty());
     }
 }
 
@@ -1056,7 +1025,7 @@ fn author_image_gpu_fit_alpha_and_clip_pixels() {
             );
         }
     }
-    assert_eq!(driver.ui().images.loads, 2);
+    assert_eq!(driver.images.loads, 2);
     assert_eq!(renderer.usage().targets, pooled_targets);
     let window_frame = frame_with_info(
         &mut driver,

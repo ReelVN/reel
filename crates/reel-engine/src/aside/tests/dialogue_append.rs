@@ -1,7 +1,7 @@
 use super::*;
 use crate::{InputOutcome, InteractionView};
 
-fn advance(session: &mut Session) {
+fn advance(session: &mut Reading) {
     let id = session.view().interaction.unwrap().id();
     let owner = session.root_owner();
     if session
@@ -20,14 +20,15 @@ fn advance(session: &mut Session) {
 
 #[test]
 fn completed_page_keeps_the_read_status_of_an_appended_line() {
-    let (mut session, mut vm) = models::prepared(
+    let mut vm = models::prepared(
         "fn opening(){ game.dialogue(); await completion(); }",
         false,
     );
-    models::drive(&mut vm, &mut session, true);
-    session.read_progress = crate::ReadProgress::from_ids(["known".into()]).unwrap();
-    let owner = session.root_owner();
-    let id = session
+    models::drive(&mut vm, true);
+    vm.reading.read_progress = crate::ReadProgress::from_ids(["known".into()]).unwrap();
+    let owner = vm.reading.root_owner();
+    let id = vm
+        .reading
         .begin_open_say(
             owner,
             &[DialogueLineInput {
@@ -41,15 +42,15 @@ fn completed_page_keeps_the_read_status_of_an_appended_line() {
             true,
         )
         .unwrap();
-    vm.sync_narrative(&session).unwrap();
+    vm.sync_narrative().unwrap();
     assert!(vm.display_page().unwrap().lines[0].previously_read());
-    session
+    vm.reading
         .append_dialogue(owner, id, &" New text.".into(), "new", Default::default())
         .unwrap();
-    vm.sync_narrative(&session).unwrap();
-    session.wait_dialogue(owner, id).unwrap();
-    advance(&mut session);
-    vm.sync_narrative(&session).unwrap();
+    vm.sync_narrative().unwrap();
+    vm.reading.wait_dialogue(owner, id).unwrap();
+    advance(&mut vm.reading);
+    vm.sync_narrative().unwrap();
     let saved = &vm.display_page().unwrap().lines[0];
     assert_eq!(saved.fallback_text(), "Already read. New text.");
     assert!(!saved.previously_read());
@@ -90,25 +91,25 @@ fn dialogue_append_defaults_and_nonblocking_speech() {
     }
     "#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
-    let id = session.view().interaction.unwrap().id();
-    assert!(matches!(session.view().interaction,
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
+    let id = vm.reading.view().interaction.unwrap().id();
+    assert!(matches!(vm.reading.view().interaction,
             Some(InteractionView::Dialogue(d)) if !d.awaiting_advance() && d.text()=="Ae"));
     // Between advance points, input can reveal but cannot finish the speech.
     assert_eq!(
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+        vm.reading
+            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
             .unwrap(),
         InputOutcome::Revealed
     );
     assert_eq!(
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+        vm.reading
+            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
             .unwrap(),
         InputOutcome::Pending
     );
-    assert!(session.take_completion().is_none());
+    assert!(vm.reading.take_completion().is_none());
     let cue = vm
         .stage()
         .nodes()
@@ -119,23 +120,23 @@ fn dialogue_append_defaults_and_nonblocking_speech() {
             _ => None,
         })
         .unwrap();
-    vm.click(&mut session, cue).unwrap();
-    models::drive(&mut vm, &mut session, true);
-    assert!(matches!(session.view().interaction,
+    vm.click(cue).unwrap();
+    models::drive(&mut vm, true);
+    assert!(matches!(vm.reading.view().interaction,
             Some(InteractionView::Dialogue(d)) if d.id()==id && d.awaiting_advance()
                 && d.text()=="Aé\nC" && d.lines()[0].visible_text()=="Aé"));
-    advance(&mut session);
-    models::drive(&mut vm, &mut session, true);
-    assert!(matches!(session.view().interaction,
+    advance(&mut vm.reading);
+    models::drive(&mut vm, true);
+    assert!(matches!(vm.reading.view().interaction,
             Some(InteractionView::Dialogue(d)) if d.id()==id && d.awaiting_advance() && d.text()=="Aé\nCD"));
-    advance(&mut session);
-    models::drive(&mut vm, &mut session, true);
+    advance(&mut vm.reading);
+    models::drive(&mut vm, true);
     assert!(
         vm.stage()
             .nodes()
             .any(|node| node.kind == reel_ui::stage::NodeKind::Text("completed".into()))
     );
-    vm.finish(&mut session).unwrap();
+    vm.finish(&mut None).unwrap();
 }
 
 #[test]
@@ -172,46 +173,49 @@ fn append_preserves_history_prefix_and_pending_advance() {
     }
     "#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
-    let id = session.view().interaction.unwrap().id();
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
+    let id = vm.reading.view().interaction.unwrap().id();
     assert_eq!(
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+        vm.reading
+            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
             .unwrap(),
         InputOutcome::Revealed
     );
     assert_eq!(
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+        vm.reading
+            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
             .unwrap(),
         InputOutcome::Pending
     );
-    assert!(session.take_completion().is_none());
-    vm.advance_time(&session, 1.0, 10000).unwrap();
-    models::drive(&mut vm, &mut session, true);
-    let Some(InteractionView::Dialogue(d)) = session.view().interaction else {
+    assert!(vm.reading.take_completion().is_none());
+    vm.advance_time(1.0, 10000).unwrap();
+    models::drive(&mut vm, true);
+    let Some(InteractionView::Dialogue(d)) = vm.reading.view().interaction else {
         panic!()
     };
     assert_eq!(d.text(), "Ae");
     assert_eq!(d.lines()[0].visible_text(), "A");
     assert!(d.awaiting_advance());
-    assert_eq!(session.view().history[0].lines()[0].resolved_text(), "Ae");
-    advance(&mut session);
-    models::drive(&mut vm, &mut session, true);
-    let Some(InteractionView::Dialogue(d)) = session.view().interaction else {
+    assert_eq!(
+        vm.reading.view().history[0].lines()[0].resolved_text(),
+        "Ae"
+    );
+    advance(&mut vm.reading);
+    models::drive(&mut vm, true);
+    let Some(InteractionView::Dialogue(d)) = vm.reading.view().interaction else {
         panic!()
     };
     assert_eq!(d.lines()[0].visible_text(), "Aé");
-    assert_eq!(session.read_progress().ids().count(), 2);
-    advance(&mut session);
-    models::drive(&mut vm, &mut session, true);
-    advance(&mut session);
-    models::drive(&mut vm, &mut session, true);
-    advance(&mut session);
-    models::drive(&mut vm, &mut session, true);
+    assert_eq!(vm.reading.read_progress().ids().count(), 2);
+    advance(&mut vm.reading);
+    models::drive(&mut vm, true);
+    advance(&mut vm.reading);
+    models::drive(&mut vm, true);
+    advance(&mut vm.reading);
+    models::drive(&mut vm, true);
     collect(&mut vm);
-    vm.finish(&mut session).unwrap();
+    vm.finish(&mut None).unwrap();
 }
 
 const CLEAR_ASSERTIONS: &str = r#"
@@ -250,12 +254,12 @@ fn clear_retains_completed_dialogue_in_history() {
         }}"#
     );
 
-    let (mut session, mut vm) = models::prepared(&code, false);
-    models::drive(&mut vm, &mut session, true);
-    advance(&mut session);
-    models::drive(&mut vm, &mut session, true);
-    assert!(session.view().interaction.is_none());
-    assert_eq!(session.view().history.len(), 1);
+    let mut vm = models::prepared(&code, false);
+    models::drive(&mut vm, true);
+    advance(&mut vm.reading);
+    models::drive(&mut vm, true);
+    assert!(vm.reading.view().interaction.is_none());
+    assert_eq!(vm.reading.view().history.len(), 1);
     assert_no_old_body(&vm, "Old body");
     assert!(
         vm.stage()
@@ -264,7 +268,7 @@ fn clear_retains_completed_dialogue_in_history() {
     );
 }
 
-fn assert_no_old_body(vm: &SessionVm, body: &str) {
+fn assert_no_old_body(vm: &Session, body: &str) {
     assert!(
         !vm.stage()
             .nodes()
@@ -294,14 +298,14 @@ fn clear_during_wait_preserves_advance_and_clears_display() {
         }}"#
     );
 
-    let (mut session, mut vm) = models::prepared(&code, false);
-    models::drive(&mut vm, &mut session, false);
-    let id = session.view().interaction.unwrap().id();
+    let mut vm = models::prepared(&code, false);
+    models::drive(&mut vm, false);
+    let id = vm.reading.view().interaction.unwrap().id();
     let pending = vm.scheduler.interaction().unwrap().wait;
-    session
-        .handle_local_input(session.root_owner(), InputAction::Advance(id))
+    vm.reading
+        .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
         .unwrap();
-    models::drive(&mut vm, &mut session, false);
+    models::drive(&mut vm, false);
     let clear = vm
         .stage()
         .nodes()
@@ -312,32 +316,32 @@ fn clear_during_wait_preserves_advance_and_clears_display() {
             _ => None,
         })
         .unwrap();
-    assert!(vm.click(&mut session, clear).unwrap());
-    models::drive(&mut vm, &mut session, true);
+    assert!(vm.click(clear).unwrap());
+    models::drive(&mut vm, true);
     assert_eq!(vm.scheduler.interaction().unwrap().wait, pending);
-    assert_eq!(session.view().interaction.unwrap().id(), id);
+    assert_eq!(vm.reading.view().interaction.unwrap().id(), id);
     assert!(
-        matches!(session.view().interaction, Some(InteractionView::Dialogue(d))
+        matches!(vm.reading.view().interaction, Some(InteractionView::Dialogue(d))
             if !d.advance_requested() && d.awaiting_advance())
     );
-    session
+    vm.reading
         .advance_reveal(
-            session.root_owner(),
+            vm.reading.root_owner(),
             id,
             std::time::Duration::from_secs(1),
             30.,
         )
         .unwrap();
-    models::drive(&mut vm, &mut session, true);
+    models::drive(&mut vm, true);
     assert_no_old_body(&vm, "Waiting body");
-    advance(&mut session);
-    models::drive(&mut vm, &mut session, true);
+    advance(&mut vm.reading);
+    models::drive(&mut vm, true);
     assert!(
         vm.stage()
             .nodes()
             .any(|node| { node.kind == reel_ui::stage::NodeKind::Text("resumed".into()) })
     );
-    assert_eq!(session.view().history.len(), 1);
+    assert_eq!(vm.reading.view().history.len(), 1);
 }
 
 #[test]
@@ -376,8 +380,8 @@ fn dialogue_clear_open_speech_append_retains_rows_and_new_dialogue_retires_handl
         }}"#
     );
 
-    let (mut session, mut vm) = models::prepared(&code, false);
-    models::drive(&mut vm, &mut session, true);
+    let mut vm = models::prepared(&code, false);
+    models::drive(&mut vm, true);
     assert_no_old_body(&vm, "First");
     let append = vm
         .stage()
@@ -389,15 +393,15 @@ fn dialogue_clear_open_speech_append_retains_rows_and_new_dialogue_retires_handl
             _ => None,
         })
         .unwrap();
-    vm.click(&mut session, append).unwrap();
-    models::drive(&mut vm, &mut session, true);
+    vm.click(append).unwrap();
+    models::drive(&mut vm, true);
     assert_eq!(
-        session.view().history[0].lines()[0].resolved_text(),
+        vm.reading.view().history[0].lines()[0].resolved_text(),
         "First appended"
     );
-    advance(&mut session);
-    models::drive(&mut vm, &mut session, true);
+    advance(&mut vm.reading);
+    models::drive(&mut vm, true);
     assert!(
-        matches!(session.view().interaction, Some(InteractionView::Dialogue(d)) if d.text()=="Replacement")
+        matches!(vm.reading.view().interaction, Some(InteractionView::Dialogue(d)) if d.text()=="Replacement")
     );
 }

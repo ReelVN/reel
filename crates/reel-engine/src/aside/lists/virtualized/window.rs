@@ -64,7 +64,7 @@ impl WindowWork {
     }
 }
 
-impl SessionVm {
+impl Session {
     fn virtual_window_fault(&self, s: Value) -> Result<(), AdapterError> {
         let fault = get(self.vm.heap(), s, S::Fault)?;
         if fault.as_bool() == Some(true) {

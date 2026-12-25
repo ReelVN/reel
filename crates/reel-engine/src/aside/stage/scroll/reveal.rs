@@ -1,10 +1,10 @@
 //! Turn an accepted viewport measurement into an ordinary offset write or tween.
 use super::*;
-use crate::aside::SessionVm;
+use crate::aside::Session;
 use aside_vm::bytecode::FunctionId;
 use aside_vm::executor::{HostTicket, NativeInput};
 
-impl SessionVm {
+impl Session {
     pub(in crate::aside) fn dispatch_scroll_reveal(
         &mut self,
         ticket: HostTicket,

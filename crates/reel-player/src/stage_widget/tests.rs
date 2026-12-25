@@ -14,10 +14,10 @@ mod scroll_restore;
 mod styles;
 mod virtual_images;
 mod wheel;
-use crate::session::SessionUi;
+use crate::session::Game;
 use reel_core::budget::{BudgetCategory, BudgetPool, QueueLimits};
 use reel_core::identity::{FrameId, SurfaceEpoch};
-use reel_engine::{Epoch, Session, SessionId};
+use reel_engine::{Epoch, Reading, SessionId};
 use reel_ui::{
     app::{GeometryLimits, RenderRoot, RenderRootOptions, WindowSizePolicy},
     bridge::{
@@ -36,7 +36,7 @@ use reel_ui::{
 use std::sync::Arc;
 
 struct Fixture {
-    ui: SessionUi,
+    ui: Game,
     bridge: PresentationBridge,
     widget: WidgetId,
     stage: Stage,
@@ -169,8 +169,8 @@ impl Fixture {
             )
             .unwrap();
         stage.replace(root).unwrap();
-        let mut ui = SessionUi::new(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
+        let mut ui = Game::empty(
+            Reading::new(SessionId(1), Epoch(1)).unwrap(),
             crate::assets::tests::cwd_assets(Default::default()),
         )
         .unwrap();
@@ -224,11 +224,11 @@ impl Fixture {
     }
     fn record(&mut self) -> TestFrame {
         self.ui.set_stage(&self.stage);
-        self.ui.sync(&mut self.bridge, self.widget).unwrap();
+        self.ui.sync_view(&mut self.bridge, self.widget).unwrap();
         self.frame += 1;
         let (source, receipt) = self
             .ui
-            .record(&mut self.bridge, self.widget, FrameId(self.frame))
+            .record_view(&mut self.bridge, self.widget, FrameId(self.frame))
             .unwrap();
         TestFrame { source, receipt }
     }
@@ -241,7 +241,7 @@ impl Fixture {
             )),
             NoticeResult::Accepted
         );
-        self.ui.presented(&self.bridge, &source.receipt);
+        self.ui.accept_view(&self.bridge, &source.receipt);
     }
     fn layouts(&self) -> BTreeMap<NodeId, (WidgetId, usize)> {
         fn walk(
@@ -384,7 +384,7 @@ fn changing_a_mounted_role_retires_its_gesture_and_indexes_the_replacement() {
     f.accept(&initial);
     let before = f.layouts();
     let pointer = |down| cursor::pointer(PointerType::Mouse, (20., 20.), Some(down));
-    f.ui.handle_pointer(&mut f.bridge, pointer(true)).unwrap();
+    f.ui.route_pointer(&mut f.bridge, pointer(true)).unwrap();
     assert_eq!(
         f.bridge.root().pointer_capture_target(),
         Some(before[&row].0)
@@ -400,13 +400,13 @@ fn changing_a_mounted_role_retires_its_gesture_and_indexes_the_replacement() {
     for node in [list, row] {
         assert!(replacement.geometry().get(before[&node].0).is_none());
         assert_eq!(
-            SessionUi::projected_node(&f.bridge, f.widget, node),
+            Game::projected_node(&f.bridge, f.widget, node),
             Some(after[&node].0),
         );
     }
     assert_eq!(f.bridge.root().pointer_capture_target(), None);
     assert_ne!(f.bridge.root().focused_widget(), Some(before[&row].0));
-    let release = f.ui.handle_pointer(&mut f.bridge, pointer(false)).unwrap();
+    let release = f.ui.route_pointer(&mut f.bridge, pointer(false)).unwrap();
     assert!(
         !release
             .events
@@ -785,7 +785,7 @@ fn custom_slider_thumb_matches_pointer_travel_without_relayout() {
     );
 
     let event = cursor::pointer(PointerType::Mouse, (200., 20.), Some(true));
-    let result = f.ui.handle_pointer(&mut f.bridge, event).unwrap();
+    let result = f.ui.route_pointer(&mut f.bridge, event).unwrap();
     assert!(
         result
             .events
@@ -869,7 +869,7 @@ fn scroll_retains_layouts_reading_position_and_end_following() {
             .offset()
     };
     let wheel = |f: &mut Fixture, dy| {
-        f.ui.handle_pointer(
+        f.ui.route_pointer(
             &mut f.bridge,
             PointerEvent::Scroll(PointerScrollEvent {
                 pointer: PointerInfo {
@@ -1023,7 +1023,7 @@ fn same_parent_reorder_preserves_widgets_focus_and_presented_hit_order() {
             } else {
                 PointerEvent::Up(event)
             };
-            for event in f.ui.handle_pointer(&mut f.bridge, event).unwrap().events {
+            for event in f.ui.route_pointer(&mut f.bridge, event).unwrap().events {
                 if let NodeEvent::Click(event) = event {
                     activated.push(event.node);
                 }
@@ -1511,7 +1511,7 @@ fn decoded_frames_preserve_geometry_skip_asset_io_and_release_pixels_with_last_v
                     PointerEvent::Up(event)
                 }
             };
-            f.ui.handle_pointer(&mut f.bridge, pointer(true)).unwrap();
+            f.ui.route_pointer(&mut f.bridge, pointer(true)).unwrap();
             let before = f.layouts();
             let mut kind = f.stage.node(f.red).unwrap().kind.clone();
             let NodeKind::Image { source_rect, .. } = &mut kind else {
@@ -1522,7 +1522,7 @@ fn decoded_frames_preserve_geometry_skip_asset_io_and_release_pixels_with_last_v
             let selection = f.record();
             f.accept(&selection);
             let clicks =
-                f.ui.handle_pointer(&mut f.bridge, pointer(false))
+                f.ui.route_pointer(&mut f.bridge, pointer(false))
                     .unwrap()
                     .events;
             assert!(

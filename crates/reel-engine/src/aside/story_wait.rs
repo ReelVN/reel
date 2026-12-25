@@ -1,13 +1,10 @@
 //! A story wait owns either an observation or one terminal input. Only a
 //! selection needs an independent root once the native entry has returned.
 use super::{
-    AdapterError, HostResponse, HostTicket, SessionVm, TaskId, WaitId, choice::RetainedKeys,
+    AdapterError, HostResponse, HostTicket, Session, TaskId, WaitId, choice::RetainedKeys,
     dialogue, stage,
 };
-use crate::{
-    CancellationReason, Completion, CompletionDelivery, CompletionOutcome, InteractionId,
-    OwnerHandle, Session,
-};
+use crate::{Completion, CompletionDelivery, CompletionOutcome, InteractionId, OwnerHandle, Reading};
 use aside_vm::{Heap, Value};
 
 pub(super) enum StoryInput {
@@ -63,7 +60,7 @@ pub(super) struct PendingInteraction {
 impl PendingInteraction {
     pub(super) fn poll(
         &mut self,
-        session: &mut Session,
+        session: &mut Reading,
         owner: OwnerHandle,
     ) -> Result<Option<Value>, AdapterError> {
         let PendingInteractionKind::Input { reply, claimed } = &mut self.kind else {
@@ -87,8 +84,8 @@ impl PendingInteraction {
         reply.value(completion.outcome()).map(Some)
     }
 
-    pub(super) fn cancel(self, session: &mut Session, heap: &mut Heap) -> Result<(), AdapterError> {
-        session.cancel_interaction(CancellationReason::OwnerRevoked);
+    pub(super) fn cancel(self, session: &mut Reading, heap: &mut Heap) -> Result<(), AdapterError> {
+        session.cancel_interaction();
         session.take_completion();
         self.release(heap)
     }
@@ -101,7 +98,7 @@ impl PendingInteraction {
     }
 }
 
-impl SessionVm {
+impl Session {
     // A failed response leaves the session's existing interaction intact.
     pub(super) fn accept_story_input(
         &mut self,
@@ -140,13 +137,14 @@ impl SessionVm {
 
     /// Whether story interaction playback or input has a result for the next VM slice.
     /// A completed reveal observation is ready before its VM wait is settled.
-    pub fn completion_pending(&self, session: &Session) -> bool {
-        session.completion_pending()
+    pub fn completion_pending(&self) -> bool {
+        self.reading.completion_pending()
             || self
                 .scheduler
                 .interaction()
                 .is_some_and(|pending| match &pending.kind {
-                    PendingInteractionKind::Reveal => session
+                    PendingInteractionKind::Reveal => self
+                        .reading
                         .open_dialogue(pending.interaction)
                         .is_ok_and(dialogue::revealed),
                     PendingInteractionKind::Input { claimed, .. } => {
@@ -158,13 +156,9 @@ impl SessionVm {
                 })
     }
 
-    pub(super) fn cancel_story_wait(
-        &mut self,
-        session: &mut Session,
-        task: TaskId,
-    ) -> Result<(), AdapterError> {
+    pub(super) fn cancel_story_wait(&mut self, task: TaskId) -> Result<(), AdapterError> {
         if let Some(pending) = self.scheduler.take_interaction(task) {
-            pending.cancel(session, self.vm.heap_mut())?;
+            pending.cancel(&mut self.reading, self.vm.heap_mut())?;
         }
         Ok(())
     }

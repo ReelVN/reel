@@ -17,8 +17,8 @@ fn default_back_dispatches_release_and_explicit_actions_take_precedence() {
             result;
         });
     }"#;
-    let (mut session, mut vm) = models::prepared(code, false);
-    pump(&mut vm, &mut session);
+    let mut vm = models::prepared(code, false);
+    pump(&mut vm);
     let inputs: Vec<_> = vm
         .stage()
         .nodes()
@@ -57,11 +57,11 @@ fn default_back_dispatches_release_and_explicit_actions_take_precedence() {
             phase: ActionPhase::Pressed,
             bindings,
         };
-        assert!(!vm.input_action(&mut session, &event).unwrap());
+        assert!(!vm.input_action(&event).unwrap());
         event.phase = ActionPhase::Released;
         event.value = 0.;
-        assert!(vm.input_action(&mut session, &event).unwrap());
-        pump(&mut vm, &mut session);
+        assert!(vm.input_action(&event).unwrap());
+        pump(&mut vm);
     }
     let result = vm
         .stage()
@@ -97,8 +97,8 @@ fn named_actions_validate_declarations_and_skip_unhandled_phase_cost() {
         });
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    pump(&mut vm, &mut session);
+    let mut vm = models::prepared(code, false);
+    pump(&mut vm);
     let node = vm
         .stage()
         .nodes()
@@ -125,13 +125,13 @@ fn named_actions_validate_declarations_and_skip_unhandled_phase_cost() {
     for _ in 0..4096 {
         event.phase = ActionPhase::Pressed;
         event.value = 1.;
-        assert!(!vm.input_action(&mut session, &event).unwrap());
+        assert!(!vm.input_action(&event).unwrap());
         event.phase = ActionPhase::Changed;
         event.value = 0.75;
-        assert!(!vm.input_action(&mut session, &event).unwrap());
+        assert!(!vm.input_action(&event).unwrap());
         event.phase = ActionPhase::Cancelled;
         event.value = 0.;
-        assert!(!vm.input_action(&mut session, &event).unwrap());
+        assert!(!vm.input_action(&event).unwrap());
     }
     let after = vm.vm.heap().stats();
     assert_eq!(vm.scheduler.callbacks().len(), tasks);
@@ -154,13 +154,13 @@ fn named_actions_validate_declarations_and_skip_unhandled_phase_cost() {
     );
     event.phase = ActionPhase::Changed;
     event.value = 0.75;
-    assert!(!vm.input_action(&mut session, &event).unwrap());
-    assert!(vm.click(&mut session, button(&vm, "sample")).unwrap());
-    pump(&mut vm, &mut session);
+    assert!(!vm.input_action(&event).unwrap());
+    assert!(vm.click(button(&vm, "sample")).unwrap());
+    pump(&mut vm);
     event.phase = ActionPhase::Released;
     event.value = 0.;
-    assert!(vm.input_action(&mut session, &event).unwrap());
-    pump(&mut vm, &mut session);
+    assert!(vm.input_action(&event).unwrap());
+    pump(&mut vm);
     assert_eq!(text_x(&vm, "result"), 1.);
 }
 
@@ -197,8 +197,8 @@ fn named_action_handler_replacement_cancels_old_generation_and_freezes_nested_da
 
     for terminal in [ActionPhase::Cancelled, ActionPhase::Released] {
         for project in [false, true] {
-            let (mut session, mut vm) = models::prepared(code, false);
-            pump(&mut vm, &mut session);
+            let mut vm = models::prepared(code, false);
+            pump(&mut vm);
             let node = vm
                 .stage()
                 .nodes()
@@ -214,11 +214,11 @@ fn named_action_handler_replacement_cancels_old_generation_and_freezes_nested_da
                 phase: ActionPhase::Pressed,
                 bindings: bindings.clone(),
             };
-            assert!(vm.input_action(&mut session, &event).unwrap());
-            pump(&mut vm, &mut session);
+            assert!(vm.input_action(&event).unwrap());
+            pump(&mut vm);
             assert_eq!(text_x(&vm, "result"), 1.);
-            assert!(vm.click(&mut session, button(&vm, "mutate")).unwrap());
-            pump(&mut vm, &mut session);
+            assert!(vm.click(button(&vm, "mutate")).unwrap());
+            pump(&mut vm);
             let NodeKind::Input { bindings, .. } = &vm.stage().node(event.node).unwrap().kind
             else {
                 unreachable!()
@@ -227,13 +227,13 @@ fn named_action_handler_replacement_cancels_old_generation_and_freezes_nested_da
                 *bindings, event.bindings,
                 "nested mutation does not rebuild a generation"
             );
-            assert!(vm.click(&mut session, button(&vm, "replace")).unwrap());
-            drive(&mut vm, &mut session, project);
+            assert!(vm.click(button(&vm, "replace")).unwrap());
+            drive(&mut vm, project);
             collect(&mut vm);
             event.phase = terminal;
             event.value = 0.;
-            assert!(vm.input_action(&mut session, &event).unwrap());
-            pump(&mut vm, &mut session);
+            assert!(vm.input_action(&event).unwrap());
+            pump(&mut vm);
             let output = vm
                 .stage()
                 .nodes()
@@ -241,7 +241,7 @@ fn named_action_handler_replacement_cancels_old_generation_and_freezes_nested_da
                 .unwrap();
             assert_eq!((output.props.x, output.props.y), (1., 10.));
             assert!(
-                !vm.input_action(&mut session, &event).unwrap(),
+                !vm.input_action(&event).unwrap(),
                 "old generation terminates exactly once"
             );
             let NodeKind::Input { bindings, .. } = &vm.stage().node(event.node).unwrap().kind
@@ -259,27 +259,27 @@ fn named_action_handler_replacement_cancels_old_generation_and_freezes_nested_da
             event.bindings = bindings.clone();
             event.phase = ActionPhase::Pressed;
             event.value = 1.;
-            assert!(!vm.input_action(&mut session, &event).unwrap());
+            assert!(!vm.input_action(&event).unwrap());
             event.phase = ActionPhase::Released;
             event.value = 0.;
-            assert!(vm.input_action(&mut session, &event).unwrap());
-            pump(&mut vm, &mut session);
+            assert!(vm.input_action(&event).unwrap());
+            pump(&mut vm);
             assert_eq!(text_x(&vm, "result"), 101.);
         }
     }
 }
 
-fn pump(vm: &mut SessionVm, session: &mut Session) {
-    drive(vm, session, true);
+fn pump(vm: &mut Session) {
+    drive(vm, true);
 }
-fn drive(vm: &mut SessionVm, session: &mut Session, project: bool) {
+fn drive(vm: &mut Session, project: bool) {
     let budget = SessionBudget::Exact(instructions(7));
     for _ in 0..50_000 {
-        match vm.step(session, budget, || 0).unwrap() {
+        match vm.run_slice(&mut None, budget, || 0).unwrap() {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                dispatch_or_reject(vm, session, ticket, 8);
+                dispatch_or_reject(vm, ticket, 8);
             }
-            SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery(session).unwrap(),
+            SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery().unwrap(),
             SessionStep::Vm(RunOutcome::Fault(id)) => {
                 panic!("button fault: {:?}", vm.vm.delivery_fault(id).unwrap())
             }
@@ -290,7 +290,7 @@ fn drive(vm: &mut SessionVm, session: &mut Session, project: bool) {
                 if !vm.has_runnable_tasks() && !vm.activities_pending() =>
             {
                 if project {
-                    vm.sync_stage(session).unwrap();
+                    vm.sync_stage().unwrap();
                 }
                 return;
             }
@@ -299,7 +299,7 @@ fn drive(vm: &mut SessionVm, session: &mut Session, project: bool) {
     }
     panic!("button tasks did not suspend");
 }
-fn text_x(vm: &SessionVm, name: &str) -> f64 {
+fn text_x(vm: &Session, name: &str) -> f64 {
     vm.stage()
         .nodes()
         .find(|node| node.kind == NodeKind::Text(name.into()))
@@ -311,7 +311,7 @@ fn text_x(vm: &SessionVm, name: &str) -> f64 {
 #[test]
 fn text_input_commits_bindings_rejects_stale_edits_and_retires_callbacks() {
     use reel_ui::{stage::NodeText, widgets::TextInputEvent};
-    let (mut session, mut vm) = setup(
+    let mut vm = setup(
         r#"fn opening() {
         let profile = model({name: "old"});
         let output = text("status");
@@ -338,7 +338,7 @@ fn text_input_commits_bindings_rejects_stale_edits_and_retires_callbacks() {
     }"#,
         Context::Ordinary,
     );
-    pump(&mut vm, &mut session);
+    pump(&mut vm);
     let node = vm
         .stage()
         .nodes()
@@ -349,48 +349,35 @@ fn text_input_commits_bindings_rejects_stale_edits_and_retires_callbacks() {
         node,
         event: TextInputEvent::replace_all(previous, value, 0),
     };
-    assert!(vm.text_input(&mut session, &change("old", "中文")).unwrap());
-    pump(&mut vm, &mut session);
+    assert!(vm.text_input(&change("old", "中文")).unwrap());
+    pump(&mut vm);
     assert_eq!(text_x(&vm, "status"), 1.);
     assert!(
-        vm.text_input(
-            &mut session,
-            &NodeText {
-                node,
-                event: TextInputEvent::Submitted {
-                    value: "中文".into(),
-                    replay: None
-                }
+        vm.text_input(&NodeText {
+            node,
+            event: TextInputEvent::Submitted {
+                value: "中文".into(),
+                replay: None
             }
-        )
+        })
         .unwrap()
     );
-    pump(&mut vm, &mut session);
+    pump(&mut vm);
     assert!(vm.activities_need_time());
-    vm.click(&mut session, button(&vm, "replace")).unwrap();
-    drive(&mut vm, &mut session, false);
-    assert!(
-        !vm.text_input(&mut session, &change("中文", "late"))
-            .unwrap()
-    );
-    vm.click(&mut session, button(&vm, "disable")).unwrap();
-    drive(&mut vm, &mut session, false);
-    assert!(
-        !vm.text_input(&mut session, &change("author", "disabled"))
-            .unwrap()
-    );
-    vm.click(&mut session, button(&vm, "enable")).unwrap();
-    pump(&mut vm, &mut session);
+    vm.click(button(&vm, "replace")).unwrap();
+    drive(&mut vm, false);
+    assert!(!vm.text_input(&change("中文", "late")).unwrap());
+    vm.click(button(&vm, "disable")).unwrap();
+    drive(&mut vm, false);
+    assert!(!vm.text_input(&change("author", "disabled")).unwrap());
+    vm.click(button(&vm, "enable")).unwrap();
+    pump(&mut vm);
     assert_eq!(text_x(&vm, "status"), 1.);
-    vm.click(&mut session, button(&vm, "remove")).unwrap();
-    pump(&mut vm, &mut session);
+    vm.click(button(&vm, "remove")).unwrap();
+    pump(&mut vm);
     assert!(vm.scheduler.callbacks().is_empty());
     assert!(!vm.activities_need_time());
-    assert!(
-        !vm.text_input(&mut session, &change("author", "retired"))
-            .unwrap()
-    );
-    assert_eq!(session.storage_usage().pending_owner_retirements, 0);
+    assert!(!vm.text_input(&change("author", "retired")).unwrap());
 }
 
 #[test]
@@ -411,8 +398,8 @@ fn text_area_multiline_binding_and_owned_submit() {
         narrator("waiting");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
     let editor = vm
         .stage()
         .nodes()
@@ -427,45 +414,39 @@ fn text_area_multiline_binding_and_owned_submit() {
         event: TextInputEvent::replace_all(previous, value, 0),
     };
     assert!(
-        vm.text_input(&mut session, &edit("first\nsecond", "edited\ntext"))
+        vm.text_input(&edit("first\nsecond", "edited\ntext"))
             .unwrap()
     );
-    models::drive(&mut vm, &mut session, true);
+    models::drive(&mut vm, true);
     assert_eq!(text_x(&vm, "status"), 1.);
     assert!(
-        vm.text_input(
-            &mut session,
-            &NodeText {
-                node: editor,
-                event: TextInputEvent::Submitted {
-                    value: "edited\ntext".into(),
-                    replay: None
-                }
+        vm.text_input(&NodeText {
+            node: editor,
+            event: TextInputEvent::Submitted {
+                value: "edited\ntext".into(),
+                replay: None
             }
-        )
+        })
         .unwrap()
     );
-    models::drive(&mut vm, &mut session, true);
+    models::drive(&mut vm, true);
     assert!(vm.activities_need_time());
-    vm.click(&mut session, button(&vm, "replace")).unwrap();
-    models::drive(&mut vm, &mut session, true);
-    assert!(
-        !vm.text_input(&mut session, &edit("edited\ntext", "stale\nedit"))
-            .unwrap()
-    );
-    vm.click(&mut session, button(&vm, "remove")).unwrap();
-    models::drive(&mut vm, &mut session, true);
+    vm.click(button(&vm, "replace")).unwrap();
+    models::drive(&mut vm, true);
+    assert!(!vm.text_input(&edit("edited\ntext", "stale\nedit")).unwrap());
+    vm.click(button(&vm, "remove")).unwrap();
+    models::drive(&mut vm, true);
     assert!(vm.scheduler.callbacks().is_empty());
     assert!(!vm.activities_need_time());
     assert!(
-        !vm.text_input(&mut session, &edit("author\nreplacement", "retired"))
+        !vm.text_input(&edit("author\nreplacement", "retired"))
             .unwrap()
     );
 }
 
 #[test]
 fn modal_click_validation_reads_script_writes_before_projection() {
-    let (mut s, mut vm) = setup(
+    let mut vm = setup(
         r#"fn opening() {
         let count = text("count");
         let panel = column(modal: true, visible: false);
@@ -479,34 +460,34 @@ fn modal_click_validation_reads_script_writes_before_projection() {
     }"#,
         Context::Ordinary,
     );
-    pump(&mut vm, &mut s);
+    pump(&mut vm);
     let open = button(&vm, "open");
     let blocked = button(&vm, "blocked");
     let close = button(&vm, "close");
     let panel = vm.stage().nodes().find(|node| node.props.modal).unwrap().id;
-    assert!(vm.click(&mut s, open).unwrap());
-    drive(&mut vm, &mut s, false);
+    assert!(vm.click(open).unwrap());
+    drive(&mut vm, false);
     assert!(
         !vm.stage().node(panel).unwrap().props.visible,
         "projection still describes the old frame"
     );
     let before = vm.vm.heap().stats();
-    assert!(!vm.click(&mut s, blocked).unwrap());
+    assert!(!vm.click(blocked).unwrap());
     assert_eq!(
         before.chunk_allocations,
         vm.vm.heap().stats().chunk_allocations
     );
     assert!(vm.scheduler.callbacks().is_empty());
-    assert!(vm.click(&mut s, close).unwrap());
-    drive(&mut vm, &mut s, false);
-    assert!(vm.click(&mut s, blocked).unwrap());
-    pump(&mut vm, &mut s);
+    assert!(vm.click(close).unwrap());
+    drive(&mut vm, false);
+    assert!(vm.click(blocked).unwrap());
+    pump(&mut vm);
     assert_eq!(text_x(&vm, "count"), 1.);
 }
 
 #[test]
 fn callbacks_share_captures_reuse_retired_storage_and_outlive_main() {
-    let (mut s, mut vm) = setup(
+    let mut vm = setup(
         r#"fn opening() {
         let count = text("count");
         let mut n = 0;
@@ -519,48 +500,38 @@ fn callbacks_share_captures_reuse_retired_storage_and_outlive_main() {
     }"#,
         Context::Ordinary,
     );
-    pump(&mut vm, &mut s);
+    pump(&mut vm);
     assert!(vm.task().is_none());
     assert!(vm.has_live_work());
     let id = button(&vm, "increment");
-    vm.click(&mut s, id).unwrap();
-    pump(&mut vm, &mut s);
+    vm.click(id).unwrap();
+    pump(&mut vm);
     collect(&mut vm);
-    let owners = s.storage_usage().reserved_owner_slots;
+    let owners = vm.reading.owners.capacity();
     let before = vm.vm.heap().stats();
-    let started = std::time::Instant::now();
     for n in 2..=512 {
-        assert!(vm.click(&mut s, id).unwrap());
-        pump(&mut vm, &mut s);
+        assert!(vm.click(id).unwrap());
+        pump(&mut vm);
         assert!(vm.scheduler.callbacks().is_empty());
         if n % 16 == 0 {
             collect(&mut vm);
         }
     }
     assert_eq!(text_x(&vm, "count"), 512.);
-    assert_eq!(s.storage_usage().reserved_owner_slots, owners);
-    assert_eq!(s.storage_usage().pending_owner_retirements, 0);
+    assert_eq!(vm.reading.owners.capacity(), owners);
     assert!(!vm.has_runnable_tasks());
     let after = vm.vm.heap().stats();
     assert_eq!(
         (after.live_objects, after.roots, after.payload_bytes),
         (before.live_objects, before.roots, before.payload_bytes)
     );
-    eprintln!(
-        "511 callbacks after one warmup, including GC: {:?}, owner slots {owners}, heap before={before:?}, after={:?}",
-        started.elapsed(),
-        vm.vm.heap().stats()
-    );
-    stage_driver::revoke_and_drain(&mut vm, &mut s, 1, SliceBudget::default());
-    assert_eq!(
-        s.owner_lifecycle(s.root_owner()),
-        Some(OwnerLifecycle::Retired)
-    );
+    stage_driver::revoke_and_drain(&mut vm, 1, SliceBudget::default());
+    assert!(!vm.cleanup_pending());
 }
 
 #[test]
 fn independent_callbacks_await_one_producer_beside_main_dialogue() {
-    let (mut s, mut vm) = setup(
+    let mut vm = setup(
         r#"fn opening() {
         let count = text("count");
         let motion = sequence(tween(count, y: 50, duration: 0.5), tween(count, y: 100, duration: 0.5)).run();
@@ -584,31 +555,31 @@ fn independent_callbacks_await_one_producer_beside_main_dialogue() {
     }"#,
         Context::Ordinary,
     );
-    pump(&mut vm, &mut s);
-    let interaction = s.view().interaction.unwrap().id();
+    pump(&mut vm);
+    let interaction = vm.reading.view().interaction.unwrap().id();
     for name in ["first", "second", "cancelled"] {
         let id = button(&vm, name);
-        assert!(vm.click(&mut s, id).unwrap());
+        assert!(vm.click(id).unwrap());
     }
-    pump(&mut vm, &mut s);
+    pump(&mut vm);
     assert_eq!(vm.scheduler.callbacks().len(), 3);
     let remove = button(&vm, "cancel consumer");
-    vm.click(&mut s, remove).unwrap();
-    pump(&mut vm, &mut s);
+    vm.click(remove).unwrap();
+    pump(&mut vm);
     assert_eq!(vm.scheduler.callbacks().len(), 2);
     assert!(!vm.has_runnable_tasks());
     collect(&mut vm);
-    assert!(super::activities::advance_clock(&mut vm, &s, 1., 1).woke);
-    pump(&mut vm, &mut s);
+    assert!(super::activities::advance_clock(&mut vm, 1., 1).woke);
+    pump(&mut vm);
     assert_eq!(text_x(&vm, "count"), 1111.);
     assert!(vm.scheduler.callbacks().is_empty());
-    assert_eq!(s.view().interaction.unwrap().id(), interaction);
-    stage_driver::revoke_and_drain(&mut vm, &mut s, 1, SliceBudget::default());
+    assert_eq!(vm.reading.view().interaction.unwrap().id(), interaction);
+    stage_driver::revoke_and_drain(&mut vm, 1, SliceBudget::default());
 }
 
 #[test]
 fn removing_callback_owner_cancels_task_and_its_motion_before_next_statement() {
-    let (mut s, mut vm) = setup(
+    let mut vm = setup(
         r#"fn opening() {
         let count = text("count");
         let holder = column();
@@ -630,34 +601,32 @@ fn removing_callback_owner_cancels_task_and_its_motion_before_next_statement() {
     }"#,
         Context::Ordinary,
     );
-    pump(&mut vm, &mut s);
+    pump(&mut vm);
     let waiting = button(&vm, "waiting");
     let remove = button(&vm, "remove");
-    vm.click(&mut s, waiting).unwrap();
-    pump(&mut vm, &mut s);
+    vm.click(waiting).unwrap();
+    pump(&mut vm);
     assert_eq!(vm.scheduler.callbacks().len(), 1);
-    super::activities::advance_clock(&mut vm, &s, 0.5, 1);
-    vm.click(&mut s, remove).unwrap();
-    pump(&mut vm, &mut s);
+    super::activities::advance_clock(&mut vm, 0.5, 1);
+    vm.click(remove).unwrap();
+    pump(&mut vm);
     assert!(vm.scheduler.callbacks().is_empty());
-    assert!(!vm.click(&mut s, waiting).unwrap());
-    vm.advance_time(&s, 2., 16).unwrap();
-    pump(&mut vm, &mut s);
+    assert!(!vm.click(waiting).unwrap());
+    vm.advance_time(2., 16).unwrap();
+    pump(&mut vm);
     assert!(!vm.activities_need_time());
-    assert!(s.view().interaction.is_some());
-    assert_eq!(s.storage_usage().pending_owner_retirements, 0);
+    assert!(vm.reading.view().interaction.is_some());
     let close = button(&vm, "close pending");
-    vm.click(&mut s, close).unwrap();
-    pump(&mut vm, &mut s);
+    vm.click(close).unwrap();
+    pump(&mut vm);
     assert_eq!(vm.scheduler.callbacks().len(), 1);
-    stage_driver::revoke_and_drain(&mut vm, &mut s, 1, SliceBudget::default());
+    stage_driver::revoke_and_drain(&mut vm, 1, SliceBudget::default());
     assert!(vm.scheduler.callbacks().is_empty());
-    assert_eq!(s.storage_usage().pending_owner_retirements, 0);
 }
 
 #[test]
 fn retiring_a_future_target_wakes_waiters_of_paused_compositions_without_clock_ticks() {
-    let (mut s, mut vm) = setup(
+    let mut vm = setup(
         r#"fn opening() {
         let count = text("count");
         let future = text("future");
@@ -673,15 +642,15 @@ fn retiring_a_future_target_wakes_waiters_of_paused_compositions_without_clock_t
     }"#,
         Context::Ordinary,
     );
-    pump(&mut vm, &mut s);
+    pump(&mut vm);
     assert!(!vm.activities_need_time());
     let waiter = button(&vm, "wait");
-    vm.click(&mut s, waiter).unwrap();
-    pump(&mut vm, &mut s);
+    vm.click(waiter).unwrap();
+    pump(&mut vm);
     assert_eq!(vm.scheduler.callbacks().len(), 1);
     let retire = button(&vm, "retire");
-    vm.click(&mut s, retire).unwrap();
-    pump(&mut vm, &mut s);
+    vm.click(retire).unwrap();
+    pump(&mut vm);
     collect(&mut vm);
     assert_eq!(text_x(&vm, "count"), 1.);
     assert!(vm.scheduler.callbacks().is_empty());
@@ -694,7 +663,7 @@ fn value_controls_recheck_current_flags_and_retire_waiting_change_tasks() {
         stage::{ControlValue, NodeChange},
         widgets::SliderRange,
     };
-    let (mut session, mut vm) = setup(
+    let mut vm = setup(
         r#"fn opening() {
         let count = text("count");
         let value = slider(on_change: |event| {
@@ -713,7 +682,7 @@ fn value_controls_recheck_current_flags_and_retire_waiting_change_tasks() {
     }"#,
         Context::Ordinary,
     );
-    pump(&mut vm, &mut session);
+    pump(&mut vm);
     let value = vm
         .stage()
         .nodes()
@@ -727,14 +696,11 @@ fn value_controls_recheck_current_flags_and_retire_waiting_change_tasks() {
         .unwrap()
         .id;
     assert!(
-        vm.change(
-            &mut session,
-            &NodeChange {
-                node: silent,
-                value: ControlValue::Bool(true),
-                range: None
-            }
-        )
+        vm.change(&NodeChange {
+            node: silent,
+            value: ControlValue::Bool(true),
+            range: None
+        })
         .unwrap()
     );
     assert!(matches!(
@@ -747,32 +713,28 @@ fn value_controls_recheck_current_flags_and_retire_waiting_change_tasks() {
         value: ControlValue::Number(0.5),
         range: Some(SliderRange::new(0., 1., None).unwrap()),
     };
-    vm.click(&mut session, button(&vm, "disable")).unwrap();
-    drive(&mut vm, &mut session, false);
+    vm.click(button(&vm, "disable")).unwrap();
+    drive(&mut vm, false);
+    assert!(!vm.change(&change).unwrap(), "unprojected disable must win");
+    vm.click(button(&vm, "enable")).unwrap();
+    pump(&mut vm);
+    vm.click(button(&vm, "range")).unwrap();
+    drive(&mut vm, false);
     assert!(
-        !vm.change(&mut session, &change).unwrap(),
-        "unprojected disable must win"
-    );
-    vm.click(&mut session, button(&vm, "enable")).unwrap();
-    pump(&mut vm, &mut session);
-    vm.click(&mut session, button(&vm, "range")).unwrap();
-    drive(&mut vm, &mut session, false);
-    assert!(
-        !vm.change(&mut session, &change).unwrap(),
+        !vm.change(&change).unwrap(),
         "old input range must not write"
     );
     change.range = Some(SliderRange::new(0., 2., None).unwrap());
-    assert!(vm.change(&mut session, &change).unwrap());
-    pump(&mut vm, &mut session);
+    assert!(vm.change(&change).unwrap());
+    pump(&mut vm);
     assert_eq!(vm.scheduler.callbacks().len(), 1);
-    vm.click(&mut session, button(&vm, "remove")).unwrap();
-    pump(&mut vm, &mut session);
+    vm.click(button(&vm, "remove")).unwrap();
+    pump(&mut vm);
     assert!(vm.scheduler.callbacks().is_empty());
-    assert!(!vm.change(&mut session, &change).unwrap());
-    vm.advance_time(&session, 2., 16).unwrap();
-    pump(&mut vm, &mut session);
+    assert!(!vm.change(&change).unwrap());
+    vm.advance_time(2., 16).unwrap();
+    pump(&mut vm);
     assert!(!vm.activities_need_time());
-    assert_eq!(session.storage_usage().pending_owner_retirements, 0);
 }
 
 #[test]
@@ -819,8 +781,8 @@ fn event_callbacks_adapt_zero_parameters_bound_receivers_defaults_and_rest() {
         narrator("callbacks");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    pump(&mut vm, &mut session);
+    let mut vm = models::prepared(code, false);
+    pump(&mut vm);
     for label in [
         "zero",
         "bound zero",
@@ -830,8 +792,8 @@ fn event_callbacks_adapt_zero_parameters_bound_receivers_defaults_and_rest() {
         "native zero",
     ] {
         let id = button(&vm, label);
-        vm.click(&mut session, id).unwrap();
-        pump(&mut vm, &mut session);
+        vm.click(id).unwrap();
+        pump(&mut vm);
     }
     assert_eq!(text_x(&vm, "result"), 11111.);
     assert!(
@@ -840,14 +802,14 @@ fn event_callbacks_adapt_zero_parameters_bound_receivers_defaults_and_rest() {
             .all(|n| n.kind != NodeKind::Text("removed".into()))
     );
     let waiting = button(&vm, "waiting");
-    vm.click(&mut session, waiting).unwrap();
-    pump(&mut vm, &mut session);
+    vm.click(waiting).unwrap();
+    pump(&mut vm);
     assert_eq!(
         vm.activities_poll_after(),
         Some(std::time::Duration::from_secs(10))
     );
-    super::activities::advance_clock(&mut vm, &session, 10., 1);
-    pump(&mut vm, &mut session);
+    super::activities::advance_clock(&mut vm, 10., 1);
+    pump(&mut vm);
     let output = vm
         .stage()
         .nodes()
@@ -871,8 +833,8 @@ fn pending_pointer_moves_coalesce_across_gc_with_and_without_event_arguments() {
                 narrator("pointer callbacks");
             }}"#
         );
-        let (mut session, mut vm) = models::prepared(&code, false);
-        pump(&mut vm, &mut session);
+        let mut vm = models::prepared(&code, false);
+        pump(&mut vm);
         let input = vm
             .stage()
             .nodes()
@@ -885,10 +847,10 @@ fn pending_pointer_moves_coalesce_across_gc_with_and_without_event_arguments() {
             position: reel_ui::kurbo::Point::new(x, 0.),
             dragging: x == 20.,
         };
-        assert!(vm.input_pointer(&mut session, &moved(10.)).unwrap());
+        assert!(vm.input_pointer(&moved(10.)).unwrap());
         collect(&mut vm);
-        assert!(vm.input_pointer(&mut session, &moved(20.)).unwrap());
-        pump(&mut vm, &mut session);
+        assert!(vm.input_pointer(&moved(20.)).unwrap());
+        pump(&mut vm);
         assert_eq!(text_x(&vm, "pointer"), 1., "pending moves share one task");
         if handler.starts_with("|event|") {
             let output = vm
@@ -902,16 +864,16 @@ fn pending_pointer_moves_coalesce_across_gc_with_and_without_event_arguments() {
                 "coalescing updates drag state"
             );
         }
-        assert!(vm.input_pointer(&mut session, &moved(30.)).unwrap());
+        assert!(vm.input_pointer(&moved(30.)).unwrap());
         collect(&mut vm);
-        pump(&mut vm, &mut session);
+        pump(&mut vm);
         assert_eq!(
             text_x(&vm, "pointer"),
             2.,
             "started arguments stay immutable"
         );
-        super::activities::advance_clock(&mut vm, &session, 1., 1);
-        pump(&mut vm, &mut session);
+        super::activities::advance_clock(&mut vm, 1., 1);
+        pump(&mut vm);
         if handler.starts_with("|event|") {
             let output = vm
                 .stage()
@@ -951,8 +913,8 @@ fn wheel_callbacks_source_asb_obey_modal_scope_and_owner_retirement() {
         narrator("waiting");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    pump(&mut vm, &mut session);
+    let mut vm = models::prepared(code, false);
+    pump(&mut vm);
     let node = vm
         .stage()
         .nodes()
@@ -964,8 +926,8 @@ fn wheel_callbacks_source_asb_obey_modal_scope_and_owner_retirement() {
         position: Point::new(12., 8.),
         delta: Vec2::new(0., 40.),
     };
-    assert!(vm.input_wheel(&mut session, &event).unwrap());
-    pump(&mut vm, &mut session);
+    assert!(vm.input_wheel(&event).unwrap());
+    pump(&mut vm);
     assert_eq!(text_x(&vm, "wheel"), 40.);
     let output = vm
         .stage()
@@ -974,24 +936,24 @@ fn wheel_callbacks_source_asb_obey_modal_scope_and_owner_retirement() {
         .unwrap();
     assert_eq!(output.props.y, 12.);
     let hide = button(&vm, "hide");
-    vm.click(&mut session, hide).unwrap();
-    pump(&mut vm, &mut session);
-    assert!(!vm.input_wheel(&mut session, &event).unwrap());
+    vm.click(hide).unwrap();
+    pump(&mut vm);
+    assert!(!vm.input_wheel(&event).unwrap());
     let show = button(&vm, "show");
-    vm.click(&mut session, show).unwrap();
-    pump(&mut vm, &mut session);
+    vm.click(show).unwrap();
+    pump(&mut vm);
     let open_modal = button(&vm, "modal");
-    vm.click(&mut session, open_modal).unwrap();
-    pump(&mut vm, &mut session);
-    assert!(!vm.input_wheel(&mut session, &event).unwrap());
+    vm.click(open_modal).unwrap();
+    pump(&mut vm);
+    assert!(!vm.input_wheel(&event).unwrap());
     let close_modal = button(&vm, "close modal");
-    vm.click(&mut session, close_modal).unwrap();
-    pump(&mut vm, &mut session);
+    vm.click(close_modal).unwrap();
+    pump(&mut vm);
     let remove = button(&vm, "remove");
-    vm.click(&mut session, remove).unwrap();
-    pump(&mut vm, &mut session);
-    assert!(!vm.input_wheel(&mut session, &event).unwrap());
-    super::activities::advance_clock(&mut vm, &session, 30., 1);
-    pump(&mut vm, &mut session);
+    vm.click(remove).unwrap();
+    pump(&mut vm);
+    assert!(!vm.input_wheel(&event).unwrap());
+    super::activities::advance_clock(&mut vm, 30., 1);
+    pump(&mut vm);
     assert_eq!(text_x(&vm, "wheel"), 40.);
 }

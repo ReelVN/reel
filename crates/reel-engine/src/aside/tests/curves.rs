@@ -1,13 +1,13 @@
 use super::*;
 use reel_ui::stage::NodeKind;
 
-fn click(vm: &mut SessionVm, session: &mut Session, label: &str) {
+fn click(vm: &mut Session, label: &str) {
     let id = stage_driver::button(vm, label);
-    assert!(vm.click(session, id).unwrap());
-    models::drive(vm, session, false);
+    assert!(vm.click(id).unwrap());
+    models::drive(vm, false);
 }
 
-fn x(vm: &SessionVm) -> f64 {
+fn x(vm: &Session) -> f64 {
     vm.stage()
         .nodes()
         .find(|node| node.kind == NodeKind::Text("sample".into()))
@@ -53,9 +53,9 @@ fn scalar_curves_interpolation_discontinuities_copy_and_invalid_inputs_source_as
         narrator("done");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(source, false);
-    models::drive(&mut vm, &mut session, true);
-    assert!(matches!(session.view().interaction,
+    let mut vm = models::prepared(source, false);
+    models::drive(&mut vm, true);
+    assert!(matches!(vm.reading.view().interaction,
             Some(crate::InteractionView::Dialogue(d)) if d.text()=="done"));
 }
 
@@ -79,19 +79,19 @@ fn scalar_curves_sample_dynamically_after_conditional_subscription_changes() {
         narrator("ready");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(source, false);
-    models::drive(&mut vm, &mut session, true);
+    let mut vm = models::prepared(source, false);
+    models::drive(&mut vm, true);
     assert_eq!(x(&vm), -1.);
-    click(&mut vm, &mut session, "seek");
+    click(&mut vm, "seek");
     assert_eq!(x(&vm), -1.);
-    click(&mut vm, &mut session, "show");
+    click(&mut vm, "show");
     assert_eq!(x(&vm), 10.);
-    click(&mut vm, &mut session, "hide");
-    click(&mut vm, &mut session, "rewind");
+    click(&mut vm, "hide");
+    click(&mut vm, "rewind");
     assert_eq!(x(&vm), -1.);
-    click(&mut vm, &mut session, "show");
+    click(&mut vm, "show");
     assert_eq!(x(&vm), 105.);
-    click(&mut vm, &mut session, "edit");
+    click(&mut vm, "edit");
     assert_eq!(x(&vm), 110.);
 }
 
@@ -108,11 +108,11 @@ fn scalar_curves_budgeted_construction_detects_source_change() {
             stage.replace(text("sample",x:value.sample(80.5)));
             narrator("done");
         }"#;
-        let (mut session, mut vm) = models::prepared(source, encoded);
+        let mut vm = models::prepared(source, encoded);
         let mut calls = 0;
         let budget = SessionBudget::Exact(instructions(3));
         for _ in 0..100_000 {
-            let outcome = vm.step(&mut session, budget, || 0).unwrap();
+            let outcome = vm.run_slice(&mut None, budget, || 0).unwrap();
             if let SessionStep::Vm(RunOutcome::HostCall(ticket)) = outcome {
                 let curve = native_symbol(&vm, ticket) == "std::math::curve";
                 if curve {
@@ -123,7 +123,7 @@ fn scalar_curves_budgeted_construction_detects_source_change() {
                 } else {
                     None
                 };
-                vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(1))
+                vm.dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(1))
                     .unwrap();
                 if curve && change && calls == 3 {
                     vm.vm.heap_mut().array_pop(source.unwrap()).unwrap();
@@ -137,9 +137,9 @@ fn scalar_curves_budgeted_construction_detects_source_change() {
                 panic!("curve failed: {outcome:?}");
             }
         }
-        models::drive(&mut vm, &mut session, false);
+        models::drive(&mut vm, false);
         let expected = if change { "changed" } else { "done" };
-        assert!(matches!(session.view().interaction,
+        assert!(matches!(vm.reading.view().interaction,
             Some(crate::InteractionView::Dialogue(d)) if d.text()==expected));
         if !change {
             assert_eq!(x(&vm), 161.);
@@ -157,16 +157,16 @@ fn scalar_curves_cancel_releases_capture_and_tree_workspaces() {
         narrator("unexpected completion");
     }"#;
     for cutoff in [3, 131] {
-        let (mut session, mut vm) = models::prepared(source, true);
+        let mut vm = models::prepared(source, true);
         collect(&mut vm);
         let before = vm.vm.heap().stats().live_objects;
         let mut calls = 0;
         let budget = SessionBudget::Exact(instructions(3));
         while calls < cutoff {
-            let outcome = vm.step(&mut session, budget, || 0).unwrap();
+            let outcome = vm.run_slice(&mut None, budget, || 0).unwrap();
             if let SessionStep::Vm(RunOutcome::HostCall(ticket)) = outcome {
                 let curve = native_symbol(&vm, ticket) == "std::math::curve";
-                vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(1))
+                vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(1))
                     .unwrap();
                 if curve {
                     calls += 1;
@@ -175,7 +175,7 @@ fn scalar_curves_cancel_releases_capture_and_tree_workspaces() {
                 panic!("{outcome:?}");
             }
         }
-        stage_driver::revoke_and_drain(&mut vm, &mut session, 32, SliceBudget::default());
+        stage_driver::revoke_and_drain(&mut vm, 32, SliceBudget::default());
         collect(&mut vm);
         assert_eq!(vm.vm.heap().stats().live_objects, before, "cutoff {cutoff}");
     }

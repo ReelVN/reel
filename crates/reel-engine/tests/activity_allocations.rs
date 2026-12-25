@@ -2,10 +2,11 @@
 #[path = "support/allocations.rs"]
 mod allocations;
 
+use reel_engine::aside::{Step, Progress};
 use allocations::drive;
 use reel_engine::{
-    Epoch, Session, SessionId,
-    aside::{self, NativeBudget, SessionVm, VmLimits},
+    Epoch, Reading, SessionId,
+    aside::{self, Session, VmLimits},
 };
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 use std::alloc::System;
@@ -28,15 +29,12 @@ fn tween_from_steady_samples_and_repeated_activation_cost() {
         let source = format!(
             "fn opening() {{let node=stack();stage.replace(node);({action}).run();narrator(\"running\");}}"
         );
-        let mut session = Session::new(SessionId(1), Epoch(1)).unwrap();
+        let session = Reading::new(SessionId(1), Epoch(1)).unwrap();
         let story = aside::source::compile_story(&source, name, 1, "opening").unwrap();
-        let mut vm = SessionVm::load(&session, story.program, VmLimits::default()).unwrap();
-        vm.start(&session, story.initializer).unwrap();
-        drive(&mut vm, &mut session, NativeBudget::Exact(1024));
+        let mut vm = Session::open(session, story, VmLimits::default()).unwrap();
         let chunks = vm.vm().heap().stats().chunk_allocations;
         let region = Region::new(GLOBAL);
-        vm.start(&session, story.entry).unwrap();
-        drive(&mut vm, &mut session, NativeBudget::Exact(1024));
+        drive(&mut vm, &mut None);
         let construction = region.change();
         let build_chunks = vm.vm().heap().stats().chunk_allocations - chunks;
         eprintln!(
@@ -49,9 +47,18 @@ fn tween_from_steady_samples_and_repeated_activation_cost() {
             let mut work = 0;
             for frame in first..=last {
                 loop {
-                    let progress = vm
-                        .advance_time(&session, f64::from(frame) / 120., 8)
-                        .unwrap();
+                    let Progress::Time(progress) = vm
+                        .step(
+                            Step::Time {
+                                seconds: f64::from(frame) / 120.,
+                                work: 8,
+                            },
+                            || 0,
+                        )
+                        .unwrap()
+                    else {
+                        panic!("expected active time sample")
+                    };
                     work += progress.work;
                     if !progress.pending {
                         break;

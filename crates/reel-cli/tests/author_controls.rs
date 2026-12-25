@@ -1,7 +1,7 @@
 //! Author controls use the same state, geometry and VM tasks from source and ASB.
 #[path = "support/author.rs"]
 pub mod support;
-use reel_player::aside_session::AsideSessionUi;
+use reel_player::session::Game;
 use reel_ui::{core::*, dpi::PhysicalPosition, stage::NodeKind};
 use support::*;
 
@@ -37,8 +37,8 @@ fn main() {
     narrator("Controls must consume their input without advancing this dialogue.");
 }
 "#;
-fn values(driver: &AsideSessionUi) -> (f64, bool, f64) {
-    let stage = driver.adapter().stage();
+fn values(driver: &Game) -> (f64, bool, f64) {
+    let stage = driver.session.stage();
     let value = stage
         .nodes()
         .find_map(|n| {
@@ -95,7 +95,7 @@ fn main() {
 "#;
     for story in standalone_and_asb(source, "controls.aside") {
         let driver = settled_ui(story);
-        let stage = driver.adapter().stage();
+        let stage = driver.session.stage();
         let root = stage.node(stage.root().unwrap()).unwrap();
         let labels = root
             .children
@@ -158,9 +158,9 @@ fn main() {
     await completion(owner: root);
 }
 "#;
-    let measure = |driver: &AsideSessionUi| {
+    let measure = |driver: &Game| {
         let (bar, value) = driver
-            .adapter()
+            .session
             .stage()
             .nodes()
             .find_map(|node| match node.kind {
@@ -222,7 +222,7 @@ fn source_and_asb_controls_keep_dragging_and_commit_values_before_callbacks() {
             let mut driver = settled_ui(story);
             let (mut bridge, root) = bridge(&driver);
             present(&mut driver, &mut bridge, root, 1);
-            let interaction = driver.ui().session().view().interaction.unwrap().id();
+            let interaction = driver.session.reader().view().interaction.unwrap().id();
             driver
                 .handle_pointer(&mut bridge, pointer(kind, 110., Some(true)))
                 .unwrap();
@@ -292,10 +292,10 @@ fn source_and_asb_controls_keep_dragging_and_commit_values_before_callbacks() {
             present(&mut driver, &mut bridge, root, 10);
             assert_eq!(values(&driver).0, 19.);
             assert_eq!(
-                driver.ui().session().view().interaction.unwrap().id(),
+                driver.session.reader().view().interaction.unwrap().id(),
                 interaction
             );
-            driver.cancel().unwrap();
+            driver.close().unwrap();
         }
     }
 }
@@ -357,7 +357,7 @@ fn main() {
             present(&mut driver, &mut bridge, root, 1);
             click_at(&mut driver, &mut bridge, 110., 80.);
             let values: Vec<_> = driver
-                .adapter()
+                .session
                 .stage()
                 .nodes()
                 .filter_map(|n| match n.kind {
@@ -370,7 +370,7 @@ fn main() {
             // with no on_change callback and no runnable story task.
             present(&mut driver, &mut bridge, root, 2);
             click_with_pointer(&mut driver, &mut bridge, 210., 80., PointerType::Touch);
-            let stage = driver.adapter().stage();
+            let stage = driver.session.stage();
             assert!(
                 stage
                     .nodes()
@@ -391,7 +391,7 @@ fn main() {
             click_at(&mut driver, &mut bridge, 210., 20.);
             assert!(
                 driver
-                    .adapter()
+                    .session
                     .stage()
                     .nodes()
                     .filter_map(|n| match n.kind {
@@ -404,7 +404,7 @@ fn main() {
             click_at(&mut driver, &mut bridge, 30., 180.);
             assert!(
                 !driver
-                    .adapter()
+                    .session
                     .stage()
                     .nodes()
                     .find(|n| n.kind == NodeKind::Text("panel".into()))
@@ -420,7 +420,7 @@ fn main() {
             );
             assert!(
                 driver
-                    .adapter()
+                    .session
                     .stage()
                     .nodes()
                     .find(|n| n.kind == NodeKind::Text("panel".into()))
@@ -433,7 +433,7 @@ fn main() {
             driver.sync(&mut bridge, root).unwrap();
             assert_eq!(
                 driver
-                    .adapter()
+                    .session
                     .stage()
                     .nodes()
                     .filter(|n| matches!(n.kind, NodeKind::Slider { .. }))
@@ -442,12 +442,12 @@ fn main() {
             );
             assert!(
                 driver
-                    .adapter()
+                    .session
                     .stage()
                     .nodes()
                     .any(|n| n.props.y == 120. && n.props.width == Some(25.))
             );
-            assert!(driver.ui().session().view().interaction.is_some());
+            assert!(driver.session.reader().view().interaction.is_some());
         }
     }
 }
@@ -455,7 +455,7 @@ fn main() {
 mod author_control_states {
     //! Input ownership, read-only feedback and authored visuals through the real UI/VM.
     use super::support;
-    use reel_player::aside_session::AsideSessionUi;
+    use reel_player::session::Game;
     use reel_ui::{core::*, dpi::PhysicalPosition, input::*, stage::NodeKind};
     use support::*;
 
@@ -491,9 +491,9 @@ fn main() {
 }
 "##;
 
-    fn visible(driver: &AsideSessionUi, name: &str) -> bool {
+    fn visible(driver: &Game, name: &str) -> bool {
         driver
-            .adapter()
+            .session
             .stage()
             .nodes()
             .find(|n| n.kind == NodeKind::Text(name.into()))
@@ -501,9 +501,9 @@ fn main() {
             .props
             .visible
     }
-    fn clicks(driver: &AsideSessionUi) -> f64 {
+    fn clicks(driver: &Game) -> f64 {
         driver
-            .adapter()
+            .session
             .stage()
             .nodes()
             .find(|n| n.kind == NodeKind::Text("count".into()))
@@ -549,11 +549,10 @@ fn main() {
             let mut driver = settled_ui(story);
             let (mut bridge, root) = bridge(&driver);
             let mut frame = 0;
-            let mut show =
-                |driver: &mut AsideSessionUi, bridge: &mut reel_ui::bridge::PresentationBridge| {
-                    frame += 1;
-                    present(driver, bridge, root, frame);
-                };
+            let mut show = |driver: &mut Game, bridge: &mut reel_ui::bridge::PresentationBridge| {
+                frame += 1;
+                present(driver, bridge, root, frame);
+            };
             show(&mut driver, &mut bridge);
             for kind in [PointerType::Mouse, PointerType::Touch] {
                 driver
@@ -561,18 +560,18 @@ fn main() {
                     .unwrap();
                 assert!(visible(&driver, "hover"));
                 if kind == PointerType::Mouse {
-                    let before = driver.adapter().vm().heap().stats();
-                    let revision = driver.adapter().stage().revision();
+                    let before = driver.session.vm().heap().stats();
+                    let revision = driver.session.stage().revision();
                     let started = std::time::Instant::now();
                     for _ in 0..2_000 {
                         driver
                             .handle_pointer(&mut bridge, pointer(kind, None))
                             .unwrap();
                     }
-                    let after = driver.adapter().vm().heap().stats();
+                    let after = driver.session.vm().heap().stats();
                     assert_eq!(after.chunk_allocations, before.chunk_allocations);
                     assert_eq!(after.charged_bytes, before.charged_bytes);
-                    assert_eq!(driver.adapter().stage().revision(), revision);
+                    assert_eq!(driver.session.stage().revision(), revision);
                     eprintln!(
                         "2000 unchanged hover events: {:?}; VM allocation and stage revision unchanged",
                         started.elapsed()
@@ -705,7 +704,7 @@ fn main() {
 mod author_selection {
     //! Shared business values keep author-owned controls exclusive from source and ASB.
     use super::support;
-    use reel_player::aside_session::AsideSessionUi;
+    use reel_player::session::Game;
     use reel_ui::{
         core::*,
         stage::{NodeId, NodeKind, ToggleAppearance},
@@ -746,14 +745,14 @@ fn main() {
 }
 "##;
 
-    fn drivers(source: &str) -> impl Iterator<Item = AsideSessionUi> {
+    fn drivers(source: &str) -> impl Iterator<Item = Game> {
         standalone_and_asb(source, "selection.aside")
             .into_iter()
             .map(settled_ui)
     }
-    fn radio(driver: &AsideSessionUi, label: &str) -> (NodeId, bool, u64) {
+    fn radio(driver: &Game, label: &str) -> (NodeId, bool, u64) {
         driver
-            .adapter()
+            .session
             .stage()
             .nodes()
             .find_map(|n| match &n.kind {
@@ -767,9 +766,9 @@ fn main() {
             })
             .unwrap()
     }
-    fn count(driver: &AsideSessionUi) -> f64 {
+    fn count(driver: &Game) -> f64 {
         driver
-            .adapter()
+            .session
             .stage()
             .nodes()
             .find(|n| n.kind == NodeKind::Text("changes".into()))
@@ -777,9 +776,9 @@ fn main() {
             .props
             .x
     }
-    fn checked(driver: &AsideSessionUi) -> Vec<bool> {
+    fn checked(driver: &Game) -> Vec<bool> {
         driver
-            .adapter()
+            .session
             .stage()
             .nodes()
             .filter_map(|n| match n.kind {
@@ -799,7 +798,7 @@ fn main() {
             for mut d in drivers(SOURCE) {
                 let (mut b, root) = bridge(&d);
                 present(&mut d, &mut b, root, 1);
-                let interaction = d.ui().session().view().interaction.unwrap().id();
+                let interaction = d.session.reader().view().interaction.unwrap().id();
                 let chinese = radio(&d, "Chinese").0;
                 assert!(radio(&d, "English").1, "strings compare by contents");
                 click_with_pointer(&mut d, &mut b, 50., 20., pointer);
@@ -861,7 +860,7 @@ fn main() {
                     "custom children preserve checkbox behavior"
                 );
                 assert!(
-                    d.adapter()
+                    d.session
                         .stage()
                         .nodes()
                         .any(|n| n.kind == NodeKind::Text("Custom".into())
@@ -879,7 +878,7 @@ fn main() {
                 assert_eq!(count(&d), before, "retired option cannot choose");
                 present(&mut d, &mut b, root, 11);
                 assert_eq!(
-                    d.ui().session().view().interaction.unwrap().id(),
+                    d.session.reader().view().interaction.unwrap().id(),
                     interaction
                 );
             }
@@ -890,7 +889,7 @@ fn main() {
 mod author_text_area {
     //! Source and actual ASB use the same editor, accepted input and model commits.
     use super::support;
-    use reel_player::aside_session::AsideSessionUi;
+    use reel_player::session::Game;
     use reel_ui::{core::*, stage::NodeKind};
     use support::*;
 
@@ -917,7 +916,7 @@ fn main() {
 }
 "#;
 
-    fn drivers(source: &str) -> impl Iterator<Item = AsideSessionUi> {
+    fn drivers(source: &str) -> impl Iterator<Item = Game> {
         standalone_and_asb(source, "text_area.aside")
             .into_iter()
             .map(settled_ui)
@@ -933,8 +932,8 @@ fn main() {
             is_composing: false,
         })
     }
-    fn state(d: &AsideSessionUi) -> (String, String) {
-        let nodes = d.adapter().stage();
+    fn state(d: &Game) -> (String, String) {
+        let nodes = d.session.stage();
         let value = nodes
             .nodes()
             .find_map(|node| match &node.kind {
@@ -972,19 +971,18 @@ fn main() {
             .to_vec();
             let (mut bridge, root) = bridge_with_options(&d, Some(font.into()), None);
             present(&mut d, &mut bridge, root, 1);
-            let interaction = d.ui().session().view().interaction.unwrap().id();
+            let interaction = d.session.reader().view().interaction.unwrap().id();
             let mut frame = 1;
-            let mut send =
-                |d: &mut AsideSessionUi, bridge: &mut reel_ui::bridge::PresentationBridge, e| {
-                    d.handle_text(bridge, e).unwrap();
-                    settle(d);
-                    frame += 1;
-                    present(d, bridge, root, frame);
-                    assert_eq!(
-                        d.ui().session().view().interaction.unwrap().id(),
-                        interaction
-                    );
-                };
+            let mut send = |d: &mut Game, bridge: &mut reel_ui::bridge::PresentationBridge, e| {
+                d.handle_text(bridge, e).unwrap();
+                settle(d);
+                frame += 1;
+                present(d, bridge, root, frame);
+                assert_eq!(
+                    d.session.reader().view().interaction.unwrap().id(),
+                    interaction
+                );
+            };
             send(
                 &mut d,
                 &mut bridge,
@@ -1115,7 +1113,7 @@ fn main() {
             }
             send(&mut d, &mut bridge, released);
             assert_eq!(state(&d), ("author\nreplacement".into(), "6:1".into()));
-            d.cancel().unwrap();
+            d.close().unwrap();
         }
     }
 }

@@ -428,7 +428,7 @@ fn session_switch_keeps_real_close_pending_and_retries_the_identical_uncalled_fi
 }
 
 #[test]
-fn terminal_release_error_survives_another_cleanup_turn() {
+fn game_closes_tasks_while_the_audio_port_retains_a_terminal_release_error() {
     let closed = Rc::new(std::cell::Cell::new(Ok(true)));
     let (mut player, output) = pending_rig(closed.clone(), Default::default());
     let id = player.play_audio(request(true), false).unwrap();
@@ -437,11 +437,20 @@ fn terminal_release_error_survives_another_cleanup_turn() {
         player.maintain(Duration::ZERO);
         output.render() > 0.1
     });
-    player.close();
-    assert!(!player.poll_cleanup().unwrap());
+    let mut game =
+        crate::session::Game::empty(crate::session::tests::session(), player.assets.clone())
+            .unwrap()
+            .with_media(Box::new(player));
+    game.close().unwrap();
+    game.tick(Default::default(), || 0).unwrap();
+    assert!(!game.close_complete());
     closed.set(Err("port release rejected"));
-    let error = player.poll_cleanup().unwrap_err();
+    let error = game.tick(Default::default(), || 0).unwrap_err().to_string();
     assert!(error.contains("port release rejected"));
+    assert!(game.session.task().is_none());
     closed.set(Ok(true));
-    assert_eq!(player.poll_cleanup().unwrap_err(), error);
+    assert_eq!(
+        game.tick(Default::default(), || 0).unwrap_err().to_string(),
+        error
+    );
 }

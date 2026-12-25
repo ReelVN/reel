@@ -1,5 +1,5 @@
 use super::source::CatalogProducts;
-use super::{AdapterError, HostTicket, SessionVm, observable, text};
+use super::{AdapterError, HostTicket, Session, observable, text};
 
 use crate::localization::{CatalogLoader, Localization, language_id};
 use aside_vm::{
@@ -219,13 +219,13 @@ impl Drop for Translations {
     }
 }
 
-impl SessionVm {
+impl Session {
     /// Select resource IO before executing a load; pending tasks retain their backend.
     pub fn set_catalog_loader(
         &mut self,
         loader: Box<dyn CatalogLoader>,
     ) -> Result<(), AdapterError> {
-        if !self.phase.active() || !self.translations.pending.is_empty() {
+        if !self.active() || !self.translations.pending.is_empty() {
             return Err(AdapterError::Input(
                 "cannot replace catalog loader with pending loads or a retired session",
             ));

@@ -23,7 +23,7 @@ fn encoded_story(story: &source::CompiledStory, format: StoryFormat) -> Option<V
     Some(bc::encode(&package, bc::Limits::default()).unwrap())
 }
 
-fn prepared(code: &str, format: StoryFormat) -> (Session, SessionVm) {
+fn prepared(code: &str, format: StoryFormat) -> Session {
     let mut story = source::compile_story(code, "identity", 7, "opening").unwrap();
     if let Some(bytes) = encoded_story(&story, format) {
         let package = bc::decode(&bytes, bc::Limits::default()).unwrap();
@@ -32,15 +32,15 @@ fn prepared(code: &str, format: StoryFormat) -> (Session, SessionVm) {
     start_story(story)
 }
 
-fn start_story(story: source::CompiledStory) -> (Session, SessionVm) {
-    let mut session = session();
+fn start_story(story: source::CompiledStory) -> Session {
+    let session = session();
     let initializer = story.initializer;
     let entry = story.entry;
-    let mut vm = SessionVm::load_story(&session, story, VmLimits::default()).unwrap();
-    vm.start(&session, initializer).unwrap();
-    models::drive(&mut vm, &mut session, false);
-    vm.start(&session, entry).unwrap();
-    (session, vm)
+    let mut vm = Session::load_story(session, story, VmLimits::default()).unwrap();
+    vm.start(initializer).unwrap();
+    models::drive(&mut vm, false);
+    vm.start(entry).unwrap();
+    vm
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -56,8 +56,8 @@ fn stripped_asb_creates_nodes_without_allocating_source_labels() {
         stage.replace(column() { text("one"); text("two"); });
         narrator("ready");
     }"#;
-    let (mut session, mut vm) = prepared(code, StrippedAsb);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = prepared(code, StrippedAsb);
+    models::drive(&mut vm, false);
     assert_eq!(vm.stage().nodes().count(), 3);
     assert!(
         vm.stage()
@@ -67,7 +67,7 @@ fn stripped_asb_creates_nodes_without_allocating_source_labels() {
     assert_eq!(vm.origins.capacity(), 0);
 }
 
-fn observe(session: &Session) -> Observation {
+fn observe(session: &Reading) -> Observation {
     let Some(InteractionView::Dialogue(dialogue)) = session.view().interaction else {
         panic!("dialogue")
     };
@@ -82,7 +82,7 @@ fn observe(session: &Session) -> Observation {
     }
 }
 
-fn advance(session: &mut Session) {
+fn advance(session: &mut Reading) {
     let id = session.view().interaction.unwrap().id();
     for _ in 0..2 {
         if session
@@ -97,15 +97,15 @@ fn advance(session: &mut Session) {
 }
 
 fn play(code: &str, format: StoryFormat, checkpoints: usize) -> Vec<Observation> {
-    let (mut session, mut vm) = prepared(code, format);
+    let mut vm = prepared(code, format);
     let mut observations = Vec::new();
     for _ in 0..checkpoints {
-        models::drive(&mut vm, &mut session, true);
+        models::drive(&mut vm, true);
         assert!(vm.scheduler.interaction().is_some());
-        observations.push(observe(&session));
-        advance(&mut session);
+        observations.push(observe(&vm.reading));
+        advance(&mut vm.reading);
     }
-    models::drive(&mut vm, &mut session, true);
+    models::drive(&mut vm, true);
     assert!(vm.task().is_none());
     observations
 }
@@ -206,8 +206,8 @@ fn exact_identity_budget_is_admitted_before_any_publication_or_frame_scan() {
         if depth==0 {narrator("deep");} else {wrapper(depth-1);}
     } fn opening() {wrapper(16);}"#;
     for format in [Source, StrippedAsb] {
-        let (mut session, mut vm) = prepared(code, format);
-        let RunOutcome::HostCall(ticket) = next(&mut vm, &mut session) else {
+        let mut vm = prepared(code, format);
+        let RunOutcome::HostCall(ticket) = next(&mut vm) else {
             panic!("narrator")
         };
         let bound = vm.vm.host_call_sites(ticket).unwrap().frame_bound();
@@ -217,19 +217,19 @@ fn exact_identity_budget_is_admitted_before_any_publication_or_frame_scan() {
             work: 0,
             required_work,
         } = vm
-            .dispatch(&mut session, ticket, "en", NativeBudget::Exact(0))
+            .dispatch(&mut None, ticket, "en", NativeBudget::Exact(0))
             .unwrap()
         else {
             panic!("zero budget must retain ticket")
         };
         assert!(required_work >= bound as u32);
-        assert!(session.view().interaction.is_none());
-        assert!(session.view().history.is_empty());
+        assert!(vm.reading.view().interaction.is_none());
+        assert!(vm.reading.view().history.is_empty());
         assert_eq!(vm.vm.heap().stats().live_objects, objects);
         assert!(vm.vm.host_call_sites(ticket).is_ok());
         assert_eq!(
             vm.dispatch(
-                &mut session,
+                &mut None,
                 ticket,
                 "en",
                 NativeBudget::Exact(required_work - 1)
@@ -241,20 +241,15 @@ fn exact_identity_budget_is_admitted_before_any_publication_or_frame_scan() {
             }
         );
         let NativeDispatch::Published { work, .. } = vm
-            .dispatch(
-                &mut session,
-                ticket,
-                "en",
-                NativeBudget::Exact(required_work),
-            )
+            .dispatch(&mut None, ticket, "en", NativeBudget::Exact(required_work))
             .unwrap()
         else {
             panic!("exact minimum must publish")
         };
         assert!(work <= required_work && work >= bound as u32);
-        assert_eq!(session.view().history.len(), 1);
+        assert_eq!(vm.reading.view().history.len(), 1);
         assert!(
-            vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(0))
+            vm.dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(0))
                 .is_err()
         );
     }
@@ -269,16 +264,16 @@ fn native_callback_and_nested_wait_preserve_distinct_paths() {
     "#;
     let expected = play(code, Source, 4);
     for format in [Source, StrippedAsb] {
-        let (mut session, mut vm) = prepared(code, format);
+        let mut vm = prepared(code, format);
         for (index, expected) in expected.iter().enumerate() {
-            models::drive(&mut vm, &mut session, true);
-            assert_eq!(&observe(&session), expected);
-            assert_eq!(session.view().history.len(), index + 1);
-            advance(&mut session);
+            models::drive(&mut vm, true);
+            assert_eq!(&observe(&vm.reading), expected);
+            assert_eq!(vm.reading.view().history.len(), index + 1);
+            advance(&mut vm.reading);
         }
-        models::drive(&mut vm, &mut session, true);
+        models::drive(&mut vm, true);
         assert!(vm.task().is_none());
-        assert_eq!(session.read_progress().ids().count(), 3);
+        assert_eq!(vm.reading.read_progress().ids().count(), 3);
     }
 }
 
@@ -287,15 +282,15 @@ fn grouped_identity_reserves_its_work_before_incremental_decoding_and_exact_retr
     let code = r#"fn group(who) {say([who.line("first"),who.line("second")]);}
         fn opening() {group(character("Speaker"));}"#;
     for format in [Source, StrippedAsb] {
-        let (mut session, mut vm) = prepared(code, format);
+        let mut vm = prepared(code, format);
         let ticket = loop {
-            let RunOutcome::HostCall(ticket) = next(&mut vm, &mut session) else {
+            let RunOutcome::HostCall(ticket) = next(&mut vm) else {
                 panic!("native")
             };
             if native_symbol(&vm, ticket) == "reel::say" {
                 break ticket;
             }
-            vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(32))
+            vm.dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(32))
                 .unwrap();
         };
         let objects = vm.vm.heap().stats().live_objects;
@@ -303,40 +298,35 @@ fn grouped_identity_reserves_its_work_before_incremental_decoding_and_exact_retr
             work: 0,
             required_work,
         } = vm
-            .dispatch(&mut session, ticket, "en", NativeBudget::Exact(0))
+            .dispatch(&mut None, ticket, "en", NativeBudget::Exact(0))
             .unwrap()
         else {
             panic!("group admission")
         };
         assert!(vm.scheduler.reader().is_none());
         assert_eq!(vm.vm.heap().stats().live_objects, objects);
-        assert!(session.view().history.is_empty());
+        assert!(vm.reading.view().history.is_empty());
         let mut calls = 0;
         let mut total_work = 0;
         loop {
             calls += 1;
             assert!(calls < 1000);
             match vm
-                .dispatch(
-                    &mut session,
-                    ticket,
-                    "en",
-                    NativeBudget::Exact(required_work),
-                )
+                .dispatch(&mut None, ticket, "en", NativeBudget::Exact(required_work))
                 .unwrap()
             {
                 NativeDispatch::Decoding { work } => {
                     assert!(work <= required_work);
                     total_work += work;
                     assert_eq!(
-                        vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(0))
+                        vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(0))
                             .unwrap(),
                         NativeDispatch::BudgetYield {
                             work: 0,
                             required_work
                         }
                     );
-                    assert!(session.view().history.is_empty());
+                    assert!(vm.reading.view().history.is_empty());
                 }
                 NativeDispatch::Published { work, .. } => {
                     assert!(work <= required_work);
@@ -348,13 +338,13 @@ fn grouped_identity_reserves_its_work_before_incremental_decoding_and_exact_retr
         }
         assert!(calls > 1);
         assert!(total_work > required_work);
-        assert_eq!(session.view().history.len(), 1);
-        let observed = observe(&session);
+        assert_eq!(vm.reading.view().history.len(), 1);
+        let observed = observe(&vm.reading);
         assert_eq!(observed.ids.len(), 2);
         assert_ne!(observed.ids[0], observed.ids[1]);
-        advance(&mut session);
-        models::drive(&mut vm, &mut session, true);
-        assert_eq!(session.read_progress().ids().count(), 2);
+        advance(&mut vm.reading);
+        models::drive(&mut vm, true);
+        assert_eq!(vm.reading.read_progress().ids().count(), 2);
         assert!(vm.task().is_none());
     }
 }

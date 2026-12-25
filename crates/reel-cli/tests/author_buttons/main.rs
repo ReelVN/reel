@@ -1,11 +1,28 @@
 //! Source and ASB execute the same interactive scene without a window/GPU adapter.
+#[path = "../support/run.rs"]
+pub mod run;
 use reel_engine::aside::{SliceBudget, source::CompiledStory};
-use reel_player::aside_session::{AsideSessionUi, StoryState};
+use reel_player::session::{Game, StoryState};
 use reel_ui::{bridge::PresentationBridge, core::*, dpi::PhysicalPosition, stage::NodeKind};
 
 #[path = "../support/author.rs"]
 pub mod support;
 use support::*;
+
+fn reveal(driver: &mut Game) {
+    let id = driver.session.reader().view().interaction.unwrap().id();
+    driver
+        .session
+        .step(
+            reel_engine::aside::Step::Reveal {
+                id,
+                elapsed: std::time::Duration::ZERO,
+                speed: 0.,
+            },
+            || 0,
+        )
+        .unwrap();
+}
 
 const SOURCE: &str = include_str!("../fixtures/scripts/author_buttons.aside");
 
@@ -26,7 +43,7 @@ fn conditional_dict_tails_configure_input_from_source_and_asb() {
     }"#;
     for story in support::project_and_asb(source, "conditional-input.aside") {
         let driver = support::settled_ui(story);
-        assert_eq!(driver.state(), StoryState::Finished);
+        assert_eq!(driver.session.state(), StoryState::Finished);
     }
 }
 
@@ -46,7 +63,7 @@ fn source_and_asb_retire_a_batch_of_live_completion_owners() {
     }"#;
     for story in support::standalone_and_asb(source, "completion-batch.aside") {
         let driver = support::settled_ui(story);
-        assert_eq!(driver.state(), StoryState::Finished);
+        assert_eq!(driver.session.state(), StoryState::Finished);
     }
 }
 
@@ -73,7 +90,7 @@ fn bound_class_method_keeps_its_receiver_after_entry_returns() {
     }"#;
     for story in support::standalone_and_asb(source, "class-callback.aside") {
         let mut driver = support::settled_ui(story);
-        assert_eq!(driver.state(), StoryState::Running);
+        assert_eq!(driver.session.state(), StoryState::Running);
         let (mut bridge, root) = bridge(&driver);
         present(&mut driver, &mut bridge, root, 1);
         for count in 1..=2 {
@@ -81,7 +98,7 @@ fn bound_class_method_keeps_its_receiver_after_entry_returns() {
             present(&mut driver, &mut bridge, root, count + 1);
             assert!(
                 driver
-                    .adapter()
+                    .session
                     .stage()
                     .nodes()
                     .any(|node| { node.kind == NodeKind::Text(count.to_string().into()) })
@@ -93,20 +110,20 @@ fn bound_class_method_keeps_its_receiver_after_entry_returns() {
 fn run(story: CompiledStory, pointer_type: Option<PointerType>) {
     let mut driver = support::settled_ui(story);
     assert_eq!(
-        driver.state(),
+        driver.session.state(),
         StoryState::Running,
         "main returned, mounted handlers remain usable"
     );
     let (mut bridge, root_id) = bridge(&driver);
     present(&mut driver, &mut bridge, root_id, 1);
     let caption = driver
-        .adapter()
+        .session
         .stage()
         .nodes()
         .find(|node| node.kind == NodeKind::Text("Ready".into()))
         .unwrap()
         .id;
-    let moving = driver.adapter().stage().nodes().find(|node| matches!(&node.kind, NodeKind::Button { label: Some(label), .. } if label == "Move")).unwrap().id;
+    let moving = driver.session.stage().nodes().find(|node| matches!(&node.kind, NodeKind::Button { label: Some(label), .. } if label == "Move")).unwrap().id;
     if let Some(pointer_type) = pointer_type {
         click_with_pointer(&mut driver, &mut bridge, 50., 50., pointer_type);
     } else {
@@ -117,18 +134,18 @@ fn run(story: CompiledStory, pointer_type: Option<PointerType>) {
         );
     }
     present(&mut driver, &mut bridge, root_id, 2);
-    assert!(!driver.adapter().stage().node(moving).unwrap().props.enabled);
-    assert!(driver.activities_need_time());
-    driver.advance_time(0.2, 16).unwrap();
+    assert!(!driver.session.stage().node(moving).unwrap().props.enabled);
+    assert!(driver.session.activities_need_time());
+    support::sample(&mut driver, 0.2, 16);
     present(&mut driver, &mut bridge, root_id, 3);
-    assert_eq!(driver.adapter().stage().node(caption).unwrap().props.x, 60.);
-    assert!(driver.advance_time(0.4, 16).unwrap().woke);
+    assert_eq!(driver.session.stage().node(caption).unwrap().props.x, 60.);
+    assert!(support::sample(&mut driver, 0.4, 16));
     settle(&mut driver);
     present(&mut driver, &mut bridge, root_id, 4);
-    let node = driver.adapter().stage().node(caption).unwrap();
+    let node = driver.session.stage().node(caption).unwrap();
     assert_eq!(node.kind, NodeKind::Text("Arrived".into()));
     assert_eq!(node.props.x, 120.);
-    assert!(driver.adapter().stage().node(moving).unwrap().props.enabled);
+    assert!(driver.session.stage().node(moving).unwrap().props.enabled);
     if let Some(pointer_type) = pointer_type {
         click_with_pointer(&mut driver, &mut bridge, 270., 50., pointer_type);
     } else {
@@ -148,11 +165,16 @@ fn run(story: CompiledStory, pointer_type: Option<PointerType>) {
             reel_ui::input::GamepadButton::South,
         );
     }
-    assert_eq!(driver.state(), StoryState::Finished);
+    assert_eq!(driver.session.state(), StoryState::Finished);
     present(&mut driver, &mut bridge, root_id, 5);
-    while driver.cleanup_pending() {
+    while driver.session.cleanup_pending() {
         driver
-            .cleanup_step(1, SliceBudget::default(), || 0)
+            .session
+            .cleanup_step(
+                1,
+                reel_engine::aside::SessionBudget::RetryMinimum(SliceBudget::default()),
+                || 0,
+            )
             .unwrap();
     }
 }
@@ -176,8 +198,7 @@ mod author_exit {
     //! Author shutdown uses the same cleanup path in source and encoded projects.
     use super::support;
 
-    use reel_engine::{OwnerLifecycle, aside::SliceBudget};
-    use reel_player::story_runtime::StoryRuntime;
+    use reel_engine::{aside::SliceBudget};
 
     #[test]
     fn source_and_asb_exit_from_story_or_waiting_callback_retire_the_session() {
@@ -201,16 +222,16 @@ mod author_exit {
             };
             for story in support::standalone_and_asb(source, "main.aside") {
                 let mut driver = support::session_ui(story);
-                let owner = driver.ui().session().root_owner();
+                let owner = driver.session.reader().root_owner();
                 if callback {
                     support::settle(&mut driver);
                     let (mut bridge, root) = support::bridge(&driver);
                     support::present(&mut driver, &mut bridge, root, 1);
                     support::click_at(&mut driver, &mut bridge, 50., 40.);
-                    assert!(!driver.adapter().exit_requested());
-                    driver.advance_time(1., 64).unwrap();
+                    assert!(!driver.session.exit_requested());
+                    support::sample(&mut driver, 1., 64);
                 }
-                let mut runtime = StoryRuntime::new(driver, None);
+                let mut runtime = driver;
                 for _ in 0..10_000 {
                     runtime
                         .tick(
@@ -225,15 +246,12 @@ mod author_exit {
                         break;
                     }
                 }
-                assert!(runtime.driver().adapter().exit_requested());
+                assert!(runtime.session.exit_requested());
                 assert!(runtime.close_complete());
                 assert!(!runtime.needs_tick());
-                assert!(runtime.driver().adapter().task().is_none());
-                assert_eq!(
-                    runtime.driver().ui().session().owner_lifecycle(owner),
-                    Some(OwnerLifecycle::Retired)
-                );
-                assert!(runtime.driver().fault().unwrap().is_none());
+                assert!(runtime.session.task().is_none());
+                assert!(!runtime.session.reader().is_owner_live(owner));
+                assert!(runtime.session.fault().unwrap().is_none());
             }
         }
     }
@@ -284,7 +302,7 @@ mod author_pointer {
             let (mut bridge, root) = bridge(&driver);
             present(&mut driver, &mut bridge, root, 1);
             click_at(&mut driver, &mut bridge, 30., 110.);
-            assert!(driver.adapter().stage().nodes().any(|node| node.kind
+            assert!(driver.session.stage().nodes().any(|node| node.kind
                 == NodeKind::Text(
                     "Pointer movement is unavailable for the current input or host.".into()
                 )));
@@ -292,12 +310,12 @@ mod author_pointer {
             click_at(&mut driver, &mut bridge, 440., 120.);
             assert!(
                 driver
-                    .adapter()
+                    .session
                     .stage()
                     .nodes()
                     .any(|node| node.kind == NodeKind::Text("Destination clicked.".into()))
             );
-            driver.cancel().unwrap();
+            driver.close().unwrap();
         }
     }
 }
@@ -309,11 +327,8 @@ mod dynamic_stage {
         budget::{BudgetCategory, BudgetPool, QueueLimits},
         identity::{FrameId, SurfaceEpoch},
     };
-    use reel_engine::{
-        Epoch, Session, SessionId,
-        aside::{RunOutcome, SliceBudget, VmLimits, source::CompiledStory},
-    };
-    use reel_player::aside_session::{AsideSessionUi, StoryProgress};
+    use reel_engine::aside::{SliceBudget, source::CompiledStory};
+    use reel_player::session::{Game, Progress};
     use reel_ui::{
         bridge::{NoticeResult, PresentationNotice, PresentationOutcome},
         frame::{FrameDraw, FrameOp},
@@ -360,53 +375,7 @@ mod dynamic_stage {
         narrator("cleared");
     }"#;
         for story in support::standalone_and_asb(source, "composition.aside") {
-            let mut session = Session::new(SessionId(1), Epoch(1)).unwrap();
-            let mut vm =
-                reel_engine::aside::SessionVm::load(&session, story.program, VmLimits::default())
-                    .unwrap();
-            for function in [story.initializer, story.entry] {
-                vm.start(&session, function).unwrap();
-                loop {
-                    match vm
-                        .step(
-                            &mut session,
-                            reel_engine::aside::SessionBudget::Exact(SliceBudget::default()),
-                            || 0,
-                        )
-                        .unwrap()
-                    {
-                        reel_engine::aside::SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                            if let Err(error) = vm.dispatch(
-                                &mut session,
-                                ticket,
-                                "en",
-                                reel_engine::aside::NativeBudget::Exact(1024),
-                            ) {
-                                vm.reject_native(&session, ticket, error).unwrap();
-                            }
-                        }
-                        reel_engine::aside::SessionStep::Vm(RunOutcome::Returned(_)) => {
-                            vm.discard_delivery(&mut session).unwrap();
-                            break;
-                        }
-                        reel_engine::aside::SessionStep::Vm(RunOutcome::Waiting(_)) => break,
-                        reel_engine::aside::SessionStep::Vm(RunOutcome::Fault(id)) => {
-                            panic!("{:?}", vm.vm().delivery_fault(id).unwrap())
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            vm.begin_collection().unwrap();
-            while !vm
-                .gc_step(reel_engine::aside::GcBudget {
-                    units: 4096,
-                    ..Default::default()
-                })
-                .unwrap()
-                .cycle_complete
-            {}
-            vm.sync_stage(&session).unwrap();
+            let mut vm = crate::run::open(story);
             let root = vm.stage().root().unwrap();
             assert_eq!(vm.stage().node(root).unwrap().children.len(), 4);
             let mut pending = vec![root];
@@ -422,41 +391,7 @@ mod dynamic_stage {
                 }
             }
             assert_eq!(labels, ["caption", "conditional", "one", "two", "outside"]);
-            let interaction = session.view().interaction.unwrap().id();
-            for _ in 0..2 {
-                session
-                    .handle_local_input(
-                        session.root_owner(),
-                        reel_engine::InputAction::Advance(interaction),
-                    )
-                    .unwrap();
-            }
-            loop {
-                match vm
-                    .step(
-                        &mut session,
-                        reel_engine::aside::SessionBudget::Exact(SliceBudget::default()),
-                        || 0,
-                    )
-                    .unwrap()
-                {
-                    reel_engine::aside::SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                        vm.dispatch(
-                            &mut session,
-                            ticket,
-                            "en",
-                            reel_engine::aside::NativeBudget::Exact(1024),
-                        )
-                        .unwrap();
-                    }
-                    reel_engine::aside::SessionStep::Vm(RunOutcome::Waiting(_)) => break,
-                    reel_engine::aside::SessionStep::Vm(RunOutcome::Fault(id)) => {
-                        panic!("{:?}", vm.vm().delivery_fault(id).unwrap())
-                    }
-                    _ => {}
-                }
-            }
-            vm.sync_stage(&session).unwrap();
+            crate::run::advance(&mut vm);
             assert_eq!(vm.stage().root(), Some(root));
             assert_eq!(
                 vm.stage().nodes().count(),
@@ -482,13 +417,18 @@ mod dynamic_stage {
     await tween(root, duration: 1).run();
 }"##;
 
-    fn wait(driver: &mut AsideSessionUi) {
+    fn wait(driver: &mut Game) {
         for _ in 0..10000 {
-            match driver.tick(SliceBudget::default(), 256, || 0).unwrap() {
-                StoryProgress::Vm(RunOutcome::Waiting(_)) if !driver.activities_pending() => return,
-                StoryProgress::Faulted(_) => panic!("{:?}", driver.fault().unwrap()),
-                StoryProgress::HostFailed(_) => panic!("{:?}", driver.host_failure()),
-                StoryProgress::Finished => panic!("ended before expected wait"),
+            match driver
+                .run_script(SliceBudget::default(), 256, || 0)
+                .unwrap()
+            {
+                Progress::Waiting if !driver.session.activities_pending() => {
+                    return;
+                }
+                Progress::Faulted(_) => panic!("{:?}", driver.session.fault().unwrap()),
+
+                Progress::Finished => panic!("ended before expected wait"),
                 _ => {}
             }
         }
@@ -498,7 +438,7 @@ mod dynamic_stage {
     fn frames(story: CompiledStory) -> Vec<Vec<Fill>> {
         let mut driver = support::session_ui(story);
         wait(&mut driver);
-        let node_id = driver.adapter().stage().root();
+        let node_id = driver.session.stage().root();
         let (mut bridge, root_id) = support::bridge(&driver);
         let pool = BudgetPool::new(
             BudgetCategory::CpuOutput,
@@ -512,7 +452,7 @@ mod dynamic_stage {
             if second > 0 {
                 wait(&mut driver);
             }
-            assert_eq!(driver.adapter().stage().root(), node_id);
+            assert_eq!(driver.session.stage().root(), node_id);
             driver.sync(&mut bridge, root_id).unwrap();
             let (recording, receipt) = driver
                 .record(&mut bridge, root_id, FrameId(second + 1))
@@ -557,13 +497,16 @@ mod dynamic_stage {
                 )),
                 NoticeResult::Accepted
             );
-            driver.presented(&bridge, &receipt).unwrap();
-            assert!(driver.advance_time((second + 1) as f64, 64).unwrap().woke);
+            driver.presented_frame(&bridge, &receipt, None, 0).unwrap();
+            assert!(support::sample(&mut driver, (second + 1) as f64, 64));
         }
         for _ in 0..10000 {
-            match driver.tick(SliceBudget::default(), 256, || 0).unwrap() {
-                StoryProgress::Finished => return frames,
-                StoryProgress::Faulted(_) | StoryProgress::HostFailed(_) => panic!("ending failed"),
+            match driver
+                .run_script(SliceBudget::default(), 256, || 0)
+                .unwrap()
+            {
+                Progress::Finished => return frames,
+                Progress::Faulted(_) => panic!("ending failed"),
                 _ => {}
             }
         }

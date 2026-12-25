@@ -99,17 +99,14 @@ impl Drop for AssetDataLoader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        aside_session::AsideSessionUi, assets::AssetOptions, player::session::PlayerSession,
-        story_runtime::StoryRuntime,
-    };
+    use crate::{session::Game, assets::AssetOptions};
     use reel_core::{
         budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits},
         identity::ResourceVersion,
         test_support::{MemoryAsset, MemoryAssetIo},
     };
     use reel_engine::{
-        Epoch, Session, SessionId,
+        Epoch, Reading, SessionId,
         aside::{SliceBudget, VmLimits},
     };
     use reel_package::archive::{ArchiveKind, ArchiveWriter};
@@ -280,9 +277,9 @@ mod tests {
         assert!(other.poll(blocked).unwrap().is_err());
     }
 
-    fn story_with_assets(assets: Assets, source: &str) -> AsideSessionUi {
-        AsideSessionUi::from_compiled(
-            Session::new(SessionId(74), Epoch(1)).unwrap(),
+    fn story_with_assets(assets: Assets, source: &str) -> Game {
+        Game::from_compiled(
+            Reading::new(SessionId(74), Epoch(1)).unwrap(),
             reel_engine::aside::source::compile_story(source, "asset_reads", 1, "main").unwrap(),
             "en",
             VmLimits::default(),
@@ -297,7 +294,7 @@ mod tests {
         let (assets, host) = controlled_assets();
         let input = assets.0.borrow().storage.input.clone();
         let _pressure = input.reserve(input.available_bytes() - 8193).unwrap();
-        let mut driver = story_with_assets(
+        let mut session = story_with_assets(
             assets,
             r#"fn main() {
                 let first = assets.read("data/sample.bin");
@@ -309,25 +306,22 @@ mod tests {
                 narrator("ready");
             }"#,
         );
-        // A replacement session has no stage to pump image work until it loads.
-        driver.await_initial_stage();
-        let (mut bridge, root) = crate::session::tests::mount(driver.ui());
-        let mut session = PlayerSession::aside(StoryRuntime::new(driver, None));
+        let (mut bridge, root) = crate::session::tests::mount(&session);
         for _ in 0..1000 {
-            let story = session.story_mut().unwrap();
+            let story = &mut session;
             if host.borrow_mut().complete_next_read() {
                 story.wake_input();
             }
-            if !story.needs_tick() || story.driver().adapter().stage().root().is_some() {
+            if !story.needs_tick() || story.session.stage().root().is_some() {
                 break;
             }
             story.tick(SliceBudget::default(), || 0).unwrap();
             session.sync(&mut bridge, root).unwrap();
         }
-        let story = session.story_mut().unwrap();
+        let story = &mut session;
         assert_eq!(input.available_bytes(), 8193);
-        assert!(!story.driver().adapter().asset_reads_pending());
-        assert!(story.driver().adapter().stage().root().is_some());
+        assert!(!story.session.asset_reads_pending());
+        assert!(story.session.stage().root().is_some());
     }
 
     #[test]
@@ -349,10 +343,10 @@ mod tests {
         driver.set_resource_waker(Arc::new(move || {
             let _ = send.send(());
         }));
-        let (mut bridge, root) = crate::session::tests::mount(driver.ui());
-        let mut session = PlayerSession::aside(StoryRuntime::new(driver, None));
+        let (mut bridge, root) = crate::session::tests::mount(&driver);
+        let mut session = driver;
         let clock = std::cell::Cell::new(0u64);
-        let settle = |story: &mut StoryRuntime| {
+        let settle = |story: &mut Game| {
             for _ in 0..10000 {
                 if !story.needs_tick() {
                     return;
@@ -368,15 +362,15 @@ mod tests {
         assert!(host.borrow_mut().complete_next_read());
         receive.recv_timeout(Duration::from_secs(1)).unwrap();
         assets.maintain();
-        let story = session.story_mut().unwrap();
+        let story = &mut session;
         settle(story);
-        let initial_stage = story.driver().adapter().stage().root();
+        let initial_stage = story.session.stage().root();
         assert!(initial_stage.is_some());
-        assert!(story.driver().ui().session().view().interaction.is_some());
-        assert!(story.driver().adapter().asset_reads_pending());
+        assert!(story.session.reader().view().interaction.is_some());
+        assert!(story.session.asset_reads_pending());
         for response in 0..2 {
             session.sync(&mut bridge, root).unwrap();
-            let story = session.story_mut().unwrap();
+            let story = &mut session;
             assert!(
                 !story.needs_tick(),
                 "projection sync must not wake blocked IO"
@@ -393,14 +387,14 @@ mod tests {
             );
             settle(story);
         }
-        let story = session.story_mut().unwrap();
-        assert!(!story.driver().adapter().asset_reads_pending());
+        let story = &mut session;
+        assert!(!story.session.asset_reads_pending());
         assert!(assets.take_bytes(unrelated).is_err());
         assert_ne!(
-            story.driver().adapter().stage().root(),
+            story.session.stage().root(),
             initial_stage,
             "asset waiter resumed"
         );
-        assert!(story.driver().ui().session().view().interaction.is_some());
+        assert!(story.session.reader().view().interaction.is_some());
     }
 }

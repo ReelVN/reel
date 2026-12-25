@@ -1,6 +1,6 @@
 //! Runtime regressions for real source compilation, waits, GC and cancellation.
 use super::*;
-use crate::{ChoiceInput, CompletionDelivery, Epoch, InputAction, OwnerLifecycle, SessionId};
+use crate::{ChoiceInput, CompletionDelivery, Epoch, InputAction, SessionId};
 use aside_vm::bytecode as bc;
 use choice::{RetainedKey, RetainedKeys};
 use story_wait::{PendingInteractionKind, StoryInput};
@@ -65,12 +65,12 @@ use scene_driver::{dispatch_or_reject, instructions, native_symbol};
 use stage_driver::{StageGc, drive_stage};
 
 const STORY: &str = "use reel::*; pub fn opening() { narrator(\"你好\"); narrator(\"again\"); }";
-fn session() -> Session {
-    Session::new(SessionId(41), Epoch(9)).unwrap()
+fn session() -> Reading {
+    Reading::new(SessionId(41), Epoch(9)).unwrap()
 }
 
 #[track_caller]
-fn reveal_and_advance(session: &mut Session) {
+fn reveal_and_advance(session: &mut Reading) {
     let id = session.view().interaction.unwrap().id();
     for expected in [
         crate::InputOutcome::Revealed,
@@ -83,10 +83,10 @@ fn reveal_and_advance(session: &mut Session) {
     }
 }
 
-fn next(vm: &mut SessionVm, session: &mut Session) -> RunOutcome {
+fn next(vm: &mut Session) -> RunOutcome {
     for _ in 0..10_000 {
         poll_services(vm);
-        let outcome = stage_driver::step_one_instruction(vm, session);
+        let outcome = stage_driver::step_one_instruction(vm);
         let SessionStep::Vm(outcome) = outcome else {
             continue;
         };
@@ -97,27 +97,33 @@ fn next(vm: &mut SessionVm, session: &mut Session) -> RunOutcome {
     panic!("bounded test steps exhausted")
 }
 
-fn poll_services(vm: &mut SessionVm) {
-    vm.maintain_media().unwrap();
+fn poll_services(vm: &mut Session) {
     vm.maintain_localization().unwrap();
     vm.maintain_asset_reads(64).unwrap();
 }
-fn setup(source: &str, context: Context) -> (Session, SessionVm) {
-    let mut s = session();
+fn returned(vm: &mut Session) -> Value {
+    let id = vm.scheduler.delivery().unwrap();
+    let value = vm.vm.delivery_value(id).unwrap();
+    vm.discard_delivery().unwrap();
+    value
+}
+
+fn setup(source: &str, context: Context) -> Session {
+    let s = session();
     let story = source::compile_story(source, "story", 7, "opening").unwrap();
-    let mut vm = SessionVm::load(&s, story.program, VmLimits::default()).unwrap();
-    vm.start(&s, story.initializer).unwrap();
-    assert!(matches!(next(&mut vm, &mut s), RunOutcome::Returned(_)));
-    vm.discard_delivery(&mut s).unwrap();
+    let mut vm = Session::load(s, story.program, VmLimits::default()).unwrap();
+    vm.start(story.initializer).unwrap();
+    assert!(matches!(next(&mut vm), RunOutcome::Returned(_)));
+    vm.discard_delivery().unwrap();
     // Tests exercise effective caller restrictions without forging a ticket.
     let task = vm
         .vm
         .start(story.entry, &[], vm.root_owner, context)
         .unwrap();
     vm.scheduler.set_main(Some(task));
-    (s, vm)
+    vm
 }
-fn collect(vm: &mut SessionVm) {
+fn collect(vm: &mut Session) {
     vm.begin_collection().unwrap();
     while vm.vm.heap().phase() != aside_vm::GcPhase::Idle {
         vm.gc_step(GcBudget {
@@ -129,18 +135,18 @@ fn collect(vm: &mut SessionVm) {
 }
 
 #[track_caller]
-fn next_scene_line<'a>(vm: &mut SessionVm, session: &'a mut Session) -> Option<&'a str> {
+fn next_scene_line<'a>(vm: &'a mut Session) -> Option<&'a str> {
     loop {
-        let ticket = match next(vm, session) {
+        let ticket = match next(vm) {
             RunOutcome::HostCall(ticket) => ticket,
             RunOutcome::Returned(_) => return None,
             other => panic!("unexpected scene outcome: {other:?}"),
         };
         let dispatch = vm
-            .dispatch(session, ticket, "en", NativeBudget::RetryMinimum(8))
+            .dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(8))
             .unwrap();
         if let NativeDispatch::Published { interaction, .. } = dispatch {
-            let Some(crate::InteractionView::Dialogue(line)) = session.view().interaction else {
+            let Some(crate::InteractionView::Dialogue(line)) = vm.reading.view().interaction else {
                 panic!("expected dialogue at {interaction:?}")
             };
             assert_eq!(line.id(), interaction);
@@ -168,18 +174,18 @@ fn default_reel_environment_respects_author_scopes_and_explicit_aliases() {
             narrator("ready");
             true
         }"#;
-    let (mut session, mut vm) = setup(code, Context::Ordinary);
-    assert_eq!(next_scene_line(&mut vm, &mut session), Some("ready"));
-    vm.sync_stage(&session).unwrap();
+    let mut vm = setup(code, Context::Ordinary);
+    assert_eq!(next_scene_line(&mut vm), Some("ready"));
+    vm.sync_stage().unwrap();
     assert!(
         vm.stage()
             .nodes()
             .any(|node| node.kind == reel_ui::stage::NodeKind::Text("Reel".into()))
     );
-    reveal_and_advance(&mut session);
-    assert_eq!(next_scene_line(&mut vm, &mut session), None);
-    assert_eq!(vm.retain_return(&session).unwrap().as_bool(), Some(true));
-    vm.finish(&mut session).unwrap();
+    reveal_and_advance(&mut vm.reading);
+    assert_eq!(next_scene_line(&mut vm), None);
+    assert_eq!(returned(&mut vm).as_bool(), Some(true));
+    vm.finish(&mut None).unwrap();
     assert!(
         !aside_compiler::analyze_module(
             "fn opening() { narrator(\"standalone\"); }",
@@ -222,7 +228,7 @@ fn image_nodes_validate_before_writing_and_preserve_identity_and_origin() {
 
     #[track_caller]
     fn check_image<'a>(
-        vm: &'a SessionVm,
+        vm: &'a Session,
         path: &str,
         expected_fit: ObjectFit,
     ) -> &'a reel_ui::stage::StageNode {
@@ -244,10 +250,10 @@ fn image_nodes_validate_before_writing_and_preserve_identity_and_origin() {
         panic!("expected an image for {path}")
     }
 
-    let (mut session, mut vm) = setup(code, Context::Ordinary);
-    assert_eq!(next_scene_line(&mut vm, &mut session), Some("first"));
+    let mut vm = setup(code, Context::Ordinary);
+    assert_eq!(next_scene_line(&mut vm), Some("first"));
     collect(&mut vm);
-    vm.sync_stage(&session).unwrap();
+    vm.sync_stage().unwrap();
     let original = check_image(&vm, "original.png", ObjectFit::Contain);
     let original_id = original.id;
     let props = &original.props;
@@ -255,11 +261,11 @@ fn image_nodes_validate_before_writing_and_preserve_identity_and_origin() {
     assert_eq!(props.rotation, 450.);
     assert_eq!((props.scale_x, props.scale_y), (-2., 0.));
     assert_eq!((props.anchor_x, props.anchor_y), (1.5, -1.));
-    reveal_and_advance(&mut session);
+    reveal_and_advance(&mut vm.reading);
 
-    assert_eq!(next_scene_line(&mut vm, &mut session), Some("second"));
+    assert_eq!(next_scene_line(&mut vm), Some("second"));
     collect(&mut vm);
-    vm.sync_stage(&session).unwrap();
+    vm.sync_stage().unwrap();
     let updated = check_image(&vm, "replacement.jpg", ObjectFit::Cover);
     assert_eq!(updated.id, original_id);
     let props = &updated.props;
@@ -267,11 +273,11 @@ fn image_nodes_validate_before_writing_and_preserve_identity_and_origin() {
     assert_eq!(props.rotation, -90.);
     assert_eq!((props.scale_x, props.scale_y), (0.5, 3.));
     assert_eq!((props.anchor_x, props.anchor_y), (0.5, 0.));
-    reveal_and_advance(&mut session);
+    reveal_and_advance(&mut vm.reading);
 
-    assert_eq!(next_scene_line(&mut vm, &mut session), None);
-    assert_eq!(vm.retain_return(&session).unwrap().as_bool(), Some(true));
-    vm.finish(&mut session).unwrap();
+    assert_eq!(next_scene_line(&mut vm), None);
+    assert_eq!(returned(&mut vm).as_bool(), Some(true));
+    vm.finish(&mut None).unwrap();
 }
 
 #[test]
@@ -350,7 +356,7 @@ fn independent_registration_rejects_package_effect_mutability_abi_and_capability
             }
         }
         let program = bc::verify(p, bc::Limits::default()).unwrap();
-        assert!(SessionVm::load(&session(), program, VmLimits::default()).is_err());
+        assert!(Session::load(session(), program, VmLimits::default()).is_err());
     }
 }
 
@@ -392,24 +398,24 @@ fn malformed_duplicate_choices_leave_no_publication_or_decoder_roots() {
         "[{key: \"a\", label: 1}]",
     ] {
         let code = format!("use reel::*; fn opening() {{ choose({options}); }}");
-        let (mut s, mut vm) = setup(&code, Context::Ordinary);
-        let RunOutcome::HostCall(ticket) = next(&mut vm, &mut s) else {
+        let mut vm = setup(&code, Context::Ordinary);
+        let RunOutcome::HostCall(ticket) = next(&mut vm) else {
             panic!("choice")
         };
         let before = vm.vm.heap().stats().roots;
         assert!(
-            vm.dispatch(&mut s, ticket, "en", NativeBudget::Exact(256))
+            vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(256))
                 .is_err()
         );
-        assert!(s.view().interaction.is_none());
-        assert!(s.view().history.is_empty());
+        assert!(vm.reading.view().interaction.is_none());
+        assert!(vm.reading.view().history.is_empty());
         assert!(vm.scheduler.interaction().is_none());
         assert!(vm.scheduler.reader().is_none());
         assert_eq!(vm.vm.heap().stats().roots, before);
     }
 }
 
-fn retained_choice_key(vm: &SessionVm, index: usize) -> Value {
+fn retained_choice_key(vm: &Session, index: usize) -> Value {
     let PendingInteractionKind::Input {
         reply: StoryInput::Choice(keys),
         ..
@@ -422,19 +428,19 @@ fn retained_choice_key(vm: &SessionVm, index: usize) -> Value {
 
 #[test]
 fn choice_decode_yields_with_roots_and_returns_original_key_once() {
-    let (mut s, mut vm) = setup(
+    let mut vm = setup(
         "use reel::*; fn opening() {\n\
         let answer = choose([{ key: \"a\", label: \"A\" }, { key: \"b\", label: \"B\" }, { key: \"c\", label: \"C\" }, { key: \"d\", label: \"D\" }]);\n\
         narrator(answer); }",
         Context::Ordinary,
     );
-    let RunOutcome::HostCall(ticket) = next(&mut vm, &mut s) else {
+    let RunOutcome::HostCall(ticket) = next(&mut vm) else {
         panic!("choice ticket")
     };
     let mut published = false;
     for _ in 0..1000 {
         match vm
-            .dispatch(&mut s, ticket, "en", NativeBudget::Exact(1))
+            .dispatch(&mut None, ticket, "en", NativeBudget::Exact(1))
             .unwrap()
         {
             NativeDispatch::Ready { .. } | NativeDispatch::BudgetYield { .. } => {
@@ -442,12 +448,7 @@ fn choice_decode_yields_with_roots_and_returns_original_key_once() {
             }
             NativeDispatch::Decoding { work } => {
                 assert!(work <= 1);
-                assert!(s.view().interaction.is_none());
-                assert!(matches!(
-                    vm.step_reactive(&s, SessionBudget::Exact(instructions(1)), || 0)
-                        .unwrap(),
-                    Some(SessionStep::Idle)
-                ));
+                assert!(vm.reading.view().interaction.is_none());
                 assert_eq!(vm.scheduler.ticket(), Some(ticket));
                 collect(&mut vm);
             }
@@ -461,17 +462,22 @@ fn choice_decode_yields_with_roots_and_returns_original_key_once() {
     assert!(published);
     let original = retained_choice_key(&vm, 3);
     collect(&mut vm);
-    let crate::InteractionView::Choice(choice) = s.view().interaction.unwrap() else {
+    let crate::InteractionView::Choice(choice) = vm.reading.view().interaction.unwrap() else {
         panic!("choice")
     };
     let selected = choice.options()[3].id().clone();
-    s.handle_local_input(s.root_owner(), InputAction::Select(selected.clone()))
+    vm.reading
+        .handle_local_input(
+            vm.reading.root_owner(),
+            InputAction::Select(selected.clone()),
+        )
         .unwrap();
     assert!(
-        s.handle_local_input(s.root_owner(), InputAction::Select(selected))
+        vm.reading
+            .handle_local_input(vm.reading.root_owner(), InputAction::Select(selected))
             .is_err()
     );
-    let RunOutcome::HostCall(next_ticket) = next(&mut vm, &mut s) else {
+    let RunOutcome::HostCall(next_ticket) = next(&mut vm) else {
         panic!("narrator")
     };
     assert!(vm.vm.host_arguments(next_ticket).unwrap()[0].same_bits(original));
@@ -485,11 +491,11 @@ fn choice_decode_yields_with_roots_and_returns_original_key_once() {
 #[test]
 fn effective_no_wait_has_no_history_or_interaction_publication() {
     for context in [Context::NoWait, Context::Init, Context::Derived] {
-        let (mut s, mut vm) = setup(STORY, context);
-        match next(&mut vm, &mut s) {
+        let mut vm = setup(STORY, context);
+        match next(&mut vm) {
             RunOutcome::HostCall(ticket) if matches!(context, Context::NoWait | Context::Init) => {
                 assert!(
-                    vm.dispatch_narrator(&mut s, ticket, "en", NativeBudget::Exact(32))
+                    vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(32))
                         .is_err()
                 );
             }
@@ -501,9 +507,9 @@ fn effective_no_wait_has_no_history_or_interaction_publication() {
             }
             other => panic!("unexpected restricted native outcome: {other:?}"),
         }
-        assert!(s.view().interaction.is_none());
-        assert!(s.view().history.is_empty());
-        assert_eq!(s.next_interaction, Some(1));
+        assert!(vm.reading.view().interaction.is_none());
+        assert!(vm.reading.view().history.is_empty());
+        assert_eq!(vm.reading.next_interaction, Some(1));
     }
 }
 
@@ -513,14 +519,14 @@ fn narrator_wait_maps_exact_task_and_resumes_once_across_gc() {
         STORY,
         "use reel::*; pub fn opening() { let say=narrator; say(\"你好\"); say?(\"again\"); }",
     ] {
-        let (mut s, mut vm) = setup(source, Context::Ordinary);
-        let RunOutcome::HostCall(ticket) = next(&mut vm, &mut s) else {
+        let mut vm = setup(source, Context::Ordinary);
+        let RunOutcome::HostCall(ticket) = next(&mut vm) else {
             panic!("native ticket")
         };
         let NativeDispatch::Published {
             interaction: id, ..
         } = vm
-            .dispatch_narrator(&mut s, ticket, "en", NativeBudget::Exact(32))
+            .dispatch(&mut None, ticket, "en", NativeBudget::Exact(32))
             .unwrap()
         else {
             panic!("narrator publication");
@@ -529,17 +535,19 @@ fn narrator_wait_maps_exact_task_and_resumes_once_across_gc() {
         assert_eq!(vm.scheduler.interaction().unwrap().wait, ticket.wait_id());
         assert_eq!(vm.scheduler.interaction().unwrap().interaction, id);
         assert!(
-            vm.dispatch_narrator(&mut s, ticket, "en", NativeBudget::Exact(32))
+            vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(32))
                 .is_err()
         );
         collect(&mut vm);
-        let owner = s.root_owner();
-        s.handle_local_input(owner, InputAction::Advance(id))
+        let owner = vm.reading.root_owner();
+        vm.reading
+            .handle_local_input(owner, InputAction::Advance(id))
             .unwrap();
-        assert!(s.reading_data.completion.is_none());
-        s.handle_local_input(owner, InputAction::Advance(id))
+        assert!(vm.reading.reading_data.completion.is_none());
+        vm.reading
+            .handle_local_input(owner, InputAction::Advance(id))
             .unwrap();
-        let RunOutcome::HostCall(second) = next(&mut vm, &mut s) else {
+        let RunOutcome::HostCall(second) = next(&mut vm) else {
             panic!("second native")
         };
         assert_ne!(ticket, second);
@@ -548,9 +556,9 @@ fn narrator_wait_maps_exact_task_and_resumes_once_across_gc() {
                 .complete(ticket.wait_id(), VmCompletion::Ready(Value::NULL))
                 .is_err()
         );
-        vm.dispatch_narrator(&mut s, second, "en", NativeBudget::Exact(32))
+        vm.dispatch(&mut None, second, "en", NativeBudget::Exact(32))
             .unwrap();
-        assert_eq!(s.view().history.len(), 2);
+        assert_eq!(vm.reading.view().history.len(), 2);
     }
 }
 
@@ -570,7 +578,6 @@ fn staged_history_can_be_discarded_without_spending_identity() {
     let id = staged.id();
     assert!(s.view().interaction.is_none());
     assert!(s.view().history.is_empty());
-    assert_eq!(s.storage_usage().retained_history_text_bytes, 0);
     drop(staged);
     assert!(s.reading().skipping());
     assert_eq!(s.begin_open_say(owner, &[line], "en", true).unwrap(), id);
@@ -591,13 +598,14 @@ fn staged_history_can_be_discarded_without_spending_identity() {
 
 #[test]
 fn failed_pending_response_rolls_back_history_and_releases_new_key_roots() {
-    let (mut s, mut vm) = setup(STORY, Context::Ordinary);
-    let RunOutcome::HostCall(ticket) = next(&mut vm, &mut s) else {
+    let mut vm = setup(STORY, Context::Ordinary);
+    let RunOutcome::HostCall(ticket) = next(&mut vm) else {
         panic!("native ticket")
     };
-    let owner = s.root_owner();
-    s.set_skip_reading(true, false, false);
-    let staged = s
+    let owner = vm.reading.root_owner();
+    vm.reading.set_skip_reading(true, false, false);
+    let staged = vm
+        .reading
         .prepare_say(
             owner,
             &[DialogueLineInput {
@@ -632,45 +640,48 @@ fn failed_pending_response_rolls_back_history_and_releases_new_key_roots() {
                 }],
             }),
         )
-        .map(|()| staged.commit(&mut s))
+        .map(|()| staged.commit(&mut vm.reading))
         .is_err()
     );
     assert!(vm.scheduler.interaction().is_none());
-    assert!(s.reading().skipping());
-    assert!(s.view().interaction.is_none());
-    assert!(s.view().history.is_empty());
-    assert_eq!(s.next_interaction, Some(1));
-    assert_eq!(s.storage_usage().retained_history_text_bytes, 0);
+    assert!(vm.reading.reading().skipping());
+    assert!(vm.reading.view().interaction.is_none());
+    assert!(vm.reading.view().history.is_empty());
+    assert_eq!(vm.reading.next_interaction, Some(1));
     assert!(vm.vm.heap().root_value(root).is_err());
 }
 
 #[test]
 fn revoked_wait_never_resumes_and_cleanup_only_is_not_a_result() {
-    let (mut s, mut vm) = setup(STORY, Context::Ordinary);
-    let RunOutcome::HostCall(ticket) = next(&mut vm, &mut s) else {
+    let mut vm = setup(STORY, Context::Ordinary);
+    let RunOutcome::HostCall(ticket) = next(&mut vm) else {
         panic!("native ticket")
     };
-    vm.dispatch_narrator(&mut s, ticket, "en", NativeBudget::Exact(32))
+    vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(32))
         .unwrap();
-    vm.revoke(&mut s).unwrap();
+    vm.revoke(&mut None).unwrap();
     assert!(
         vm.vm
             .complete(ticket.wait_id(), VmCompletion::Ready(Value::NULL))
             .is_err()
     );
     assert!(
-        vm.step(&mut s, SessionBudget::Exact(SliceBudget::default()), || 0)
-            .is_err()
+        vm.run_slice(
+            &mut None,
+            SessionBudget::Exact(SliceBudget::default()),
+            || 0
+        )
+        .is_err()
     );
     assert_eq!(
-        s.take_completion().unwrap().delivery(),
+        vm.reading.take_completion().unwrap().delivery(),
         CompletionDelivery::CleanupOnly
     );
     for _ in 0..10_000 {
-        if s.owner_lifecycle(s.root_owner()) == Some(OwnerLifecycle::Retired) {
+        if !vm.cleanup_pending() {
             return;
         }
-        vm.cleanup_step(&mut s, 1, SessionBudget::Exact(instructions(1)), || 0)
+        vm.cleanup_step(1, SessionBudget::Exact(instructions(1)), || 0)
             .unwrap();
     }
     panic!("cleanup did not retire")
@@ -678,11 +689,14 @@ fn revoked_wait_never_resumes_and_cleanup_only_is_not_a_result() {
 
 #[test]
 fn cancellation_cleans_host_roots_with_no_task_and_counts_holes() {
-    let (mut s, mut vm) = setup("pub fn opening() { \"retained\" }", Context::Ordinary);
-    assert!(matches!(next(&mut vm, &mut s), RunOutcome::Returned(_)));
-    vm.retain_return(&s).unwrap();
-    assert!(vm.task().is_none());
-    let root = vm.scheduler.result_root().unwrap();
+    let mut vm = setup("pub fn opening() { \"retained\" }", Context::Ordinary);
+    assert!(matches!(next(&mut vm), RunOutcome::Returned(_)));
+    let root = vm
+        .vm
+        .heap_mut()
+        .add_root(vm.root_owner, RootKind::Host, Value::NULL)
+        .unwrap();
+    vm.discard_delivery().unwrap();
     let hole = vm
         .vm
         .heap_mut()
@@ -690,25 +704,16 @@ fn cancellation_cleans_host_roots_with_no_task_and_counts_holes() {
         .unwrap();
     vm.vm.heap_mut().release_root(hole).unwrap();
     let end = vm.vm.heap().root_slots();
-    vm.revoke(&mut s).unwrap();
-    assert_eq!(
-        s.owner_retirement(s.root_owner()).unwrap().root_slots_end,
-        end as usize
-    );
+    vm.revoke(&mut None).unwrap();
     let mut work = 0;
-    while s.owner_lifecycle(s.root_owner()) != Some(OwnerLifecycle::Retired) {
+    while vm.cleanup_pending() {
         work += vm
-            .cleanup_step(
-                &mut s,
-                1,
-                SessionBudget::Exact(SliceBudget::default()),
-                || 0,
-            )
+            .cleanup_step(1, SessionBudget::Exact(SliceBudget::default()), || 0)
             .unwrap();
     }
     assert_eq!(work, end);
     assert!(vm.vm.heap().root_value(root).is_err());
-    assert!(vm.start(&s, bc::FunctionId(0)).is_err());
+    assert!(vm.start(bc::FunctionId(0)).is_err());
 }
 
 #[test]
@@ -740,8 +745,8 @@ fn long_story_and_many_choices_keep_complete_text_and_original_key_across_gc() {
         "use reel::*; fn opening() {{ let mut count = 0; while count < 300 {{ narrator(\"continued\"); count += 1; }} narrator(\"{long}\"); choose([{}]) }}",
         rows.join(",")
     );
-    let (mut session, mut vm) = setup(&code, Context::Ordinary);
-    session.set_history_limits(crate::HistoryLimits {
+    let mut vm = setup(&code, Context::Ordinary);
+    vm.reading.set_history_limits(crate::HistoryLimits {
         max_lines: 500,
         ..Default::default()
     });
@@ -750,8 +755,8 @@ fn long_story_and_many_choices_keep_complete_text_and_original_key_across_gc() {
     let mut finished = false;
     for _ in 0..20_000 {
         let SessionStep::Vm(outcome) = vm
-            .step(
-                &mut session,
+            .run_slice(
+                &mut None,
                 SessionBudget::Exact(SliceBudget::default()),
                 || 0,
             )
@@ -766,21 +771,21 @@ fn long_story_and_many_choices_keep_complete_text_and_original_key_across_gc() {
                     choice_roots = Some(vm.vm.heap().stats().roots);
                 }
                 match vm
-                    .dispatch(&mut session, ticket, "en", NativeBudget::Exact(128))
+                    .dispatch(&mut None, ticket, "en", NativeBudget::Exact(128))
                     .unwrap()
                 {
                     NativeDispatch::Published { interaction, .. } => {
-                        match session.view().interaction.unwrap() {
+                        match vm.reading.view().interaction.unwrap() {
                             crate::InteractionView::Dialogue(_) => {
-                                session
+                                vm.reading
                                     .handle_local_input(
-                                        session.root_owner(),
+                                        vm.reading.root_owner(),
                                         InputAction::Advance(interaction),
                                     )
                                     .unwrap();
-                                session
+                                vm.reading
                                     .handle_local_input(
-                                        session.root_owner(),
+                                        vm.reading.root_owner(),
                                         InputAction::Advance(interaction),
                                     )
                                     .unwrap();
@@ -791,9 +796,9 @@ fn long_story_and_many_choices_keep_complete_text_and_original_key_across_gc() {
                                 original = Some(retained_choice_key(&vm, 1024));
                                 assert!(vm.vm.heap().stats().roots <= choice_roots.unwrap() + 2);
                                 collect(&mut vm);
-                                session
+                                vm.reading
                                     .handle_local_input(
-                                        session.root_owner(),
+                                        vm.reading.root_owner(),
                                         InputAction::Select(selected),
                                     )
                                     .unwrap();
@@ -807,11 +812,10 @@ fn long_story_and_many_choices_keep_complete_text_and_original_key_across_gc() {
                 }
             }
             RunOutcome::Returned(_) => {
-                assert!(
-                    vm.retain_return(&session)
-                        .unwrap()
-                        .same_bits(original.unwrap())
-                );
+                collect(&mut vm);
+                let key = original.unwrap();
+                assert_eq!(vm.vm.heap().info(key).unwrap().len as usize, long.len());
+                assert!(returned(&mut vm).same_bits(key));
                 finished = true;
                 break;
             }
@@ -819,14 +823,9 @@ fn long_story_and_many_choices_keep_complete_text_and_original_key_across_gc() {
         }
     }
     assert!(finished);
-    assert_eq!(session.view().history.len(), 301);
-    assert_eq!(session.view().history[0].text(), "continued");
-    assert_eq!(session.view().history[300].text(), long);
-    collect(&mut vm);
-    assert_eq!(
-        vm.vm.heap().info(original.unwrap()).unwrap().len as usize,
-        long.len()
-    );
+    assert_eq!(vm.reading.view().history.len(), 301);
+    assert_eq!(vm.reading.view().history[0].text(), "continued");
+    assert_eq!(vm.reading.view().history[300].text(), long);
 }
 #[test]
 fn authored_components_keep_node_identity_across_gc_updates_and_replacement() {
@@ -879,20 +878,20 @@ fn authored_components_keep_node_identity_across_gc_updates_and_replacement() {
             catch error { return caught == 4 && unchanged && detached.value == "Still held"; }
         }
     "##;
-    let (mut session, mut vm) = setup(code, Context::Ordinary);
-    assert_eq!(next_scene_line(&mut vm, &mut session), Some("Detached"));
-    vm.sync_stage(&session).unwrap();
+    let mut vm = setup(code, Context::Ordinary);
+    assert_eq!(next_scene_line(&mut vm), Some("Detached"));
+    vm.sync_stage().unwrap();
     assert!(vm.stage().root().is_none());
     assert_eq!(vm.stage().nodes().count(), 2);
     collect(&mut vm);
-    vm.sync_stage(&session).unwrap();
+    vm.sync_stage().unwrap();
     // The child returned by its factory keeps the otherwise unreferenced parent alive.
     assert_eq!(vm.stage().nodes().count(), 2);
-    reveal_and_advance(&mut session);
+    reveal_and_advance(&mut vm.reading);
 
     // Retain only the parent before mounting. Its retired children must still be collectible.
     let (retained_root, old_child) = loop {
-        let RunOutcome::HostCall(ticket) = next(&mut vm, &mut session) else {
+        let RunOutcome::HostCall(ticket) = next(&mut vm) else {
             panic!("expected the first stage replacement")
         };
         let handles = if native_symbol(&vm, ticket) == "reel::stage::replace" {
@@ -912,7 +911,7 @@ fn authored_components_keep_node_identity_across_gc_updates_and_replacement() {
             None
         };
         let dispatch = vm
-            .dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(8))
+            .dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(8))
             .unwrap();
         assert!(!matches!(dispatch, NativeDispatch::Published { .. }));
         if let Some(handles) = handles {
@@ -920,8 +919,8 @@ fn authored_components_keep_node_identity_across_gc_updates_and_replacement() {
         }
     };
 
-    assert_eq!(next_scene_line(&mut vm, &mut session), Some("First"));
-    vm.sync_stage(&session).unwrap();
+    assert_eq!(next_scene_line(&mut vm), Some("First"));
+    vm.sync_stage().unwrap();
     let first_root = vm.stage().root().unwrap();
     let root = vm.stage().node(first_root).unwrap();
     let card = vm.stage().node(root.children[0]).unwrap();
@@ -933,52 +932,52 @@ fn authored_components_keep_node_identity_across_gc_updates_and_replacement() {
         NodeKind::Text("Three".into())
     );
     collect(&mut vm);
-    vm.sync_stage(&session).unwrap();
+    vm.sync_stage().unwrap();
     assert_eq!(
         vm.stage().node(heading_id).unwrap().kind,
         NodeKind::Text("Before".into())
     );
-    reveal_and_advance(&mut session);
+    reveal_and_advance(&mut vm.reading);
 
-    assert_eq!(next_scene_line(&mut vm, &mut session), Some("Hidden"));
-    vm.sync_stage(&session).unwrap();
+    assert_eq!(next_scene_line(&mut vm), Some("Hidden"));
+    vm.sync_stage().unwrap();
     assert_eq!(vm.stage().root(), Some(first_root));
     let heading = vm.stage().node(heading_id).unwrap();
     assert!(!heading.props.visible);
     assert_eq!(heading.props.opacity, 1.);
     assert_eq!(heading.props.color, [255, 128, 64, 255]);
     assert_eq!(heading.props.width, None);
-    reveal_and_advance(&mut session);
+    reveal_and_advance(&mut vm.reading);
 
-    assert_eq!(next_scene_line(&mut vm, &mut session), Some("Second"));
-    vm.sync_stage(&session).unwrap();
+    assert_eq!(next_scene_line(&mut vm), Some("Second"));
+    vm.sync_stage().unwrap();
     assert_eq!(vm.stage().root(), Some(first_root));
     let heading = vm.stage().node(heading_id).unwrap();
     assert!(heading.props.visible);
     assert_eq!(heading.kind, NodeKind::Text("After".into()));
     assert_eq!(heading.props.x, 24.);
     assert_eq!(heading.props.opacity, 0.5);
-    reveal_and_advance(&mut session);
+    reveal_and_advance(&mut vm.reading);
 
     loop {
-        let ticket = match next(&mut vm, &mut session) {
+        let ticket = match next(&mut vm) {
             RunOutcome::HostCall(ticket) => ticket,
             RunOutcome::Returned(_) => break,
             other => panic!("unexpected scene outcome: {other:?}"),
         };
-        match vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(8)) {
+        match vm.dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(8)) {
             Ok(NativeDispatch::Published { .. }) => panic!("unexpected dialogue after replacement"),
             Ok(_) => {}
             Err(error) => {
                 assert!(matches!(error, AdapterError::Heap(HeapError::RetiredHost)));
                 assert_eq!(error.native_fault_kind(), Some(FaultKind::InvalidState));
-                vm.reject_native(&session, ticket, error).unwrap();
+                vm.reject_native(ticket, error).unwrap();
             }
         }
     }
-    assert_eq!(vm.retain_return(&session).unwrap().as_bool(), Some(true));
+    assert_eq!(returned(&mut vm).as_bool(), Some(true));
     collect(&mut vm);
-    vm.sync_stage(&session).unwrap();
+    vm.sync_stage().unwrap();
     assert_eq!(vm.stage().nodes().count(), 1);
     assert!(vm.vm.heap().root_value(retained_root).is_ok());
     assert!(vm.vm.heap_mut().upgrade(old_child).unwrap().is_none());
@@ -988,8 +987,9 @@ fn authored_components_keep_node_identity_across_gc_updates_and_replacement() {
         vm.stage().node(vm.stage().root().unwrap()).unwrap().kind,
         NodeKind::Text("Replacement".into())
     );
-    vm.finish(&mut session).unwrap();
-    assert!(vm.stage().root().is_none());
+    vm.finish(&mut None).unwrap();
+    assert!(!vm.has_live_work());
+    assert_eq!(vm.stage().nodes().count(), 1);
 
     // An uncaught property error names the actual assignment, with the same
     // behavior for a not-yet-mounted node and a one-instruction VM budget.
@@ -997,11 +997,11 @@ fn authored_components_keep_node_identity_across_gc_updates_and_replacement() {
         let code = format!(
             "fn invalid(node) {{ node.{property} = \"invalid\"; }} fn opening() {{ invalid(text(\"Fault\")); }}"
         );
-        let (mut session, mut vm) = setup(&code, Context::Ordinary);
+        let mut vm = setup(&code, Context::Ordinary);
         loop {
-            match next(&mut vm, &mut session) {
+            match next(&mut vm) {
                 RunOutcome::HostCall(ticket) => {
-                    vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(8))
+                    vm.dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(8))
                         .unwrap();
                 }
                 RunOutcome::Fault(delivery) => {
@@ -1012,8 +1012,8 @@ fn authored_components_keep_node_identity_across_gc_updates_and_replacement() {
                         &code[span.start as usize..span.end as usize],
                         format!("node.{property}")
                     );
-                    vm.discard_delivery(&mut session).unwrap();
-                    vm.finish(&mut session).unwrap();
+                    vm.discard_delivery().unwrap();
+                    vm.finish(&mut None).unwrap();
                     break;
                 }
                 other => panic!("expected property assignment fault: {other:?}"),

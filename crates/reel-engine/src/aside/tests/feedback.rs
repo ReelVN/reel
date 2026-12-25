@@ -26,8 +26,8 @@ fn feedback_properties_validate_and_project_bindings_source_asb() {
         }
     "#;
 
-    let (mut session, mut vm) = models::prepared(source, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(source, false);
+    models::drive(&mut vm, false);
     let props = &vm.stage().node(vm.stage().root().unwrap()).unwrap().props;
     assert_eq!(props.feedback_alpha, 1.);
     assert!(props.feedback_paused);

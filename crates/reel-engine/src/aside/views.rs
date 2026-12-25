@@ -1,7 +1,7 @@
 //! A stable stage container with dependency-driven component construction.
 use super::*;
 
-impl SessionVm {
+impl Session {
     pub(super) fn dispatch_view(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
         match ticket.input {
             NativeInput::Entry => {

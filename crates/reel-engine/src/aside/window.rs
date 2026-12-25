@@ -1,5 +1,5 @@
 //! One serialized native-window request, with portable state supplied by its host.
-use super::{AdapterError, HostTicket, SessionVm, observable, results, stage, text};
+use super::{AdapterError, HostTicket, Session, observable, results, stage, text};
 use aside_vm::{Heap, RootKind, RootToken, Value, ValueTag};
 use reel_core::window::{WindowConfiguration, WindowInfo};
 use reel_ui::input::FocusVisibility;
@@ -115,7 +115,7 @@ fn value(heap: &mut Heap, info: &WindowInfo) -> Result<Value, AdapterError> {
     )
 }
 
-impl SessionVm {
+impl Session {
     pub fn set_window_info(&mut self, info: Arc<WindowInfo>) {
         self.window.info = info;
     }
@@ -162,7 +162,7 @@ impl SessionVm {
         Ok(())
     }
     pub fn has_window_requests(&self) -> bool {
-        self.phase.active()
+        self.active()
             && self.window.pending.as_ref().is_some_and(|pending| {
                 !pending.claimed
                     && pending
@@ -359,7 +359,7 @@ impl SessionVm {
         &mut self,
         presentation_available: bool,
     ) -> Result<Option<WindowRequest>, AdapterError> {
-        if !self.phase.active() {
+        if !self.active() {
             return Ok(None);
         }
         self.maintain_window_result()?;
@@ -374,7 +374,7 @@ impl SessionVm {
         pending.claimed = true;
         Ok(Some(pending.request))
     }
-    pub fn complete_window_request(
+    pub(super) fn complete_window_request(
         &mut self,
         id: WindowRequestId,
         result: Result<WindowReply, String>,

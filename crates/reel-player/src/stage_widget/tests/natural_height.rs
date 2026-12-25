@@ -36,7 +36,7 @@ fn click(f: &mut Fixture, ypos: f64) -> Vec<NodeId> {
             button: Some(PointerButton::Primary),
         };
         for event in
-            f.ui.handle_pointer(
+            f.ui.route_pointer(
                 &mut f.bridge,
                 if down {
                     PointerEvent::Down(e)
@@ -189,18 +189,16 @@ fn virtual_list_natural_first_frame_packs_measured_neighbors_and_keeps_actual_hi
     assert_eq!(y(&f, &resized, neighbor), 142.);
 }
 
-use crate::aside_session::{AsideSessionUi, StoryProgress};
+use crate::session::{Game, Progress};
 use reel_engine::aside::{SliceBudget, VmLimits};
-fn settle(d: &mut AsideSessionUi) {
+fn settle(d: &mut Game) {
     for _ in 0..100_000 {
-        match d.tick(SliceBudget::default(), 32, || 0).unwrap() {
-            StoryProgress::Idle | StoryProgress::Vm(reel_engine::aside::RunOutcome::Waiting(_))
-                if !d.has_runnable_tasks() =>
-            {
+        match d.run_script(SliceBudget::default(), 32, || 0).unwrap() {
+            Progress::Idle | Progress::Waiting if !d.has_runnable_tasks() => {
                 return;
             }
-            StoryProgress::Faulted(_) => panic!("{:?}", d.fault().unwrap()),
-            StoryProgress::HostFailed(_) => panic!("{:?}", d.host_failure()),
+            Progress::Faulted(_) => panic!("{:?}", d.session.fault().unwrap()),
+
             _ => {}
         }
     }
@@ -235,8 +233,8 @@ fn virtual_list_feedback_waits_for_ordinary_properties_then_records_same_committ
             )
             .unwrap();
         }
-        let mut d = AsideSessionUi::from_compiled(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
+        let mut d = Game::from_compiled(
+            Reading::new(SessionId(1), Epoch(1)).unwrap(),
             story,
             "en",
             VmLimits::default(),
@@ -280,18 +278,18 @@ fn virtual_list_feedback_waits_for_ordinary_properties_then_records_same_committ
                     SurfaceEpoch(1),
                     PresentationOutcome::Accepted(FrameId(frame)),
                 ));
-                d.presented(&bridge, &receipt).unwrap();
+                d.presented_frame(&bridge, &receipt, None, 0).unwrap();
             }
             settle(&mut d);
         }
         let list = d
-            .adapter()
+            .session
             .stage()
             .nodes()
             .find(|n| matches!(n.kind, NodeKind::VirtualList(_)))
             .unwrap()
             .id;
-        let committed = d.adapter().stage().node(list).unwrap().children.clone();
+        let committed = d.session.stage().node(list).unwrap().children.clone();
         d.handle_pointer(
             &mut bridge,
             PointerEvent::Scroll(PointerScrollEvent {
@@ -309,7 +307,7 @@ fn virtual_list_feedback_waits_for_ordinary_properties_then_records_same_committ
         )
         .unwrap();
         d.sync_input(&mut bridge, root).unwrap();
-        assert!(!d.adapter().stage_ready());
+        assert!(!d.session.stage_ready());
         assert!(
             d.record(&mut bridge, root, FrameId(100)).unwrap().is_none(),
             "queued scrollbar derive cannot paint stale props"
@@ -317,7 +315,7 @@ fn virtual_list_feedback_waits_for_ordinary_properties_then_records_same_committ
         let mut feedback = false;
         let mut boundaries = 0;
         for _ in 0..100_000 {
-            d.tick(
+            d.run_script(
                 SliceBudget {
                     instructions: 10,
                     ..Default::default()
@@ -326,7 +324,7 @@ fn virtual_list_feedback_waits_for_ordinary_properties_then_records_same_committ
                 || 0,
             )
             .unwrap();
-            if d.adapter().virtual_feedback_boundary() {
+            if d.session.virtual_feedback_boundary() {
                 boundaries += 1;
                 d.sync(&mut bridge, root).unwrap();
                 if let Some((source, receipt)) = d.record(&mut bridge, root, FrameId(101)).unwrap()
@@ -337,19 +335,19 @@ fn virtual_list_feedback_waits_for_ordinary_properties_then_records_same_committ
                     );
                     assert!(!receipt.current);
                     assert!(receipt.geometry.is_none());
-                    assert_eq!(d.adapter().stage().node(list).unwrap().children, committed);
+                    assert_eq!(d.session.stage().node(list).unwrap().children, committed);
                     bridge.resolve(PresentationNotice::new(
                         source.key(),
                         SurfaceEpoch(1),
                         PresentationOutcome::Accepted(FrameId(101)),
                     ));
-                    d.presented(&bridge, &receipt).unwrap();
-                    assert!(!d.ui().current_presentation_ready());
+                    d.presented_frame(&bridge, &receipt, None, 0).unwrap();
+                    assert!(!d.current_presentation_ready());
                     feedback = true;
                     break;
                 }
             }
-            if delta == 100. && d.adapter().stage_ready() {
+            if delta == 100. && d.session.stage_ready() {
                 break;
             }
         }
@@ -377,12 +375,12 @@ fn virtual_list_feedback_waits_for_ordinary_properties_then_records_same_committ
                 current,
                 "a large jump presents after its measured rows cover the viewport"
             );
-            assert_ne!(d.adapter().stage().node(list).unwrap().children, committed);
+            assert_ne!(d.session.stage().node(list).unwrap().children, committed);
         }
     }
 }
 fn actual_rows(
-    d: &AsideSessionUi,
+    d: &Game,
     b: &PresentationBridge,
     root: WidgetId,
     source: &RecordedSource,
@@ -406,7 +404,7 @@ fn actual_rows(
     let mut geometry = BTreeMap::new();
     walk(b.root().get_widget(root).unwrap(), source, &mut geometry);
     let view = d
-        .adapter()
+        .session
         .stage()
         .nodes()
         .find_map(|n| match &n.kind {
@@ -455,8 +453,8 @@ fn natural_scroll_motion(wheel: bool) {
             )
             .unwrap();
         }
-        let mut d = AsideSessionUi::from_compiled(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
+        let mut d = Game::from_compiled(
+            Reading::new(SessionId(1), Epoch(1)).unwrap(),
             compiled,
             "en",
             VmLimits::default(),
@@ -491,13 +489,13 @@ fn natural_scroll_motion(wheel: bool) {
         )
         .unwrap();
         let mut frame = 0;
-        let mut render = |d: &mut AsideSessionUi, bridge: &mut PresentationBridge| {
+        let mut render = |d: &mut Game, bridge: &mut PresentationBridge| {
             d.sync(bridge, root).unwrap();
             let accepted = bridge.accepted_key().map(|key| key.frame_id());
             let pending = bridge.pending_count();
             frame += 1;
             let Some((source, receipt)) = d.record(bridge, root, FrameId(frame)).unwrap() else {
-                assert!(d.has_runnable_tasks() || d.ui().images_pending());
+                assert!(d.has_runnable_tasks() || d.images_pending());
                 assert_eq!(bridge.pending_count(), pending);
                 assert_eq!(bridge.accepted_key().map(|key| key.frame_id()), accepted);
                 settle(d);
@@ -512,7 +510,7 @@ fn natural_scroll_motion(wheel: bool) {
                 )),
                 NoticeResult::Accepted
             );
-            d.presented(bridge, &receipt).unwrap();
+            d.presented_frame(bridge, &receipt, None, 0).unwrap();
             settle(d);
             Some(rows)
         };
@@ -521,7 +519,7 @@ fn natural_scroll_motion(wheel: bool) {
         for _ in 0..2000 {
             if let Some(rows) = render(&mut d, &mut bridge) {
                 previous_rows = rows;
-                warm_frames = if d.ui().images_pending() {
+                warm_frames = if d.images_pending() {
                     0
                 } else {
                     warm_frames + 1

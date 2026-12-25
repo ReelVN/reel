@@ -3,13 +3,13 @@ use reel_core::{
     identity::{FrameId, SurfaceEpoch},
 };
 use reel_engine::{
-    Epoch, Session, SessionId,
+    Epoch, Reading, SessionId,
     aside::{
         SliceBudget, VmLimits,
         source::{CompiledStory, compile_story},
     },
 };
-use reel_player::aside_session::{AsideSessionUi, StoryProgress};
+use reel_player::session::{Game, Progress};
 use reel_ui::{
     app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
     bridge::{
@@ -46,7 +46,22 @@ pub fn standalone_and_asb(source: &str, path: &str) -> [CompiledStory; 2] {
 }
 
 #[track_caller]
-pub fn session_ui(story: CompiledStory) -> AsideSessionUi {
+pub fn sample(game: &mut Game, seconds: f64, work: u32) -> bool {
+    let mut woke = false;
+    loop {
+        let input = reel_engine::aside::Step::Time { seconds, work };
+        let Progress::Time(p) = game.session.step(input, || 0).unwrap() else {
+            panic!("expected a running game")
+        };
+        assert!(p.work <= work);
+        woke |= p.woke;
+        if !p.pending {
+            return woke;
+        }
+    }
+}
+
+pub fn session_ui(story: CompiledStory) -> Game {
     session_with_assets(
         story,
         reel_player::assets::Assets::selected(Default::default(), Default::default()),
@@ -54,12 +69,9 @@ pub fn session_ui(story: CompiledStory) -> AsideSessionUi {
 }
 
 #[track_caller]
-pub fn session_with_assets(
-    story: CompiledStory,
-    assets: reel_player::assets::Assets,
-) -> AsideSessionUi {
-    AsideSessionUi::from_compiled(
-        Session::new(SessionId(1), Epoch(1)).unwrap(),
+pub fn session_with_assets(story: CompiledStory, assets: reel_player::assets::Assets) -> Game {
+    Game::from_compiled(
+        Reading::new(SessionId(1), Epoch(1)).unwrap(),
         story,
         "en",
         VmLimits::default(),
@@ -70,17 +82,17 @@ pub fn session_with_assets(
 }
 
 #[track_caller]
-pub fn settled_ui(story: CompiledStory) -> AsideSessionUi {
+pub fn settled_ui(story: CompiledStory) -> Game {
     let mut driver = session_ui(story);
     settle(&mut driver);
     driver
 }
 
 #[track_caller]
-pub fn settle(driver: &mut AsideSessionUi) {
+pub fn settle(driver: &mut Game) {
     for _ in 0..100_000 {
         match driver
-            .tick(
+            .run_script(
                 SliceBudget {
                     instructions: 3,
                     ..Default::default()
@@ -90,14 +102,14 @@ pub fn settle(driver: &mut AsideSessionUi) {
             )
             .unwrap()
         {
-            StoryProgress::Idle | StoryProgress::Vm(reel_engine::aside::RunOutcome::Waiting(_))
-                if !driver.has_runnable_tasks() && !driver.activities_pending() =>
+            Progress::Idle | Progress::Waiting
+                if !driver.has_runnable_tasks() && !driver.session.activities_pending() =>
             {
                 return;
             }
-            StoryProgress::Finished => return,
-            StoryProgress::Faulted(_) => panic!("{:?}", driver.fault().unwrap()),
-            StoryProgress::HostFailed(_) => panic!("{:?}", driver.host_failure()),
+            Progress::Finished => return,
+            Progress::Faulted(_) => panic!("{:?}", driver.session.fault().unwrap()),
+
             _ => {}
         }
     }
@@ -140,12 +152,7 @@ pub fn build_frame(
     build.finish().unwrap()
 }
 
-pub fn present(
-    driver: &mut AsideSessionUi,
-    bridge: &mut PresentationBridge,
-    root: WidgetId,
-    frame: u64,
-) {
+pub fn present(driver: &mut Game, bridge: &mut PresentationBridge, root: WidgetId, frame: u64) {
     driver.sync(bridge, root).unwrap();
     let Some((recording, stamp)) = driver.record(bridge, root, FrameId(frame)).unwrap() else {
         return;
@@ -159,7 +166,6 @@ pub fn present(
             },
         );
         let resources = driver
-            .ui()
             .image_resources()
             .iter()
             .chain(driver.transition_resources())
@@ -168,7 +174,7 @@ pub fn present(
             .collect::<Vec<_>>();
         let resources = ResourceSnapshot::capture(resources.into_iter(), &pool).unwrap();
         let size = driver
-            .adapter()
+            .session
             .game_settings()
             .canvas_size
             .unwrap_or([640, 420]);
@@ -188,19 +194,24 @@ pub fn present(
     );
     if let Some(drawing) = &drawing {
         driver
-            .presented_frame(bridge, &stamp, drawing, driver.adapter().logical_time())
+            .presented_frame(
+                bridge,
+                &stamp,
+                Some(drawing),
+                (driver.session.logical_time() * 1e9) as u64,
+            )
             .unwrap();
     } else {
-        driver.presented(bridge, &stamp).unwrap();
+        driver.presented_frame(bridge, &stamp, None, 0).unwrap();
     }
 }
 
-pub fn click_at(driver: &mut AsideSessionUi, bridge: &mut PresentationBridge, x: f64, y: f64) {
+pub fn click_at(driver: &mut Game, bridge: &mut PresentationBridge, x: f64, y: f64) {
     click_with_pointer(driver, bridge, x, y, PointerType::Mouse);
 }
 
 pub fn click_with_pointer(
-    driver: &mut AsideSessionUi,
+    driver: &mut Game,
     bridge: &mut PresentationBridge,
     x: f64,
     y: f64,
@@ -242,12 +253,12 @@ pub fn click_events(x: f64, y: f64, pointer_type: PointerType) -> [PointerEvent;
     ]
 }
 
-pub fn bridge(driver: &AsideSessionUi) -> (PresentationBridge, WidgetId) {
+pub fn bridge(driver: &Game) -> (PresentationBridge, WidgetId) {
     bridge_with_options(driver, None, None)
 }
 
 pub fn bridge_with_options(
-    driver: &AsideSessionUi,
+    driver: &Game,
     font: Option<reel_ui::peniko::Blob<u8>>,
     canvas: Option<[u32; 2]>,
 ) -> (PresentationBridge, WidgetId) {
@@ -287,7 +298,7 @@ pub fn bridge_with_options(
 }
 
 pub fn gamepad_press(
-    driver: &mut AsideSessionUi,
+    driver: &mut Game,
     bridge: &mut PresentationBridge,
     button: reel_ui::input::GamepadButton,
 ) {

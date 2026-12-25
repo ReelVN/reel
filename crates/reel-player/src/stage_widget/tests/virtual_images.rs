@@ -22,7 +22,7 @@ fn bounce_checks_actual_visible_overflow_without_moving_logical_demand() {
         super::cursor::pointer(PointerType::Touch, (20., 20.), Some(true)),
         super::cursor::pointer(PointerType::Touch, (20., 60.), None),
     ] {
-        f.ui.handle_pointer(&mut f.bridge, event).unwrap();
+        f.ui.route_pointer(&mut f.bridge, event).unwrap();
     }
     let geometry = f.bridge.layout_geometry().unwrap();
     let widget = f
@@ -328,7 +328,7 @@ fn current_candidate_checks_old_new_transformed_and_overflowing_rows() {
             _ => unreachable!(),
         }
         f.ui.set_stage(&f.stage);
-        f.ui.sync(&mut f.bridge, f.widget).unwrap();
+        f.ui.sync_view(&mut f.bridge, f.widget).unwrap();
         assert!(f.ui.images_block_presentation(), "{case}");
     }
 }
@@ -343,7 +343,7 @@ fn a_shared_image_outside_the_list_blocks_only_inside_the_scroll_clip() {
         let sibling = f.stage.create(image.kind, image.props, vec![]).unwrap();
         f.stage.add(f.root, sibling, position).unwrap();
         f.ui.set_stage(&f.stage);
-        f.ui.sync(&mut f.bridge, f.widget).unwrap();
+        f.ui.sync_view(&mut f.bridge, f.widget).unwrap();
 
         let ids = f.layouts();
         let geometry = f.bridge.layout_geometry().unwrap();
@@ -420,7 +420,7 @@ fn virtual_resources_use_current_content_and_wait_on_scope_unknown_size_and_unco
             _ => {}
         }
         f.ui.set_stage(&f.stage);
-        f.ui.sync(&mut f.bridge, f.widget).unwrap();
+        f.ui.sync_view(&mut f.bridge, f.widget).unwrap();
         assert!(f.ui.images_pending(), "{case}");
         assert_eq!(
             !f.ui.images_block_presentation(),
@@ -524,7 +524,7 @@ fn click(f: &mut Fixture, y: f64) -> Vec<NodeId> {
             button: Some(PointerButton::Primary),
         };
         let result =
-            f.ui.handle_pointer(
+            f.ui.route_pointer(
                 &mut f.bridge,
                 if down {
                     PointerEvent::Down(event)

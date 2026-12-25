@@ -11,7 +11,7 @@ fn collect(heap: &mut Heap) {
 }
 
 fn retained_history(rows: usize) {
-    let mut session = Session::new(SessionId(1), Epoch(1)).unwrap();
+    let mut session = Reading::new(SessionId(1), Epoch(1)).unwrap();
     for i in 0..rows {
         let text = format!("line {i}: a distinct recorded paragraph retained only by history");
         let id = format!("recorded:{i}");
@@ -36,7 +36,7 @@ fn retained_history(rows: usize) {
     history.sync(&mut heap, &session, None, roots).unwrap();
     collect(&mut heap);
     let before = heap.stats();
-    let session_before = session.storage_usage();
+    let capacity = session.reading_data.history.capacity();
     let original = history.value;
     let group = heap.sequence_get(original, 0).unwrap();
     let lines = heap
@@ -81,12 +81,11 @@ fn retained_history(rows: usize) {
     );
     assert!(tail.iter().all(|&value| heap.info(value).is_ok()));
     let after = heap.stats();
-    let session_after = session.storage_usage();
     assert!(after.live_objects < before.live_objects / 2);
     assert!(after.payload_bytes < before.payload_bytes / 2);
     assert_eq!(after.pending_bytes, 0);
     // The append page retains capacity for future entries.
-    assert!(session_after.reserved_history_slots < session_before.reserved_history_slots / 2);
+    assert!(session.reading_data.history.capacity() < capacity / 2);
 }
 
 #[test]
@@ -96,7 +95,7 @@ fn retaining_history_releases_prefix_edges_with_one_array_commit() {
 
 #[test]
 fn coalesced_partial_group_retention_keeps_line_ids_and_new_tail_metadata() {
-    let mut session = Session::new(SessionId(1), Epoch(1)).unwrap();
+    let mut session = Reading::new(SessionId(1), Epoch(1)).unwrap();
     let inputs = (0..200)
         .map(|_| crate::DialogueLineInput {
             speaker_id: None,
@@ -193,7 +192,7 @@ fn omitted_history_appends_keep_the_existing_text_graph() {
 
     for source in [Text::from("原文é"), Text::parse("[b]原文é[/b]").unwrap()] {
         for chunk in [1, 4096] {
-            let mut session = Session::new(SessionId(1), Epoch(1)).unwrap();
+            let mut session = Reading::new(SessionId(1), Epoch(1)).unwrap();
             let owner = session.root_owner();
             let id = session
                 .begin_open_say(
@@ -214,9 +213,9 @@ fn omitted_history_appends_keep_the_existing_text_graph() {
                     .unwrap();
             let mut limits = crate::aside::VmLimits::default();
             limits.heap.max_mutation_bytes = chunk;
-            let mut runtime =
-                crate::aside::SessionVm::load(&session, story.program, limits).unwrap();
+            let mut runtime = crate::aside::Session::load(session, story.program, limits).unwrap();
             let heap = runtime.vm.heap_mut();
+            let session = &mut runtime.reading;
             let mut history = History::new(heap).unwrap();
             let roots = heap.alloc_array(&[history.value]).unwrap();
             heap.add_root(RootOwner(1), RootKind::Host, roots).unwrap();

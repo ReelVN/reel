@@ -262,7 +262,7 @@ impl Transitions {
     }
 }
 
-impl SessionVm {
+impl Session {
     fn transition_value(&self, index: usize, slot: u32) -> Result<Value, AdapterError> {
         let heap = self.vm.heap();
         Ok(heap.sequence_get(
@@ -343,10 +343,7 @@ impl SessionVm {
         Ok(())
     }
 
-    pub(super) fn maintain_transitions(
-        &mut self,
-        session: &mut Session,
-    ) -> Result<(), AdapterError> {
+    pub(super) fn maintain_transitions(&mut self) -> Result<(), AdapterError> {
         let lifetimes = self.lifetime_revisions();
         if self.transitions.checked_lifetimes == Some(lifetimes) {
             return Ok(());
@@ -359,7 +356,7 @@ impl SessionVm {
             }
             let state = &self.transitions.live[index].state;
             let (task, frame) = (state.task, state.frame);
-            self.cancel_native_region(session, task, frame)?;
+            self.cancel_native_region(task, frame)?;
             self.close_transition(index)?;
         }
         // Cancellation can retire another owner; observe that on the next turn.
@@ -371,8 +368,8 @@ impl SessionVm {
         self.transitions.revision
     }
 
-    pub(super) fn sync_effect_reading(&mut self, session: &Session) {
-        let skipping = session.skipping_effects();
+    pub(super) fn sync_effect_reading(&mut self) {
+        let skipping = self.reading.skipping_effects();
         self.activities.set_skipping(skipping);
         if self.transitions.skipping != skipping {
             self.transitions.skipping = skipping;
@@ -453,7 +450,7 @@ impl SessionVm {
 
     /// Whether a requested old picture still needs an accepted candidate.
     pub fn transition_frame_pending(&self) -> bool {
-        self.phase.active()
+        self.active()
             && self
                 .transitions
                 .live
@@ -508,7 +505,7 @@ impl SessionVm {
 
     /// Deliver the result of a previously accepted retention request.
     /// Cancellation and repeated completions leave the transition unchanged.
-    pub fn complete_transition_request(
+    pub(super) fn complete_transition_request(
         &mut self,
         id: TransitionId,
         result: Result<Arc<RetainedScene>, String>,
@@ -657,11 +654,7 @@ impl SessionVm {
             _ => Err(AdapterError::Input("transition change cancelled")),
         }
     }
-    pub(super) fn dispatch_transition(
-        &mut self,
-        session: &Session,
-        ticket: HostTicket,
-    ) -> Result<(), AdapterError> {
+    pub(super) fn dispatch_transition(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
         if ticket.input == NativeInput::Entry {
             if ticket.context.no_wait || ticket.context.init || ticket.context.derived {
                 return Err(VmError::Effect.into());
@@ -671,13 +664,14 @@ impl SessionVm {
             let target_value = args[1];
             let target = self.transition_target(target_value)?;
             let duration = stage::nonnegative(self.vm.heap(), args[2])?;
-            let skip_reading =
-                activity::skip_finishes(self.vm.heap(), args[10])?.then_some(session.reading_id);
-            let duration = if skip_reading.is_some() && session.skipping_effects() == skip_reading {
-                0.
-            } else {
-                duration
-            };
+            let skip_reading = activity::skip_finishes(self.vm.heap(), args[10])?
+                .then_some(self.reading.reading_id);
+            let duration =
+                if skip_reading.is_some() && self.reading.skipping_effects() == skip_reading {
+                    0.
+                } else {
+                    duration
+                };
             let easing = Easing::read(self.vm.heap(), args[3])?;
             let mask_value = args[4];
             stage::validate_mask(self.vm.heap(), mask_value)?;

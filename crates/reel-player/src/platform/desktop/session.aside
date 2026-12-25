@@ -1,0 +1,32 @@
+let dialogue = game.dialogue();
+let choice = game.choice();
+
+fn main() {
+    stage.replace(stack(width: 640, height: 420, background: "#243344") {
+        text("Reel", x: 32, y: 32, width: 560);
+        text(value: bind(dialogue.text), reveal: bind(dialogue.reveal),
+             x: 32, y: 110, width: 560);
+        view(|| column() {
+            for option in choice.options {
+                button(option.label, width: 300, height: 48,
+                       on_click: |event| choice.select(option.id));
+            }
+        }, x: 32, y: 240);
+    });
+    narrator("Click to reveal the line, then click again to continue.");
+    dialogue.clear();
+    narrator("Where will you wait?");
+    let answer = choose([
+        {key: "window", label: "Walk to the window"},
+        {key: "door", label: "Stay by the door"},
+    ]);
+    if answer == "window" {
+        stage.replace(stack(width: 640, height: 420, background: "#39695e") {
+            text("By the window", x: 32, y: 110, width: 560);
+        });
+    } else {
+        stage.replace(stack(width: 640, height: 420, background: "#684d5b") {
+            text("By the door", x: 32, y: 110, width: 560);
+        });
+    }
+}

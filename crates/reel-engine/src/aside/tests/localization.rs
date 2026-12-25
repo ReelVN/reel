@@ -102,10 +102,10 @@ impl CatalogLoader for Loader {
         self.pending.remove(&id);
     }
 }
-fn click(vm: &mut SessionVm, session: &mut Session, label: &str) -> NodeId {
+fn click(vm: &mut Session, label: &str) -> NodeId {
     let id = stage_driver::button(vm, label);
-    assert!(vm.click(session, id).unwrap());
-    models::drive(vm, session, true);
+    assert!(vm.click(id).unwrap());
+    models::drive(vm, true);
     id
 }
 #[test]
@@ -155,16 +155,16 @@ fn external_catalogs_react_without_changing_committed_interactions() {
         if choice != "stable" { throw "translated key"; }
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
+    let mut vm = models::prepared(code, false);
     vm.set_catalog_loader(Box::<Loader>::default()).unwrap();
-    models::drive(&mut vm, &mut session, true);
+    models::drive(&mut vm, true);
     let caption = vm
         .stage()
         .nodes()
         .find(|n| n.kind == NodeKind::Text("你好".into()))
         .unwrap()
         .id;
-    let english = click(&mut vm, &mut session, "English");
+    let english = click(&mut vm, "English");
     assert_eq!(
         vm.stage().node(caption).unwrap().kind,
         NodeKind::Text("Hello".into())
@@ -172,14 +172,14 @@ fn external_catalogs_react_without_changing_committed_interactions() {
     assert!(vm.stage().nodes().any(
         |n| matches!(&n.kind, NodeKind::Text(s) if s.contains("2") && s.ends_with(" messages"))
     ));
-    let Some(crate::InteractionView::Dialogue(dialogue)) = session.view().interaction else {
+    let Some(crate::InteractionView::Dialogue(dialogue)) = vm.reading.view().interaction else {
         panic!("dialogue")
     };
     assert_eq!(dialogue.text(), "你好");
     assert_eq!(dialogue.page_locale(), "zh-CN");
     let interaction = dialogue.id();
     collect(&mut vm);
-    click(&mut vm, &mut session, "Chinese");
+    click(&mut vm, "Chinese");
     assert_eq!(
         vm.stage().node(caption).unwrap().kind,
         NodeKind::Text("你好".into())
@@ -189,32 +189,32 @@ fn external_catalogs_react_without_changing_committed_interactions() {
             .nodes()
             .any(|n| n.kind == NodeKind::Text("Hello".into()))
     );
-    assert_eq!(click(&mut vm, &mut session, "English"), english);
+    assert_eq!(click(&mut vm, "English"), english);
     for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(interaction))
+        vm.reading
+            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(interaction))
             .unwrap();
     }
-    models::drive(&mut vm, &mut session, true);
-    let Some(crate::InteractionView::Choice(choice)) = session.view().interaction else {
+    models::drive(&mut vm, true);
+    let Some(crate::InteractionView::Choice(choice)) = vm.reading.view().interaction else {
         panic!("choice")
     };
     let option = choice.options()[0].id().clone();
-    click(&mut vm, &mut session, "Chinese");
-    let Some(crate::InteractionView::Choice(choice)) = session.view().interaction else {
+    click(&mut vm, "Chinese");
+    let Some(crate::InteractionView::Choice(choice)) = vm.reading.view().interaction else {
         panic!("choice")
     };
     assert_eq!(choice.options()[0].id(), &option);
     assert_eq!(choice.options()[0].label(), "Hello");
-    session
-        .handle_local_input(session.root_owner(), InputAction::Select(option))
+    vm.reading
+        .handle_local_input(vm.reading.root_owner(), InputAction::Select(option))
         .unwrap();
-    models::drive(&mut vm, &mut session, true);
+    models::drive(&mut vm, true);
 }
 
 #[test]
 fn cancellation_retires_catalog_request_and_prevents_late_publication() {
-    let (mut session, mut vm) = models::prepared(
+    let mut vm = models::prepared(
         "fn opening() { localization.load(\"en\", \"pending.ftl\"); throw \"resumed cancelled load\"; }",
         true,
     );
@@ -224,10 +224,10 @@ fn cancellation_retires_catalog_request_and_prevents_late_publication() {
         ..Default::default()
     }))
     .unwrap();
-    models::drive(&mut vm, &mut session, true);
+    models::drive(&mut vm, true);
     assert!(vm.localization_pending());
     assert!(vm.set_catalog_loader(Box::<Loader>::default()).is_err());
-    vm.revoke(&mut session).unwrap();
+    vm.revoke(&mut None).unwrap();
     assert_eq!(&*cancelled.borrow(), &[1]);
     assert!(!vm.localization_pending());
     assert!(!vm.maintain_localization().unwrap());
@@ -323,7 +323,7 @@ fn indexed_loader(held: &[&str]) -> (Box<IndexedLoader>, Rc<RefCell<CatalogReque
         requests,
     )
 }
-fn has_caption(vm: &SessionVm, caption: &str) -> bool {
+fn has_caption(vm: &Session, caption: &str) -> bool {
     vm.stage()
         .nodes()
         .any(|node| matches!(&node.kind, NodeKind::Text(text) if &**text == caption))
@@ -360,44 +360,44 @@ fn indexed_selection_commits_exact_and_base_together_and_releases_only_automatic
         narrator("committed");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
+    let mut vm = models::prepared(code, false);
     let (loader, requests) = indexed_loader(&["us.ftl", "en.ftl"]);
     vm.set_catalog_loader(loader).unwrap();
-    models::drive(&mut vm, &mut session, true);
+    models::drive(&mut vm, true);
     assert_eq!(
         requests.borrow().started.len(),
         1,
         "only explicit German preload"
     );
     assert!(has_caption(&vm, "原文"));
-    click(&mut vm, &mut session, "English");
+    click(&mut vm, "English");
     assert_eq!(vm.locale().as_deref(), Some("zh-CN"));
     requests.borrow_mut().release("us.ftl");
-    models::drive(&mut vm, &mut session, true);
+    models::drive(&mut vm, true);
     assert_eq!(vm.locale().as_deref(), Some("zh-CN"));
     assert!(has_caption(&vm, "原文"), "partial candidate was published");
     requests.borrow_mut().release("en.ftl");
-    models::drive(&mut vm, &mut session, true);
+    models::drive(&mut vm, true);
     assert_eq!(vm.locale().as_deref(), Some("en-US"));
     assert!(has_caption(&vm, "Howdy"));
     let loaded = requests.borrow().started.len();
-    click(&mut vm, &mut session, "English");
+    click(&mut vm, "English");
     assert_eq!(
         requests.borrow().started.len(),
         loaded,
         "resident selection reread assets"
     );
-    click(&mut vm, &mut session, "French");
+    click(&mut vm, "French");
     assert!(has_caption(&vm, "Bonjour"));
     let loaded = requests.borrow().started.len();
-    click(&mut vm, &mut session, "Pin French");
+    click(&mut vm, "Pin French");
     assert_eq!(requests.borrow().started.len(), loaded);
-    click(&mut vm, &mut session, "English");
-    click(&mut vm, &mut session, "Check pinned");
+    click(&mut vm, "English");
+    click(&mut vm, "Check pinned");
     assert_eq!(requests.borrow().loads("en-US"), 2);
     assert_eq!(requests.borrow().loads("en"), 2);
     assert_eq!(requests.borrow().loads("de"), 1);
-    let Some(crate::InteractionView::Dialogue(dialogue)) = session.view().interaction else {
+    let Some(crate::InteractionView::Dialogue(dialogue)) = vm.reading.view().interaction else {
         panic!("committed dialogue");
     };
     assert_eq!(dialogue.text(), "committed");
@@ -424,11 +424,11 @@ fn failed_indexed_selection_keeps_old_language_and_discards_every_candidate() {
         narrator("ready");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
+    let mut vm = models::prepared(code, false);
     let (loader, requests) = indexed_loader(&["es.ftl"]);
     vm.set_catalog_loader(loader).unwrap();
-    models::drive(&mut vm, &mut session, true);
-    click(&mut vm, &mut session, "Broken");
+    models::drive(&mut vm, true);
+    click(&mut vm, "Broken");
     assert_eq!(vm.locale().as_deref(), Some("en"));
     assert!(has_caption(&vm, "Hello"));
     assert!(!vm.localization_pending());
@@ -438,7 +438,7 @@ fn failed_indexed_selection_keeps_old_language_and_discards_every_candidate() {
         "only the still-pending fallback request needs cancellation"
     );
     requests.borrow_mut().release("es.ftl");
-    models::drive(&mut vm, &mut session, true);
+    models::drive(&mut vm, true);
     assert_eq!(vm.locale().as_deref(), Some("en"));
     assert!(has_caption(&vm, "Hello"));
 }
@@ -457,29 +457,29 @@ fn newer_selection_and_callback_retirement_prevent_late_publication() {
         narrator("ready");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
+    let mut vm = models::prepared(code, false);
     let (loader, requests) = indexed_loader(&["fr.ftl"]);
     vm.set_catalog_loader(loader).unwrap();
-    models::drive(&mut vm, &mut session, true);
-    click(&mut vm, &mut session, "Slow");
+    models::drive(&mut vm, true);
+    click(&mut vm, "Slow");
     assert_eq!(vm.locale().as_deref(), Some("en"));
-    click(&mut vm, &mut session, "Fast");
+    click(&mut vm, "Fast");
     assert_eq!(vm.locale().as_deref(), Some("de"));
     assert!(
         has_caption(&vm, "finished:1"),
         "superseded call did not settle normally"
     );
     requests.borrow_mut().release("fr.ftl");
-    models::drive(&mut vm, &mut session, true);
+    models::drive(&mut vm, true);
     assert_eq!(vm.locale().as_deref(), Some("de"));
     assert!(!vm.localization_pending());
     requests.borrow_mut().held.insert("fr.ftl".into());
-    click(&mut vm, &mut session, "Slow");
+    click(&mut vm, "Slow");
     assert!(vm.localization_pending());
-    click(&mut vm, &mut session, "Retire");
+    click(&mut vm, "Retire");
     assert!(!vm.localization_pending());
     requests.borrow_mut().release("fr.ftl");
-    models::drive(&mut vm, &mut session, true);
+    models::drive(&mut vm, true);
     assert_eq!(vm.locale().as_deref(), Some("de"));
     assert!(has_caption(&vm, "retired"));
     assert_eq!(requests.borrow().cancelled.len(), 2);
@@ -487,7 +487,7 @@ fn newer_selection_and_callback_retirement_prevent_late_publication() {
 
 #[test]
 fn source_only_selection_needs_no_loader_or_requests() {
-    let (mut session, mut vm) = models::prepared(
+    let mut vm = models::prepared(
         r#"fn opening() {
                 localization.set_locale("zh-CN");
                 localization.load("zh-CN");
@@ -498,7 +498,7 @@ fn source_only_selection_needs_no_loader_or_requests() {
             }"#,
         false,
     );
-    models::drive(&mut vm, &mut session, true);
+    models::drive(&mut vm, true);
     assert_eq!(vm.locale().as_deref(), Some("zh-CN"));
     assert!(!vm.localization_pending());
 }
@@ -522,19 +522,19 @@ fn catalog_selection_stays_atomic_while_catalogs_are_pending() {
         narrator("save");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
+    let mut vm = models::prepared(code, false);
     let (loader, requests) = indexed_loader(&["france.ftl", "fr.ftl"]);
     vm.set_catalog_loader(loader).unwrap();
-    models::drive(&mut vm, &mut session, true);
-    click(&mut vm, &mut session, "French");
+    models::drive(&mut vm, true);
+    click(&mut vm, "French");
     requests.borrow_mut().release("france.ftl");
-    models::drive(&mut vm, &mut session, true);
+    models::drive(&mut vm, true);
     assert_eq!(vm.locale().as_deref(), Some("en"));
     requests.borrow_mut().release("fr.ftl");
-    models::drive(&mut vm, &mut session, true);
+    models::drive(&mut vm, true);
     assert_eq!(vm.locale().as_deref(), Some("fr-FR"));
     assert!(has_caption(&vm, "Salut"));
-    click(&mut vm, &mut session, "English");
+    click(&mut vm, "English");
     assert_eq!(vm.locale().as_deref(), Some("en"));
     assert_eq!(requests.borrow().loads("en"), 2);
     assert_eq!(requests.borrow().loads("de"), 1);
@@ -562,13 +562,13 @@ fn concurrent_preload_keeps_its_reused_base_until_success_failure_or_cancellatio
     }"#;
 
     for outcome in ["success", "failure", "cancel"] {
-        let (mut session, mut vm) = models::prepared(code, false);
+        let mut vm = models::prepared(code, false);
         let (loader, requests) = indexed_loader(&["us.ftl"]);
         vm.set_catalog_loader(loader).unwrap();
-        models::drive(&mut vm, &mut session, true);
-        click(&mut vm, &mut session, "Warm");
+        models::drive(&mut vm, true);
+        click(&mut vm, "Warm");
         assert!(vm.localization_pending());
-        click(&mut vm, &mut session, "French");
+        click(&mut vm, "French");
         assert_eq!(vm.locale().as_deref(), Some("fr"));
         assert!(
             has_caption(&vm, "Base"),
@@ -582,10 +582,10 @@ fn concurrent_preload_keeps_its_reused_base_until_success_failure_or_cancellatio
         match outcome {
             "success" => {
                 requests.borrow_mut().release("us.ftl");
-                models::drive(&mut vm, &mut session, true);
+                models::drive(&mut vm, true);
                 assert!(has_caption(&vm, "done"));
                 assert!(has_caption(&vm, "Base"));
-                click(&mut vm, &mut session, "Japanese");
+                click(&mut vm, "Japanese");
                 assert!(
                     has_caption(&vm, "Base"),
                     "successful preload did not pin its reused base"
@@ -597,7 +597,7 @@ fn concurrent_preload_keeps_its_reused_base_until_success_failure_or_cancellatio
                     .text
                     .insert("us.ftl".into(), "hello = {\n".into());
                 requests.borrow_mut().release("us.ftl");
-                models::drive(&mut vm, &mut session, true);
+                models::drive(&mut vm, true);
                 assert!(has_caption(&vm, "failed"));
                 assert!(
                     has_caption(&vm, "base source"),
@@ -605,9 +605,9 @@ fn concurrent_preload_keeps_its_reused_base_until_success_failure_or_cancellatio
                 );
             }
             "cancel" => {
-                click(&mut vm, &mut session, "Retire");
+                click(&mut vm, "Retire");
                 requests.borrow_mut().release("us.ftl");
-                models::drive(&mut vm, &mut session, true);
+                models::drive(&mut vm, true);
                 assert!(
                     has_caption(&vm, "base source"),
                     "cancelled preload retained its old base"

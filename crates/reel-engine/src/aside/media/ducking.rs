@@ -1,3 +1,4 @@
+use crate::media::MediaOutput;
 use super::{
     AdapterError, Heap, Media, MediaId, Slot, Transport, Value, active_audio, duration, is_media,
     volume,
@@ -35,6 +36,7 @@ fn read_link(
 impl Media {
     pub(super) fn apply_duck(
         &mut self,
+        devices: &mut MediaOutput,
         heap: &Heap,
         voice: Value,
         link: Value,
@@ -58,11 +60,11 @@ impl Media {
         if current.is_none() {
             self.ducks.reserve_one(heap)?;
         }
-        self.target_duck(target, Some(voice_id), gain, attack)?;
+        self.target_duck(devices, target, Some(voice_id), gain, attack)?;
         if let Some(index) = current {
             let old = std::mem::replace(&mut self.ducks[index], next);
             if old.target != target && self.duck_target_live(old.target) {
-                self.target_duck(old.target, None, 1., old.release)?;
+                self.target_duck(devices, old.target, None, 1., old.release)?;
             }
         } else {
             self.ducks.push_reserved(next);
@@ -70,7 +72,11 @@ impl Media {
         Ok(true)
     }
 
-    pub(super) fn retire_ducks(&mut self, heap: &mut Heap) -> Result<(), AdapterError> {
+    pub(super) fn retire_ducks(
+        &mut self,
+        devices: &mut MediaOutput,
+        heap: &mut Heap,
+    ) -> Result<(), AdapterError> {
         let mut index = 0;
         while let Some(layer) = self.ducks.items().get(index).copied() {
             let target_live = self.duck_target_live(layer.target);
@@ -82,7 +88,7 @@ impl Media {
             let voice = heap.root_value(layer.root)?;
             heap.set_host_payload(voice, Slot::Duck as u32, Value::NULL)?;
             if target_live {
-                self.target_duck(layer.target, None, 1., layer.release)?;
+                self.target_duck(devices, layer.target, None, 1., layer.release)?;
             }
         }
         Ok(())
@@ -96,6 +102,7 @@ impl Media {
 
     fn target_duck(
         &mut self,
+        devices: &mut MediaOutput,
         target: MediaId,
         except: Option<MediaId>,
         gain: f64,
@@ -106,8 +113,8 @@ impl Media {
             .iter()
             .filter(|layer| layer.target == target && Some(layer.voice) != except)
             .fold(gain, |gain, layer| gain * layer.gain);
-        self.backend
-            .active_mut()
+        devices
+            .as_deref_mut()
             .expect("live duck target has a media backend")
             .duck_audio(target, volume, duration)
             .map_err(AdapterError::Asset)

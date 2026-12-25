@@ -1,6 +1,6 @@
 //! Sprite emission producers reuse the common stage clock and result protocol.
 use super::queue::ChargedQueue;
-use super::{AdapterError, HostTicket, SessionVm, activity::Command, results, stage, text};
+use super::{AdapterError, HostTicket, Session, activity::Command, results, stage, text};
 
 use aside_vm::{Heap, HeapError, RootKind, RootToken, Value, ValueTag};
 use reel_ui::stage::{
@@ -360,7 +360,7 @@ impl Particles {
     }
 }
 
-impl SessionVm {
+impl Session {
     pub(super) fn maintain_particles(&mut self, budget: u32) -> Result<u32, AdapterError> {
         if !self.particles.needs_work(self.stage.retirement_revision) {
             return Ok(0);

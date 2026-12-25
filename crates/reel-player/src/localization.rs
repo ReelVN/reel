@@ -194,12 +194,11 @@ impl Drop for AssetCatalogLoader {
 mod tests {
     use super::CatalogIndex;
     use crate::{
-        aside_session::{AsideSessionUi, StoryState},
+        session::{Game, StoryState},
         assets::{AssetOptions, Assets},
-        story_runtime::StoryRuntime,
     };
     use reel_engine::{
-        Epoch, Session, SessionId,
+        Epoch, Reading, SessionId,
         aside::{SliceBudget, VmLimits},
     };
     use std::{fs, sync::Arc};
@@ -252,8 +251,8 @@ mod tests {
             crate::assets::ArchiveOverlay::None,
         )
         .unwrap();
-        let driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(73), Epoch(1)).unwrap(),
+        let driver = Game::from_compiled(
+            Reading::new(SessionId(73), Epoch(1)).unwrap(),
             story,
             "en",
             VmLimits::default(),
@@ -261,9 +260,9 @@ mod tests {
             catalogs.clone(),
         )
         .unwrap();
-        let mut runtime = StoryRuntime::new(driver, None);
+        let mut runtime = driver;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while runtime.driver().state() != StoryState::Finished || runtime.needs_tick() {
+        while runtime.session.state() != StoryState::Finished || runtime.needs_tick() {
             assert!(
                 std::time::Instant::now() < deadline,
                 "indexed runtime stalled"
@@ -271,19 +270,19 @@ mod tests {
             runtime.tick(SliceBudget::default(), || 0).unwrap();
             assert!(
                 matches!(
-                    runtime.driver().state(),
+                    runtime.session.state(),
                     StoryState::Running | StoryState::Finished
                 ),
                 "indexed runtime failed: {:?} {:?}",
-                runtime.driver().state(),
-                runtime.driver().fault().unwrap()
+                runtime.session.state(),
+                runtime.session.fault().unwrap()
             );
-            if runtime.driver().adapter().localization_pending() {
+            if runtime.session.localization_pending() {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
         }
-        assert_eq!(runtime.driver().ui().session().identity().epoch, Epoch(2));
-        assert!(Arc::ptr_eq(&catalogs, &runtime.driver().catalogs()));
+        assert_eq!(runtime.session.reader().identity().epoch, Epoch(2));
+        assert!(Arc::ptr_eq(&catalogs, &runtime.catalogs));
         drop(runtime);
         temporary.close().unwrap();
     }
@@ -311,8 +310,8 @@ mod tests {
         let entry = story.entry;
         let catalogs = story.catalogs.clone();
         let effects = story.effects.clone();
-        let driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(74), Epoch(1)).unwrap(),
+        let driver = Game::from_compiled(
+            Reading::new(SessionId(74), Epoch(1)).unwrap(),
             story,
             "zh-CN",
             VmLimits::default(),
@@ -320,25 +319,25 @@ mod tests {
             Default::default(),
         )
         .unwrap();
-        let mut runtime = StoryRuntime::new(driver, None);
+        let mut runtime = driver;
         for step in 0..10_000 {
             assert!(step < 9_999, "source catalog runtime stalled");
             runtime.tick(SliceBudget::default(), || 0).unwrap();
             assert!(
                 matches!(
-                    runtime.driver().state(),
+                    runtime.session.state(),
                     StoryState::Running | StoryState::Finished
                 ),
                 "{:?}",
-                runtime.driver().fault().unwrap()
+                runtime.session.fault().unwrap()
             );
-            if runtime.driver().state() == StoryState::Finished && !runtime.needs_tick() {
+            if runtime.session.state() == StoryState::Finished && !runtime.needs_tick() {
                 break;
             }
         }
-        assert_eq!(runtime.driver().ui().session().identity().epoch, Epoch(2));
-        let next = runtime.driver();
-        let products = next.adapter().story_for_entry(initializer, entry);
+        assert_eq!(runtime.session.reader().identity().epoch, Epoch(2));
+        let next = &runtime;
+        let products = next.session.story_for_entry(initializer, entry);
         assert!(Arc::ptr_eq(&catalogs, &products.catalogs));
         assert!(Arc::ptr_eq(&effects, &products.effects));
     }
@@ -359,8 +358,8 @@ mod tests {
                 button("French",width:100,height:50,on_click:||localization.set_locale("fr"));
             });
         }"#;
-        let driver = AsideSessionUi::from_source(
-            Session::new(SessionId(75), Epoch(1)).unwrap(),
+        let driver = Game::from_source(
+            Reading::new(SessionId(75), Epoch(1)).unwrap(),
             script,
             "source_reactive_locale",
             1,
@@ -369,7 +368,7 @@ mod tests {
             VmLimits::default(),
         )
         .unwrap();
-        let mut runtime = StoryRuntime::new(driver, None);
+        let mut runtime = driver;
         for _ in 0..1000 {
             runtime.tick(SliceBudget::default(), || 0).unwrap();
             if !runtime.needs_tick() {
@@ -378,14 +377,13 @@ mod tests {
         }
         assert!(
             runtime
-                .driver()
-                .adapter()
+                .session
                 .stage()
                 .nodes()
                 .any(|node| node.kind == NodeKind::Text("English".into()))
         );
-        let (mut bridge, root) = mount(runtime.driver().ui());
-        let driver = runtime.driver_mut().unwrap();
+        let (mut bridge, root) = mount(&runtime);
+        let driver = &mut runtime;
         driver.sync(&mut bridge, root).unwrap();
         let (recording, stamp) = driver
             .record(&mut bridge, root, FrameId(1))
@@ -399,7 +397,7 @@ mod tests {
             )),
             NoticeResult::Accepted
         );
-        driver.presented(&bridge, &stamp).unwrap();
+        driver.presented_frame(&bridge, &stamp, None, 0).unwrap();
         for kind in ["move", "down", "up"] {
             driver
                 .handle_pointer(&mut bridge, mouse(kind, (50., 30.)))
@@ -414,14 +412,13 @@ mod tests {
         }
         assert!(
             runtime
-                .driver()
-                .adapter()
+                .session
                 .stage()
                 .nodes()
                 .any(|node| node.kind == NodeKind::Text("Français".into())),
             "locale {:?}, story {:?}",
-            runtime.driver().adapter().locale(),
-            runtime.driver().state()
+            runtime.session.locale(),
+            runtime.session.state()
         );
     }
 
@@ -445,8 +442,8 @@ mod tests {
         )
         .unwrap();
         story.catalogs = Default::default();
-        let driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(72), Epoch(1)).unwrap(),
+        let driver = Game::from_compiled(
+            Reading::new(SessionId(72), Epoch(1)).unwrap(),
             story,
             "zh-CN",
             VmLimits::default(),
@@ -458,20 +455,20 @@ mod tests {
             Default::default(),
         )
         .unwrap();
-        let mut runtime = StoryRuntime::new(driver, None);
+        let mut runtime = driver;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let mut waited = false;
-        while runtime.driver().state() != StoryState::Finished || runtime.needs_tick() {
+        while runtime.session.state() != StoryState::Finished || runtime.needs_tick() {
             assert!(
                 std::time::Instant::now() < deadline,
                 "catalog runtime stalled"
             );
             assert!(matches!(
-                runtime.driver().state(),
+                runtime.session.state(),
                 StoryState::Running | StoryState::Finished
             ));
             runtime.tick(SliceBudget::default(), || 0).unwrap();
-            if runtime.driver().adapter().localization_pending() {
+            if runtime.session.localization_pending() {
                 waited = true;
                 assert!(runtime.needs_tick());
                 std::thread::sleep(std::time::Duration::from_millis(1));

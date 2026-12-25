@@ -62,7 +62,7 @@ fn fixture(horizontal: bool) -> (Fixture, NodeId) {
     (f, bar)
 }
 fn pointer(f: &mut Fixture, position: (f64, f64), down: Option<bool>) -> Vec<NodeEvent> {
-    f.ui.handle_pointer(
+    f.ui.route_pointer(
         &mut f.bridge,
         super::cursor::pointer(PointerType::Mouse, position, down),
     )
@@ -206,7 +206,7 @@ fn horizontal_scrollbar_shares_controller_and_accessibility_range_actions() {
     );
     assert!(f.bridge.focus_on(Some(widget)));
     let events =
-        f.ui.handle_text(
+        f.ui.route_text(
             &mut f.bridge,
             TextEvent::Navigation(NavigationEvent {
                 action: NavigationAction::Right,
@@ -218,7 +218,7 @@ fn horizontal_scrollbar_shares_controller_and_accessibility_range_actions() {
         .events;
     assert_eq!(changed(&events, bar), vec![40.]);
     let events =
-        f.ui.handle_access(
+        f.ui.route_access(
             &mut f.bridge,
             reel_ui::accesskit::ActionRequest {
                 action: reel_ui::accesskit::Action::SetValue,

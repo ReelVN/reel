@@ -1,8 +1,8 @@
 use super::*;
-pub(super) fn setup(n: usize, encoded: bool) -> (Session, SessionVm) {
+pub(super) fn setup(n: usize, encoded: bool) -> Session {
     setup_source(n, encoded, false)
 }
-fn setup_source(n: usize, encoded: bool, upstream: bool) -> (Session, SessionVm) {
+fn setup_source(n: usize, encoded: bool, upstream: bool) -> Session {
     let declaration = if upstream {
         r#"let ordered=derive(||{
         state.version;
@@ -56,60 +56,59 @@ fn setup_source(n: usize, encoded: bool, upstream: bool) -> (Session, SessionVm)
         narrator("ready");
     }}"#
     );
-    let (mut session, mut vm) = models::prepared(&code, encoded);
-    drive(&mut vm, &mut session);
+    let mut vm = models::prepared(&code, encoded);
+    drive(&mut vm);
     for _ in 0..3 {
-        feedback(&mut vm, &mut session, 0., 320., &[]);
+        feedback(&mut vm, 0., 320., &[]);
     }
-    (session, vm)
+    vm
 }
-pub(super) fn status(vm: &SessionVm, label: &str) -> bool {
+pub(super) fn status(vm: &Session, label: &str) -> bool {
     vm.stage()
         .nodes()
         .any(|n| matches!(&n.kind,NodeKind::Text(t) if t.as_ref()==label))
 }
-fn layout(vm: &mut SessionVm, session: &mut Session) {
+fn layout(vm: &mut Session) {
     for _ in 0..8 {
         let (_, scroll) = ids(vm);
         let NodeKind::Scroll { offset, .. } = vm.stage().node(scroll).unwrap().kind else {
             unreachable!()
         };
-        feedback(vm, session, offset.y, 320., &[]);
+        feedback(vm, offset.y, 320., &[]);
     }
 }
-fn accept(vm: &mut SessionVm, session: &mut Session) {
-    vm.accept_presentation(session, vm.presentation_request())
-        .unwrap();
-    drive(vm, session);
+fn accept(vm: &mut Session) {
+    vm.accept_presentation(vm.presentation_request()).unwrap();
+    drive(vm);
 }
 #[test]
 fn virtual_list_scroll_to_measures_then_waits_for_an_accepted_frame() {
-    let (mut session, mut vm) = setup(1000, false);
-    click(&mut vm, &mut session, "jump");
+    let mut vm = setup(1000, false);
+    click(&mut vm, "jump");
     assert!(status(&vm, "waiting"));
     assert_eq!(vm.presentation_request(), 0);
-    layout(&mut vm, &mut session);
+    layout(&mut vm);
     assert!(vm.presentation_request() > 0);
     assert!(status(&vm, "waiting"));
-    vm.accept_presentation(&session, 0).unwrap();
-    drive(&mut vm, &mut session);
+    vm.accept_presentation(0).unwrap();
+    drive(&mut vm);
     assert!(status(&vm, "waiting"));
-    accept(&mut vm, &mut session);
+    accept(&mut vm);
     assert!(status(&vm, "done"));
     assert!(vm.stage().nodes().any(|n| n.props.opacity == 0.75));
-    click(&mut vm, &mut session, "index");
+    click(&mut vm, "index");
 }
 #[test]
 fn virtual_list_scroll_to_tracks_keys_and_invalidates_armed_old_frames() {
-    let (mut session, mut vm) = setup(1000, true);
-    click(&mut vm, &mut session, "jump");
-    layout(&mut vm, &mut session);
+    let mut vm = setup(1000, true);
+    click(&mut vm, "jump");
+    layout(&mut vm);
     let stale = vm.presentation_request();
-    click(&mut vm, &mut session, "reverse");
-    vm.accept_presentation(&session, stale).unwrap();
-    drive(&mut vm, &mut session);
+    click(&mut vm, "reverse");
+    vm.accept_presentation(stale).unwrap();
+    drive(&mut vm);
     assert!(status(&vm, "waiting"));
-    layout(&mut vm, &mut session);
+    layout(&mut vm);
     assert!(vm.presentation_request() > stale);
     let (list, _) = ids(&vm);
     let NodeKind::VirtualList(view) = &vm.stage().node(list).unwrap().kind else {
@@ -117,35 +116,35 @@ fn virtual_list_scroll_to_tracks_keys_and_invalidates_armed_old_frames() {
     };
     assert!(view.rows.iter().any(|r| r.index == 19));
     assert!(view.rows.len() < 30);
-    accept(&mut vm, &mut session);
+    accept(&mut vm);
     assert!(status(&vm, "done"));
 }
 #[test]
 fn virtual_list_scroll_to_cancels_for_removed_retired_cancelled_and_newer_targets() {
     for action in ["remove", "retire", "cancel", "near", "position"] {
-        let (mut session, mut vm) = setup(1000, true);
-        click(&mut vm, &mut session, "jump");
-        layout(&mut vm, &mut session);
-        click(&mut vm, &mut session, action);
+        let mut vm = setup(1000, true);
+        click(&mut vm, "jump");
+        layout(&mut vm);
+        click(&mut vm, action);
         if action == "position" {
-            feedback(&mut vm, &mut session, 0., 320., &[]);
+            feedback(&mut vm, 0., 320., &[]);
         }
         assert!(status(&vm, "cancelled"), "{action}");
-        accept(&mut vm, &mut session);
+        accept(&mut vm);
         assert!(status(&vm, "cancelled"), "{action}");
     }
 }
 #[test]
 fn virtual_list_scroll_to_far_window_is_bounded_without_reindexing() {
-    let (mut session, mut vm) = setup(100_000, true);
+    let mut vm = setup(100_000, true);
     let entries = vm.vm.stats().native_entries;
     let start = std::time::Instant::now();
-    click(&mut vm, &mut session, "jump");
-    layout(&mut vm, &mut session);
-    accept(&mut vm, &mut session);
+    click(&mut vm, "jump");
+    layout(&mut vm);
+    accept(&mut vm);
     assert!(status(&vm, "done"));
     assert!(vm.stage().nodes().count() < 80);
-    click(&mut vm, &mut session, "index");
+    click(&mut vm, "index");
     eprintln!(
         "scroll-to rows=100000 elapsed={:?} native_entries={} nodes={}",
         start.elapsed(),
@@ -170,33 +169,33 @@ fn far_scroll_preserves_a_virtual_list_index_built_from_model_keys() {
             narrator("ready");
         }
     "#;
-    let (mut session, mut vm) = models::prepared(code, true);
-    drive(&mut vm, &mut session);
-    layout(&mut vm, &mut session);
-    click(&mut vm, &mut session, "jump");
+    let mut vm = models::prepared(code, true);
+    drive(&mut vm);
+    layout(&mut vm);
+    click(&mut vm, "jump");
     for _ in 0..8 {
-        layout(&mut vm, &mut session);
-        accept(&mut vm, &mut session);
+        layout(&mut vm);
+        accept(&mut vm);
         if status(&vm, "done") {
             break;
         }
     }
     assert!(status(&vm, "done"), "far window did not settle");
-    click(&mut vm, &mut session, "check");
+    click(&mut vm, "check");
     assert!(vm.stage().nodes().count() < 80);
 }
 
 #[test]
 fn virtual_list_scroll_to_new_target_discards_inflight_far_candidate() {
-    let (mut session, mut vm) = setup(1000, true);
+    let mut vm = setup(1000, true);
     let initial = vm.stage().nodes().count();
     let jump = stage_driver::button(&vm, "jump");
-    vm.click(&mut session, jump).unwrap();
+    vm.click(jump).unwrap();
     for _ in 0..10_000 {
         if let SessionStep::Vm(RunOutcome::HostCall(t)) =
-            stage_driver::step_one_instruction(&mut vm, &mut session)
+            stage_driver::step_one_instruction(&mut vm)
         {
-            vm.dispatch(&mut session, t, "en", NativeBudget::RetryMinimum(1))
+            vm.dispatch(&mut None, t, "en", NativeBudget::RetryMinimum(1))
                 .unwrap();
         }
         if vm.scheduler.derived().is_some() && vm.stage().nodes().count() > initial {
@@ -212,39 +211,33 @@ fn virtual_list_scroll_to_new_target_discards_inflight_far_candidate() {
         unreachable!()
     };
     let content = Size::new(320., view.total_height);
-    vm.interactions(
-        &mut session,
-        &[
-            NodeEvent::Scroll(NodeScroll {
-                input: true,
-                node: scroll,
-                requested: e.requested,
-                offset: e.offset,
-                viewport: e.viewport,
-                content,
-            }),
-            NodeEvent::VirtualList(e),
-        ],
-    )
+    vm.interactions(&[
+        NodeEvent::Scroll(NodeScroll {
+            input: true,
+            node: scroll,
+            requested: e.requested,
+            offset: e.offset,
+            viewport: e.viewport,
+            content,
+        }),
+        NodeEvent::VirtualList(e),
+    ])
     .unwrap();
-    drive(&mut vm, &mut session);
-    layout(&mut vm, &mut session);
-    vm.interactions(
-        &mut session,
-        &[
-            NodeEvent::Scroll(NodeScroll {
-                input: false,
-                node: scroll,
-                requested: stale.requested,
-                offset: stale.offset,
-                viewport: stale.viewport,
-                content,
-            }),
-            NodeEvent::VirtualList(stale),
-        ],
-    )
+    drive(&mut vm);
+    layout(&mut vm);
+    vm.interactions(&[
+        NodeEvent::Scroll(NodeScroll {
+            input: false,
+            node: scroll,
+            requested: stale.requested,
+            offset: stale.offset,
+            viewport: stale.viewport,
+            content,
+        }),
+        NodeEvent::VirtualList(stale),
+    ])
     .unwrap();
-    drive(&mut vm, &mut session);
+    drive(&mut vm);
     let NodeKind::Scroll { offset, .. } = vm.stage().node(scroll).unwrap().kind else {
         unreachable!()
     };
@@ -261,9 +254,9 @@ fn virtual_list_scroll_to_new_target_discards_inflight_far_candidate() {
 #[test]
 fn virtual_list_scroll_to_alignment_and_visible_target_still_wait_for_new_frame() {
     for (action, align) in [("start", 0.), ("jump", 0.5), ("end", 1.)] {
-        let (mut session, mut vm) = setup(1000, true);
-        click(&mut vm, &mut session, action);
-        layout(&mut vm, &mut session);
+        let mut vm = setup(1000, true);
+        click(&mut vm, action);
+        layout(&mut vm);
         let (list, scroll) = ids(&vm);
         let NodeKind::VirtualList(view) = &vm.stage().node(list).unwrap().kind else {
             unreachable!()
@@ -274,45 +267,45 @@ fn virtual_list_scroll_to_alignment_and_visible_target_still_wait_for_new_frame(
             unreachable!()
         };
         assert_eq!(offset.y, row.offset + (height - 120.) * align, "{action}");
-        accept(&mut vm, &mut session);
+        accept(&mut vm);
         let old = vm.presentation_request();
-        click(&mut vm, &mut session, "nearest");
-        layout(&mut vm, &mut session);
+        click(&mut vm, "nearest");
+        layout(&mut vm);
         let NodeKind::Scroll { offset: next, .. } = vm.stage().node(scroll).unwrap().kind else {
             unreachable!()
         };
         assert_eq!(offset, next);
         assert!(status(&vm, "waiting"));
         assert!(vm.presentation_request() > old);
-        vm.accept_presentation(&session, old).unwrap();
-        drive(&mut vm, &mut session);
+        vm.accept_presentation(old).unwrap();
+        drive(&mut vm);
         assert!(status(&vm, "waiting"));
-        accept(&mut vm, &mut session);
+        accept(&mut vm);
         assert!(status(&vm, "done"));
     }
 }
 
 #[test]
 fn virtual_list_scroll_to_remeasures_a_width_change_before_acceptance() {
-    let (mut session, mut vm) = setup(1000, true);
-    click(&mut vm, &mut session, "jump");
-    layout(&mut vm, &mut session);
+    let mut vm = setup(1000, true);
+    click(&mut vm, "jump");
+    layout(&mut vm);
     let old = vm.presentation_request();
     let (_, scroll) = ids(&vm);
     let NodeKind::Scroll { offset, .. } = vm.stage().node(scroll).unwrap().kind else {
         unreachable!()
     };
-    feedback(&mut vm, &mut session, offset.y, 160., &[]);
-    vm.accept_presentation(&session, old).unwrap();
-    drive(&mut vm, &mut session);
+    feedback(&mut vm, offset.y, 160., &[]);
+    vm.accept_presentation(old).unwrap();
+    drive(&mut vm);
     assert!(status(&vm, "waiting"));
-    layout(&mut vm, &mut session);
+    layout(&mut vm);
     assert!(vm.presentation_request() > old);
-    accept(&mut vm, &mut session);
+    accept(&mut vm);
     assert!(status(&vm, "done"));
 }
 
-fn feedback_height(vm: &mut SessionVm, session: &mut Session, height: f64) {
+fn feedback_height(vm: &mut Session, height: f64) {
     let (list, scroll) = ids(vm);
     let NodeKind::VirtualList(view) = &vm.stage().node(list).unwrap().kind else {
         unreachable!()
@@ -325,36 +318,33 @@ fn feedback_height(vm: &mut SessionVm, session: &mut Session, height: f64) {
     let mut e = event(vm, y, 320., &[]);
     e.viewport.height = height;
     e.visible_end = y + height;
-    vm.interactions(
-        session,
-        &[
-            NodeEvent::Scroll(NodeScroll {
-                input: false,
-                node: scroll,
-                requested: offset,
-                offset: e.offset,
-                viewport: e.viewport,
-                content,
-            }),
-            NodeEvent::VirtualList(e),
-        ],
-    )
+    vm.interactions(&[
+        NodeEvent::Scroll(NodeScroll {
+            input: false,
+            node: scroll,
+            requested: offset,
+            offset: e.offset,
+            viewport: e.viewport,
+            content,
+        }),
+        NodeEvent::VirtualList(e),
+    ])
     .unwrap();
-    drive(vm, session);
+    drive(vm);
 }
 
 #[test]
 fn virtual_list_scroll_to_viewport_height_changes_realign_without_cancelling() {
     for (action, height, clamp) in [("last", 1000., true), ("jump", 80., false)] {
-        let (mut session, mut vm) = setup(1000, true);
-        click(&mut vm, &mut session, action);
-        layout(&mut vm, &mut session);
+        let mut vm = setup(1000, true);
+        click(&mut vm, action);
+        layout(&mut vm);
         let old = vm.presentation_request();
         let (_, scroll) = ids(&vm);
         let NodeKind::Scroll { offset: before, .. } = vm.stage().node(scroll).unwrap().kind else {
             unreachable!()
         };
-        feedback_height(&mut vm, &mut session, height);
+        feedback_height(&mut vm, height);
         if clamp {
             let NodeKind::Scroll { offset, .. } = vm.stage().node(scroll).unwrap().kind else {
                 unreachable!()
@@ -364,11 +354,11 @@ fn virtual_list_scroll_to_viewport_height_changes_realign_without_cancelling() {
                 "the resized viewport clamps the previous projection"
             );
         }
-        vm.accept_presentation(&session, old).unwrap();
-        drive(&mut vm, &mut session);
+        vm.accept_presentation(old).unwrap();
+        drive(&mut vm);
         assert!(status(&vm, "waiting"), "{action}");
         for _ in 0..8 {
-            feedback_height(&mut vm, &mut session, height);
+            feedback_height(&mut vm, height);
         }
         assert!(vm.presentation_request() > old, "{action}");
         let (list, scroll) = ids(&vm);
@@ -387,7 +377,7 @@ fn virtual_list_scroll_to_viewport_height_changes_realign_without_cancelling() {
                 "center tracks the changed viewport height"
             );
         }
-        accept(&mut vm, &mut session);
+        accept(&mut vm);
         assert!(status(&vm, "done"), "{action}");
     }
 }
@@ -400,23 +390,23 @@ enum Pause {
     Index,
 }
 
-fn pause_source_update(vm: &mut SessionVm, session: &mut Session, action: &str, pause: Pause) {
+fn pause_source_update(vm: &mut Session, action: &str, pause: Pause) {
     let button = stage_driver::button(vm, action);
-    vm.click(session, button).unwrap();
+    vm.click(button).unwrap();
     for _ in 0..100_000 {
-        match stage_driver::step_one_instruction(vm, session) {
+        match stage_driver::step_one_instruction(vm) {
             SessionStep::Vm(RunOutcome::HostCall(t)) => {
                 let list = native_symbol(vm, t) == "reel::list";
                 if list && matches!(pause, Pause::Entry) {
                     return;
                 }
-                vm.dispatch(session, t, "en", NativeBudget::RetryMinimum(1))
+                vm.dispatch(&mut None, t, "en", NativeBudget::RetryMinimum(1))
                     .unwrap();
                 if list && matches!(pause, Pause::Index) {
                     return;
                 }
             }
-            SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery(session).unwrap(),
+            SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery().unwrap(),
             SessionStep::Vm(RunOutcome::Fault(id)) => panic!("{:?}", vm.vm.delivery_fault(id)),
             _ => {}
         }
@@ -427,8 +417,8 @@ fn pause_source_update(vm: &mut SessionVm, session: &mut Session, action: &str, 
             && vm.scheduler.batch_closed()
             && vm.vm.heap().derived_pending()
         {
-            vm.step(
-                session,
+            vm.run_slice(
+                &mut None,
                 SessionBudget::Exact(SliceBudget {
                     instructions: 0,
                     work: 0,
@@ -450,22 +440,22 @@ fn pause_source_update(vm: &mut SessionVm, session: &mut Session, action: &str, 
 fn virtual_list_scroll_to_stale_acceptance_during_source_invalidation_and_indexing() {
     for upstream in [false, true] {
         for pause in [Pause::Dirty, Pause::Scheduled, Pause::Entry, Pause::Index] {
-            let (mut session, mut vm) = setup_source(1000, false, upstream);
-            click(&mut vm, &mut session, "jump");
-            layout(&mut vm, &mut session);
+            let mut vm = setup_source(1000, false, upstream);
+            click(&mut vm, "jump");
+            layout(&mut vm);
             let old = vm.presentation_request();
-            pause_source_update(&mut vm, &mut session, "reverse", pause);
-            vm.accept_presentation(&session, old).unwrap();
-            drive(&mut vm, &mut session);
+            pause_source_update(&mut vm, "reverse", pause);
+            vm.accept_presentation(old).unwrap();
+            drive(&mut vm);
             assert!(status(&vm, "waiting"), "upstream={upstream}, {pause:?}");
-            layout(&mut vm, &mut session);
+            layout(&mut vm);
             assert!(vm.presentation_request() > old);
             let (list, _) = ids(&vm);
             let NodeKind::VirtualList(view) = &vm.stage().node(list).unwrap().kind else {
                 unreachable!()
             };
             assert!(view.rows.iter().any(|r| r.index == 19));
-            accept(&mut vm, &mut session);
+            accept(&mut vm);
             assert!(status(&vm, "done"));
         }
     }
@@ -473,17 +463,17 @@ fn virtual_list_scroll_to_stale_acceptance_during_source_invalidation_and_indexi
 
 #[test]
 fn virtual_list_scroll_to_unchanged_upstream_still_rearms_after_invalidation() {
-    let (mut session, mut vm) = setup_source(1000, true, true);
-    click(&mut vm, &mut session, "jump");
-    layout(&mut vm, &mut session);
+    let mut vm = setup_source(1000, true, true);
+    click(&mut vm, "jump");
+    layout(&mut vm);
     let old = vm.presentation_request();
-    pause_source_update(&mut vm, &mut session, "unchanged", Pause::Dirty);
-    vm.accept_presentation(&session, old).unwrap();
-    drive(&mut vm, &mut session);
+    pause_source_update(&mut vm, "unchanged", Pause::Dirty);
+    vm.accept_presentation(old).unwrap();
+    drive(&mut vm);
     assert!(status(&vm, "waiting"));
-    layout(&mut vm, &mut session);
+    layout(&mut vm);
     assert!(vm.presentation_request() > old);
-    accept(&mut vm, &mut session);
+    accept(&mut vm);
     assert!(status(&vm, "done"));
 }
 
@@ -506,9 +496,9 @@ fn virtual_list_scroll_to_source_invalidation_does_not_block_an_unrelated_list()
             }); narrator("ready");
         }
     "#;
-    let (mut session, mut vm) = models::prepared(code, true);
-    drive(&mut vm, &mut session);
-    fn layout_both(vm: &mut SessionVm, session: &mut Session) {
+    let mut vm = models::prepared(code, true);
+    drive(&mut vm);
+    fn layout_both(vm: &mut Session) {
         for _ in 0..8 {
             let lists: Vec<_> = vm
                 .stage()
@@ -550,58 +540,55 @@ fn virtual_list_scroll_to_source_invalidation_does_not_block_an_unrelated_list()
                     retained: Vec::new().into(),
                     navigation: None,
                 };
-                vm.interactions(
-                    session,
-                    &[
-                        NodeEvent::Scroll(NodeScroll {
-                            input: false,
-                            node: scroll,
-                            requested: offset,
-                            offset,
-                            viewport,
-                            content,
-                        }),
-                        NodeEvent::VirtualList(e),
-                    ],
-                )
+                vm.interactions(&[
+                    NodeEvent::Scroll(NodeScroll {
+                        input: false,
+                        node: scroll,
+                        requested: offset,
+                        offset,
+                        viewport,
+                        content,
+                    }),
+                    NodeEvent::VirtualList(e),
+                ])
                 .unwrap();
-                drive(vm, session);
+                drive(vm);
             }
         }
     }
-    layout_both(&mut vm, &mut session);
-    click(&mut vm, &mut session, "first");
-    click(&mut vm, &mut session, "second");
-    layout_both(&mut vm, &mut session);
+    layout_both(&mut vm);
+    click(&mut vm, "first");
+    click(&mut vm, "second");
+    layout_both(&mut vm);
     let old = vm.presentation_request();
-    pause_source_update(&mut vm, &mut session, "reverse", Pause::Dirty);
-    vm.accept_presentation(&session, old).unwrap();
-    drive(&mut vm, &mut session);
+    pause_source_update(&mut vm, "reverse", Pause::Dirty);
+    vm.accept_presentation(old).unwrap();
+    drive(&mut vm);
     assert!(status(&vm, "first waiting"));
     assert!(status(&vm, "second done"));
-    layout_both(&mut vm, &mut session);
-    accept(&mut vm, &mut session);
+    layout_both(&mut vm);
+    accept(&mut vm);
     assert!(status(&vm, "first done"));
 }
 
 #[test]
 fn virtual_list_scroll_to_does_not_disarm_plain_presentation_with_the_same_owner() {
     for positioning in [false, true] {
-        let (mut session, mut vm) = setup(1000, true);
+        let mut vm = setup(1000, true);
         if positioning {
-            click(&mut vm, &mut session, "jump");
-            layout(&mut vm, &mut session);
+            click(&mut vm, "jump");
+            layout(&mut vm);
         }
-        click(&mut vm, &mut session, "presented");
+        click(&mut vm, "presented");
         let old = vm.presentation_request();
-        pause_source_update(&mut vm, &mut session, "reverse", Pause::Dirty);
-        vm.accept_presentation(&session, old).unwrap();
-        drive(&mut vm, &mut session);
+        pause_source_update(&mut vm, "reverse", Pause::Dirty);
+        vm.accept_presentation(old).unwrap();
+        drive(&mut vm);
         assert!(status(&vm, "frame done"));
         if positioning {
             assert!(status(&vm, "waiting"));
-            layout(&mut vm, &mut session);
-            accept(&mut vm, &mut session);
+            layout(&mut vm);
+            accept(&mut vm);
             assert!(status(&vm, "done"));
         }
     }

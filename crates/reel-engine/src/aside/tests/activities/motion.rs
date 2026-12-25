@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn long_keyframes_admit_once_and_seek_without_visiting_missed_keys() {
     const CLIP_WORK: u32 = 64 * (4 + 2);
-    let (mut session, mut vm) = models::prepared(
+    let mut vm = models::prepared(
         r#"fn opening() {
         let actor = stack();
         stage.replace(actor);
@@ -17,41 +17,33 @@ fn long_keyframes_admit_once_and_seek_without_visiting_missed_keys() {
         true,
     );
     loop {
-        let RunOutcome::HostCall(ticket) = next(&mut vm, &mut session) else {
+        let RunOutcome::HostCall(ticket) = next(&mut vm) else {
             panic!("expected a keyframe constructor");
         };
         if native_symbol(&vm, ticket) == "reel::keyframes" {
             assert!(matches!(
-                vm.dispatch(
-                    &mut session,
-                    ticket,
-                    "en",
-                    NativeBudget::Exact(CLIP_WORK - 1)
-                )
-                .unwrap(),
+                vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(CLIP_WORK - 1))
+                    .unwrap(),
                 NativeDispatch::BudgetYield {
                     work: 0,
                     required_work: CLIP_WORK
                 }
             ));
             assert!(matches!(
-                vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(1))
+                vm.dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(1))
                     .unwrap(),
                 NativeDispatch::Ready { work: CLIP_WORK }
             ));
             break;
         }
-        vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(256))
+        vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(256))
             .unwrap();
     }
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Waiting(_)
-    ));
-    advance_clock(&mut vm, &session, 0.125, 1);
-    let late = advance_clock(&mut vm, &session, 62.5, 1);
+    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
+    advance_clock(&mut vm, 0.125, 1);
+    let late = advance_clock(&mut vm, 62.5, 1);
     assert!(late.work <= 5, "crossed inactive segments: {late:?}");
-    vm.sync_stage(&session).unwrap();
+    vm.sync_stage().unwrap();
     let props = &vm.stage().node(vm.stage().root().unwrap()).unwrap().props;
     assert_eq!((props.x, props.y), (62.5, -62.5));
 }
@@ -70,20 +62,14 @@ fn a_delayed_spring_cannot_take_over_an_input_rebound_to_its_output() {
         if !cancelled { throw "invalid spring was admitted"; }
         narrator("cancelled");
     }"#;
-    let (mut session, mut vm) = models::prepared(code, true);
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Waiting(_)
-    ));
-    advance_clock(&mut vm, &session, 1.5, 1);
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Waiting(_)
-    ));
+    let mut vm = models::prepared(code, true);
+    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
+    advance_clock(&mut vm, 1.5, 1);
+    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
     assert!(
-        matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "cancelled")
+        matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "cancelled")
     );
-    vm.sync_stage(&session).unwrap();
+    vm.sync_stage().unwrap();
     let root = vm.stage().node(vm.stage().root().unwrap()).unwrap();
     assert_eq!(vm.stage().node(root.children[1]).unwrap().props.x, 4.5);
 }
@@ -108,18 +94,15 @@ fn shared_pose_updates_geometry_without_node_writes_and_replays_the_first_key() 
         narrator("complete");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Waiting(_)
-    ));
+    let mut vm = models::prepared(code, false);
+    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
     for (time, expected) in [
         (0.25, [-0.25, 0.0625]),
         (1.5, [0.5, 0.25]),
         (2.5, [0., 0.125]),
         (4., [0., 0.]),
     ] {
-        advance_clock(&mut vm, &session, time, 1);
+        advance_clock(&mut vm, time, 1);
         if time == 1.5 {
             // Evict the pose write from the bounded change history. The full
             // readiness check still has to notice the unsampled pose.
@@ -131,7 +114,7 @@ fn shared_pose_updates_geometry_without_node_writes_and_replays_the_first_key() 
             }
             assert!(!vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
         }
-        vm.sync_stage(&session).unwrap();
+        vm.sync_stage().unwrap();
         assert!(vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
         let group = vm.stage().node(vm.stage().root().unwrap()).unwrap();
         assert_eq!(group.children.len(), 2);
@@ -146,15 +129,12 @@ fn shared_pose_updates_geometry_without_node_writes_and_replays_the_first_key() 
             assert_eq!(grid.offsets[3], expected);
         }
     }
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Waiting(_)
-    ));
+    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
 }
 
 #[test]
 fn image_warp_budget_rejects_partial_pose_and_releases_retained_grids() {
-    let (mut session, mut vm) = models::prepared(
+    let mut vm = models::prepared(
         r#"fn opening() {
             let pose = model({lean: 0});
             let grid = (1, 1, {lean: warp_field(1, 1, |u, v| (v, 0))}, pose);
@@ -168,15 +148,12 @@ fn image_warp_budget_rejects_partial_pose_and_releases_retained_grids() {
         }"#,
         true,
     );
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Waiting(_)
-    ));
-    vm.sync_stage(&session).unwrap();
+    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
+    vm.sync_stage().unwrap();
     let pool = vm.stage.projection_pool.clone();
     let one_grid = reel_ui::frame::WarpOffsets::bytes(4);
     assert_eq!(pool.usage().bytes, 3 * one_grid);
-    let grids = |vm: &SessionVm| {
+    let grids = |vm: &Session| {
         let stage = vm.stage();
         let root = stage.node(stage.root().unwrap()).unwrap();
         root.children
@@ -195,17 +172,14 @@ fn image_warp_budget_rejects_partial_pose_and_releases_retained_grids() {
     let retained = grids(&vm);
     // Fail after preparing both the inline update and one buffered update.
     let pressure = pool.reserve(pool.available_bytes() - 2 * one_grid).unwrap();
-    advance_clock(&mut vm, &session, 0.5, 1);
-    assert!(matches!(
-        vm.sync_stage(&session),
-        Err(AdapterError::Allocation)
-    ));
+    advance_clock(&mut vm, 0.5, 1);
+    assert!(matches!(vm.sync_stage(), Err(AdapterError::Allocation)));
     assert_eq!(pool.available_bytes(), 2 * one_grid);
     for (current, old) in grids(&vm).iter().zip(&retained) {
         assert_eq!(current.as_ptr(), old.as_ptr());
     }
     drop(pressure);
-    vm.sync_stage(&session).unwrap();
+    vm.sync_stage().unwrap();
     assert_eq!(pool.usage().bytes, 6 * one_grid);
     for current in grids(&vm) {
         assert_eq!(current[3], [0.5, 0.]);
@@ -245,18 +219,12 @@ fn motion_rejects_invalid_descriptions_before_claiming_properties() {
         if actor.x != 20 || pose.sway != 1 { throw "endpoint"; }
         narrator("complete");
     }"#;
-    let (mut session, mut vm) = models::prepared(code, true);
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Waiting(_)
-    ));
-    advance_clock(&mut vm, &session, 1., 1);
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Waiting(_)
-    ));
+    let mut vm = models::prepared(code, true);
+    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
+    advance_clock(&mut vm, 1., 1);
+    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
     assert!(
-        matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "complete")
+        matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "complete")
     );
 }
 
@@ -282,33 +250,30 @@ fn pose_drivers_sample_after_timed_actions_and_sleep_at_rest() {
         narrator("retired");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Waiting(_)
-    ));
-    let read = |vm: &mut SessionVm, session: &Session| {
-        vm.sync_stage(session).unwrap();
+    let mut vm = models::prepared(code, false);
+    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
+    let read = |vm: &mut Session| {
+        vm.sync_stage().unwrap();
         let props = &vm.stage().node(vm.stage().root().unwrap()).unwrap().props;
         (props.x, props.y)
     };
-    assert_eq!(read(&mut vm, &session), (2., 0.));
-    advance_clock(&mut vm, &session, 0.5, 1);
-    let (x, y) = read(&mut vm, &session);
+    assert_eq!(read(&mut vm), (2., 0.));
+    advance_clock(&mut vm, 0.5, 1);
+    let (x, y) = read(&mut vm);
     assert_eq!(x, 4.);
     let pi = std::f64::consts::PI;
     assert!((y - 4. * (1. - (1. + pi) * (-pi).exp())).abs() < 1e-6);
-    advance_clock(&mut vm, &session, 1., 1);
+    advance_clock(&mut vm, 1., 1);
     assert!(vm.activities.needs_time());
-    advance_clock(&mut vm, &session, 20., 1);
-    assert_eq!(read(&mut vm, &session), (5., 5.));
+    advance_clock(&mut vm, 20., 1);
+    assert_eq!(read(&mut vm), (5., 5.));
     // Allow one final sample for any earlier driver consuming the new value.
-    advance_clock(&mut vm, &session, 20.02, 1);
+    advance_clock(&mut vm, 20.02, 1);
     assert!(!vm.activities.needs_time());
-    advance_dialogue(&mut vm, &mut session);
-    assert_eq!(read(&mut vm, &session), (2., 5.));
+    advance_dialogue(&mut vm);
+    assert_eq!(read(&mut vm), (2., 5.));
     assert!(vm.activities.needs_time());
-    advance_dialogue(&mut vm, &mut session);
+    advance_dialogue(&mut vm);
     assert!(!vm.activities.has_active());
 }
 
@@ -329,14 +294,11 @@ fn additive_layer_keeps_playing_and_exits_when_its_source_is_retired() {
         if !cancelled || pose.x != 5 { throw "revived pose input"; }
         narrator("released");
     }"#;
-    let (mut session, mut vm) = models::prepared(code, true);
-    assert!(matches!(
-        drive(&mut vm, &mut session),
-        RunOutcome::Waiting(_)
-    ));
+    let mut vm = models::prepared(code, true);
+    assert!(matches!(drive(&mut vm), RunOutcome::Waiting(_)));
     assert!(!vm.activities.needs_time());
-    advance_dialogue(&mut vm, &mut session);
+    advance_dialogue(&mut vm);
     assert!(
-        matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "released")
+        matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "released")
     );
 }

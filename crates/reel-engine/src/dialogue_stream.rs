@@ -44,7 +44,7 @@ pub(crate) fn boundaries(text: &str, previous: &[usize]) -> Result<Vec<usize>, S
     Ok(output)
 }
 
-impl Session {
+impl Reading {
     /// Submit one ADV group and append its recent history in the same transaction.
     /// The locale and displayed text remain fixed for this interaction.
     pub fn begin_say(
@@ -253,7 +253,7 @@ mod tests {
 
     #[test]
     fn appending_a_combining_mark_keeps_the_displayed_base_visible() {
-        let mut session = Session::new(SessionId(1), Epoch(1)).unwrap();
+        let mut session = Reading::new(SessionId(1), Epoch(1)).unwrap();
         let owner = session.root_owner();
         let id = session
             .begin_open_say(
@@ -287,7 +287,7 @@ mod tests {
 
     #[test]
     fn append_preserves_pending_rich_pause_and_cleared_history() {
-        let mut session = Session::new(SessionId(1), Epoch(1)).unwrap();
+        let mut session = Reading::new(SessionId(1), Epoch(1)).unwrap();
         let text = Text::parse("[speed=10]A[pause=1]B[/speed]").unwrap();
         let owner = session.root_owner();
         let id = session
@@ -347,7 +347,7 @@ mod tests {
         );
         assert_eq!(session.read_progress.ids.len(), 3);
         assert!(session.take_completion().is_some());
-        session.cancel();
+        session.revoke_owner(owner).unwrap();
         assert_eq!(
             session.append_dialogue(
                 owner,

@@ -1,4 +1,4 @@
-use crate::aside_session::AsideSessionUi;
+use crate::session::Game;
 use crate::distribution::FileStory;
 use crate::hal::PlatformHost;
 #[cfg(feature = "diagnostics")]
@@ -103,7 +103,7 @@ fn default_save_directory(root: &Path) -> Result<PathBuf, Error> {
 }
 
 enum Mode {
-    Story(Box<AsideSessionUi>),
+    Story(Box<Game>),
     #[cfg(feature = "diagnostics")]
     Diagnostic(diagnostic::Kind),
 }
@@ -403,12 +403,7 @@ impl ApplicationHandler for App {
                 })
             }
             #[cfg(feature = "diagnostics")]
-            WindowEvent::MouseWheel { delta, .. }
-                if matches!(
-                    state.player.session,
-                    crate::player::session::PlayerSession::Renderer
-                ) =>
-            {
+            WindowEvent::MouseWheel { delta, .. } if state.player.content.is_none() => {
                 let delta = match delta {
                     winit::event::MouseScrollDelta::LineDelta(_, y) => f64::from(y) * 0.1,
                     winit::event::MouseScrollDelta::PixelDelta(p) => p.y * 0.002,

@@ -72,7 +72,7 @@ fn geometry(
         reveal: None,
     })
 }
-impl SessionUi {
+impl Game {
     pub(crate) fn stage_widget(bridge: &PresentationBridge, root: WidgetId) -> Option<WidgetId> {
         Some(
             bridge
@@ -179,7 +179,7 @@ impl SessionUi {
     }
     /// Record the actual widget tree and its projection identity in one operation.
     /// Pending model edits cannot advance the watermark until sync publishes them.
-    pub fn record(
+    pub(crate) fn record_view(
         &self,
         bridge: &mut PresentationBridge,
         root: WidgetId,
@@ -202,7 +202,7 @@ impl SessionUi {
         let receipt = RecordedProjection {
             current: !self.images_pending(),
             key: source.key(),
-            stamp: widget.current_stamp(),
+            stamp: widget.stamp,
             stage_widget,
             identity: stage.identity.clone(),
             geometry: None,
@@ -259,7 +259,11 @@ impl SessionUi {
     }
     /// Accept only the exact frame currently accepted by the bridge. Old epochs and
     /// stage instances cannot supply input confirmation or presentation results.
-    pub fn presented(&mut self, bridge: &PresentationBridge, frame: &RecordedProjection) -> bool {
+    pub(crate) fn accept_view(
+        &mut self,
+        bridge: &PresentationBridge,
+        frame: &RecordedProjection,
+    ) -> bool {
         if bridge.accepted_geometry(&frame.key).is_none()
             || frame.identity != self.stage.as_ref().and_then(|view| view.identity.clone())
         {

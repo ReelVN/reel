@@ -11,14 +11,14 @@ fn starter_choices_reach_distinct_endings_from_presented_buttons() {
         let story = reel_engine::aside::source::compile_story(source, "main", 1, "main").unwrap();
         let mut driver = settled_ui(story);
         let (mut bridge, root) = bridge_with_options(&driver, Some(font.clone()), None);
-        driver.reveal_more(usize::MAX).unwrap();
+        reveal(&mut driver);
         present(&mut driver, &mut bridge, root, 1);
         click_at(&mut driver, &mut bridge, 125., 190.);
         present(&mut driver, &mut bridge, root, 2);
         click_at(&mut driver, &mut bridge, 125., y);
-        driver.reveal_more(usize::MAX).unwrap();
+        reveal(&mut driver);
         let Some(reel_engine::InteractionView::Dialogue(dialogue)) =
-            driver.ui().session().view().interaction
+            driver.session.reader().view().interaction
         else {
             panic!("choice at {y} did not lead to dialogue");
         };
@@ -33,7 +33,7 @@ fn source_and_asb_dialogue_confirmation_uses_presented_pairing() {
         let mut driver = settled_ui(story);
         let (mut bridge, root) = bridge(&driver);
         present(&mut driver, &mut bridge, root, 1);
-        let first = driver.ui().session().view().interaction.unwrap().id();
+        let first = driver.session.reader().view().interaction.unwrap().id();
         gamepad_press(
             &mut driver,
             &mut bridge,
@@ -48,7 +48,7 @@ fn source_and_asb_dialogue_confirmation_uses_presented_pairing() {
             reel_ui::input::GamepadButton::South,
         );
         assert_eq!(
-            driver.ui().session().view().interaction.unwrap().id(),
+            driver.session.reader().view().interaction.unwrap().id(),
             first
         );
         present(&mut driver, &mut bridge, root, 2);
@@ -58,7 +58,7 @@ fn source_and_asb_dialogue_confirmation_uses_presented_pairing() {
             reel_ui::input::GamepadButton::South,
         );
         assert_ne!(
-            driver.ui().session().view().interaction.unwrap().id(),
+            driver.session.reader().view().interaction.unwrap().id(),
             first
         );
     }
@@ -67,12 +67,12 @@ fn source_and_asb_dialogue_confirmation_uses_presented_pairing() {
 #[test]
 fn source_and_asb_characters_share_history_unicode_playback_and_group_advance() {
     use reel_engine::InteractionView;
-    use reel_player::story_runtime::StoryRuntime;
+    use reel_player::session::Game;
     const DIALOGUE: &str = include_str!("../fixtures/scripts/author_dialogue.aside");
     for story in standalone_and_asb(DIALOGUE, "author_dialogue.aside") {
         let driver = session_ui(story);
-        let mut runtime = StoryRuntime::new(driver, None);
-        let tick = |runtime: &mut StoryRuntime, ns| {
+        let mut runtime = driver;
+        let tick = |runtime: &mut Game, ns| {
             runtime
                 .tick(
                     SliceBudget {
@@ -83,8 +83,8 @@ fn source_and_asb_characters_share_history_unicode_playback_and_group_advance() 
                 )
                 .unwrap()
         };
-        let reveal = |driver: &AsideSessionUi| {
-            let Some(InteractionView::Dialogue(d)) = driver.ui().session().view().interaction
+        let reveal = |driver: &Game| {
+            let Some(InteractionView::Dialogue(d)) = driver.session.reader().view().interaction
             else {
                 panic!("dialogue expected")
             };
@@ -105,53 +105,52 @@ fn source_and_asb_characters_share_history_unicode_playback_and_group_advance() 
             !runtime.needs_tick(),
             "no reveal before an accepted presentation"
         );
-        let (mut bridge, root) = bridge(runtime.driver());
-        present(runtime.driver_mut().unwrap(), &mut bridge, root, 1);
+        let (mut bridge, root) = bridge(&runtime);
+        present(&mut runtime, &mut bridge, root, 1);
         tick(&mut runtime, 0);
-        let history = &runtime.driver().ui().session().view().history[0];
+        let history = &runtime.session.reader().view().history[0];
         assert_eq!(history.lines()[0].speaker_id(), Some("mio"));
         assert_eq!(history.lines()[0].speaker_name(), "Mio");
         tick(&mut runtime, 100_000_000);
-        assert_eq!(reveal(runtime.driver()), ["A"]);
+        assert_eq!(reveal(&runtime), ["A"]);
         tick(&mut runtime, 200_000_000);
-        assert_eq!(reveal(runtime.driver()), ["Aé"]);
+        assert_eq!(reveal(&runtime), ["Aé"]);
         runtime.suspend(200_000_000).unwrap();
         assert!(!runtime.needs_tick());
         runtime.resume(10_200_000_000);
         tick(&mut runtime, 10_200_000_000);
-        assert_eq!(reveal(runtime.driver()), ["Aé"]);
+        assert_eq!(reveal(&runtime), ["Aé"]);
         tick(&mut runtime, 10_300_000_000);
-        assert_eq!(reveal(runtime.driver()), ["Aé👨‍👩‍👧‍👦"]);
-        runtime.driver_mut().unwrap().begin_collection().unwrap();
+        assert_eq!(reveal(&runtime), ["Aé👨‍👩‍👧‍👦"]);
+        runtime.session.begin_collection().unwrap();
         while !runtime
-            .driver_mut()
-            .unwrap()
+            .session
             .gc_step(Default::default())
             .unwrap()
             .cycle_complete
         {}
-        present(runtime.driver_mut().unwrap(), &mut bridge, root, 2);
+        present(&mut runtime, &mut bridge, root, 2);
         gamepad_press(
-            runtime.driver_mut().unwrap(),
+            &mut runtime,
             &mut bridge,
             reel_ui::input::GamepadButton::South,
         );
-        settle(runtime.driver_mut().unwrap());
-        assert_eq!(reveal(runtime.driver()), ["Aé👨‍👩‍👧‍👦雨"]);
+        settle(&mut runtime);
+        assert_eq!(reveal(&runtime), ["Aé👨‍👩‍👧‍👦雨"]);
         assert!(!runtime.needs_tick(), "full text sleeps");
-        present(runtime.driver_mut().unwrap(), &mut bridge, root, 3);
+        present(&mut runtime, &mut bridge, root, 3);
         gamepad_press(
-            runtime.driver_mut().unwrap(),
+            &mut runtime,
             &mut bridge,
             reel_ui::input::GamepadButton::South,
         );
-        settle(runtime.driver_mut().unwrap());
-        assert_eq!(runtime.driver().ui().session().view().history.len(), 2);
-        present(runtime.driver_mut().unwrap(), &mut bridge, root, 4);
+        settle(&mut runtime);
+        assert_eq!(runtime.session.reader().view().history.len(), 2);
+        present(&mut runtime, &mut bridge, root, 4);
         tick(&mut runtime, 11_000_000_000);
         tick(&mut runtime, 11_100_000_000);
-        assert_eq!(reveal(runtime.driver()), ["一", "四"]);
-        let history = &runtime.driver().ui().session().view().history[1];
+        assert_eq!(reveal(&runtime), ["一", "四"]);
+        let history = &runtime.session.reader().view().history[1];
         assert_eq!(history.lines()[0].speaker_name(), "Mio");
         assert_eq!(history.lines()[1].speaker_name(), "Eri");
         assert_ne!(
@@ -159,10 +158,8 @@ fn source_and_asb_characters_share_history_unicode_playback_and_group_advance() 
             history.lines()[1].content().id()
         );
         // A held confirmation freezes the accepted text until release.
-        present(runtime.driver_mut().unwrap(), &mut bridge, root, 5);
+        present(&mut runtime, &mut bridge, root, 5);
         runtime
-            .driver_mut()
-            .unwrap()
             .handle_text(
                 &mut bridge,
                 TextEvent::Navigation(reel_ui::input::ActionEvent {
@@ -173,10 +170,8 @@ fn source_and_asb_characters_share_history_unicode_playback_and_group_advance() 
             )
             .unwrap();
         tick(&mut runtime, 20_000_000_000);
-        assert_eq!(reveal(runtime.driver()), ["一", "四"]);
+        assert_eq!(reveal(&runtime), ["一", "四"]);
         runtime
-            .driver_mut()
-            .unwrap()
             .handle_text(
                 &mut bridge,
                 TextEvent::Navigation(reel_ui::input::ActionEvent {
@@ -186,45 +181,38 @@ fn source_and_asb_characters_share_history_unicode_playback_and_group_advance() 
                 }),
             )
             .unwrap();
-        settle(runtime.driver_mut().unwrap());
-        assert_eq!(reveal(runtime.driver()), ["一二三", "四五"]);
-        present(runtime.driver_mut().unwrap(), &mut bridge, root, 6);
+        settle(&mut runtime);
+        assert_eq!(reveal(&runtime), ["一二三", "四五"]);
+        present(&mut runtime, &mut bridge, root, 6);
         gamepad_press(
-            runtime.driver_mut().unwrap(),
+            &mut runtime,
             &mut bridge,
             reel_ui::input::GamepadButton::South,
         );
-        settle(runtime.driver_mut().unwrap());
-        present(runtime.driver_mut().unwrap(), &mut bridge, root, 7);
+        settle(&mut runtime);
+        present(&mut runtime, &mut bridge, root, 7);
         tick(&mut runtime, 21_000_000_000);
         gamepad_press(
-            runtime.driver_mut().unwrap(),
+            &mut runtime,
             &mut bridge,
             reel_ui::input::GamepadButton::South,
         );
-        settle(runtime.driver_mut().unwrap());
-        assert_eq!(
-            reveal(runtime.driver()),
-            [""],
-            "protected reveal consumes advance"
-        );
+        settle(&mut runtime);
+        assert_eq!(reveal(&runtime), [""], "protected reveal consumes advance");
         for frame in 8..=28 {
             tick(&mut runtime, 21_000_000_000 + (frame - 7) * 100_000_000);
-            present(runtime.driver_mut().unwrap(), &mut bridge, root, frame);
+            present(&mut runtime, &mut bridge, root, frame);
         }
-        assert_eq!(reveal(runtime.driver()), ["Listen."]);
+        assert_eq!(reveal(&runtime), ["Listen."]);
         gamepad_press(
-            runtime.driver_mut().unwrap(),
+            &mut runtime,
             &mut bridge,
             reel_ui::input::GamepadButton::South,
         );
-        settle(runtime.driver_mut().unwrap());
-        present(runtime.driver_mut().unwrap(), &mut bridge, root, 29);
+        settle(&mut runtime);
+        present(&mut runtime, &mut bridge, root, 29);
         tick(&mut runtime, 24_000_000_000);
-        assert_eq!(
-            reveal(runtime.driver()),
-            ["The conversation stays in history."]
-        );
+        assert_eq!(reveal(&runtime), ["The conversation stays in history."]);
         assert!(!runtime.needs_tick());
         for (index, expected) in [
             vec!["The conversation stays in history."],
@@ -236,19 +224,19 @@ fn source_and_asb_characters_share_history_unicode_playback_and_group_advance() 
         .enumerate()
         {
             let frame = 30 + index as u64 * 2;
-            present(runtime.driver_mut().unwrap(), &mut bridge, root, frame);
+            present(&mut runtime, &mut bridge, root, frame);
             tick(&mut runtime, 25_000_000_000 + index as u64 * 1_000_000_000);
-            assert_eq!(reveal(runtime.driver()), expected);
-            present(runtime.driver_mut().unwrap(), &mut bridge, root, frame + 1);
+            assert_eq!(reveal(&runtime), expected);
+            present(&mut runtime, &mut bridge, root, frame + 1);
             gamepad_press(
-                runtime.driver_mut().unwrap(),
+                &mut runtime,
                 &mut bridge,
                 reel_ui::input::GamepadButton::South,
             );
-            settle(runtime.driver_mut().unwrap());
+            settle(&mut runtime);
         }
-        assert_eq!(runtime.driver().state(), StoryState::Finished);
-        let history = &runtime.driver().ui().session().view().history;
+        assert_eq!(runtime.session.state(), StoryState::Finished);
+        let history = &runtime.session.reader().view().history;
         assert_eq!(history.len(), 7);
         assert_eq!(
             history[4].lines()[0].resolved_text(),
@@ -289,7 +277,7 @@ fn dialogue_validation_is_atomic_and_callable_characters_keep_native_boundaries(
     "#;
     for story in standalone_and_asb(DIALOGUE, "dialogue-validation.aside") {
         let mut driver = settled_ui(story);
-        let view = driver.ui().session().view();
+        let view = driver.session.reader().view();
         assert_eq!(
             view.history.len(),
             1,
@@ -301,21 +289,26 @@ fn dialogue_validation_is_atomic_and_callable_characters_keep_native_boundaries(
         click_at(&mut driver, &mut bridge, 100., 300.);
         present(&mut driver, &mut bridge, root, 2);
         click_at(&mut driver, &mut bridge, 100., 300.);
-        assert_eq!(driver.ui().session().view().history.len(), 2);
+        assert_eq!(driver.session.reader().view().history.len(), 2);
         assert_eq!(
-            driver.ui().session().view().history[1].lines()[0].speaker_id(),
+            driver.session.reader().view().history[1].lines()[0].speaker_id(),
             Some("one")
         );
-        driver.cancel().unwrap();
+        driver.close().unwrap();
         for _ in 0..10_000 {
-            if !driver.cleanup_pending() {
+            if !driver.session.cleanup_pending() {
                 break;
             }
             driver
-                .cleanup_step(256, SliceBudget::default(), || 0)
+                .session
+                .cleanup_step(
+                    256,
+                    reel_engine::aside::SessionBudget::RetryMinimum(SliceBudget::default()),
+                    || 0,
+                )
                 .unwrap();
         }
-        assert!(!driver.cleanup_pending());
-        assert_eq!(driver.state(), StoryState::Cancelled);
+        assert!(!driver.session.cleanup_pending());
+        assert_eq!(driver.session.state(), StoryState::Cancelled);
     }
 }

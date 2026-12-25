@@ -1,5 +1,5 @@
 //! Continuous preparation-state intervals, including cold page construction.
-use super::{Row, StoryRuntime};
+use super::{Row, Game};
 use reel_core::profile::Phase;
 use std::collections::VecDeque;
 use std::io::{self, Write};
@@ -31,17 +31,15 @@ struct State {
     gc_pending: bool,
 }
 impl State {
-    fn capture(story: Option<&StoryRuntime>) -> Self {
+    fn capture(story: Option<&Game>) -> Self {
         Self {
-            stage_ready: story.is_none_or(|s| s.driver().adapter().stage_ready()),
-            activities_pending: story.is_some_and(|s| s.driver().activities_pending()),
-            images_pending: story.is_some_and(|s| s.driver().ui().images_block_presentation()),
-            script_pending: story.is_some_and(|s| s.driver().has_runnable_tasks()),
-            derived_pending: story
-                .is_some_and(|s| s.driver().adapter().vm().heap().derived_pending()),
-            gc_pending: story.is_some_and(|s| {
-                s.driver().adapter().vm().heap().phase() != aside_vm::GcPhase::Idle
-            }),
+            stage_ready: story.is_none_or(|s| s.session.stage_ready()),
+            activities_pending: story.is_some_and(|s| s.session.activities_pending()),
+            images_pending: story.is_some_and(|s| s.images_block_presentation()),
+            script_pending: story.is_some_and(|s| s.has_runnable_tasks()),
+            derived_pending: story.is_some_and(|s| s.session.vm().heap().derived_pending()),
+            gc_pending: story
+                .is_some_and(|s| s.session.vm().heap().phase() != aside_vm::GcPhase::Idle),
         }
     }
 }
@@ -71,7 +69,7 @@ pub(super) struct Timeline {
 }
 
 impl Timeline {
-    pub(super) fn record(&mut self, title: &str, row: &Row, story: Option<&StoryRuntime>) {
+    pub(super) fn record(&mut self, title: &str, row: &Row, story: Option<&Game>) {
         self.push(title, row, State::capture(story));
     }
 

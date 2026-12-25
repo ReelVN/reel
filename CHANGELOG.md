@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Drive scripts, reading and the stage from one Rust `Session`. The player owns input, presentation and media. The session diagnostic runs an ordinary Aside scene.
+
 - Replace logical VM resumption and `REELCHK2` slots with chapter entry data and recorded decisions. Use ordinary functions with `story.play` and `story.record`. Rebuild game packages. Old saves and `root`, `state`, `flow`, `point` and `run_flow` declarations are unsupported.
 
 - Declare the host replay policy beside each native handler. Rust `NativeBinding<I>` takes the handler type and exports the policy with the signature and documentation. Existing `#[native]` functions default to `Pure`.

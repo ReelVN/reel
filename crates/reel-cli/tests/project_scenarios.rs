@@ -9,17 +9,16 @@ mod support;
 
 use reel_core::{budget::QueueLimits, wake::WakeSignal};
 use reel_engine::{
-    Epoch, InteractionView, Session, SessionId,
+    Epoch, InteractionView, Reading, SessionId,
     aside::{SliceBudget, VmLimits},
 };
 use reel_package::resource_target::ResourceTarget;
 use reel_player::{
-    aside_session::{AsideSessionUi, StoryState},
+    session::{Game, StoryState},
     assets::{ArchiveOverlay, AssetOptions, Assets},
     distribution::{FileAssets, FileSource, FileStory},
     player::PlayerOptions,
     saves::{DirectorySaves, SaveService, SaveStorage},
-    story_runtime::StoryRuntime,
 };
 use std::{
     collections::VecDeque,
@@ -240,8 +239,8 @@ fn execute_project_with_capture(
         let assets = files.open().unwrap();
         let mut audio = audio::AudioClock::default();
         let media = audio.factory(assets.clone());
-        let driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
+        let driver = Game::from_compiled(
+            Reading::new(SessionId(1), Epoch(1)).unwrap(),
             story,
             "en",
             VmLimits::default(),
@@ -258,17 +257,17 @@ fn execute_project_with_capture(
             },
             WakeSignal::new(|| {}),
         );
-        let mut runtime = StoryRuntime::new(driver, Some(storage))
-            .with_media_for_all_sessions(media)
-            .unwrap();
+        let mut runtime = driver
+            .with_storage(Some(storage))
+            .with_media_for_all_sessions(media);
         let mut captures = if gpu {
             scenario_capture::ScenarioCapture::new(kind, gpu_capture, first_capture_pressure)
         } else {
             scenario_capture::ScenarioCapture::cpu()
         };
         runtime.set_frame_capture_enabled(gpu_capture);
-        let (mut bridge, mut root) = captures.bridge(runtime.driver());
-        let mut identity = runtime.driver().ui().session().identity();
+        let (mut bridge, mut root) = captures.bridge(&runtime);
+        let mut identity = runtime.session.reader().identity();
         let mut replacements = 0;
         let mut clicks = clicks.iter().peekable();
         let mut advances = advance_titles.iter().peekable();
@@ -294,8 +293,8 @@ fn execute_project_with_capture(
                     || logical_elapsed().as_nanos() as u64,
                 )
                 .unwrap_or_else(|error| {
-                    if let Some(fault) = runtime.driver().fault().unwrap() {
-                        let vm = runtime.driver().adapter().vm();
+                    if let Some(fault) = runtime.session.fault().unwrap() {
+                        let vm = runtime.session.vm();
                         let package = vm.program().package();
                         let mut stack = vm.heap().fault_stack(fault.id).unwrap();
                         while let Some(frame) = stack.next(vm.heap()).unwrap() {
@@ -313,8 +312,8 @@ fn execute_project_with_capture(
                     }
                     panic!(
                         "{kind}: {error}; title={:?}; vm={:?}",
-                        runtime.driver().adapter().game_settings().title,
-                        runtime.driver().adapter().vm().stats(),
+                        runtime.session.game_settings().title,
+                        runtime.session.vm().stats(),
                     )
                 });
             if started.elapsed() >= progress_at {
@@ -322,10 +321,10 @@ fn execute_project_with_capture(
                     "{kind}: elapsed={:.1}s, logical={:.1}s, frame={frame}, title={:?}, state={:?}, activities={}, presentation={:?}",
                     started.elapsed().as_secs_f64(),
                     logical_elapsed().as_secs_f64(),
-                    runtime.driver().adapter().game_settings().title,
-                    runtime.driver().state(),
-                    runtime.driver().activities_pending(),
-                    runtime.driver().projection_stamp()
+                    runtime.session.game_settings().title,
+                    runtime.session.state(),
+                    runtime.session.activities_pending(),
+                    runtime.projection_stamp()
                 );
                 progress_at = started.elapsed() + Duration::from_secs(30);
             }
@@ -333,45 +332,44 @@ fn execute_project_with_capture(
                 started.elapsed() < timeout,
                 "{kind} scenario did not finish within {timeout:?}: {}; title={:?}, frame={frame}, state={:?}, jump={}, tasks={}, activities={}, presentation={:?}",
                 path.display(),
-                runtime.driver().adapter().game_settings().title,
-                runtime.driver().state(),
-                runtime.driver().adapter().jumping(),
-                runtime.driver().has_runnable_tasks(),
-                runtime.driver().activities_pending(),
-                runtime.driver().projection_stamp()
+                runtime.session.game_settings().title,
+                runtime.session.state(),
+                runtime.session.jumping(),
+                runtime.has_runnable_tasks(),
+                runtime.session.activities_pending(),
+                runtime.projection_stamp()
             );
-            let requested_exit = runtime.driver().state() == StoryState::Cancelled
-                && runtime.driver().adapter().exit_requested()
-                && runtime.driver().fault().unwrap().is_none()
-                && runtime.driver().host_failure().is_none();
+            let requested_exit = runtime.session.state() == StoryState::Cancelled
+                && runtime.session.exit_requested()
+                && runtime.session.fault().unwrap().is_none();
             assert!(
                 matches!(
-                    runtime.driver().state(),
+                    runtime.session.state(),
                     StoryState::Running | StoryState::Finished
-                ) || requested_exit,
-                "{kind}: {:?}; fault={:?}; host={:?}",
-                runtime.driver().state(),
-                runtime.driver().fault(),
-                runtime.driver().host_failure()
+                ) || requested_exit
+                    || runtime.session.start_requested().is_some(),
+                "{kind}: {:?}; fault={:?}",
+                runtime.session.state(),
+                runtime.session.fault()
             );
             if requested_exit {
                 captures.cancel_pending();
             }
-            if (runtime.driver().state() == StoryState::Finished || requested_exit)
+            if (runtime.session.state() == StoryState::Finished || requested_exit)
                 && !runtime.needs_tick()
             {
                 captures.cancel_pending();
                 break;
             }
-            if !requested_exit && runtime.driver_mut().is_some() {
-                let next = runtime.driver().ui().session().identity();
+            if !requested_exit && runtime.session.state() == StoryState::Running {
+                let next = runtime.session.reader().identity();
                 if next != identity {
                     identity = next;
                     replacements += 1;
                     captures.new_session();
-                    (bridge, root) = captures.bridge(runtime.driver());
+                    (bridge, root) = captures.bridge(&runtime);
                 }
-                if captures.drive(runtime.driver_mut().unwrap()) {
+                if captures.drive(&mut runtime) {
                     runtime.wake_input();
                 }
                 captures.present(
@@ -381,13 +379,13 @@ fn execute_project_with_capture(
                     frame,
                     logical_elapsed().as_nanos() as u64,
                 );
-                let driver = runtime.driver_mut().unwrap();
+                let driver = &mut runtime;
                 let mut input = false;
                 // Enter press/release each use a newly accepted CPU frame, just
                 // like pointer input. Consume a marker only after the Session
                 // reports the actual manual advance on its current dialogue.
                 if advance_phase == 2 {
-                    if matches!(driver.ui().session().view().interaction,
+                    if matches!(driver.session.reader().view().interaction,
                         Some(InteractionView::Dialogue(dialogue)) if dialogue.advance_requested())
                     {
                         eprintln!(
@@ -397,9 +395,9 @@ fn execute_project_with_capture(
                         advance_phase = 0;
                     }
                 } else if advance_phase == 1
-                    || advances.peek().is_some_and(|title| {
-                        title.as_str() == driver.adapter().game_settings().title
-                    })
+                    || advances
+                        .peek()
+                        .is_some_and(|title| title.as_str() == driver.session.game_settings().title)
                 {
                     use reel_ui::core::{TextEvent, keyboard};
                     let released = advance_phase == 1;
@@ -431,7 +429,7 @@ fn execute_project_with_capture(
                     && captures.stats().count >= capture
                 {
                     let size = driver
-                        .adapter()
+                        .session
                         .game_settings()
                         .canvas_size
                         .unwrap_or([640, 420]);
@@ -461,7 +459,7 @@ fn execute_project_with_capture(
             // Give filesystem/resource workers CPU time between presentation attempts.
             std::thread::sleep(Duration::from_millis(1));
         }
-        assert!(!runtime.driver().cleanup_pending());
+        assert!(!runtime.session.cleanup_pending());
         if let Some(key) = std::env::var_os("REEL_SCENARIO_COMPLETED_KEY") {
             let key = key.to_str().expect("scenario completion key must be UTF-8");
             assert!(

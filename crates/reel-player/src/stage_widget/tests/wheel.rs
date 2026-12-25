@@ -75,7 +75,7 @@ fn check_routes(canvas: Option<[u32; 2]>) {
     let frame = f.record();
     f.accept(&frame);
     let wheel = |f: &mut Fixture, delta| {
-        f.ui.handle_pointer(
+        f.ui.route_pointer(
             &mut f.bridge,
             PointerEvent::Scroll(PointerScrollEvent {
                 pointer: PointerInfo {

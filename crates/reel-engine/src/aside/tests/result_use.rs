@@ -63,8 +63,8 @@ fn component_tail_values_optional_nodes_and_children_execute_after_bytecode_roun
         }
     "#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
     let mut text = vm
         .stage()
         .nodes()
@@ -88,5 +88,5 @@ fn component_tail_values_optional_nodes_and_children_execute_after_bytecode_roun
         ],
         "encoded=false"
     );
-    vm.finish(&mut session).unwrap();
+    vm.finish(&mut None).unwrap();
 }

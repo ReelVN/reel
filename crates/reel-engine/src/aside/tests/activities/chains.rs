@@ -28,30 +28,30 @@ fn composed_actions_share_children_and_repeat_from_paused_start() {
         narrator("done");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(source, false);
-    models::drive(&mut vm, &mut session, false);
-    advance_dialogue(&mut vm, &mut session);
+    let mut vm = models::prepared(source, false);
+    models::drive(&mut vm, false);
+    advance_dialogue(&mut vm);
     let allocations = vm.vm.heap().stats().chunk_allocations;
     for tick in 1..=45 {
-        advance_clock(&mut vm, &session, tick as f64 / 60., 1);
+        advance_clock(&mut vm, tick as f64 / 60., 1);
     }
     assert_eq!(vm.vm.heap().stats().chunk_allocations, allocations);
-    vm.sync_stage(&session).unwrap();
+    vm.sync_stage().unwrap();
     let root = vm.stage().root().unwrap();
     let props = &vm.stage().node(root).unwrap().props;
     assert_eq!((props.x, props.y), (10., 0.));
     assert_eq!(props.opacity, 0.75);
 
-    advance_clock(&mut vm, &session, 1.25, 1);
-    vm.sync_stage(&session).unwrap();
+    advance_clock(&mut vm, 1.25, 1);
+    vm.sync_stage().unwrap();
     let root = vm.stage().root().unwrap();
     assert_eq!(vm.stage().node(root).unwrap().props.y, 10.);
-    advance_clock(&mut vm, &session, 1.75, 1);
-    vm.sync_stage(&session).unwrap();
+    advance_clock(&mut vm, 1.75, 1);
+    vm.sync_stage().unwrap();
     assert_eq!(vm.stage().node(root).unwrap().props.x, 5.);
-    advance_clock(&mut vm, &session, 3., 1);
-    models::drive(&mut vm, &mut session, false);
-    assert!(matches!(session.view().interaction,
+    advance_clock(&mut vm, 3., 1);
+    models::drive(&mut vm, false);
+    assert!(matches!(vm.reading.view().interaction,
             Some(crate::InteractionView::Dialogue(d)) if d.text() == "done"));
     assert!(!vm.activities_need_time());
 }
@@ -82,9 +82,9 @@ fn composed_actions_keep_scope_ownership_and_reject_conflicts_before_writing() {
         narrator("done");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(source, false);
-    models::drive(&mut vm, &mut session, false);
-    assert!(matches!(session.view().interaction,
+    let mut vm = models::prepared(source, false);
+    models::drive(&mut vm, false);
+    assert!(matches!(vm.reading.view().interaction,
             Some(crate::InteractionView::Dialogue(d)) if d.text() == "done"));
     assert!(!vm.activities_need_time());
 }

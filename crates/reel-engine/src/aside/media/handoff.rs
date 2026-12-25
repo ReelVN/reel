@@ -14,6 +14,7 @@ impl Media {
     /// Awaiting a completed transport during replay must not start its sound again.
     pub(in crate::aside) fn consumed(
         &mut self,
+        devices: &mut MediaOutput,
         heap: &mut Heap,
         value: Value,
         response: &HostResponse<'_>,
@@ -28,8 +29,8 @@ impl Media {
             return Ok(());
         };
         if !live.ended() {
-            self.backend
-                .active_mut()
+            devices
+                .as_deref_mut()
                 .unwrap()
                 .retire(id, MediaRetirement::Cancelled);
             let result = match response {
@@ -48,13 +49,8 @@ impl Media {
         }
         Ok(())
     }
-    pub(in crate::aside) fn exchange(&mut self, other: &mut Self) {
-        swap(self, other);
-        swap(&mut self.backend, &mut other.backend);
-    }
-
-    pub(in crate::aside) fn positions(&self) -> Vec<MediaPosition> {
-        let Some(backend) = self.backend.active() else {
+    pub(in crate::aside) fn positions(&self, devices: &MediaOutput) -> Vec<MediaPosition> {
+        let Some(backend) = devices.as_deref() else {
             return vec![];
         };
         self.live
@@ -73,8 +69,12 @@ impl Media {
     }
 
     // Short sounds from a completed line cannot accumulate during silent replay.
-    pub(in crate::aside) fn pass_input(&mut self, positions: &[MediaPosition]) {
-        let Some(backend) = self.backend.active_mut() else {
+    pub(in crate::aside) fn pass_input(
+        &mut self,
+        devices: &mut MediaOutput,
+        positions: &[MediaPosition],
+    ) {
+        let Some(backend) = devices.as_deref_mut() else {
             return;
         };
         for live in &mut self.live {
@@ -93,9 +93,10 @@ impl Media {
     }
     pub(in crate::aside) fn cue(
         &mut self,
+        devices: &mut MediaOutput,
         positions: &mut Vec<MediaPosition>,
     ) -> Result<(), AdapterError> {
-        let Some(backend) = self.backend.active_mut() else {
+        let Some(backend) = devices.as_deref_mut() else {
             return Ok(());
         };
         for live in self.live.iter_mut().rev().filter(|l| !l.ended()) {
@@ -118,13 +119,14 @@ impl Media {
 
     pub(in crate::aside) fn prepared(
         &mut self,
+        devices: &mut MediaOutput,
         stage: &mut stage::StageBinding,
         heap: &mut Heap,
     ) -> Result<bool, AdapterError> {
-        if !self.retire_unowned(heap, stage)? {
+        if !self.retire_unowned(devices, heap, stage)? {
             return Ok(false);
         }
-        let Some(backend) = self.backend.active_mut() else {
+        let Some(backend) = devices.as_deref_mut() else {
             return Ok(true);
         };
         backend.maintain(Duration::ZERO);
@@ -166,8 +168,8 @@ impl Media {
         Ok(ready)
     }
 
-    pub(in crate::aside) fn discard(&mut self, old: &mut Self) {
-        if let Some(backend) = self.backend.active_mut() {
+    pub(in crate::aside) fn discard(&mut self, devices: &mut MediaOutput, old: &mut Self) {
+        if let Some(backend) = devices.as_deref_mut() {
             for live in old.live.drain(..).filter(|l| !l.ended()) {
                 backend.retire(live.id, MediaRetirement::Cancelled);
             }
@@ -176,10 +178,11 @@ impl Media {
 
     pub(in crate::aside) fn handoff(
         &mut self,
+        devices: &mut MediaOutput,
         old: &mut Self,
         heap: &mut Heap,
     ) -> Result<(), AdapterError> {
-        let Some(backend) = self.backend.active_mut() else {
+        let Some(backend) = devices.as_deref_mut() else {
             return Ok(());
         };
         for live in &mut self.live {
@@ -209,8 +212,8 @@ impl Media {
                 backend.commit_audio(live.id);
             }
         }
-        self.discard(old);
-        let backend = self.backend.active_mut().unwrap();
+        self.discard(devices, old);
+        let backend = devices.as_deref_mut().unwrap();
         for live in &mut self.live {
             if let Transport::Video { resume, .. } = live.transport {
                 backend.hold_video(live.id, false);

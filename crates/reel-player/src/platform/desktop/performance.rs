@@ -67,7 +67,7 @@ impl Capture {
         if let Some(settings) = &state.player.game {
             self.title.clone_from(&settings.title);
         }
-        let story = state.player.session.story();
+        let story = state.player.content.as_deref();
         let usage = state.player.backend.renderer().usage();
         self.recording
             .record(started, story, usage.total(), &self.title);

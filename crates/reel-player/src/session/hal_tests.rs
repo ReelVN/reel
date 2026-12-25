@@ -1,10 +1,9 @@
 use super::tests::{mount, mouse, session};
 use crate::{
-    aside_session::AsideSessionUi,
+    session::Game,
     hal::{DisplayMetrics, PlatformHost, WindowControl},
     player::{Player, PlayerOptions},
     presentation::Presentation,
-    story_runtime::StoryRuntime,
 };
 use reel_core::{
     budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits},
@@ -185,7 +184,7 @@ impl capture::CaptureBackend for Backend {
         Err(RenderError::ResourcesUnavailable)
     }
 }
-fn settle(story: &mut StoryRuntime, ns: u64) {
+fn settle(story: &mut Game, ns: u64) {
     for _ in 0..10_000 {
         story.tick(SliceBudget::default(), || ns).unwrap();
         if story
@@ -237,7 +236,7 @@ fn borrowed_device_survives_player_font_frame_retirement_and_remount() {
         Box::new(crate::images::tests::ControlledIo(io))
     });
     let reads = reads.unwrap();
-    let mut driver = AsideSessionUi::from_compiled(
+    let mut driver = Game::from_compiled(
         session(),
         reel_engine::aside::source::compile_story(
             r#"fn main() {
@@ -258,16 +257,18 @@ fn borrowed_device_survives_player_font_frame_retirement_and_remount() {
     )
     .unwrap();
     for _ in 0..1000 {
-        driver.tick(SliceBudget::default(), 256, || 0).unwrap();
-        if driver.adapter().stage().root().is_some() && !driver.has_runnable_tasks() {
+        driver
+            .run_script(SliceBudget::default(), 256, || 0)
+            .unwrap();
+        if driver.session.stage().root().is_some() && !driver.has_runnable_tasks() {
             break;
         }
     }
     assert_eq!(
-        driver.adapter().game_settings().fonts,
+        driver.session.game_settings().fonts,
         ["body.ttf", "fallback.ttf"]
     );
-    assert!(driver.adapter().stage().root().is_some());
+    assert!(driver.session.stage().root().is_some());
     let limits = ConsumerLimits {
         max_frames: 2,
         max_events: 16,
@@ -285,7 +286,7 @@ fn borrowed_device_survives_player_font_frame_retirement_and_remount() {
     };
     let mut host = Host::default();
     let mut player = Player::new(
-        StoryRuntime::new(driver, None),
+        driver,
         &mut backend,
         &mut host,
         &PlayerOptions {
@@ -308,12 +309,12 @@ fn borrowed_device_survives_player_font_frame_retirement_and_remount() {
         !player.needs_redraw(),
         "pending font IO must not spin redraws"
     );
-    assert!(!player.session.needs_tick());
+    assert!(!player.content.as_ref().unwrap().needs_tick());
     for kind in ["move", "down", "up"] {
         player.dispatch_pointer(mouse(kind, (50., 30.))).unwrap();
     }
     assert!(
-        !player.session.needs_tick(),
+        !player.content.as_ref().unwrap().needs_tick(),
         "public input cannot wake author callbacks while fonts are pending"
     );
     player.render(&mut host).unwrap();
@@ -382,10 +383,9 @@ fn borrowed_device_survives_player_font_frame_retirement_and_remount() {
     player.tick(&mut host).unwrap();
     let x = |player: &mut Player<&mut Backend>| {
         player
-            .story_mut()
+            .game_mut()
             .unwrap()
-            .driver()
-            .adapter()
+            .session
             .stage()
             .nodes()
             .next()
@@ -486,7 +486,7 @@ fn borrowed_device_survives_player_font_frame_retirement_and_remount() {
     // borrows the same still-live device.
     for fail in [false, true, false] {
         let configurations = backend.configurations.len();
-        let driver = AsideSessionUi::from_source(
+        let driver = Game::from_source(
             session(),
             "fn main() {}",
             "replacement",
@@ -496,7 +496,7 @@ fn borrowed_device_survives_player_font_frame_retirement_and_remount() {
             VmLimits::default(),
         )
         .unwrap();
-        let story = StoryRuntime::new(driver, None);
+        let story = driver;
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             let mut player = Player::new(story, &mut backend, &mut host, &Default::default())?;
             if fail {
@@ -514,7 +514,7 @@ fn borrowed_device_survives_player_font_frame_retirement_and_remount() {
 
 #[test]
 fn portable_host_runs_story_with_real_frames_input_refusal_suspend_and_close() {
-    let driver = AsideSessionUi::from_source(
+    let driver = Game::from_source(
         session(),
         r#"fn main() {
         stage.replace(button(width: 180, height: 60, on_click: |event| {
@@ -530,9 +530,9 @@ fn portable_host_runs_story_with_real_frames_input_refusal_suspend_and_close() {
         VmLimits::default(),
     )
     .unwrap();
-    let mut story = StoryRuntime::new(driver, None);
+    let mut story = driver;
     settle(&mut story, 0);
-    let (bridge, root) = mount(story.driver().ui());
+    let (bridge, root) = mount(&story);
     let info = SurfaceInfo {
         physical_size: [640, 420],
         scale_factor: 1.,
@@ -568,19 +568,14 @@ fn portable_host_runs_story_with_real_frames_input_refusal_suspend_and_close() {
     let mut events = Vec::new();
     view.poll(&mut backend, &mut events, 8).unwrap();
     assert_eq!(backend.polls, 0, "idle must not poll the device");
-    let render = |story: &mut StoryRuntime,
+    let render = |story: &mut Game,
                   view: &mut Presentation<crate::session::RecordedProjection>,
                   backend: &mut Backend,
                   host: &mut Host| {
-        story
-            .driver_mut()
-            .unwrap()
-            .sync(&mut view.bridge, root)
-            .unwrap();
+        story.sync(&mut view.bridge, root).unwrap();
         let result = view
             .render(backend, host, |bridge, id, info| {
-                let Some((source, receipt)) = story.driver().record(bridge, root, id).unwrap()
-                else {
+                let Some((source, receipt)) = story.record(bridge, root, id).unwrap() else {
                     return Ok(None);
                 };
                 let mut build = FrameBuild::new(
@@ -612,43 +607,23 @@ fn portable_host_runs_story_with_real_frames_input_refusal_suspend_and_close() {
             .unwrap();
         if let Some(receipt) = &result.accepted {
             story
-                .driver_mut()
-                .unwrap()
-                .presented(&view.bridge, receipt)
+                .presented_frame(&view.bridge, receipt, None, 0)
                 .unwrap();
         }
         result
     };
-    let click = |story: &mut StoryRuntime,
-                 view: &mut Presentation<crate::session::RecordedProjection>| {
+    let click = |story: &mut Game, view: &mut Presentation<crate::session::RecordedProjection>| {
         for kind in ["move", "down", "up"] {
             story
-                .driver_mut()
-                .unwrap()
                 .handle_pointer(&mut view.bridge, mouse(kind, (50., 30.)))
                 .unwrap();
         }
         story.wake_input();
         settle(story, 0);
-        story
-            .driver_mut()
-            .unwrap()
-            .sync(&mut view.bridge, root)
-            .unwrap();
+        story.sync(&mut view.bridge, root).unwrap();
     };
     click(&mut story, &mut view);
-    assert_eq!(
-        story
-            .driver()
-            .adapter()
-            .stage()
-            .nodes()
-            .next()
-            .unwrap()
-            .props
-            .x,
-        0.
-    );
+    assert_eq!(story.session.stage().nodes().next().unwrap().props.x, 0.);
     assert!(
         render(&mut story, &mut view, &mut backend, &mut host)
             .accepted
@@ -674,36 +649,10 @@ fn portable_host_runs_story_with_real_frames_input_refusal_suspend_and_close() {
     .unwrap();
     view.invalidate();
     click(&mut story, &mut view);
-    assert_eq!(
-        story
-            .driver()
-            .adapter()
-            .stage()
-            .nodes()
-            .next()
-            .unwrap()
-            .props
-            .x,
-        10.
-    );
+    assert_eq!(story.session.stage().nodes().next().unwrap().props.x, 10.);
     settle(&mut story, 250_000_000);
-    story
-        .driver_mut()
-        .unwrap()
-        .sync(&mut view.bridge, root)
-        .unwrap();
-    assert_eq!(
-        story
-            .driver()
-            .adapter()
-            .stage()
-            .nodes()
-            .next()
-            .unwrap()
-            .props
-            .y,
-        25.
-    );
+    story.sync(&mut view.bridge, root).unwrap();
+    assert_eq!(story.session.stage().nodes().next().unwrap().props.y, 25.);
     view.invalidate();
     let pressured = render(&mut story, &mut view, &mut backend, &mut host);
     assert!(pressured.accepted.is_none() && pressured.refused.is_none());
@@ -791,7 +740,7 @@ fn portable_host_runs_story_with_real_frames_input_refusal_suspend_and_close() {
     story.suspend(250_000_000).unwrap();
     view.suspend();
     backend.suspend();
-    story.driver_mut().unwrap().clear_presented().unwrap();
+    story.clear_presented().unwrap();
     assert!(!story.needs_tick());
     story
         .tick(SliceBudget::default(), || panic!("suspended host sleeps"))
@@ -809,23 +758,8 @@ fn portable_host_runs_story_with_real_frames_input_refusal_suspend_and_close() {
     backend.configure(resumed).unwrap();
     story.resume(10_250_000_000);
     settle(&mut story, 10_250_000_000);
-    story
-        .driver_mut()
-        .unwrap()
-        .sync(&mut view.bridge, root)
-        .unwrap();
-    assert_eq!(
-        story
-            .driver()
-            .adapter()
-            .stage()
-            .nodes()
-            .next()
-            .unwrap()
-            .props
-            .y,
-        25.
-    );
+    story.sync(&mut view.bridge, root).unwrap();
+    assert_eq!(story.session.stage().nodes().next().unwrap().props.y, 25.);
     assert!(
         backend
             .inner
@@ -839,12 +773,8 @@ fn portable_host_runs_story_with_real_frames_input_refusal_suspend_and_close() {
             .is_some()
     );
     settle(&mut story, 11_000_000_000);
-    story
-        .driver_mut()
-        .unwrap()
-        .sync(&mut view.bridge, root)
-        .unwrap();
-    let node = story.driver().adapter().stage().nodes().next().unwrap();
+    story.sync(&mut view.bridge, root).unwrap();
+    let node = story.session.stage().nodes().next().unwrap();
     assert_eq!(node.props.y, 100.);
     assert!(!node.props.enabled);
 

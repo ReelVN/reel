@@ -45,12 +45,12 @@ fn native_page_workers_are_registered_without_author_exports() {
     }
 }
 
-fn click(vm: &mut SessionVm, session: &mut Session, label: &str) {
+fn click(vm: &mut Session, label: &str) {
     let id = stage_driver::button(vm, label);
-    assert!(vm.click(session, id).unwrap());
-    drive(vm, session, false);
+    assert!(vm.click(id).unwrap());
+    drive(vm, false);
 }
-fn text_id(vm: &SessionVm, label: &str) -> reel_ui::stage::NodeId {
+fn text_id(vm: &Session, label: &str) -> reel_ui::stage::NodeId {
     vm.stage()
         .nodes()
         .find(|n| n.kind == NodeKind::Text(label.into()))
@@ -72,8 +72,8 @@ fn manual_tab_focus_defers_page_construction_until_selection() {
         let tabs = tab_bar(value: bind(pages.value), items: items, activation: "manual");
         stage.replace(column { tabs; pages; });
     }"#;
-    let (mut session, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut session, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     let (node, revision) = vm
         .stage()
         .nodes()
@@ -97,23 +97,20 @@ fn manual_tab_focus_defers_page_construction_until_selection() {
             },
         })]
     };
-    vm.interactions(&mut session, &feedback(true)).unwrap();
+    vm.interactions(&feedback(true)).unwrap();
     assert!(vm.stage().nodes().all(|node| !matches!(
         &node.kind,
         NodeKind::Text(label) if label.as_ref() == "Second page"
     )));
 
-    vm.interactions(&mut session, &feedback(false)).unwrap();
-    vm.change(
-        &mut session,
-        &NodeChange {
-            node,
-            value: ControlValue::Selection(revision),
-            range: None,
-        },
-    )
+    vm.interactions(&feedback(false)).unwrap();
+    vm.change(&NodeChange {
+        node,
+        value: ControlValue::Selection(revision),
+        range: None,
+    })
     .unwrap();
-    drive(&mut vm, &mut session, true);
+    drive(&mut vm, true);
     text_id(&vm, "Second page");
 }
 
@@ -136,8 +133,8 @@ fn latest_page_selection_commits_after_shared_construction() {
         if settings.page != "three" { throw "stale selection replaced the current page"; }
     }"#;
 
-    let (mut session, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut session, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     assert!(vm.task().is_none());
     text_id(&vm, "Three");
 }
@@ -160,8 +157,8 @@ fn pages_retain_binding_identity_and_inactive_eviction() {
             button("check",on_click:|| {if data.count!=3 {throw "build count";} if cached("two")==null {throw "missing second";}});
         });
     }"#;
-    let (mut session, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut session, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     assert!(vm.stage_ready());
     assert!(
         !vm.stage()
@@ -169,19 +166,19 @@ fn pages_retain_binding_identity_and_inactive_eviction() {
             .any(|n| n.kind == NodeKind::Text("two".into()))
     );
     let first = text_id(&vm, "one");
-    click(&mut vm, &mut session, "two");
+    click(&mut vm, "two");
     let second = text_id(&vm, "two");
-    click(&mut vm, &mut session, "one");
+    click(&mut vm, "one");
     assert_eq!(text_id(&vm, "one"), first);
     assert_eq!(text_id(&vm, "two"), second);
-    click(&mut vm, &mut session, "hide");
+    click(&mut vm, "hide");
     assert!(!vm.stage().node(first).unwrap().props.visible);
-    drive(&mut vm, &mut session, true);
-    click(&mut vm, &mut session, "evict");
+    drive(&mut vm, true);
+    click(&mut vm, "evict");
     assert!(vm.stage().node(second).is_none());
-    click(&mut vm, &mut session, "two");
+    click(&mut vm, "two");
     assert_ne!(text_id(&vm, "two"), second);
-    click(&mut vm, &mut session, "check");
+    click(&mut vm, "check");
 }
 
 #[test]
@@ -222,8 +219,8 @@ fn ensure_shares_task_retry_failure_cancel_and_consumer_cancellation() {
         if !rejected {throw "selected eviction accepted";}
     }"#;
 
-    let (mut s, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut s, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     assert_eq!(
         vm.stage()
             .nodes()
@@ -244,8 +241,8 @@ fn tabs_have_independent_groups_and_observable_custom_content() {
         let second=tab_bar(value:bind(data.key),items:options,orientation:"vertical",activation:"manual");
         stage.replace(column {first;second;button("select",on_click:|| {data.key="two";});button("label",on_click:|| {data.label="Changed";});});
     }"#;
-    let (mut s, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut s, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     let groups = vm
         .stage()
         .nodes()
@@ -266,7 +263,7 @@ fn tabs_have_independent_groups_and_observable_custom_content() {
         vm.stage().node(text_id(&vm, "One")).unwrap().props.opacity,
         1.
     );
-    click(&mut vm, &mut s, "select");
+    click(&mut vm, "select");
     assert_eq!(
         vm.stage().node(text_id(&vm, "One")).unwrap().props.opacity,
         0.25
@@ -275,7 +272,7 @@ fn tabs_have_independent_groups_and_observable_custom_content() {
         vm.stage().node(text_id(&vm, "Two")).unwrap().props.opacity,
         1.
     );
-    click(&mut vm, &mut s, "label");
+    click(&mut vm, "label");
     assert_eq!(
         vm.stage()
             .node(text_id(&vm, "Changed"))
@@ -284,7 +281,7 @@ fn tabs_have_independent_groups_and_observable_custom_content() {
             .opacity,
         0.25
     );
-    drive(&mut vm, &mut s, true);
+    drive(&mut vm, true);
     assert_eq!(
         vm.stage()
             .nodes()
@@ -314,8 +311,8 @@ fn tab_selection_callback_can_prepare_a_page_before_committing_the_key() {
         stage.replace(column {bar;pages;button("ready",on_click:|| ready.resolve());});
     }"#;
 
-    let (mut session, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut session, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     let (node, revision) = vm
         .stage()
         .nodes()
@@ -328,16 +325,13 @@ fn tab_selection_callback_can_prepare_a_page_before_committing_the_key() {
             _ => None,
         })
         .unwrap();
-    vm.change(
-        &mut session,
-        &NodeChange {
-            node,
-            value: ControlValue::Selection(revision),
-            range: None,
-        },
-    )
+    vm.change(&NodeChange {
+        node,
+        value: ControlValue::Selection(revision),
+        range: None,
+    })
     .unwrap();
-    drive(&mut vm, &mut session, true);
+    drive(&mut vm, true);
     assert!(matches!(
         vm.stage().node(node).unwrap().kind,
         NodeKind::Radio {
@@ -345,7 +339,7 @@ fn tab_selection_callback_can_prepare_a_page_before_committing_the_key() {
             ..
         }
     ));
-    click(&mut vm, &mut session, "ready");
+    click(&mut vm, "ready");
     assert!(matches!(
         vm.stage().node(node).unwrap().kind,
         NodeKind::Radio { selected: true, .. }
@@ -361,8 +355,8 @@ fn selecting_a_large_tab_bar_publishes_only_the_two_changed_item_records() {
         let bar=tab_bar(value:bind(data.key),items:items,build:|item| {count.built+=1;text(item.label)});
         stage.replace(column {bar;button("select",on_click:|| {data.key=197;if count.built!=384 {throw "rebuilt content";}});});
     }"#;
-    let (mut s, mut vm) = prepared(code, true);
-    drive(&mut vm, &mut s, true);
+    let mut vm = prepared(code, true);
+    drive(&mut vm, true);
     let bar = vm
         .stage()
         .nodes()
@@ -389,7 +383,7 @@ fn selecting_a_large_tab_bar_publishes_only_the_two_changed_item_records() {
         .filter(|n| matches!(n.kind, NodeKind::Text(_)))
         .map(|n| n.id)
         .collect::<Vec<_>>();
-    click(&mut vm, &mut s, "select");
+    click(&mut vm, "select");
     for (i, (fields, version)) in records.into_iter().enumerate() {
         assert_eq!(
             vm.vm.heap().info(fields).unwrap().content_version != version,
@@ -423,8 +417,8 @@ fn factories_reject_external_waits_and_stack_retirement_settles_producers() {
         if !caught || pending.pending {throw "owner cancellation did not settle";}
     }"#;
 
-    let (mut s, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut s, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     assert!(vm.stage_ready());
     assert!(vm.scheduler.callbacks().is_empty());
 }
@@ -443,12 +437,12 @@ fn task_admission_failure_leaves_ensure_retryable() {
         let node=await retry;
         if pages.get("page")!=node || retry.pending {throw "failed admission poisoned cache";}
     }"#;
-    let mut s = session();
+    let s = session();
     let story = source::compile_story(code, "admission", 1, "opening").unwrap();
     let initializer = story.initializer;
     let entry = story.entry;
-    let mut vm = SessionVm::load_story(
-        &s,
+    let mut vm = Session::load_story(
+        s,
         story,
         VmLimits {
             max_tasks: 2,
@@ -456,10 +450,10 @@ fn task_admission_failure_leaves_ensure_retryable() {
         },
     )
     .unwrap();
-    vm.start(&s, initializer).unwrap();
-    drive(&mut vm, &mut s, true);
-    vm.start(&s, entry).unwrap();
-    drive(&mut vm, &mut s, true);
+    vm.start(initializer).unwrap();
+    drive(&mut vm, true);
+    vm.start(entry).unwrap();
+    drive(&mut vm, true);
     assert!(
         vm.stage()
             .nodes()
@@ -475,21 +469,21 @@ fn page_factory_continuation_survives_gc() {
             text(f"computed {total}")
         }}]));
     }"#;
-    let (mut s, mut vm) = prepared(code, true);
+    let mut vm = prepared(code, true);
     let mut found = false;
     for _ in 0..10_000 {
-        match next(&mut vm, &mut s) {
+        match next(&mut vm) {
             RunOutcome::HostCall(t) => {
                 let producer = native_symbol(&vm, t) == "reel::page_stack::produce"
                     && t.input == NativeInput::Entry;
-                vm.dispatch(&mut s, t, "en", NativeBudget::RetryMinimum(8))
+                vm.dispatch(&mut None, t, "en", NativeBudget::RetryMinimum(8))
                     .unwrap();
                 if producer {
                     found = true;
                     break;
                 }
             }
-            RunOutcome::Returned(_) => vm.discard_delivery(&mut s).unwrap(),
+            RunOutcome::Returned(_) => vm.discard_delivery().unwrap(),
             RunOutcome::Fault(id) => panic!("{:?}", vm.vm.delivery_fault(id).unwrap()),
             _ => {}
         }
@@ -500,7 +494,7 @@ fn page_factory_continuation_survives_gc() {
         "the selected page is still being constructed"
     );
     collect(&mut vm);
-    drive(&mut vm, &mut s, true);
+    drive(&mut vm, true);
     assert!(vm.stage_ready());
     assert!(
         vm.stage()
@@ -511,13 +505,13 @@ fn page_factory_continuation_survives_gc() {
 
 #[test]
 fn copied_specs_reject_structural_mutation_between_native_slices() {
-    let (mut s, mut vm) = prepared(
+    let mut vm = prepared(
         r#"fn opening(){let _=page_stack(items:[{key:1,build:|| text("one")},{key:2,build:|| text("two")}]);}"#,
         false,
     );
     let mut changed = false;
     for _ in 0..10_000 {
-        match next(&mut vm, &mut s) {
+        match next(&mut vm) {
             RunOutcome::HostCall(t) => {
                 let page = native_symbol(&vm, t) == "reel::page_stack";
                 if page && t.continuation.is_some_and(|c| c.stage == 0) {
@@ -525,21 +519,21 @@ fn copied_specs_reject_structural_mutation_between_native_slices() {
                     let item = vm.vm.heap().sequence_get(source, 0).unwrap();
                     vm.vm.heap_mut().array_push(source, item).unwrap();
                     assert!(matches!(
-                        vm.dispatch(&mut s, t, "en", NativeBudget::Exact(1)),
+                        vm.dispatch(&mut None, t, "en", NativeBudget::Exact(1)),
                         Err(AdapterError::Heap(HeapError::ConcurrentModification))
                     ));
                     changed = true;
                     break;
                 }
-                vm.dispatch(&mut s, t, "en", NativeBudget::RetryMinimum(8))
+                vm.dispatch(&mut None, t, "en", NativeBudget::RetryMinimum(8))
                     .unwrap();
             }
-            RunOutcome::Returned(_) => vm.discard_delivery(&mut s).unwrap(),
+            RunOutcome::Returned(_) => vm.discard_delivery().unwrap(),
             other => panic!("unexpected {other:?}"),
         }
     }
     assert!(changed);
-    vm.revoke(&mut s).unwrap();
+    vm.revoke(&mut None).unwrap();
 }
 
 #[test]
@@ -559,8 +553,8 @@ fn common_page_properties_overrides_and_interaction_use_the_declared_prefix() {
         pages.x=42;tabs.y=63;
         narrator("ordinary",history:false);
     }"#;
-    let (mut s, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut s, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     let page = vm
         .stage()
         .nodes()
@@ -582,13 +576,14 @@ fn common_page_properties_overrides_and_interaction_use_the_declared_prefix() {
     );
     assert!(!vm.stage().node(page).unwrap().props.visible);
     assert!(!vm.stage().node(tab).unwrap().props.visible);
-    drive(&mut vm, &mut s, true);
-    let interaction = s.view().interaction.unwrap().id();
+    drive(&mut vm, true);
+    let interaction = vm.reading.view().interaction.unwrap().id();
     for _ in 0..2 {
-        s.handle_local_input(s.root_owner(), InputAction::Advance(interaction))
+        vm.reading
+            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(interaction))
             .unwrap();
     }
-    drive(&mut vm, &mut s, true);
+    drive(&mut vm, true);
     let page_props = &vm.stage().node(page).unwrap().props;
     let tab_props = &vm.stage().node(tab).unwrap().props;
     assert_eq!(
@@ -613,7 +608,7 @@ fn common_page_properties_overrides_and_interaction_use_the_declared_prefix() {
             )
             .unwrap();
     }
-    vm.sync_stage(&s).unwrap();
+    vm.sync_stage().unwrap();
     assert_eq!(vm.stage().node(page).unwrap().props.opacity, 0.45);
     assert_eq!(vm.stage().node(tab).unwrap().props.opacity, 0.45);
     assert_eq!(vm.stage().node(page).unwrap().props.x, 42.);
@@ -640,15 +635,15 @@ fn object_page_keys_support_lookup_ensure_and_selection() {
         for key in [third,first,second] {await pages.ensure(key);}
     }"#;
 
-    let (mut s, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut s, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     let ids = [
         text_id(&vm, "first"),
         text_id(&vm, "second"),
         text_id(&vm, "third"),
     ];
-    drive(&mut vm, &mut s, true);
-    click(&mut vm, &mut s, "verify");
+    drive(&mut vm, true);
+    click(&mut vm, "verify");
     assert_eq!(
         ids,
         [
@@ -680,8 +675,8 @@ fn tab_content_uses_the_same_native_control_for_feedback_appearance_and_gc() {
         });});
     }"#;
 
-    let (mut s, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut s, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     let control = vm
         .stage()
         .nodes()
@@ -691,7 +686,7 @@ fn tab_content_uses_the_same_native_control_for_feedback_appearance_and_gc() {
     let marker = text_id(&vm, "marker 0");
     assert!(!vm.stage().node(marker).unwrap().props.visible);
     collect(&mut vm);
-    drive(&mut vm, &mut s, true);
+    drive(&mut vm, true);
     assert!(!vm.stage().node(marker).unwrap().props.visible);
     vm.stage
         .interaction(
@@ -707,11 +702,11 @@ fn tab_content_uses_the_same_native_control_for_feedback_appearance_and_gc() {
             },
         )
         .unwrap();
-    drive(&mut vm, &mut s, true);
+    drive(&mut vm, true);
     assert_eq!(vm.stage().node(control).unwrap().props.opacity, 0.6);
     assert!(vm.stage().node(marker).unwrap().props.visible);
     assert_eq!(vm.stage().node(marker).unwrap().props.opacity, 1.);
-    click(&mut vm, &mut s, "identity");
+    click(&mut vm, "identity");
 }
 
 #[test]
@@ -741,10 +736,10 @@ fn failed_tab_factories_retire_exposed_controls_without_restarting() {
         }
     }"#;
 
-    let (mut s, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut s, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     collect(&mut vm);
-    vm.sync_stage(&s).unwrap();
+    vm.sync_stage().unwrap();
     assert!(
         !vm.stage()
             .nodes()
@@ -760,10 +755,10 @@ fn evicting_the_previous_projection_after_selection_does_not_leave_a_retired_wra
             pages.value="two";if !pages.evict("one") {throw "previous page was not cached";}
         });});
     }"#;
-    let (mut s, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut s, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     let old = text_id(&vm, "one");
-    click(&mut vm, &mut s, "switch");
+    click(&mut vm, "switch");
     assert!(vm.stage().node(old).is_none());
     assert!(vm.stage().node(text_id(&vm, "two")).is_some());
     assert!(vm.stage_ready());

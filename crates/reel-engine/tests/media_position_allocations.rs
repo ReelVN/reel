@@ -2,10 +2,11 @@
 #[path = "support/allocations.rs"]
 mod allocations;
 
+use reel_engine::aside::{Step, Progress};
 use allocations::drive;
 use reel_engine::{
-    Epoch, InputAction, Session, SessionId,
-    aside::{self, NativeBudget, SessionVm, VmLimits},
+    Epoch, InputAction, Reading, SessionId,
+    aside::{self, Session, VmLimits},
     audio::{AudioGroup, AudioRequest},
     media::{MediaBackend, MediaCommand, MediaCompletion, MediaId, MediaRetirement},
 };
@@ -63,17 +64,16 @@ fn initially_paused_activities_have_no_per_sample_allocation() {
         clock(interval:0.01,paused:true);
         narrator("paused");
     }"#;
-    let mut session = Session::new(SessionId(2), Epoch(1)).unwrap();
+    let session = Reading::new(SessionId(2), Epoch(1)).unwrap();
     let story = aside::source::compile_story(source, "paused_cost", 1, "opening").unwrap();
-    let mut vm = SessionVm::load(&session, story.program, VmLimits::default()).unwrap();
-    for entry in [story.initializer, story.entry] {
-        vm.start(&session, entry).unwrap();
-        drive(&mut vm, &mut session, NativeBudget::Exact(1024));
-    }
+    let mut vm = Session::open(session, story, VmLimits::default()).unwrap();
+    drive(&mut vm, &mut None);
     let before = vm.vm().heap().stats().chunk_allocations;
     let region = Region::new(GLOBAL);
     for i in 1..=120 {
-        assert!(!vm.advance_time(&session, i as f64, 1024).unwrap().pending);
+        assert!(
+            !matches!(vm.step(Step::Time {seconds:i as f64,work:1024},||0).unwrap(), Progress::Time(p) if p.pending)
+        );
     }
     let measured = region.change();
     let chunks = vm.vm().heap().stats().chunk_allocations - before;
@@ -110,16 +110,13 @@ fn measure_observers(consumers: usize, kind: &str, read: &str, expected: f64) ->
         }}"#
     );
     let position = Rc::new(Cell::new(0.));
-    let mut session = Session::new(SessionId(1), Epoch(1)).unwrap();
+    let session = Reading::new(SessionId(1), Epoch(1)).unwrap();
     let story = aside::source::compile_story(&source, "media_allocations", 1, "opening").unwrap();
-    let mut vm = SessionVm::load(&session, story.program, VmLimits::default()).unwrap();
-    vm.set_media(Box::new(Host(position.clone()))).unwrap();
-    for entry in [story.initializer, story.entry] {
-        vm.start(&session, entry).unwrap();
-        drive(&mut vm, &mut session, NativeBudget::Exact(1024));
-    }
+    let mut vm = Session::open(session, story, VmLimits::default()).unwrap();
+    let mut devices: reel_engine::media::MediaOutput = Some(Box::new(Host(position.clone())));
+    drive(&mut vm, &mut devices);
     for tick in 1..=16 {
-        sample(&mut vm, &mut session, &position, tick);
+        sample(&mut vm, &mut devices, &position, tick);
     }
     let heap = vm.vm().heap().stats();
     let region = Region::new(GLOBAL);
@@ -127,7 +124,7 @@ fn measure_observers(consumers: usize, kind: &str, read: &str, expected: f64) ->
     let mut sample_allocations = 0;
     let mut sample_reallocations = 0;
     for tick in 17..=136 {
-        let (allocations, reallocations) = sample(&mut vm, &mut session, &position, tick);
+        let (allocations, reallocations) = sample(&mut vm, &mut devices, &position, tick);
         sample_allocations += allocations;
         sample_reallocations += reallocations;
     }
@@ -190,23 +187,25 @@ fn media_position_sampling_and_observer_cost() {
         }}"#
         );
         let position = Rc::new(Cell::new(0.));
-        let mut session = Session::new(SessionId(1), Epoch(1)).unwrap();
+        let session = Reading::new(SessionId(1), Epoch(1)).unwrap();
         let story = aside::source::compile_story(&source, "media_seek", 1, "opening").unwrap();
-        let mut vm = SessionVm::load(&session, story.program, VmLimits::default()).unwrap();
-        vm.set_media(Box::new(Host(position))).unwrap();
-        for entry in [story.initializer, story.entry] {
-            vm.start(&session, entry).unwrap();
-            drive(&mut vm, &mut session, NativeBudget::Exact(1024));
-        }
-        let id = session.view().interaction.unwrap().id();
+        let mut vm = Session::open(session, story, VmLimits::default()).unwrap();
+        let mut devices: reel_engine::media::MediaOutput = Some(Box::new(Host(position)));
+        drive(&mut vm, &mut devices);
+        let id = vm.reader().view().interaction.unwrap().id();
         for _ in 0..2 {
-            session
-                .handle_local_input(session.root_owner(), InputAction::Advance(id))
-                .unwrap();
+            vm.step(
+                reel_engine::aside::Step::Read {
+                    owner: vm.reader().root_owner(),
+                    action: InputAction::Advance(id),
+                },
+                || 0,
+            )
+            .unwrap();
         }
         let region = Region::new(GLOBAL);
         let started = Instant::now();
-        drive(&mut vm, &mut session, NativeBudget::Exact(1024));
+        drive(&mut vm, &mut devices);
         let elapsed = started.elapsed();
         let measured = region.change();
         eprintln!(
@@ -214,22 +213,29 @@ fn media_position_sampling_and_observer_cost() {
             measured.allocations, measured.reallocations
         );
         assert!(
-            matches!(session.view().interaction,Some(reel_engine::InteractionView::Dialogue(d)) if d.text()=="done")
+            matches!(vm.reader().view().interaction,Some(reel_engine::InteractionView::Dialogue(d)) if d.text()=="done")
         );
     }
 }
 fn sample(
-    vm: &mut SessionVm,
-    session: &mut Session,
+    vm: &mut Session,
+    devices: &mut reel_engine::media::MediaOutput,
     position: &Cell<f64>,
     tick: u32,
 ) -> (usize, usize) {
     let time = f64::from(tick) / 60.;
     position.set(time);
     let region = Region::new(GLOBAL);
-    vm.maintain_media().unwrap();
-    vm.advance_time(session, time, 1024).unwrap();
+    vm.maintain_media(devices).unwrap();
+    vm.step(
+        Step::Time {
+            seconds: time,
+            work: 1024,
+        },
+        || 0,
+    )
+    .unwrap();
     let publish = region.change();
-    drive(vm, session, NativeBudget::Exact(1024));
+    drive(vm, devices);
     (publish.allocations, publish.reallocations)
 }

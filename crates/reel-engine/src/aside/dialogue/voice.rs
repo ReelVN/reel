@@ -1,5 +1,6 @@
+use crate::media::MediaOutput;
 use crate::{
-    aside::{AdapterError, HostTicket, NativeDispatch, SessionVm, media, text},
+    aside::{AdapterError, HostTicket, NativeDispatch, Session, media, text},
     audio::{AudioGroup, AudioRate, AudioRequest},
 };
 use arrayvec::ArrayVec;
@@ -80,22 +81,24 @@ fn track_input(
     })
 }
 
-impl SessionVm {
+impl Session {
     pub(in crate::aside) fn replay_dialogue_voice(
         &mut self,
+        devices: &mut MediaOutput,
         ticket: HostTicket,
     ) -> Result<NativeDispatch, AdapterError> {
         let args = self.vm.host_arguments(ticket)?;
         let requests = voice_input(self.vm.heap(), args[0], Value::int(1))?;
         let owner = self.activity_owner(ticket.task, args[1])?;
         let work = 1 + requests.len() as u32;
-        self.set_dialogue_voices(ticket.task, owner, requests)?;
+        self.set_dialogue_voices(devices, ticket.task, owner, requests)?;
         self.respond_ready(ticket, Value::NULL)?;
         Ok(NativeDispatch::Ready { work })
     }
 
     pub(in crate::aside) fn set_dialogue_voices(
         &mut self,
+        devices: &mut MediaOutput,
         task: TaskId,
         owner: Value,
         requests: VoiceRequests,
@@ -110,18 +113,18 @@ impl SessionVm {
             return Ok(());
         }
         for index in 0..count {
-            self.stop_dialogue_voice(self.vm.heap().sequence_get(previous, index)?)?;
+            self.stop_dialogue_voice(devices, self.vm.heap().sequence_get(previous, index)?)?;
         }
         let mut handles = ArrayVec::<_, TRACK_LIMIT>::new();
         let result = (|| {
             for request in requests {
-                handles.push(self.start_dialogue_voice(task, owner, request)?);
+                handles.push(self.start_dialogue_voice(devices, task, owner, request)?);
             }
             self.publish_dialogue_voices(&handles)
         })();
         if result.is_err() {
             for handle in handles {
-                let _ = self.stop_dialogue_voice(handle);
+                let _ = self.stop_dialogue_voice(devices, handle);
             }
         }
         result

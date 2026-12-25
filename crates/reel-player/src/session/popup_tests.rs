@@ -1,7 +1,8 @@
 //! Real author callbacks use the same accepted frames in floating stage layers.
+use reel_ui::kurbo::Rect;
 use super::tests::{mount_with_font, mouse, session};
 use super::*;
-use crate::aside_session::{AsideSessionUi, StoryProgress, StoryState};
+use crate::session::{Game, Progress, StoryState};
 use reel_core::identity::{FrameId, SurfaceEpoch};
 use reel_engine::aside::{SliceBudget, VmLimits, source};
 use reel_ui::{
@@ -25,10 +26,10 @@ fn compile(code: &str, encoded: bool) -> source::CompiledStory {
     }
     compiled
 }
-fn story(code: &str, encoded: bool) -> AsideSessionUi {
+fn story(code: &str, encoded: bool) -> Game {
     let compiled = compile(code, encoded);
     let assets = crate::assets::tests::prepared_effect_assets(&compiled.effects);
-    AsideSessionUi::from_compiled(
+    Game::from_compiled(
         session(),
         compiled,
         "en",
@@ -57,7 +58,7 @@ fn bounds(frame: &RecordedSource, widget: WidgetId) -> Rect {
         .transform_rect_bbox(geometry.size.to_rect())
 }
 fn button_point(
-    driver: &AsideSessionUi,
+    driver: &Game,
     bridge: &PresentationBridge,
     root: WidgetId,
     frame: &RecordedSource,
@@ -67,16 +68,12 @@ fn button_point(
         driver,
         |kind| matches!(kind,NodeKind::Button { label: Some(text),..} if text == label),
     );
-    bounds(
-        frame,
-        SessionUi::projected_node(bridge, root, node).unwrap(),
-    )
-    .center()
+    bounds(frame, Game::projected_node(bridge, root, node).unwrap()).center()
 }
-fn drive(driver: &mut AsideSessionUi) {
+fn drive(driver: &mut Game) {
     for _ in 0..10_000 {
         let progress = driver
-            .tick(
+            .run_script(
                 SliceBudget {
                     instructions: 3,
                     ..Default::default()
@@ -85,26 +82,22 @@ fn drive(driver: &mut AsideSessionUi) {
                 || 0,
             )
             .unwrap();
-        assert_eq!(driver.state(), StoryState::Running, "{progress:?}");
-        if matches!(
-            progress,
-            StoryProgress::Idle | StoryProgress::Vm(reel_engine::aside::RunOutcome::Waiting(_))
-        ) && !driver.has_runnable_tasks()
-        {
+        assert_eq!(driver.session.state(), StoryState::Running, "{progress:?}");
+        if matches!(progress, Progress::Idle | Progress::Waiting) && !driver.has_runnable_tasks() {
             return;
         }
     }
     panic!("popup callback did not settle");
 }
 fn present(
-    driver: &mut AsideSessionUi,
+    driver: &mut Game,
     bridge: &mut PresentationBridge,
     root: WidgetId,
     frame: u64,
 ) -> RecordedSource {
     driver.sync(bridge, root).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while driver.ui().images_pending() {
+    while driver.images_pending() {
         assert!(
             std::time::Instant::now() < deadline,
             "prepared source effects did not become ready"
@@ -124,10 +117,10 @@ fn present(
         )),
         NoticeResult::Accepted
     );
-    driver.presented(bridge, &receipt).unwrap();
+    driver.presented_frame(bridge, &receipt, None, 0).unwrap();
     recording
 }
-fn mount(driver: &AsideSessionUi, canvas: bool) -> (PresentationBridge, WidgetId) {
+fn mount(driver: &Game, canvas: bool) -> (PresentationBridge, WidgetId) {
     let font = Some(reel_ui::peniko::Blob::new(Arc::new(
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -136,7 +129,7 @@ fn mount(driver: &AsideSessionUi, canvas: bool) -> (PresentationBridge, WidgetId
         .to_vec(),
     )));
     if !canvas {
-        return mount_with_font(driver.ui(), font);
+        return mount_with_font(&driver, font);
     }
     let widget = driver.widget().prepare();
     let id = widget.id();
@@ -167,9 +160,9 @@ fn mount(driver: &AsideSessionUi, canvas: bool) -> (PresentationBridge, WidgetId
         id,
     )
 }
-fn counter(driver: &AsideSessionUi) -> String {
+fn counter(driver: &Game) -> String {
     driver
-        .adapter()
+        .session
         .stage()
         .nodes()
         .find_map(|node| match &node.kind {
@@ -178,16 +171,16 @@ fn counter(driver: &AsideSessionUi) -> String {
         })
         .unwrap()
 }
-fn node(driver: &AsideSessionUi, predicate: impl Fn(&NodeKind) -> bool) -> NodeId {
+fn node(driver: &Game, predicate: impl Fn(&NodeKind) -> bool) -> NodeId {
     driver
-        .adapter()
+        .session
         .stage()
         .nodes()
         .find(|n| predicate(&n.kind))
         .unwrap()
         .id
 }
-fn click(driver: &mut AsideSessionUi, bridge: &mut PresentationBridge, point: Point) {
+fn click(driver: &mut Game, bridge: &mut PresentationBridge, point: Point) {
     for kind in ["move", "down", "up"] {
         driver
             .handle_pointer(bridge, mouse(kind, (point.x, point.y)))
@@ -218,16 +211,15 @@ fn source_and_asb_inline_text_fragments_preserve_edge_space_advance() {
 
         let mut driver = story(SOURCE, false);
         drive(&mut driver);
-        let (mut bridge, root) = mount_with_font(driver.ui(), Some(font.clone()));
+        let (mut bridge, root) = mount_with_font(&driver, Some(font.clone()));
         let frame = present(&mut driver, &mut bridge, root, 1);
-        let base = SessionUi::stage_widget(&bridge, root).unwrap();
+        let base = Game::stage_widget(&bridge, root).unwrap();
         let geometry = |value: &str| {
             let text = node(
                 &driver,
                 |kind| matches!(kind, NodeKind::Text(text) if text.as_ref() == value),
             );
             driver
-                .ui()
                 .read_geometry(
                     &bridge,
                     &frame,
@@ -343,7 +335,7 @@ fn source_and_asb_nonmodal_hover_popup_preserves_fixed_and_natural_anchors() {
         } else {
             crate::assets::tests::prepared_effect_assets(&compiled.effects)
         };
-        let mut driver = AsideSessionUi::from_compiled(
+        let mut driver = Game::from_compiled(
             session(),
             compiled,
             "en",
@@ -356,14 +348,14 @@ fn source_and_asb_nonmodal_hover_popup_preserves_fixed_and_natural_anchors() {
         let anchor = node(&driver, |kind| matches!(kind, NodeKind::Button { .. }));
         let (mut bridge, root) = mount(&driver, false);
         let first = present(&mut driver, &mut bridge, root, 1);
-        let widget = SessionUi::projected_node(&bridge, root, anchor).unwrap();
+        let widget = Game::projected_node(&bridge, root, anchor).unwrap();
         let original = bounds(&first, widget);
         if fixed {
             assert_eq!(original.size(), reel_ui::kurbo::Size::new(80., 80.));
         }
         let point = original.center();
         let revision = first.geometry().get(widget).unwrap().input_revision;
-        let binding = driver.ui().binding.borrow().buttons[&anchor];
+        let binding = driver.binding.borrow().buttons[&anchor];
         let mut hint_button = None;
         for (index, kind) in ["move", "down", "up"].into_iter().enumerate() {
             driver
@@ -377,7 +369,7 @@ fn source_and_asb_nonmodal_hover_popup_preserves_fixed_and_natural_anchors() {
                 bounds(&frame, widget),
                 frame.geometry().hit_test(point),
                 frame.geometry().get(widget).unwrap().input_revision,
-                driver.ui().binding.borrow().buttons[&anchor]
+                driver.binding.borrow().buttons[&anchor]
             );
             assert_eq!(
                 bounds(&frame, widget),
@@ -389,16 +381,16 @@ fn source_and_asb_nonmodal_hover_popup_preserves_fixed_and_natural_anchors() {
                 frame.geometry().get(widget).unwrap().input_revision,
                 revision
             );
-            assert_eq!(driver.ui().binding.borrow().buttons[&anchor], binding);
+            assert_eq!(driver.binding.borrow().buttons[&anchor], binding);
             let popup = node(&driver, |kind| matches!(kind, NodeKind::Popup(_)));
-            let popup = SessionUi::projected_node(&bridge, root, popup).unwrap();
+            let popup = Game::projected_node(&bridge, root, popup).unwrap();
             assert_eq!(bounds(&frame, popup).y1, original.y0 - 12.);
             if !fixed {
                 let hint = node(
                     &driver,
                     |kind| matches!(kind, NodeKind::Button { label: Some(label), .. } if label == "Hint"),
                 );
-                assert!(driver.ui().binding.borrow().buttons.contains_key(&hint));
+                assert!(driver.binding.borrow().buttons.contains_key(&hint));
                 hint_button = Some(hint);
             }
             assert_eq!(
@@ -424,7 +416,7 @@ fn source_and_asb_nonmodal_hover_popup_preserves_fixed_and_natural_anchors() {
                 frame.geometry().get(widget).unwrap().input_revision,
                 revision
             );
-            assert_eq!(driver.ui().binding.borrow().buttons[&anchor], binding);
+            assert_eq!(driver.binding.borrow().buttons[&anchor], binding);
             assert_eq!(
                 counter(&driver),
                 "counts:1:0:1:true",
@@ -437,10 +429,10 @@ fn source_and_asb_nonmodal_hover_popup_preserves_fixed_and_natural_anchors() {
         drive(&mut driver);
         present(&mut driver, &mut bridge, root, 9);
         assert_eq!(counter(&driver), "counts:1:1:1:false");
-        assert_eq!(SessionUi::physical_stages(&bridge, root).count(), 1);
+        assert_eq!(Game::physical_stages(&bridge, root).count(), 1);
         if let Some(hint) = hint_button {
             assert!(
-                !driver.ui().binding.borrow().buttons.contains_key(&hint),
+                !driver.binding.borrow().buttons.contains_key(&hint),
                 "retired popup buttons release their bindings"
             );
         }
@@ -476,15 +468,15 @@ fn tooltip_follows_hover_and_visible_focus_without_capturing_input() {
     let hint = node(&driver, |kind| matches!(kind, NodeKind::Popup(_)));
     let (mut bridge, root) = mount(&driver, false);
     let first = present(&mut driver, &mut bridge, root, 1);
-    let widget = SessionUi::projected_node(&bridge, root, anchor).unwrap();
-    assert!(SessionUi::projected_node(&bridge, root, hint).is_none());
+    let widget = Game::projected_node(&bridge, root, anchor).unwrap();
+    assert!(Game::projected_node(&bridge, root, hint).is_none());
     let at = bounds(&first, widget).center();
     driver
         .handle_pointer(&mut bridge, mouse("move", (at.x, at.y)))
         .unwrap();
     drive(&mut driver);
     let shown = present(&mut driver, &mut bridge, root, 2);
-    let popup = SessionUi::projected_node(&bridge, root, hint).unwrap();
+    let popup = Game::projected_node(&bridge, root, hint).unwrap();
     assert!(bounds(&shown, popup).contains(at));
     assert_eq!(shown.geometry().hit_test(at), Some(widget));
     for kind in ["down", "up"] {
@@ -499,13 +491,13 @@ fn tooltip_follows_hover_and_visible_focus_without_capturing_input() {
         .unwrap();
     drive(&mut driver);
     present(&mut driver, &mut bridge, root, 3);
-    assert!(SessionUi::projected_node(&bridge, root, hint).is_none());
+    assert!(Game::projected_node(&bridge, root, hint).is_none());
     driver
         .handle_text(&mut bridge, TextEvent::key_down(Key::Named(NamedKey::Tab)))
         .unwrap();
     drive(&mut driver);
     present(&mut driver, &mut bridge, root, 4);
-    assert!(SessionUi::projected_node(&bridge, root, hint).is_some());
+    assert!(Game::projected_node(&bridge, root, hint).is_some());
 }
 
 #[test]
@@ -535,7 +527,7 @@ fn source_and_asb_popups_float_outside_parent_clip_and_route_actual_callbacks() 
         );
         let (mut bridge, root) = mount(&driver, canvas);
         let frame = present(&mut driver, &mut bridge, root, 1);
-        let widget = SessionUi::projected_node(&bridge, root, popup).unwrap();
+        let widget = Game::projected_node(&bridge, root, popup).unwrap();
         let geometry = frame.geometry().get(widget).unwrap();
         let first_bounds = geometry
             .window_transform
@@ -545,7 +537,7 @@ fn source_and_asb_popups_float_outside_parent_clip_and_route_actual_callbacks() 
             first_bounds,
             Rect::new(20. * factor, 74. * factor, 140. * factor, 144. * factor)
         );
-        let base = SessionUi::stage_widget(&bridge, root).unwrap();
+        let base = Game::stage_widget(&bridge, root).unwrap();
         let caption = node(
             &driver,
             |kind| matches!(kind,NodeKind::Text(text) if text.as_ref()=="AAA"),
@@ -555,7 +547,6 @@ fn source_and_asb_popups_float_outside_parent_clip_and_route_actual_callbacks() 
             |kind| matches!(kind,NodeKind::Button{label:Some(text),..} if text=="trigger"),
         );
         let queried = driver
-            .ui()
             .read_geometry(
                 &bridge,
                 &frame,
@@ -582,7 +573,7 @@ fn source_and_asb_popups_float_outside_parent_clip_and_route_actual_callbacks() 
         assert_eq!(caret[0], text_end[0]);
         assert_eq!(caret[1] + caret[3], text_end[1]);
         assert!(caret[3] > 0. && caret[2] == 0.);
-        let content = SessionUi::transition_target(&bridge, root, None).unwrap();
+        let content = Game::transition_target(&bridge, root, None).unwrap();
         let range = |id| {
             frame
                 .plan()
@@ -641,11 +632,11 @@ fn source_and_asb_popups_float_outside_parent_clip_and_route_actual_callbacks() 
                 .is_none(),
             "portal content has one physical owner"
         );
-        let gate = SessionUi::transition_target(&bridge, root, Some(anchor)).unwrap();
+        let gate = Game::transition_target(&bridge, root, Some(anchor)).unwrap();
         bridge.set_input_gates(&[gate]).unwrap();
         let target = frame
             .geometry()
-            .get(SessionUi::projected_node(&bridge, root, option).unwrap())
+            .get(Game::projected_node(&bridge, root, option).unwrap())
             .unwrap();
         click(
             &mut driver,
@@ -675,8 +666,8 @@ fn source_and_asb_popups_float_outside_parent_clip_and_route_actual_callbacks() 
         click(&mut driver, &mut bridge, Point::new(630., 410.));
         present(&mut driver, &mut bridge, root, 4);
         assert_eq!(counter(&driver), "counts:1:1");
-        assert!(SessionUi::projected_node(&bridge, root, popup).is_none());
-        assert_eq!(SessionUi::physical_stages(&bridge, root).count(), 1);
+        assert!(Game::projected_node(&bridge, root, popup).is_none());
+        assert_eq!(Game::physical_stages(&bridge, root).count(), 1);
         assert!(
             second.geometry().get(widget).is_some(),
             "accepted frame keeps immutable popup geometry after retirement"
@@ -721,7 +712,7 @@ fn source_and_asb_nested_popups_and_internal_modals_share_the_active_input_scope
         .unwrap()
         .popup_layers[0]
         .node;
-    let gate = SessionUi::transition_target(&bridge, root, Some(outer)).unwrap();
+    let gate = Game::transition_target(&bridge, root, Some(outer)).unwrap();
     bridge.set_input_gates(&[gate]).unwrap();
     let nested = button_point(&driver, &bridge, root, &first, "nested");
     click(&mut driver, &mut bridge, nested);
@@ -754,7 +745,7 @@ fn source_and_asb_nested_popups_and_internal_modals_share_the_active_input_scope
 }
 
 #[test]
-fn whole_stage_retention_groups_popups_once_and_excludes_preview_and_host_background() {
+fn whole_stage_retention_groups_popups_once_and_excludes_the_host_background() {
     use reel_core::budget::{BudgetCategory, BudgetPool, QueueLimits};
     use reel_ui::{
         frame::{BuildLimits, FrameBuild, FrameInfo, RetainBuild, StepBudget},
@@ -763,103 +754,83 @@ fn whole_stage_retention_groups_popups_once_and_excludes_preview_and_host_backgr
     const SOURCE: &str = r##"fn main(){
         let trigger=stack(x:20,y:30,width:80,height:40,background:"#00ff00");
         trigger.add(popup(width:120,height:70,background:"#ff0000",opacity:0.5));
-        stage.replace(stack(width:640,height:420){trigger;});narrator("preview dialogue");
+        stage.replace(stack(width:640,height:420){trigger;});narrator("dialogue");
     }"##;
-    for preview in [false, true] {
-        let mut driver = story(SOURCE, false);
-        drive(&mut driver);
-        driver.ui_mut().preview = preview;
-        driver.ui_mut().projection =
-            Projection::from_session(driver.ui().session(), preview).unwrap();
-        let (mut bridge, root) = mount_with_font(driver.ui(), None);
-        driver.sync(&mut bridge, root).unwrap();
-        let (recording, _) = driver
-            .record(&mut bridge, root, FrameId(1))
-            .unwrap()
-            .unwrap();
-        let content = SessionUi::transition_target(&bridge, root, None).unwrap();
-        let popup = node(&driver, |kind| matches!(kind, NodeKind::Popup(_)));
-        let popup = SessionUi::projected_node(&bridge, root, popup).unwrap();
-        let anchor = node(&driver, |kind| matches!(kind, NodeKind::Stack));
-        let anchor = SessionUi::projected_node(&bridge, root, anchor).unwrap();
-        assert!(
-            !inside(&recording, popup, anchor),
-            "a named target is its independent physical subtree"
-        );
-        let chrome = bridge
-            .root()
-            .get_widget(root)
-            .unwrap()
-            .downcast::<SessionWidget>()
-            .unwrap();
-        if let Some(preview) = &chrome.preview {
-            for id in [
-                preview.backdrop.id(),
-                preview.title.id(),
-                preview.status.id(),
-            ] {
-                assert!(!inside(&recording, id, content));
-            }
-        }
-        let pool = BudgetPool::new(
-            BudgetCategory::CpuOutput,
-            QueueLimits {
-                max_requests: 32,
-                max_bytes: 32 << 20,
-            },
-        );
-        let limits = BuildLimits { max_bytes: 8 << 20 };
-        let step = StepBudget {
-            max_commands: 1,
-            max_units: 8192,
-            max_bytes: 64 << 10,
-        };
-        let resources = ResourceSnapshot::capture(std::iter::empty(), &pool).unwrap();
-        let mut build = FrameBuild::new(
-            recording,
-            resources,
-            FrameInfo {
-                logical_size: [640., 420.],
-                physical_size: [640, 420],
-            },
-            limits,
-            &pool,
-        )
+    let mut driver = story(SOURCE, false);
+    drive(&mut driver);
+    let (mut bridge, root) = mount_with_font(&driver, None);
+    driver.sync(&mut bridge, root).unwrap();
+    let (recording, _) = driver
+        .record(&mut bridge, root, FrameId(1))
+        .unwrap()
         .unwrap();
-        while !build.step(step).unwrap().complete {}
-        let frame = build.finish().unwrap();
-        let mut build = RetainBuild::new(&frame, Some(content), limits, &pool).unwrap();
-        while !build.step(step).unwrap().complete {}
-        let retained = build.finish().unwrap();
-        assert!(
-            retained
-                .drawing()
-                .commands()
-                .iter()
-                .any(|command| command.origin.at.owner == popup)
-        );
-        assert!(
-            retained
-                .drawing()
-                .commands()
-                .iter()
-                .any(|command| command.origin.at.owner == anchor)
-        );
-        assert!(
-            retained
-                .drawing()
-                .commands()
-                .iter()
-                .all(|command| command.origin.at.owner != root),
-            "the session backdrop stays outside the single retained author group"
-        );
-    }
+    let content = Game::transition_target(&bridge, root, None).unwrap();
+    let popup = node(&driver, |kind| matches!(kind, NodeKind::Popup(_)));
+    let popup = Game::projected_node(&bridge, root, popup).unwrap();
+    let anchor = node(&driver, |kind| matches!(kind, NodeKind::Stack));
+    let anchor = Game::projected_node(&bridge, root, anchor).unwrap();
+    assert!(
+        !inside(&recording, popup, anchor),
+        "a named target is its independent physical subtree"
+    );
+    let pool = BudgetPool::new(
+        BudgetCategory::CpuOutput,
+        QueueLimits {
+            max_requests: 32,
+            max_bytes: 32 << 20,
+        },
+    );
+    let limits = BuildLimits { max_bytes: 8 << 20 };
+    let step = StepBudget {
+        max_commands: 1,
+        max_units: 8192,
+        max_bytes: 64 << 10,
+    };
+    let resources = ResourceSnapshot::capture(std::iter::empty(), &pool).unwrap();
+    let mut build = FrameBuild::new(
+        recording,
+        resources,
+        FrameInfo {
+            logical_size: [640., 420.],
+            physical_size: [640, 420],
+        },
+        limits,
+        &pool,
+    )
+    .unwrap();
+    while !build.step(step).unwrap().complete {}
+    let frame = build.finish().unwrap();
+    let mut build = RetainBuild::new(&frame, Some(content), limits, &pool).unwrap();
+    while !build.step(step).unwrap().complete {}
+    let retained = build.finish().unwrap();
+    assert!(
+        retained
+            .drawing()
+            .commands()
+            .iter()
+            .any(|command| command.origin.at.owner == popup)
+    );
+    assert!(
+        retained
+            .drawing()
+            .commands()
+            .iter()
+            .any(|command| command.origin.at.owner == anchor)
+    );
+    assert!(
+        retained
+            .drawing()
+            .commands()
+            .iter()
+            .all(|command| command.origin.at.owner != root),
+        "the session backdrop stays outside the single retained author group"
+    );
 }
 
-fn settle_images(ui: &mut SessionUi, bridge: &mut PresentationBridge, root: WidgetId) {
+fn settle_images(ui: &mut Game, bridge: &mut PresentationBridge, root: WidgetId) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
-        ui.sync(bridge, root).unwrap();
+        ui.sync_view(bridge, root).unwrap();
         if !ui.images_pending() && !ui.images.assets.needs_poll() {
             return;
         }
@@ -871,7 +842,7 @@ fn settle_images(ui: &mut SessionUi, bridge: &mut PresentationBridge, root: Widg
     }
 }
 fn raster_frame(
-    ui: &mut SessionUi,
+    ui: &mut Game,
     bridge: &mut PresentationBridge,
     root: WidgetId,
     id: u64,
@@ -882,7 +853,7 @@ fn raster_frame(
         resources::ResourceSnapshot,
     };
     settle_images(ui, bridge, root);
-    let (source, receipt) = ui.record(bridge, root, FrameId(id)).unwrap();
+    let (source, receipt) = ui.record_view(bridge, root, FrameId(id)).unwrap();
     let key = source.key();
     let pool = BudgetPool::new(
         BudgetCategory::CpuOutput,
@@ -922,7 +893,7 @@ fn raster_frame(
         )),
         NoticeResult::Accepted
     );
-    ui.presented(bridge, &receipt);
+    ui.accept_view(bridge, &receipt);
     frame
 }
 fn popup_tree(stage: &mut reel_ui::stage::Stage, children: Vec<NodeId>) -> (NodeId, NodeId) {
@@ -983,7 +954,7 @@ fn popup_whole_and_prepared_images_share_resources_and_retire_with_their_logical
             stage.clear();
             (Some(directory), ui, bridge, root, stage, kind)
         } else {
-            let ui = SessionUi::new(
+            let ui = Game::empty(
                 session(),
                 crate::assets::Assets::directory(
                     crate::assets::AssetOptions::default(),
@@ -1042,8 +1013,8 @@ fn popup_whole_and_prepared_images_share_resources_and_retire_with_their_logical
             )),
             "both whole and prepared popup images reach the real frame compiler"
         );
-        assert!(SessionUi::projected_node(&bridge, root, image).is_some());
-        let base = SessionUi::stage_widget(&bridge, root).unwrap();
+        assert!(Game::projected_node(&bridge, root, image).is_some());
+        let base = Game::stage_widget(&bridge, root).unwrap();
         assert!(
             bridge
                 .root()
@@ -1057,8 +1028,8 @@ fn popup_whole_and_prepared_images_share_resources_and_retire_with_their_logical
         let removed = stage.remove(anchor).unwrap();
         assert!(removed.contains(&popup));
         ui.set_stage(&stage);
-        ui.sync(&mut bridge, root).unwrap();
-        assert!(SessionUi::projected_node(&bridge, root, popup).is_none());
+        ui.sync_view(&mut bridge, root).unwrap();
+        assert!(Game::projected_node(&bridge, root, popup).is_none());
         assert!(ui.image_resources().is_empty());
         assert!(
             ui.images.loaded.is_empty(),
@@ -1125,20 +1096,20 @@ fn ineligible_popup_images_do_not_block_visible_content_or_load_resources() {
             }
             _ => unreachable!(),
         }
-        let mut ui = SessionUi::new(
+        let mut ui = Game::empty(
             session(),
             crate::assets::tests::cwd_assets(Default::default()),
         )
         .unwrap();
         ui.set_stage(&stage);
         let (mut bridge, root) = mount_with_font(&ui, None);
-        ui.sync(&mut bridge, root).unwrap();
+        ui.sync_view(&mut bridge, root).unwrap();
         assert!(
             !ui.images_pending(),
             "{reason} popup must not wait for its unused missing image"
         );
         assert!(ui.images.loaded.is_empty());
-        assert_eq!(SessionUi::physical_stages(&bridge, root).count(), 1);
+        assert_eq!(Game::physical_stages(&bridge, root).count(), 1);
     }
 }
 
@@ -1179,20 +1150,20 @@ fn stable_popup_projection_does_not_allocate() {
         if !popup {
             stage.remove(id).unwrap();
         }
-        let mut ui = SessionUi::new(
+        let mut ui = Game::empty(
             session(),
             crate::assets::tests::cwd_assets(Default::default()),
         )
         .unwrap();
         ui.set_stage(&stage);
         let (mut bridge, root) = mount_with_font(&ui, None);
-        ui.sync(&mut bridge, root).unwrap();
+        ui.sync_view(&mut bridge, root).unwrap();
         super::tests::accept(&mut ui, &mut bridge, root, 1);
-        let before = SessionUi::projected_node(&bridge, root, id);
+        let before = Game::projected_node(&bridge, root, id);
         let stats = allocation_counter::measure(|| {
-            ui.sync(&mut bridge, root).unwrap();
+            ui.sync_view(&mut bridge, root).unwrap();
         });
-        assert_eq!(SessionUi::projected_node(&bridge, root, id), before);
+        assert_eq!(Game::projected_node(&bridge, root, id), before);
         assert_eq!(stats.count_total, 0, "stable popup sync does not allocate");
         assert_eq!(stats.bytes_total, 0);
     }

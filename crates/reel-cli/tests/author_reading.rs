@@ -2,18 +2,17 @@
 #[path = "support/author.rs"]
 pub mod support;
 use reel_engine::{
-    Epoch, InteractionView, Session, SessionId,
+    Epoch, InteractionView, Reading, SessionId,
     aside::{SliceBudget, VmLimits},
 };
 use reel_player::{
-    aside_session::{AsideSessionUi, StoryState},
-    story_runtime::StoryRuntime,
+    session::{Game, StoryState},
 };
 use reel_ui::{core::*, dpi::PhysicalPosition, input::GamepadButton, stage::NodeKind};
 use std::time::Duration;
 use support::*;
 
-fn tick(story: &mut StoryRuntime, ns: u64) {
+fn tick(story: &mut Game, ns: u64) {
     for _ in 0..1024 {
         story
             .tick(
@@ -24,16 +23,16 @@ fn tick(story: &mut StoryRuntime, ns: u64) {
                 || ns,
             )
             .unwrap();
-        if !story.driver().has_runnable_tasks()
-            && !story.driver().activities_pending()
-            && !story.driver().cleanup_pending()
+        if !story.has_runnable_tasks()
+            && !story.session.activities_pending()
+            && !story.session.cleanup_pending()
         {
             return;
         }
     }
     panic!("reading script did not settle at {ns}");
 }
-fn remaining(story: &StoryRuntime, ns: u64) -> Duration {
+fn remaining(story: &Game, ns: u64) -> Duration {
     Duration::from_nanos(
         story
             .wake_deadline(reel_core::clock::MonoTime(ns))
@@ -42,7 +41,7 @@ fn remaining(story: &StoryRuntime, ns: u64) -> Duration {
             .saturating_sub(ns),
     )
 }
-fn start(story: &mut StoryRuntime) {
+fn start(story: &mut Game) {
     for _ in 0..1024 {
         tick(story, 0);
         if !story.needs_tick() {
@@ -70,9 +69,8 @@ fn history_press(down: bool) -> PointerEvent {
         PointerEvent::Up(event)
     }
 }
-fn text(story: &StoryRuntime) -> &str {
-    let Some(InteractionView::Dialogue(dialogue)) =
-        story.driver().ui().session().view().interaction
+fn text(story: &Game) -> &str {
+    let Some(InteractionView::Dialogue(dialogue)) = story.session.reader().view().interaction
     else {
         panic!("expected dialogue")
     };
@@ -93,13 +91,12 @@ fn sentence_timing_preserves_pauses_and_waits_for_presentation_before_continuing
     }"#;
     for story in project_and_asb(source, "sentence-timing.aside") {
         let driver = session_ui(story);
-        let mut story = StoryRuntime::new(driver, None);
+        let mut story = driver;
         start(&mut story);
-        let (mut bridge, root) = bridge(story.driver());
-        present(story.driver_mut().unwrap(), &mut bridge, root, 1);
-        let visible = |story: &StoryRuntime| {
-            let Some(InteractionView::Dialogue(d)) =
-                story.driver().ui().session().view().interaction
+        let (mut bridge, root) = bridge(&story);
+        present(&mut story, &mut bridge, root, 1);
+        let visible = |story: &Game| {
+            let Some(InteractionView::Dialogue(d)) = story.session.reader().view().interaction
             else {
                 panic!("dialogue");
             };
@@ -138,31 +135,31 @@ fn sentence_timing_preserves_pauses_and_waits_for_presentation_before_continuing
             "ABCDEF",
             "completed text has not been presented"
         );
-        present(story.driver_mut().unwrap(), &mut bridge, root, 2);
+        present(&mut story, &mut bridge, root, 2);
         tick(&mut story, 20_000_000_000);
         assert_eq!(text(&story), "manual");
-        assert!(!story.driver().ui().session().reading().automatic());
-        present(story.driver_mut().unwrap(), &mut bridge, root, 3);
+        assert!(!story.session.reader().reading().automatic());
+        present(&mut story, &mut bridge, root, 3);
         tick(&mut story, 20_000_000_000);
         assert_eq!(story.tick_interval(), Duration::from_secs(10));
-        click_at(story.driver_mut().unwrap(), &mut bridge, 500., 300.);
+        click_at(&mut story, &mut bridge, 500., 300.);
         story.wake_input();
         assert_eq!(visible(&story), "manual", "one click bypasses all timing");
-        present(story.driver_mut().unwrap(), &mut bridge, root, 4);
+        present(&mut story, &mut bridge, root, 4);
         assert!(!story.needs_tick(), "manual line still waits for advance");
-        click_at(story.driver_mut().unwrap(), &mut bridge, 500., 300.);
+        click_at(&mut story, &mut bridge, 500., 300.);
         story.wake_input();
         tick(&mut story, 20_000_000_000);
-        present(story.driver_mut().unwrap(), &mut bridge, root, 5);
+        present(&mut story, &mut bridge, root, 5);
         tick(&mut story, 20_000_000_000);
         assert_eq!(visible(&story), "fast");
         tick(&mut story, 24_000_000_000);
-        present(story.driver_mut().unwrap(), &mut bridge, root, 6);
+        present(&mut story, &mut bridge, root, 6);
         assert!(
             !story.needs_tick(),
             "every grouped line must request automatic continuation"
         );
-        let history = &story.driver().ui().session().view().history;
+        let history = story.session.reader().view().history;
         assert_eq!(history.len(), 3);
         assert_eq!(history[0].lines()[0].content().styled().cues().len(), 8);
     }
@@ -209,11 +206,11 @@ fn source_and_asb_reading_controls_wait_for_presentation_and_preserve_choices() 
     }"#;
     for story in project_and_asb(source, "reading.aside") {
         let driver = session_ui(story);
-        let mut story = StoryRuntime::new(driver, None);
+        let mut story = driver;
         start(&mut story);
-        let (mut bridge, root) = bridge(story.driver());
+        let (mut bridge, root) = bridge(&story);
         assert!(!story.needs_tick(), "no reading before first presentation");
-        present(story.driver_mut().unwrap(), &mut bridge, root, 1);
+        present(&mut story, &mut bridge, root, 1);
         tick(&mut story, 0); // reveal full text
         tick(&mut story, 5_000_000_000);
         assert_eq!(
@@ -221,17 +218,15 @@ fn source_and_asb_reading_controls_wait_for_presentation_and_preserve_choices() 
             "first",
             "unpresented full text cannot auto advance"
         );
-        present(story.driver_mut().unwrap(), &mut bridge, root, 2);
+        present(&mut story, &mut bridge, root, 2);
         tick(&mut story, 5_000_000_000);
         assert_eq!(story.tick_interval(), Duration::from_millis(500));
         tick(&mut story, 5_250_000_000);
         assert_eq!(remaining(&story, 5_250_000_000), Duration::from_millis(250));
         story
-            .driver_mut()
-            .unwrap()
             .handle_pointer(&mut bridge, history_press(true))
             .unwrap();
-        assert!(!story.driver().ui().dialogue_needs_time());
+        assert!(!story.dialogue_needs_time());
         tick(&mut story, 99_000_000_000);
         assert_eq!(
             text(&story),
@@ -239,55 +234,48 @@ fn source_and_asb_reading_controls_wait_for_presentation_and_preserve_choices() 
             "held gesture must not consume the auto deadline"
         );
         story
-            .driver_mut()
-            .unwrap()
             .handle_pointer(&mut bridge, history_press(false))
             .unwrap();
-        settle(story.driver_mut().unwrap());
+        settle(&mut story);
         story.wake_input();
-        present(story.driver_mut().unwrap(), &mut bridge, root, 3);
-        assert!(story.driver().ui().session().reading().paused());
+        present(&mut story, &mut bridge, root, 3);
+        assert!(story.session.reader().reading().paused());
         assert!(!story.needs_tick());
         assert!(
             story
-                .driver()
-                .adapter()
+                .session
                 .stage()
                 .nodes()
                 .any(|n| n.kind == NodeKind::Text("first".into()))
         );
         tick(&mut story, 100_000_000_000);
         assert_eq!(text(&story), "first");
-        click_at(story.driver_mut().unwrap(), &mut bridge, 30., 30.);
+        click_at(&mut story, &mut bridge, 30., 30.);
         story.wake_input();
-        present(story.driver_mut().unwrap(), &mut bridge, root, 4);
+        present(&mut story, &mut bridge, root, 4);
         tick(&mut story, 100_000_000_000);
         assert_eq!(story.tick_interval(), Duration::from_millis(500));
-        click_at(story.driver_mut().unwrap(), &mut bridge, 310., 30.);
+        click_at(&mut story, &mut bridge, 310., 30.);
         story.wake_input();
-        present(story.driver_mut().unwrap(), &mut bridge, root, 5);
-        assert!(!story.driver().ui().session().reading().paused());
+        present(&mut story, &mut bridge, root, 5);
+        assert!(!story.session.reader().reading().paused());
         assert!(
             !story.needs_tick(),
             "a visible modal blocks auto even without explicit pause"
         );
         tick(&mut story, 110_000_000_000);
         assert_eq!(text(&story), "first");
-        click_at(story.driver_mut().unwrap(), &mut bridge, 30., 30.);
+        click_at(&mut story, &mut bridge, 30., 30.);
         story.wake_input();
-        present(story.driver_mut().unwrap(), &mut bridge, root, 6);
+        present(&mut story, &mut bridge, root, 6);
         tick(&mut story, 110_000_000_000);
         assert_eq!(story.tick_interval(), Duration::from_millis(500));
         story
-            .driver_mut()
-            .unwrap()
             .handle_text(&mut bridge, TextEvent::WindowFocusChange(false))
             .unwrap();
         assert!(!story.needs_tick());
         tick(&mut story, 200_000_000_000);
         story
-            .driver_mut()
-            .unwrap()
             .handle_text(&mut bridge, TextEvent::WindowFocusChange(true))
             .unwrap();
         tick(&mut story, 200_000_000_000);
@@ -295,10 +283,10 @@ fn source_and_asb_reading_controls_wait_for_presentation_and_preserve_choices() 
         assert_eq!(text(&story), "first");
         tick(&mut story, 200_500_000_000);
         assert_eq!(text(&story), "second");
-        assert_eq!(story.driver().ui().session().view().history.len(), 2);
-        present(story.driver_mut().unwrap(), &mut bridge, root, 7);
+        assert_eq!(story.session.reader().view().history.len(), 2);
+        present(&mut story, &mut bridge, root, 7);
         tick(&mut story, 201_000_000_000);
-        present(story.driver_mut().unwrap(), &mut bridge, root, 8);
+        present(&mut story, &mut bridge, root, 8);
         tick(&mut story, 201_000_000_000);
         story.suspend(201_200_000_000).unwrap();
         tick(&mut story, 301_000_000_000);
@@ -309,38 +297,34 @@ fn source_and_asb_reading_controls_wait_for_presentation_and_preserve_choices() 
         assert_eq!(text(&story), "second");
         tick(&mut story, 301_700_000_000);
         assert!(matches!(
-            story.driver().ui().session().view().interaction,
+            story.session.reader().view().interaction,
             Some(InteractionView::Choice(_))
         ));
-        present(story.driver_mut().unwrap(), &mut bridge, root, 9);
+        present(&mut story, &mut bridge, root, 9);
         tick(&mut story, 401_000_000_000);
         assert!(
             !story.needs_tick(),
             "choice must sleep and wait for actual input"
         );
         // Choice controls remain ordinary navigable widgets.
-        gamepad_press(
-            story.driver_mut().unwrap(),
-            &mut bridge,
-            GamepadButton::DpadDown,
-        );
-        click_at(story.driver_mut().unwrap(), &mut bridge, 30., 240.);
+        gamepad_press(&mut story, &mut bridge, GamepadButton::DpadDown);
+        click_at(&mut story, &mut bridge, 30., 240.);
         story.wake_input();
         tick(&mut story, 401_000_000_000);
         assert_eq!(text(&story), "last");
-        present(story.driver_mut().unwrap(), &mut bridge, root, 10);
+        present(&mut story, &mut bridge, root, 10);
         // Authors can disable automatic reading without changing their dialogue UI.
-        click_at(story.driver_mut().unwrap(), &mut bridge, 170., 30.);
+        click_at(&mut story, &mut bridge, 170., 30.);
         story.wake_input();
         tick(&mut story, 402_000_000_000);
-        present(story.driver_mut().unwrap(), &mut bridge, root, 11);
+        present(&mut story, &mut bridge, root, 11);
         tick(&mut story, 500_000_000_000);
         assert_eq!(text(&story), "last");
-        assert!(!story.driver().ui().session().reading().automatic());
+        assert!(!story.session.reader().reading().automatic());
         story.close().unwrap();
         tick(&mut story, 500_000_000_000);
         assert!(story.close_complete());
-        assert_eq!(story.driver().state(), StoryState::Cancelled);
+        assert_eq!(story.session.state(), StoryState::Cancelled);
     }
 }
 
@@ -383,8 +367,8 @@ fn source_and_asb_skip_actions_follow_read_boundaries_release_and_choices() {
         narrator("last");
     }"#;
     for story in project_and_asb(source, "skip.aside") {
-        let driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(3), Epoch(1)).unwrap(),
+        let driver = Game::from_compiled(
+            Reading::new(SessionId(3), Epoch(1)).unwrap(),
             story,
             "en",
             VmLimits::default(),
@@ -392,18 +376,18 @@ fn source_and_asb_skip_actions_follow_read_boundaries_release_and_choices() {
             Default::default(),
         )
         .unwrap();
-        let mut story = StoryRuntime::new(driver, None);
+        let mut story = driver;
         start(&mut story);
-        let (mut bridge, root) = bridge(story.driver());
-        present(story.driver_mut().unwrap(), &mut bridge, root, 1);
+        let (mut bridge, root) = bridge(&story);
+        present(&mut story, &mut bridge, root, 1);
         tick(&mut story, 0);
-        present(story.driver_mut().unwrap(), &mut bridge, root, 2);
+        present(&mut story, &mut bridge, root, 2);
         tick(&mut story, 0);
-        assert_eq!(story.driver().ui().session().view().history.len(), 2);
-        present(story.driver_mut().unwrap(), &mut bridge, root, 3);
+        assert_eq!(story.session.reader().view().history.len(), 2);
+        present(&mut story, &mut bridge, root, 3);
         tick(&mut story, 0); // Reveal the second line after its first presentation.
-        assert_eq!(story.driver().ui().session().view().history.len(), 2);
-        present(story.driver_mut().unwrap(), &mut bridge, root, 4);
+        assert_eq!(story.session.reader().view().history.len(), 2);
+        present(&mut story, &mut bridge, root, 4);
         // Root input must work immediately, before clicking/focusing any controls.
         let key = |value| {
             TextEvent::Input(InputEvent::Value {
@@ -412,27 +396,19 @@ fn source_and_asb_skip_actions_follow_read_boundaries_release_and_choices() {
                 value,
             })
         };
-        story
-            .driver_mut()
-            .unwrap()
-            .handle_text(&mut bridge, key(1.))
-            .unwrap();
+        story.handle_text(&mut bridge, key(1.)).unwrap();
         story.wake_input();
         tick(&mut story, 0);
-        assert!(story.driver().ui().session().reading().skipping());
+        assert!(story.session.reader().reading().skipping());
         tick(&mut story, 0);
-        assert_eq!(story.driver().ui().session().view().history.len(), 3);
+        assert_eq!(story.session.reader().view().history.len(), 3);
         assert_eq!(text(&story), "repeat");
-        present(story.driver_mut().unwrap(), &mut bridge, root, 5);
-        story
-            .driver_mut()
-            .unwrap()
-            .handle_text(&mut bridge, key(0.))
-            .unwrap();
-        settle(story.driver_mut().unwrap());
+        present(&mut story, &mut bridge, root, 5);
+        story.handle_text(&mut bridge, key(0.)).unwrap();
+        settle(&mut story);
         story.wake_input();
         tick(&mut story, 0);
-        assert!(!story.driver().ui().session().reading().skipping());
+        assert!(!story.session.reader().reading().skipping());
         assert_eq!(
             text(&story),
             "repeat",
@@ -445,58 +421,41 @@ fn source_and_asb_skip_actions_follow_read_boundaries_release_and_choices() {
                 value,
             })
         };
-        present(story.driver_mut().unwrap(), &mut bridge, root, 6);
-        story
-            .driver_mut()
-            .unwrap()
-            .handle_text(&mut bridge, pad(1.))
-            .unwrap();
+        present(&mut story, &mut bridge, root, 6);
+        story.handle_text(&mut bridge, pad(1.)).unwrap();
         story.wake_input();
         tick(&mut story, 0);
-        assert!(story.driver().ui().session().reading().skipping());
+        assert!(story.session.reader().reading().skipping());
         story
-            .driver_mut()
-            .unwrap()
             .handle_text(&mut bridge, TextEvent::WindowFocusChange(false))
             .unwrap();
-        settle(story.driver_mut().unwrap());
-        assert!(!story.driver().ui().session().reading().skipping());
+        settle(&mut story);
+        assert!(!story.session.reader().reading().skipping());
         assert!(
             story
-                .driver()
-                .adapter()
+                .session
                 .stage()
                 .nodes()
                 .any(|n| n.kind == NodeKind::Text("skip:off".into()))
         );
         story
-            .driver_mut()
-            .unwrap()
             .handle_text(&mut bridge, TextEvent::WindowFocusChange(true))
             .unwrap();
-        present(story.driver_mut().unwrap(), &mut bridge, root, 7);
-        story
-            .driver_mut()
-            .unwrap()
-            .handle_text(&mut bridge, pad(1.))
-            .unwrap();
+        present(&mut story, &mut bridge, root, 7);
+        story.handle_text(&mut bridge, pad(1.)).unwrap();
         story.wake_input();
         tick(&mut story, 0);
         tick(&mut story, 0);
         assert_eq!(text(&story), "unread");
         assert!(
-            !story.driver().ui().session().reading().skipping(),
+            !story.session.reader().reading().skipping(),
             "unread boundary clears held skip"
         );
-        story
-            .driver_mut()
-            .unwrap()
-            .handle_text(&mut bridge, pad(0.))
-            .unwrap();
-        settle(story.driver_mut().unwrap());
-        present(story.driver_mut().unwrap(), &mut bridge, root, 8);
-        click_at(story.driver_mut().unwrap(), &mut bridge, 30., 30.);
-        assert!(story.driver().ui().session().reading().skip_unread());
+        story.handle_text(&mut bridge, pad(0.)).unwrap();
+        settle(&mut story);
+        present(&mut story, &mut bridge, root, 8);
+        click_at(&mut story, &mut bridge, 30., 30.);
+        assert!(story.session.reader().reading().skip_unread());
         story.wake_input();
         tick(&mut story, 0);
         assert_eq!(
@@ -504,14 +463,14 @@ fn source_and_asb_skip_actions_follow_read_boundaries_release_and_choices() {
             "unread",
             "skip still owes presentation of the complete line"
         );
-        present(story.driver_mut().unwrap(), &mut bridge, root, 9);
+        present(&mut story, &mut bridge, root, 9);
         tick(&mut story, 0);
         assert!(matches!(
-            story.driver().ui().session().view().interaction,
+            story.session.reader().view().interaction,
             Some(InteractionView::Choice(_))
         ));
         assert!(
-            !story.driver().ui().session().reading().skipping(),
+            !story.session.reader().reading().skipping(),
             "skip all still stops at choices"
         );
         story.close().unwrap();

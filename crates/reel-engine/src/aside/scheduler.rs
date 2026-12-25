@@ -1,5 +1,6 @@
 //! Ordinary tasks keep the same turn across budget slices. Only script
 //! boundaries rotate the queue. Derived work settles between ordinary turns.
+use crate::media::MediaOutput;
 use super::*;
 use budget::TaskSlice;
 use reel_ui::stage::NodeId;
@@ -111,7 +112,6 @@ impl Callback {
 #[derive(Default)]
 pub(super) struct Scheduler {
     main: Option<MainTask>,
-    result_root: Option<RootToken>,
     handoff: HostHandoff,
     command: Option<Command>,
     batch_open: bool,
@@ -140,7 +140,7 @@ impl Scheduler {
     pub(super) fn retire(
         &mut self,
         vm: &mut Vm,
-        session: &mut Session,
+        session: &mut Reading,
     ) -> Result<(), AdapterError> {
         for callback in self.callbacks.drain(..) {
             retire_task(vm, callback.execution.slice.id)?;
@@ -149,11 +149,7 @@ impl Scheduler {
                 &mut 0,
                 u32::MAX,
             );
-            if callback.cancelling() {
-                session.confirm_owner_task_cleanup(callback.owner)?;
-            } else {
-                session.revoke_owner(callback.owner)?;
-            }
+            session.revoke_owner(callback.owner)?;
         }
         if let Some(derived) = self.derived.take() {
             retire_task(vm, derived.id)?;
@@ -218,7 +214,7 @@ impl Scheduler {
     fn deliver_completion(
         &mut self,
         vm: &mut Vm,
-        session: &mut Session,
+        session: &mut Reading,
         owner: OwnerHandle,
         story: &mut story::StoryRunner,
     ) -> Result<(), AdapterError> {
@@ -280,7 +276,6 @@ impl Scheduler {
     // The root scan now owns all these tokens. It alone releases them.
     pub(super) fn close_publication(&mut self) {
         self.handoff = HostHandoff::Vacant;
-        self.result_root = None;
         if let Some(main) = &mut self.main {
             main.interaction = None;
         }
@@ -319,7 +314,7 @@ impl Scheduler {
     pub(super) fn start_callback(
         &mut self,
         vm: &mut Vm,
-        session: &mut Session,
+        session: &mut Reading,
         target: CallbackTarget,
         closure: Value,
         arguments: &[Value],
@@ -439,7 +434,7 @@ impl Scheduler {
     }
 }
 
-impl SessionVm {
+impl Session {
     /// The work requested shutdown; the embedding host owns cleanup and its window.
     pub fn exit_requested(&self) -> bool {
         matches!(self.scheduler.command, Some(Command::Exit))
@@ -456,8 +451,7 @@ impl SessionVm {
 
     /// Whether the latest scheduler step executed ordinary task VM instructions.
     /// Reactive evaluation, maintenance and host-only continuation dispatch return
-    /// false. Both [`Self::step`] and [`Self::step_reactive`] clear this transient
-    /// result on entry; restoration starts false.
+    /// false. Each scheduled slice resets this result before doing work.
     pub fn ordinary_step_executed(&self) -> bool {
         self.scheduler.ordinary_step_executed
     }
@@ -468,8 +462,8 @@ impl SessionVm {
     }
 
     /// Start the selected entry without arguments.
-    pub fn start(&mut self, session: &Session, entry: FunctionId) -> Result<TaskId, AdapterError> {
-        self.live(session)?;
+    pub(super) fn start(&mut self, entry: FunctionId) -> Result<TaskId, AdapterError> {
+        self.live()?;
         if self.scheduler.main_occupied() {
             return Err(AdapterError::Input("main task already occupied"));
         }
@@ -486,12 +480,12 @@ impl SessionVm {
     /// Whether the main story task can resume without an outstanding wait.
     /// Reactive work and callback tasks are reported by `has_runnable_tasks`.
     pub fn main_task_runnable(&self) -> bool {
-        self.phase.active() && self.scheduler.can_run() && self.scheduler.main_runnable(&self.vm)
+        self.active() && self.scheduler.can_run() && self.scheduler.main_runnable(&self.vm)
     }
 
     /// Whether the scheduler has local work that can advance without an external wake.
     pub fn has_runnable_tasks(&self) -> bool {
-        if !self.phase.active() || !self.scheduler.can_run() {
+        if !self.active() || !self.scheduler.can_run() {
             return false;
         }
         // Host clock turns drive `activities.pending()` through `activities_pending()`
@@ -514,17 +508,18 @@ impl SessionVm {
     /// Whether callbacks, presentation, or host services keep the session
     /// alive after the main task ends, including while waiting for input.
     pub fn has_live_work(&self) -> bool {
-        !self.reactive_settled()
-            || !self.scheduler.callbacks.is_empty()
-            || self.activities.has_active()
-            || self.particles.has_active()
-            || self.media.active()
-            || self.requests.active()
-            || self.transitions.active()
-            || self.stage.has_handlers()
+        self.active()
+            && (!self.reactive_settled()
+                || !self.scheduler.callbacks.is_empty()
+                || self.activities.has_active()
+                || self.particles.has_active()
+                || self.media.active()
+                || self.requests.active()
+                || self.transitions.active()
+                || self.stage.has_handlers())
     }
 
-    pub(super) fn task_owner(&self, session: &Session, task: TaskId) -> Option<RootOwner> {
+    pub(super) fn task_owner(&self, task: TaskId) -> Option<RootOwner> {
         if self.task() == Some(task) || self.scheduler.derived() == Some(task) {
             return Some(RootOwner(self.owner.owner_id().0));
         }
@@ -532,7 +527,7 @@ impl SessionVm {
             .callback(task)
             .filter(|callback| {
                 !callback.cancelling()
-                    && session.is_owner_live(callback.owner)
+                    && self.reading.is_owner_live(callback.owner)
                     && callback.lifetime_live(self.vm.heap(), &self.stage)
             })
             .map(|callback| RootOwner(callback.owner.owner_id().0))
@@ -553,11 +548,7 @@ impl SessionVm {
         }
     }
 
-    pub(super) fn cancel_result_task(
-        &mut self,
-        session: &mut Session,
-        object: Value,
-    ) -> Result<(), AdapterError> {
+    pub(super) fn cancel_result_task(&mut self, object: Value) -> Result<(), AdapterError> {
         let index = self
             .scheduler
             .callbacks
@@ -571,16 +562,16 @@ impl SessionVm {
                     .is_ok_and(|value| value.same_bits(object)),
             })
             .ok_or(AdapterError::Input("pending task missing from scheduler"))?;
-        self.cancel_callback(session, index)
+        self.cancel_callback(index)
     }
 
-    fn cancel_callback(&mut self, session: &mut Session, index: usize) -> Result<(), AdapterError> {
+    fn cancel_callback(&mut self, index: usize) -> Result<(), AdapterError> {
         let callback = &self.scheduler.callbacks[index];
         if callback.cancelling() {
             return Ok(());
         }
         let task = callback.execution.slice.id;
-        self.cancel_task_regions(session, task)?;
+        self.cancel_task_regions(task)?;
         let callback = &mut self.scheduler.callbacks[index];
         callback.state = CallbackState::Active;
         callback.execution.slice.reset_retries();
@@ -590,13 +581,7 @@ impl SessionVm {
             let object = self.vm.heap().root_value(root)?;
             results::cancelling(self.vm.heap_mut(), object)?;
         }
-        session.revoke_owner_with_retirement(
-            callback.owner,
-            OwnerRetirementRequirements {
-                tasks_pending: true,
-                ..Default::default()
-            },
-        )?;
+        self.reading.revoke_owner(callback.owner)?;
         self.activities.cancel_native(self.vm.heap_mut(), task)?;
         self.vm.cancel_task(task)?;
         self.results.changed();
@@ -605,7 +590,7 @@ impl SessionVm {
         self.scheduler.retire_issued(self.vm.heap_mut(), task)
     }
 
-    fn retire_callback(&mut self, session: &mut Session, index: usize) -> Result<(), AdapterError> {
+    fn retire_callback(&mut self, index: usize) -> Result<(), AdapterError> {
         // Keep the callback and its independent result root reachable if
         // publishing cancellation fails and shutdown needs another turn.
         let callback = &self.scheduler.callbacks[index];
@@ -626,19 +611,15 @@ impl SessionVm {
                 self.vm.heap_mut().release_root(root)?;
             }
         }
-        if callback.cancelling() {
-            session.confirm_owner_task_cleanup(callback.owner)?;
-        } else {
-            session.revoke_owner(callback.owner)?;
-        }
+        self.reading.revoke_owner(callback.owner)?;
         self.scheduler.remove_callback(index);
         Ok(())
     }
 
-    fn maintain_callbacks(&mut self, session: &mut Session) -> Result<(), AdapterError> {
+    fn maintain_callbacks(&mut self) -> Result<(), AdapterError> {
         let lifetimes = (
             self.lifetime_revisions(),
-            session.owner_revocation_revision(),
+            self.reading.owner_revocation_revision(),
         );
         if self.scheduler.checked_lifetimes == Some(lifetimes) {
             return Ok(());
@@ -646,9 +627,9 @@ impl SessionVm {
         for index in 0..self.scheduler.callbacks.len() {
             let callback = &self.scheduler.callbacks[index];
             if !callback.lifetime_live(self.vm.heap(), &self.stage)
-                || !session.is_owner_live(callback.owner)
+                || !self.reading.is_owner_live(callback.owner)
             {
-                self.cancel_callback(session, index)?;
+                self.cancel_callback(index)?;
             }
         }
         // Cancellation may retire another owner; the next entry observes it.
@@ -661,31 +642,35 @@ impl SessionVm {
     /// The host polls media, localization and asset reads through their explicit
     /// maintenance methods at each host turn and after external wakeups. Native
     /// and derived reentry within that turn only advances local execution work.
-    pub fn step(
+    pub(super) fn run_slice(
         &mut self,
-        session: &mut Session,
+        devices: &mut MediaOutput,
         budget: SessionBudget,
         mut now: impl FnMut() -> u64,
     ) -> Result<SessionStep, AdapterError> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::SessionSchedule);
         self.scheduler.ordinary_step_executed = false;
-        self.live(session)?;
+        self.live()?;
         if self.scheduler.command.is_some() {
             return Ok(SessionStep::Idle);
         }
         self.narratives
-            .maintain_skip_input(session, &self.stage.scene);
-        self.sync_effect_reading(session);
+            .maintain_skip_input(&mut self.reading, &self.stage.scene);
+        self.sync_effect_reading();
         if self.scheduler.batch_closed() && self.reactive_settled() {
-            self.sync_auto_condition(session)?;
-            self.sync_narrative(session)?;
+            self.sync_auto_condition()?;
+            self.sync_narrative()?;
         }
         self.story.settle(self.vm.heap_mut())?;
-        self.scheduler
-            .deliver_completion(&mut self.vm, session, self.owner, &mut self.story)?;
-        self.maintain_scopes(session)?;
-        self.maintain_transitions(session)?;
-        self.maintain_callbacks(session)?;
+        self.scheduler.deliver_completion(
+            &mut self.vm,
+            &mut self.reading,
+            self.owner,
+            &mut self.story,
+        )?;
+        self.maintain_scopes()?;
+        self.maintain_transitions()?;
+        self.maintain_callbacks()?;
         self.activities.maintain(&mut self.vm, &mut self.story)?;
         self.maintain_particles(64)?;
         if self.particles.needs_work(self.stage.retirement_revision) {
@@ -709,15 +694,15 @@ impl SessionVm {
             self.advance_transitions(64)?;
             return Ok(SessionStep::Progress);
         }
-        if let Some(progress) = self.poll_reactive(session, budget, &mut now)? {
+        if let Some(progress) = self.poll_reactive(budget, &mut now)? {
             return Ok(progress);
         }
-        self.step_ordinary(session, budget, now)
+        self.step_ordinary(devices, budget, now)
     }
 
     fn step_ordinary(
         &mut self,
-        session: &mut Session,
+        devices: &mut MediaOutput,
         budget: SessionBudget,
         now: impl FnMut() -> u64,
     ) -> Result<SessionStep, AdapterError> {
@@ -743,11 +728,12 @@ impl SessionVm {
         let outcome = match (outcome, callback) {
             (Ok(outcome), _) => outcome,
             (Err(VmError::Idle), Some(index)) if self.scheduler.callbacks[index].cancelling() => {
-                self.media.finish_batch(task, false, self.jumping());
+                self.media
+                    .finish_batch(devices, task, false, self.jumping());
                 self.scheduler.cursor += 1;
-                self.retire_callback(session, index)?;
+                self.retire_callback(index)?;
                 self.scheduler.batch_open = false;
-                self.sync_narrative(session)?;
+                self.sync_narrative()?;
                 self.activities.after_script();
                 return Ok(SessionStep::Progress);
             }
@@ -762,7 +748,7 @@ impl SessionVm {
             RunOutcome::BudgetYield(_) | RunOutcome::ResourceBlocked(_) => false,
         };
         if boundary {
-            self.finish_script_batch(session, task, !matches!(outcome, RunOutcome::Fault(_)))?;
+            self.finish_script_batch(devices, task, !matches!(outcome, RunOutcome::Fault(_)))?;
             // A budget slice yields to the host, not to another script task.
             self.scheduler.cursor += 1;
         }
@@ -770,7 +756,6 @@ impl SessionVm {
         if let RunOutcome::Returned(delivery) | RunOutcome::Fault(delivery) = outcome
             && let Some(index) = callback
             && self.consume_callback_delivery(
-                session,
                 index,
                 delivery,
                 matches!(outcome, RunOutcome::Fault(_)),
@@ -791,7 +776,6 @@ impl SessionVm {
     // page results capture faults for their consumers, just like return values.
     fn consume_callback_delivery(
         &mut self,
-        session: &mut Session,
         index: usize,
         delivery: DeliveryId,
         faulted: bool,
@@ -810,25 +794,25 @@ impl SessionVm {
             }
         }
         self.vm.discard_delivery(delivery)?;
-        self.retire_callback(session, index)?;
+        self.retire_callback(index)?;
         Ok(true)
     }
 
     pub(super) fn finish_script_batch(
         &mut self,
-        session: &Session,
+        devices: &mut MediaOutput,
         task: TaskId,
         commit: bool,
     ) -> Result<(), AdapterError> {
-        self.media.finish_batch(task, commit, self.jumping());
+        self.media
+            .finish_batch(devices, task, commit, self.jumping());
         self.scheduler.batch_open = false;
-        self.sync_narrative(session)?;
+        self.sync_narrative()?;
         self.activities.after_script();
         Ok(())
     }
 
-    /// Request one GC retry for the capacity block just returned by `step` or
-    /// `step_reactive`. Finish the active collection before scheduling more work.
+    /// Request a collection before retrying a capacity block reported by `step`.
     pub fn begin_collection_for_block(
         &mut self,
         blocked: ResourceBlocked,
@@ -852,32 +836,8 @@ impl SessionVm {
         slice.collect_for_retry(&mut self.vm)
     }
 
-    /// Rebuild only derived presentation values. A pending derived ticket is
-    /// returned again. An ordinary host call blocks this path with `Some(Idle)`
-    /// until its caller dispatches it through the ordinary scheduler. Exit and
-    /// restart requests also block work until the host replaces the session.
-    pub fn step_reactive(
-        &mut self,
-        session: &Session,
-        budget: SessionBudget,
-        now: impl FnMut() -> u64,
-    ) -> Result<Option<SessionStep>, AdapterError> {
-        self.scheduler.ordinary_step_executed = false;
-        self.live(session)?;
-        if self.scheduler.command.is_some() {
-            return Ok(Some(SessionStep::Idle));
-        }
-        if let Some(ticket) = self.scheduler.ticket()
-            && self.scheduler.derived() != Some(ticket.task)
-        {
-            return Ok(Some(SessionStep::Idle));
-        }
-        self.poll_reactive(session, budget, now)
-    }
-
     fn poll_reactive(
         &mut self,
-        session: &Session,
         budget: SessionBudget,
         now: impl FnMut() -> u64,
     ) -> Result<Option<SessionStep>, AdapterError> {
@@ -901,7 +861,7 @@ impl SessionVm {
             if let RunOutcome::Returned(id) = outcome {
                 self.vm.discard_delivery(id)?;
                 self.scheduler.derived = None;
-                self.sync_stage(session)?;
+                self.sync_stage()?;
                 return Ok(Some(SessionStep::Progress));
             }
             return Ok(Some(self.scheduler.publish(outcome)));
@@ -910,33 +870,26 @@ impl SessionVm {
     }
 }
 
-impl SessionVm {
-    /// Consume a successful main-task delivery and retain its value in the
-    /// session's result root, replacing any previous return value.
-    pub fn retain_return(&mut self, session: &Session) -> Result<Value, AdapterError> {
-        self.live(session)?;
-        self.scheduler.retain_return(&mut self.vm, self.root_owner)
-    }
-
+impl Session {
     /// Release the pending result or fault and retire the task that produced it.
-    pub fn discard_delivery(&mut self, session: &mut Session) -> Result<(), AdapterError> {
-        self.live(session)?;
+    pub(super) fn discard_delivery(&mut self) -> Result<(), AdapterError> {
+        self.live()?;
         if let Some(index) = self.scheduler.discard_delivery(&mut self.vm)? {
-            self.retire_callback(session, index)?;
+            self.retire_callback(index)?;
         }
         Ok(())
     }
 
     pub(super) fn cancel_session_tasks(
         &mut self,
-        session: &mut Session,
+        devices: &mut MediaOutput,
     ) -> Result<(), AdapterError> {
         for index in 0..self.scheduler.callbacks.len() {
-            self.cancel_callback(session, index)?;
+            self.cancel_callback(index)?;
         }
-        self.close_chapter(session)?;
+        self.close_chapter(devices)?;
         if let Some(task) = self.task() {
-            self.cancel_task_regions(session, task)?;
+            self.cancel_task_regions(task)?;
         }
         Ok(())
     }
@@ -945,7 +898,6 @@ impl SessionVm {
     // share the root owner, which is released after the last task is gone.
     pub(super) fn cleanup_task(
         &mut self,
-        session: &mut Session,
         budget: SessionBudget,
         now: impl FnMut() -> u64,
     ) -> Result<(), AdapterError> {
@@ -956,7 +908,7 @@ impl SessionVm {
                 now,
                 "unexpected callback cancellation outcome",
             )? {
-                self.retire_callback(session, 0)?;
+                self.retire_callback(0)?;
             }
             return Ok(());
         }
@@ -982,9 +934,6 @@ impl SessionVm {
             self.scheduler.set_main(None);
         } else {
             return Ok(());
-        }
-        if !self.scheduler.has_root_tasks() {
-            session.confirm_owner_task_cleanup(self.owner)?;
         }
         Ok(())
     }

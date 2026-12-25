@@ -39,7 +39,7 @@ fn rich_links_consume_presented_mouse_touch_and_gamepad_input_without_advancing_
                 click_at(&mut driver, &mut bridge, 500., 300.);
             }
             present(&mut driver, &mut bridge, root, 2);
-            let interaction = driver.ui().session().view().interaction.unwrap().id();
+            let interaction = driver.session.reader().view().interaction.unwrap().id();
             if let Some(pointer) = pointer {
                 click_with_pointer(&mut driver, &mut bridge, 35., 40., pointer);
             } else {
@@ -52,19 +52,19 @@ fn rich_links_consume_presented_mouse_touch_and_gamepad_input_without_advancing_
             present(&mut driver, &mut bridge, root, 3);
             assert!(
                 driver
-                    .adapter()
+                    .session
                     .stage()
                     .nodes()
                     .any(|n| n.kind == NodeKind::Text("clicks 1".into())),
                 "link callback: encoded={encoded}, pointer={pointer:?}"
             );
             assert_eq!(
-                driver.ui().session().view().interaction.unwrap().id(),
+                driver.session.reader().view().interaction.unwrap().id(),
                 interaction
             );
             click_at(&mut driver, &mut bridge, 500., 300.);
             assert_ne!(
-                driver.ui().session().view().interaction.unwrap().id(),
+                driver.session.reader().view().interaction.unwrap().id(),
                 interaction
             );
         }
@@ -78,14 +78,14 @@ fn source_and_asb_author_actions_share_keyboard_gamepad_values_and_cancellation(
     for story in standalone_and_asb(INPUT, "author_input.aside") {
         let mut driver = settled_ui(story);
         let marker = driver
-            .adapter()
+            .session
             .stage()
             .nodes()
             .find(|n| matches!(&n.kind, NodeKind::Text(s) if s.starts_with("Move with")))
             .unwrap()
             .id;
         let status = driver
-            .adapter()
+            .session
             .stage()
             .nodes()
             .find(|n| n.kind == NodeKind::Text("Ready".into()))
@@ -136,9 +136,9 @@ fn source_and_asb_author_actions_share_keyboard_gamepad_values_and_cancellation(
             settle(&mut driver);
             frame += 1;
             present(&mut driver, &mut bridge, root, frame);
-            assert!((driver.adapter().stage().node(marker).unwrap().props.x - x).abs() < 0.0001);
+            assert!((driver.session.stage().node(marker).unwrap().props.x - x).abs() < 0.0001);
             assert_eq!(
-                driver.adapter().stage().node(status).unwrap().kind,
+                driver.session.stage().node(status).unwrap().kind,
                 NodeKind::Text(phase.into())
             );
             assert_eq!(
@@ -156,9 +156,9 @@ fn source_and_asb_author_actions_share_keyboard_gamepad_values_and_cancellation(
         settle(&mut driver);
         frame += 1;
         present(&mut driver, &mut bridge, root, frame);
-        assert_eq!(driver.adapter().stage().node(marker).unwrap().props.x, 160.);
+        assert_eq!(driver.session.stage().node(marker).unwrap().props.x, 160.);
         assert_eq!(
-            driver.adapter().stage().node(status).unwrap().kind,
+            driver.session.stage().node(status).unwrap().kind,
             NodeKind::Text("cancelled".into())
         );
         // Real keyboard conversion uses the physical code and does not repeat presses.
@@ -176,14 +176,14 @@ fn source_and_asb_author_actions_share_keyboard_gamepad_values_and_cancellation(
         settle(&mut driver);
         frame += 1;
         present(&mut driver, &mut bridge, root, frame);
-        assert_eq!(driver.adapter().stage().node(marker).unwrap().props.x, 40.);
+        assert_eq!(driver.session.stage().node(marker).unwrap().props.x, 40.);
         driver
             .handle_text(&mut bridge, TextEvent::WindowFocusChange(false))
             .unwrap();
         settle(&mut driver);
         frame += 1;
         present(&mut driver, &mut bridge, root, frame);
-        assert_eq!(driver.adapter().stage().node(marker).unwrap().props.x, 160.);
+        assert_eq!(driver.session.stage().node(marker).unwrap().props.x, 160.);
         driver
             .handle_text(&mut bridge, TextEvent::WindowFocusChange(true))
             .unwrap();
@@ -203,7 +203,7 @@ fn source_and_asb_author_actions_share_keyboard_gamepad_values_and_cancellation(
         frame += 1;
         present(&mut driver, &mut bridge, root, frame);
         assert_eq!(
-            driver.adapter().stage().node(marker).unwrap().props.x,
+            driver.session.stage().node(marker).unwrap().props.x,
             160.,
             "system repeat must not resurrect a cancelled physical key"
         );
@@ -237,17 +237,17 @@ fn source_and_asb_author_actions_share_keyboard_gamepad_values_and_cancellation(
                 .unwrap();
             settle(&mut driver);
         }
-        assert!(driver.activities_need_time());
-        driver.advance_time(0.15, 32).unwrap();
+        assert!(driver.session.activities_need_time());
+        support::sample(&mut driver, 0.15, 32);
         settle(&mut driver);
         frame += 1;
         present(&mut driver, &mut bridge, root, frame);
-        assert_eq!(driver.adapter().stage().node(marker).unwrap().props.y, 16.);
-        driver.advance_time(0.3, 32).unwrap();
+        assert_eq!(driver.session.stage().node(marker).unwrap().props.y, 16.);
+        support::sample(&mut driver, 0.3, 32);
         settle(&mut driver);
         frame += 1;
         present(&mut driver, &mut bridge, root, frame);
-        assert!(!driver.activities_need_time());
+        assert!(!driver.session.activities_need_time());
         for value in [1., 0.] {
             driver
                 .handle_text(
@@ -261,16 +261,22 @@ fn source_and_asb_author_actions_share_keyboard_gamepad_values_and_cancellation(
                 .unwrap();
             settle(&mut driver);
         }
-        assert_eq!(driver.state(), StoryState::Finished);
+        assert_eq!(driver.session.state(), StoryState::Finished);
+        let stage = driver.session.stage();
         assert_eq!(
-            driver.adapter().stage().nodes().count(),
-            0,
-            "finishing retires VM nodes, callbacks and activities; the UI keeps its final projection"
+            stage.node(stage.root().unwrap()).unwrap().kind,
+            NodeKind::Text("Finished".into())
         );
-        driver.cancel().unwrap();
-        while driver.cleanup_pending() {
+        assert!(!driver.session.has_live_work());
+        driver.close().unwrap();
+        while driver.session.cleanup_pending() {
             driver
-                .cleanup_step(1, SliceBudget::default(), || 0)
+                .session
+                .cleanup_step(
+                    1,
+                    reel_engine::aside::SessionBudget::RetryMinimum(SliceBudget::default()),
+                    || 0,
+                )
                 .unwrap();
         }
     }
@@ -302,7 +308,7 @@ fn source_and_asb_handler_only_replacement_cancels_held_actions_through_old_hand
     for story in project_and_asb(source, "handler-replacement.aside") {
         let mut driver = settled_ui(story);
         let result = driver
-            .adapter()
+            .session
             .stage()
             .nodes()
             .find(|n| n.kind == NodeKind::Text("result".into()))
@@ -310,7 +316,7 @@ fn source_and_asb_handler_only_replacement_cancels_held_actions_through_old_hand
             .id;
         let (mut bridge, root) = bridge(&driver);
         let mut frame = 0;
-        let mut flush = |driver: &mut AsideSessionUi, bridge: &mut PresentationBridge| {
+        let mut flush = |driver: &mut Game, bridge: &mut PresentationBridge| {
             for _ in 0..2 {
                 settle(driver);
                 frame += 1;
@@ -318,19 +324,18 @@ fn source_and_asb_handler_only_replacement_cancels_held_actions_through_old_hand
             }
         };
         flush(&mut driver, &mut bridge);
-        let send =
-            |driver: &mut AsideSessionUi, bridge: &mut PresentationBridge, control, value| {
-                driver
-                    .handle_text(
-                        bridge,
-                        TextEvent::Input(InputEvent::Value {
-                            device: InputDeviceId::Gamepad(1),
-                            control,
-                            value,
-                        }),
-                    )
-                    .unwrap()
-            };
+        let send = |driver: &mut Game, bridge: &mut PresentationBridge, control, value| {
+            driver
+                .handle_text(
+                    bridge,
+                    TextEvent::Input(InputEvent::Value {
+                        device: InputDeviceId::Gamepad(1),
+                        control,
+                        value,
+                    }),
+                )
+                .unwrap()
+        };
         assert_eq!(
             send(
                 &mut driver,
@@ -341,7 +346,7 @@ fn source_and_asb_handler_only_replacement_cancels_held_actions_through_old_hand
             Handled::Yes
         );
         flush(&mut driver, &mut bridge);
-        assert_eq!(driver.adapter().stage().node(result).unwrap().props.x, 1.);
+        assert_eq!(driver.session.stage().node(result).unwrap().props.x, 1.);
         assert_eq!(
             send(
                 &mut driver,
@@ -352,7 +357,7 @@ fn source_and_asb_handler_only_replacement_cancels_held_actions_through_old_hand
             Handled::Yes
         );
         flush(&mut driver, &mut bridge);
-        assert_eq!(driver.adapter().stage().node(result).unwrap().props.y, 1.);
+        assert_eq!(driver.session.stage().node(result).unwrap().props.y, 1.);
         assert_eq!(
             send(
                 &mut driver,
@@ -364,13 +369,7 @@ fn source_and_asb_handler_only_replacement_cancels_held_actions_through_old_hand
         );
         flush(&mut driver, &mut bridge);
         assert_eq!(
-            driver
-                .adapter()
-                .stage()
-                .node(result)
-                .unwrap()
-                .props
-                .rotation,
+            driver.session.stage().node(result).unwrap().props.rotation,
             0.,
             "old release cannot activate replacement"
         );
@@ -387,13 +386,7 @@ fn source_and_asb_handler_only_replacement_cancels_held_actions_through_old_hand
         }
         flush(&mut driver, &mut bridge);
         assert_eq!(
-            driver
-                .adapter()
-                .stage()
-                .node(result)
-                .unwrap()
-                .props
-                .rotation,
+            driver.session.stage().node(result).unwrap().props.rotation,
             1.
         );
     }
@@ -444,21 +437,21 @@ fn main() {
     for story in standalone_and_asb(input_source, "input-scope.aside") {
         let mut driver = settled_ui(story);
         let marker = driver
-            .adapter()
+            .session
             .stage()
             .nodes()
             .find(|n| n.kind == NodeKind::Text("marker".into()))
             .unwrap()
             .id;
         let status = driver
-            .adapter()
+            .session
             .stage()
             .nodes()
             .find(|n| n.kind == NodeKind::Text("ready".into()))
             .unwrap()
             .id;
         let counts = driver
-            .adapter()
+            .session
             .stage()
             .nodes()
             .find(|n| n.kind == NodeKind::Text("0:0:0".into()))
@@ -466,30 +459,28 @@ fn main() {
             .id;
         let (mut bridge, root) = bridge(&driver);
         let mut frame = 0;
-        let flush =
-            |driver: &mut AsideSessionUi, bridge: &mut PresentationBridge, frame: &mut u64| {
-                for _ in 0..2 {
-                    settle(driver);
-                    *frame += 1;
-                    present(driver, bridge, root, *frame);
-                }
-            };
+        let flush = |driver: &mut Game, bridge: &mut PresentationBridge, frame: &mut u64| {
+            for _ in 0..2 {
+                settle(driver);
+                *frame += 1;
+                present(driver, bridge, root, *frame);
+            }
+        };
         flush(&mut driver, &mut bridge, &mut frame);
-        let send =
-            |driver: &mut AsideSessionUi, bridge: &mut PresentationBridge, control, value| {
-                driver
-                    .handle_text(
-                        bridge,
-                        TextEvent::Input(InputEvent::Value {
-                            device: InputDeviceId::Gamepad(1),
-                            control,
-                            value,
-                        }),
-                    )
-                    .unwrap()
-            };
+        let send = |driver: &mut Game, bridge: &mut PresentationBridge, control, value| {
+            driver
+                .handle_text(
+                    bridge,
+                    TextEvent::Input(InputEvent::Value {
+                        device: InputDeviceId::Gamepad(1),
+                        control,
+                        value,
+                    }),
+                )
+                .unwrap()
+        };
         let mut navigation = NavigationInput::default();
-        let route = |driver: &mut AsideSessionUi,
+        let route = |driver: &mut Game,
                      bridge: &mut PresentationBridge,
                      navigation: &mut NavigationInput,
                      control,
@@ -524,7 +515,7 @@ fn main() {
             1.,
         );
         flush(&mut driver, &mut bridge, &mut frame);
-        assert_eq!(driver.adapter().stage().node(marker).unwrap().props.x, 100.);
+        assert_eq!(driver.session.stage().node(marker).unwrap().props.x, 100.);
         send(
             &mut driver,
             &mut bridge,
@@ -533,7 +524,7 @@ fn main() {
         );
         flush(&mut driver, &mut bridge, &mut frame);
         assert_eq!(
-            driver.adapter().stage().node(marker).unwrap().props.x,
+            driver.session.stage().node(marker).unwrap().props.x,
             0.,
             "accepted modal change cancels old held action"
         );
@@ -557,7 +548,7 @@ fn main() {
             1.,
         );
         flush(&mut driver, &mut bridge, &mut frame);
-        assert_eq!(driver.adapter().stage().node(marker).unwrap().props.x, 100.);
+        assert_eq!(driver.session.stage().node(marker).unwrap().props.x, 100.);
         send(
             &mut driver,
             &mut bridge,
@@ -566,7 +557,7 @@ fn main() {
         );
         flush(&mut driver, &mut bridge, &mut frame);
         assert_eq!(
-            driver.adapter().stage().node(marker).unwrap().props.x,
+            driver.session.stage().node(marker).unwrap().props.x,
             0.,
             "rebind is neutral even before the next frame"
         );
@@ -586,7 +577,7 @@ fn main() {
             1.,
         );
         flush(&mut driver, &mut bridge, &mut frame);
-        assert_eq!(driver.adapter().stage().node(marker).unwrap().props.x, 100.);
+        assert_eq!(driver.session.stage().node(marker).unwrap().props.x, 100.);
         assert_eq!(
             route(
                 &mut driver,
@@ -600,7 +591,7 @@ fn main() {
         );
         flush(&mut driver, &mut bridge, &mut frame);
         assert_eq!(
-            driver.adapter().stage().node(status).unwrap().kind,
+            driver.session.stage().node(status).unwrap().kind,
             NodeKind::Text("pressed".into())
         );
         driver
@@ -611,12 +602,12 @@ fn main() {
             .unwrap();
         flush(&mut driver, &mut bridge, &mut frame);
         assert_eq!(
-            driver.adapter().stage().node(marker).unwrap().props.x,
+            driver.session.stage().node(marker).unwrap().props.x,
             0.,
             "child focus cancels the parent game action"
         );
         assert_eq!(
-            driver.adapter().stage().node(status).unwrap().kind,
+            driver.session.stage().node(status).unwrap().kind,
             NodeKind::Text("cancelled".into()),
             "focus transfer cancels the parent's held South action"
         );
@@ -632,7 +623,7 @@ fn main() {
         );
         flush(&mut driver, &mut bridge, &mut frame);
         assert_eq!(
-            driver.adapter().stage().node(marker).unwrap().props.y,
+            driver.session.stage().node(marker).unwrap().props.y,
             220.,
             "release from the previous owner cannot activate a newly focused button"
         );
@@ -651,7 +642,7 @@ fn main() {
         }
         flush(&mut driver, &mut bridge, &mut frame);
         assert_eq!(
-            driver.adapter().stage().node(status).unwrap().kind,
+            driver.session.stage().node(status).unwrap().kind,
             NodeKind::Text("cancelled".into()),
             "button confirmation does not restart the parent action"
         );
@@ -675,11 +666,11 @@ fn main() {
         }
         flush(&mut driver, &mut bridge, &mut frame);
         assert_eq!(
-            driver.adapter().stage().node(counts).unwrap().kind,
+            driver.session.stage().node(counts).unwrap().kind,
             NodeKind::Text("1:1:1".into()),
             "unclaimed back, direction and other controls reach the ancestor once"
         );
-        assert_eq!(driver.adapter().stage().node(marker).unwrap().props.y, 221.);
+        assert_eq!(driver.session.stage().node(marker).unwrap().props.y, 221.);
         for state in [keyboard::KeyState::Down, keyboard::KeyState::Up] {
             driver
                 .handle_text(
@@ -695,7 +686,7 @@ fn main() {
         }
         flush(&mut driver, &mut bridge, &mut frame);
         assert_eq!(
-            driver.adapter().stage().node(marker).unwrap().props.y,
+            driver.session.stage().node(marker).unwrap().props.y,
             222.,
             "keyboard and controller activate the same child control"
         );
@@ -743,10 +734,10 @@ fn main() {
         }
         flush(&mut driver, &mut bridge, &mut frame);
         assert_eq!(
-            driver.adapter().stage().node(status).unwrap().kind,
+            driver.session.stage().node(status).unwrap().kind,
             NodeKind::Text("released".into())
         );
-        assert_eq!(driver.adapter().stage().node(marker).unwrap().props.y, 222.);
+        assert_eq!(driver.session.stage().node(marker).unwrap().props.y, 222.);
         send(
             &mut driver,
             &mut bridge,
@@ -754,7 +745,7 @@ fn main() {
             1.,
         );
         flush(&mut driver, &mut bridge, &mut frame);
-        assert_eq!(driver.adapter().stage().node(marker).unwrap().props.x, 100.);
+        assert_eq!(driver.session.stage().node(marker).unwrap().props.x, 100.);
         for (id, down, phase) in [
             (10, true, "pressed"),
             (11, true, "pressed"),
@@ -786,7 +777,7 @@ fn main() {
                 .unwrap();
             flush(&mut driver, &mut bridge, &mut frame);
             assert_eq!(
-                driver.adapter().stage().node(status).unwrap().kind,
+                driver.session.stage().node(status).unwrap().kind,
                 NodeKind::Text(phase.into()),
                 "both contacts own the same logical action independently"
             );
@@ -832,13 +823,13 @@ fn main() {
                 .unwrap();
             flush(&mut driver, &mut bridge, &mut frame);
             assert_eq!(
-                driver.adapter().stage().node(status).unwrap().kind,
+                driver.session.stage().node(status).unwrap().kind,
                 NodeKind::Text("pressed".into()),
                 "remaining mouse button retains the shared action outside the scope bounds"
             );
         }
         assert_eq!(
-            driver.ui().session().view().history.len(),
+            driver.session.reader().view().history.len(),
             1,
             "consumed action did not advance dialogue"
         );
@@ -846,15 +837,20 @@ fn main() {
         driver.clear_presented().unwrap();
         settle(&mut driver);
         driver.sync(&mut bridge, root).unwrap();
-        assert_eq!(driver.adapter().stage().node(marker).unwrap().props.x, 0.);
+        assert_eq!(driver.session.stage().node(marker).unwrap().props.x, 0.);
         assert_eq!(
-            driver.adapter().stage().node(status).unwrap().kind,
+            driver.session.stage().node(status).unwrap().kind,
             NodeKind::Text("cancelled".into())
         );
-        driver.cancel().unwrap();
-        while driver.cleanup_pending() {
+        driver.close().unwrap();
+        while driver.session.cleanup_pending() {
             driver
-                .cleanup_step(1, SliceBudget::default(), || 0)
+                .session
+                .cleanup_step(
+                    1,
+                    reel_engine::aside::SessionBudget::RetryMinimum(SliceBudget::default()),
+                    || 0,
+                )
                 .unwrap();
         }
     }

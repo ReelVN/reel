@@ -131,6 +131,8 @@ pub(super) enum ScopeExit {
 pub(super) struct Scopes {
     pub live: ChargedQueue<Scope>,
     checked_retirement: Option<u64>,
+    // Only the closing scope scans host roots. No other layer mirrors its progress.
+    pub(super) roots: std::ops::Range<u32>,
 }
 
 impl Scopes {
@@ -154,7 +156,7 @@ pub(super) fn owner_live(heap: &Heap, owner: Value) -> bool {
     owner.tag() == ValueTag::Null || heap.host_fields(owner).is_ok()
 }
 
-impl SessionVm {
+impl Session {
     /// Resolve an optional owner before admitting work. A null argument inherits
     /// the current scope, the task's owner, or the session in that order.
     pub(super) fn activity_owner(
@@ -206,8 +208,8 @@ impl SessionVm {
             && self.scopes.checked_retirement != Some(self.vm.heap().host_retirement_revision())
     }
 
-    fn close_scope(&mut self, session: &mut Session, index: usize) -> Result<(), AdapterError> {
-        self.end_reading(session, self.scopes.live[index].frame)?;
+    fn close_scope(&mut self, index: usize) -> Result<(), AdapterError> {
+        self.end_reading(self.scopes.live[index].frame)?;
         let root = self.scopes.live[index].root;
         let heap = self.vm.heap_mut();
         let value = heap.root_value(root)?;
@@ -234,17 +236,12 @@ impl SessionVm {
         Ok(())
     }
 
-    pub(super) fn cancel_task_regions(
-        &mut self,
-        session: &mut Session,
-        task: TaskId,
-    ) -> Result<(), AdapterError> {
-        self.retire_task_region(session, task, None)
+    pub(super) fn cancel_task_regions(&mut self, task: TaskId) -> Result<(), AdapterError> {
+        self.retire_task_region(task, None)
     }
 
     fn retire_task_region(
         &mut self,
-        session: &mut Session,
         task: TaskId,
         after: Option<FrameId>,
     ) -> Result<(), AdapterError> {
@@ -252,21 +249,20 @@ impl SessionVm {
         if after.is_some() {
             self.activities.cancel_native(self.vm.heap_mut(), task)?;
             self.scheduler.retire_issued(self.vm.heap_mut(), task)?;
-            self.cancel_story_wait(session, task)?;
+            self.cancel_story_wait(task)?;
         }
-        self.close_task_scopes(session, task, after)
+        self.close_task_scopes(task, after)
     }
 
     fn close_task_scopes(
         &mut self,
-        session: &mut Session,
         task: TaskId,
         after: Option<FrameId>,
     ) -> Result<(), AdapterError> {
         for index in (0..self.scopes.live.len()).rev() {
             let scope = &self.scopes.live[index];
             if scope.task == task && after.is_none_or(|frame| scope.frame.0 > frame.0) {
-                self.close_scope(session, index)?;
+                self.close_scope(index)?;
             }
         }
         Ok(())
@@ -275,16 +271,14 @@ impl SessionVm {
     /// Scope and transition revocation use the same native cancellation barrier.
     pub(super) fn cancel_native_region(
         &mut self,
-        session: &mut Session,
         task: TaskId,
         frame: FrameId,
     ) -> Result<(), AdapterError> {
-        self.end_native_region(session, task, frame, None)
+        self.end_native_region(task, frame, None)
     }
 
     fn end_native_region(
         &mut self,
-        session: &mut Session,
         task: TaskId,
         frame: FrameId,
         result: Option<Value>,
@@ -294,10 +288,10 @@ impl SessionVm {
         } else {
             self.vm.cancel_host_callback(task, frame)?;
         }
-        self.retire_task_region(session, task, Some(frame))
+        self.retire_task_region(task, Some(frame))
     }
 
-    pub(super) fn maintain_scopes(&mut self, session: &mut Session) -> Result<(), AdapterError> {
+    pub(super) fn maintain_scopes(&mut self) -> Result<(), AdapterError> {
         if !self.scopes_pending() {
             return Ok(());
         }
@@ -317,8 +311,8 @@ impl SessionVm {
             } else {
                 None
             };
-            self.end_native_region(session, task, scope.frame, result)?;
-            self.close_scope(session, index)?;
+            self.end_native_region(task, scope.frame, result)?;
+            self.close_scope(index)?;
         }
         self.scopes.checked_retirement = Some(retirement);
         Ok(())
@@ -360,7 +354,6 @@ impl SessionVm {
 
     pub(super) fn dispatch_scope(
         &mut self,
-        session: &mut Session,
         ticket: HostTicket,
         symbol: &str,
     ) -> Result<(), AdapterError> {
@@ -416,7 +409,7 @@ impl SessionVm {
                 .heap_mut()
                 .add_root(self.root_owner, RootKind::Host, object)?;
             if matches!(symbol, "reel::reading" | "reel::story::record")
-                && let Err(error) = self.begin_reading(session, ticket)
+                && let Err(error) = self.begin_reading(ticket)
             {
                 self.vm.heap_mut().release_root(root)?;
                 return Err(error);
@@ -456,7 +449,7 @@ impl SessionVm {
                 let parent = self.vm.host_arguments(ticket)?[0];
                 let node = self.vm.host_resume_value(ticket)?;
                 if let Err(error) = self.add_scope_node(page, parent, node, None) {
-                    self.close_scope(session, index)?;
+                    self.close_scope(index)?;
                     return Err(error);
                 }
                 return self.park_scope(ticket);
@@ -476,7 +469,7 @@ impl SessionVm {
                 _ => return Err(AdapterError::Input("unexpected scope continuation")),
             };
             if let Some(index) = live {
-                self.close_scope(session, index)?;
+                self.close_scope(index)?;
             }
             self.respond(ticket, response)?;
         }

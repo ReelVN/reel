@@ -4,21 +4,21 @@ mod routes;
 pub(super) use self::routes::{Bindings, Kind, Route, resolve};
 use super::*;
 
-impl SessionVm {
+impl Session {
     /// Execute one native operation or report its next indivisible grant.
     /// Retry a budget yield through the ticket returned by the next VM step.
-    pub fn dispatch(
+    pub(super) fn dispatch(
         &mut self,
-        session: &mut Session,
+        devices: &mut MediaOutput,
         ticket: HostTicket,
         locale: &str,
         budget: NativeBudget,
     ) -> Result<NativeDispatch, AdapterError> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::HostCall);
         let work = budget.with_minimum(1);
-        let argument_count = self.check_ticket(session, ticket)?.len() as u32;
+        let argument_count = self.check_ticket(ticket)?.len() as u32;
         let binding = self.natives.binding(ticket);
-        if self.gate_story_call(ticket, binding)? {
+        if self.gate_story_call(devices, ticket, binding)? {
             return Ok(NativeDispatch::Ready { work: 1 });
         }
         let mut call = self.scheduler.native_call(&mut self.vm, ticket);
@@ -51,28 +51,28 @@ impl SessionVm {
         match kind {
             // These handlers determine admission from their own continuation.
             StoryPlay | StoryRecord | StorySite | AllowSave | AllowRollback => {
-                return self.dispatch_story(session, ticket, kind);
+                return self.dispatch_story(ticket, kind);
             }
-            Pages(command) => return self.dispatch_pages(session, ticket, command, budget),
+            Pages(command) => return self.dispatch_pages(ticket, command, budget),
             SaveAvailability => return self.dispatch_save_availability(ticket, budget),
             List => return self.dispatch_list(ticket, budget),
             ActionConstruct(constructor) => {
                 return activity::action::construct(call, &self.stage, constructor, budget);
             }
             Emit => return self.dispatch_emit(ticket, budget),
-            CharacterSpeak => return self.character_speak(session, ticket, locale, budget),
-            Speech(command) => return self.dispatch_speech(session, ticket, command, budget),
-            Say => return self.dispatch_say(session, ticket, locale, budget),
-            HistoryRecord => return self.record_history(session, ticket, locale, budget),
+            CharacterSpeak => return self.character_speak(devices, ticket, locale, budget),
+            Speech(command) => return self.dispatch_speech(devices, ticket, command, budget),
+            Say => return self.dispatch_say(devices, ticket, locale, budget),
+            HistoryRecord => return self.record_history(ticket, locale, budget),
             Narrator => {
                 self.check_story_wait_context(ticket)?;
-                return self.publish_narrator(session, ticket, locale, budget);
+                return self.publish_narrator(devices, ticket, locale, budget);
             }
             TextInput(command) => {
                 let (progress, change) =
                     stage::text_input::dispatch(&mut self.stage, call, command, budget)?;
                 if let Some((node, target, closure, value)) = change {
-                    self.start_text_callback(session, node, target, closure, value)?;
+                    self.start_text_callback(node, target, closure, value)?;
                 }
                 return Ok(progress);
             }
@@ -90,7 +90,7 @@ impl SessionVm {
                     self.respond_ready(ticket, value)
                 });
             }
-            GameConfigure => return budget.run_atomic(4, || self.configure_game(session, ticket)),
+            GameConfigure => return budget.run_atomic(4, || self.configure_game(ticket)),
             LayeredImage => return self.dispatch_layered_image(ticket, budget),
             // Require a positive grant for the remaining handlers before
             // creating readers, issuing resources or consuming the ticket.
@@ -126,12 +126,12 @@ impl SessionVm {
                 )?;
             }
             Capture => self.dispatch_capture(ticket)?,
-            Transition => self.dispatch_transition(session, ticket)?,
+            Transition => self.dispatch_transition(ticket)?,
             InputHints => self.dispatch_input_hints(ticket)?,
             Window => self.dispatch_window(ticket, symbol)?,
             AssetRead => self.dispatch_asset_read(ticket)?,
-            HistorySave => return self.dispatch_history_save(session, ticket, symbol),
-            Save => return self.dispatch_save(session, ticket, symbol, work),
+            HistorySave => return self.dispatch_history_save(ticket, symbol),
+            Save => return self.dispatch_save(ticket, symbol, work),
             Persistent => return self.dispatch_persistent(ticket, symbol, work),
             GameExit => {
                 self.scheduler
@@ -236,17 +236,17 @@ impl SessionVm {
                 }
                 self.dispatch_localization(ticket, symbol)?;
             }
-            AudioPlay => self.play_audio(session, ticket)?,
-            VideoPlay => self.play_video(ticket)?,
-            AudioDuck => self.duck_audio(ticket)?,
-            AudioGroupVolume => self.audio_group_volume(ticket)?,
-            PlaybackLevel => self.playback_level(ticket)?,
-            Playback(call) => self.dispatch_playback(ticket, call)?,
-            Narrative(command) => self.dispatch_narrative(session, ticket, command)?,
+            AudioPlay => self.play_audio(devices, ticket)?,
+            VideoPlay => self.play_video(devices, ticket)?,
+            AudioDuck => self.duck_audio(devices, ticket)?,
+            AudioGroupVolume => self.audio_group_volume(devices, ticket)?,
+            PlaybackLevel => self.playback_level(devices, ticket)?,
+            Playback(call) => self.dispatch_playback(devices, ticket, call)?,
+            Narrative(command) => self.dispatch_narrative(ticket, command)?,
             View => self.dispatch_view(ticket)?,
             When => self.dispatch_when(ticket)?,
             EvaluateWhen => self.evaluate_condition(ticket)?,
-            Result(command) => self.dispatch_result(session, ticket, command)?,
+            Result(command) => self.dispatch_result(ticket, command)?,
             ListScrollTo => self.dispatch_list_scroll_to(ticket)?,
             Geometry => self.dispatch_geometry(ticket)?,
             ScrollReveal => self.dispatch_scroll_reveal(ticket)?,
@@ -255,14 +255,14 @@ impl SessionVm {
                 let work = call.deliver(|vm, ticket| vm.respond_model(ticket, work))?;
                 return Ok(NativeDispatch::Ready { work });
             }
-            Scope => self.dispatch_scope(session, ticket, symbol)?,
+            Scope => self.dispatch_scope(ticket, symbol)?,
             ExitScope(exit) => self.dispatch_scope_exit(ticket, exit)?,
             ScopeWait => self.dispatch_scope_wait(ticket)?,
             ScopeOverride => self.dispatch_scope_override(ticket)?,
             ScopeOffset => self.dispatch_scope_offset(ticket)?,
             OverrideRemove => self.dispatch_override_remove(ticket)?,
             ScopeAdd => self.dispatch_scope_add(ticket)?,
-            Activity(request) => return self.dispatch_activity(session, ticket, request, work),
+            Activity(request) => return self.dispatch_activity(devices, ticket, request, work),
             WarpField => call.deliver(stage::warp::sample_field)?,
             ActionCompose(kind) => {
                 let work =
@@ -276,15 +276,15 @@ impl SessionVm {
             }
             Character => self.character(ticket)?,
             CharacterLine => self.character_line(ticket)?,
-            ReplayVoice => return self.replay_dialogue_voice(ticket),
-            Choose => return self.dispatch_choose(session, ticket, work),
+            ReplayVoice => return self.replay_dialogue_voice(devices, ticket),
+            Choose => return self.dispatch_choose(devices, ticket, work),
         }
         Ok(NativeDispatch::Ready { work: 1 })
     }
 
     fn dispatch_activity(
         &mut self,
-        session: &Session,
+        devices: &mut MediaOutput,
         ticket: HostTicket,
         request: activity::Request,
         work: u32,
@@ -295,7 +295,7 @@ impl SessionVm {
                 activity::Request::Start(start) => {
                     let [source, owner, paused] = [args[0], args[1], args[2]];
                     let skip = (!matches!(start, activity::Start::Clock))
-                        .then(|| (args[3], session.reading_id));
+                        .then(|| (args[3], self.reading.reading_id));
                     let owner = if owner.tag() == aside_vm::ValueTag::Null {
                         self.default_activity_owner(ticket.task)?
                     } else {
@@ -323,7 +323,7 @@ impl SessionVm {
                         return Ok(NativeDispatch::Ready { work: 1 });
                     }
                     if media::is_media(self.vm.heap(), target) {
-                        self.control_media(ticket, target, command)?;
+                        self.control_media(devices, ticket, target, command)?;
                         return Ok(NativeDispatch::Ready { work: 1 });
                     }
                     if command == activity::Command::Await {

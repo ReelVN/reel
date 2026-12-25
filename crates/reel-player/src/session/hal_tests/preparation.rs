@@ -6,7 +6,7 @@ use reel_ui::{bridge::CandidateKey, core::WidgetId};
 mod redraw_wake;
 
 struct Fixture {
-    story: StoryRuntime,
+    story: Game,
     view: Presentation<RecordedProjection>,
     backend: Backend,
     host: Host,
@@ -17,7 +17,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let driver = AsideSessionUi::from_source(
+        let driver = Game::from_source(
             session(),
             r#"fn main() {
                 let node = button(width: 80, height: 40);
@@ -32,9 +32,9 @@ impl Fixture {
             VmLimits::default(),
         )
         .unwrap();
-        let mut story = StoryRuntime::new(driver, None);
+        let mut story = driver;
         settle(&mut story, 0);
-        let (bridge, root) = mount(story.driver().ui());
+        let (bridge, root) = mount(&story);
         let info = SurfaceInfo {
             physical_size: [640, 420],
             scale_factor: 1.,
@@ -78,11 +78,7 @@ impl Fixture {
     fn sync(&mut self, ns: u64) {
         self.host.now = MonoTime(ns);
         settle(&mut self.story, ns);
-        self.story
-            .driver_mut()
-            .unwrap()
-            .sync(&mut self.view.bridge, self.root)
-            .unwrap();
+        self.story.sync(&mut self.view.bridge, self.root).unwrap();
         self.view.invalidate();
     }
 
@@ -91,8 +87,7 @@ impl Fixture {
             .view
             .render(&mut self.backend, &mut self.host, |bridge, id, info| {
                 self.builds += 1;
-                let Some((source, receipt)) = self.story.driver().record(bridge, self.root, id)?
-                else {
+                let Some((source, receipt)) = self.story.record(bridge, self.root, id)? else {
                     return Ok(None);
                 };
                 let mut build = FrameBuild::new(
@@ -127,7 +122,7 @@ impl Fixture {
                 .presented_frame(
                     &self.view.bridge,
                     receipt,
-                    self.view.accepted_frame.as_ref().unwrap(),
+                    Some(self.view.accepted_frame.as_ref().unwrap()),
                     self.host.now.0,
                 )
                 .unwrap();
@@ -155,18 +150,7 @@ fn gpu_preparation_keeps_candidate_until_completion_then_publishes_newer_model()
     let first = f.view.bridge.accepted_key().unwrap().clone();
     f.sync(0);
     f.sync(250_000_000);
-    assert_eq!(
-        f.story
-            .driver()
-            .adapter()
-            .stage()
-            .nodes()
-            .next()
-            .unwrap()
-            .props
-            .x,
-        50.
-    );
+    assert_eq!(f.story.session.stage().nodes().next().unwrap().props.x, 50.);
     f.backend.preparing = true;
     assert!(f.render().accepted.is_none());
     let prepared = f.view.preparing_key().unwrap();
@@ -185,15 +169,7 @@ fn gpu_preparation_keeps_candidate_until_completion_then_publishes_newer_model()
     }
     assert_eq!(f.builds, builds);
     assert_eq!(
-        f.story
-            .driver()
-            .adapter()
-            .stage()
-            .nodes()
-            .next()
-            .unwrap()
-            .props
-            .x,
+        f.story.session.stage().nodes().next().unwrap().props.x,
         150.
     );
     f.complete();
@@ -251,15 +227,7 @@ fn busy_frame_is_built_once_and_new_animation_state_follows_its_acceptance() {
         "busy polls must not rebuild the candidate"
     );
     assert_eq!(
-        f.story
-            .driver()
-            .adapter()
-            .stage()
-            .nodes()
-            .next()
-            .unwrap()
-            .props
-            .x,
+        f.story.session.stage().nodes().next().unwrap().props.x,
         150.
     );
     f.complete();
@@ -519,7 +487,9 @@ fn waiting_for_pixels() -> (Fixture, CandidateKey, CandidateKey) {
     let pending = f
         .view
         .render(&mut backend, &mut f.host, |bridge, id, info| {
-            let (recorded, receipt) = f.story.driver().ui().record(bridge, f.root, id)?;
+            let Some((recorded, receipt)) = f.story.record(bridge, f.root, id)? else {
+                return Ok(None);
+            };
             let mut build = FrameBuild::new(
                 recorded,
                 ResourceSnapshot::capture(std::iter::once(Ok(source.clone())), &f.pool).unwrap(),

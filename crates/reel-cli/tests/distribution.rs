@@ -6,7 +6,7 @@ use reel_cli::{
     resource_conversion::{MEMORY_BYTES, prepare_project_with_limit},
 };
 use reel_engine::{
-    Epoch, InteractionView, Session, SessionId,
+    Epoch, InteractionView, Reading, SessionId,
     aside::{SliceBudget, VmLimits},
 };
 use reel_package::{
@@ -15,7 +15,7 @@ use reel_package::{
     resource_target::ResourceTarget,
 };
 use reel_player::{
-    aside_session::{AsideSessionUi, StoryProgress},
+    session::{Game, Progress},
     assets::{AssetKind, AssetOptions, Assets},
 };
 use std::{
@@ -181,8 +181,8 @@ fn read_line(path: &Path) -> String {
         .into_file_story(ResourceTarget::default(), None)
         .unwrap();
     let assets = game.files.open().unwrap();
-    let mut driver = AsideSessionUi::from_compiled(
-        Session::new(SessionId(1), Epoch(1)).unwrap(),
+    let mut driver = Game::from_compiled(
+        Reading::new(SessionId(1), Epoch(1)).unwrap(),
         game.story,
         "zh-CN",
         VmLimits::default(),
@@ -193,14 +193,15 @@ fn read_line(path: &Path) -> String {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         assert!(Instant::now() < deadline, "catalog/story did not complete");
-        driver.ui().assets().maintain();
-        driver.maintain_localization().unwrap();
-        match driver.tick(SliceBudget::default(), 64, || 0).unwrap() {
-            StoryProgress::Faulted(_) => panic!("{:?}", driver.fault().unwrap()),
-            StoryProgress::HostFailed(_) => panic!("{:?}", driver.host_failure()),
+        driver.assets().maintain();
+        driver.session.maintain_localization().unwrap();
+        match driver.run_script(SliceBudget::default(), 64, || 0).unwrap() {
+            Progress::Faulted(_) => panic!("{:?}", driver.session.fault().unwrap()),
+
             _ => {}
         }
-        if let Some(InteractionView::Dialogue(dialogue)) = driver.ui().session().view().interaction
+        if let Some(InteractionView::Dialogue(dialogue)) =
+            driver.session.reader().view().interaction
         {
             return dialogue.lines()[0].content().fallback().to_owned();
         }

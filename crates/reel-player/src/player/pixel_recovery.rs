@@ -382,7 +382,7 @@ mod tests {
         assert!(source.discard_uploaded_pixels());
         let session = crate::session::tests::session();
         let session_id = session.identity();
-        let ui = crate::session::SessionUi::new(session, assets.clone()).unwrap();
+        let ui = crate::session::Game::empty(session, assets.clone()).unwrap();
         let (mut bridge, _) = crate::session::tests::mount(&ui);
         let recorded = bridge.record(FrameId(1)).unwrap();
         let key = recorded.key();
@@ -461,7 +461,7 @@ mod tests {
         assert_ne!(source.handle(), alias.handle());
         let session = crate::session::tests::session();
         let session_id = session.identity();
-        let ui = crate::session::SessionUi::new(session, assets.clone()).unwrap();
+        let ui = crate::session::Game::empty(session, assets.clone()).unwrap();
         let (mut bridge, _) = crate::session::tests::mount(&ui);
         let recorded = bridge.record(FrameId(1)).unwrap();
         let key = recorded.key();

@@ -1,9 +1,6 @@
 //! One-shot component results. Pending native frames own all subscription values.
 use super::queue::ChargedQueue;
-use super::{
-    AdapterError, CallbackTarget, Context, FaultKind, HostTicket, Session, SessionVm,
-    host_tag::HostTag,
-};
+use super::{AdapterError, CallbackTarget, Context, FaultKind, HostTicket, Session, host_tag::HostTag};
 
 pub(super) fn describe(api: &mut aside_host::source::Api) {
     use aside_compiler::semantic::TypeHint;
@@ -752,7 +749,7 @@ pub(super) fn finish_task(
     };
     settle(heap, object, state, value)
 }
-impl SessionVm {
+impl Session {
     /// Include this request sequence in the next stable scene projection.
     pub fn presentation_request(&self) -> u64 {
         self.results.requested
@@ -760,12 +757,7 @@ impl SessionVm {
 
     /// Call once per fully prepared frame accepted while running. Multiple
     /// frames can carry the same request, including zero when no task waits.
-    pub fn accept_presentation(
-        &mut self,
-        session: &Session,
-        request: u64,
-    ) -> Result<(), AdapterError> {
-        self.same_session(session)?;
+    pub(super) fn accept_presentation(&mut self, request: u64) -> Result<(), AdapterError> {
         if request > self.results.requested {
             return Err(AdapterError::Input("unknown presentation request"));
         }
@@ -779,7 +771,6 @@ impl SessionVm {
 
     pub(super) fn dispatch_result(
         &mut self,
-        session: &mut Session,
         ticket: HostTicket,
         command: Command,
     ) -> Result<(), AdapterError> {
@@ -837,7 +828,7 @@ impl SessionVm {
                 let result = self.results.create_task(&mut self.vm, owner)?;
                 self.scheduler.start_callback(
                     &mut self.vm,
-                    session,
+                    &mut self.reading,
                     CallbackTarget::Result(result),
                     callback,
                     &[],
@@ -845,7 +836,7 @@ impl SessionVm {
                 )?;
                 self.respond_ready(ticket, result)
             }
-            Command::CancelTask => self.cancel_task_result(session, ticket),
+            Command::CancelTask => self.cancel_task_result(ticket),
             Command::Await => self.await_result(ticket),
             Command::Resolve => self.settle_completion(ticket, State::Resolved),
             Command::Reject => self.settle_completion(ticket, State::Rejected),
@@ -883,11 +874,7 @@ impl SessionVm {
         Ok(error)
     }
 
-    fn cancel_task_result(
-        &mut self,
-        session: &mut Session,
-        ticket: HostTicket,
-    ) -> Result<(), AdapterError> {
+    fn cancel_task_result(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
         let object = self.vm.host_arguments(ticket)?[0];
         if kind(self.vm.heap(), object)? != Kind::Task {
             return Err(AdapterError::Input("expected task"));
@@ -897,7 +884,7 @@ impl SessionVm {
         if !pending {
             return Ok(());
         }
-        self.cancel_result_task(session, object)
+        self.cancel_result_task(object)
     }
 
     fn settle_completion(

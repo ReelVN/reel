@@ -377,7 +377,7 @@ impl PreparedInteraction {
         self.interaction.id()
     }
 
-    pub(super) fn commit(self, session: &mut super::Session) -> InteractionId {
+    pub(super) fn commit(self, session: &mut super::Reading) -> InteractionId {
         let id = self.id();
         session.reading_data.active = Some(self.interaction);
         session.next_interaction = id.generation.checked_add(1);

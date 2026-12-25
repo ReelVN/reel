@@ -6,7 +6,7 @@ use reel_core::{
 };
 use reel_engine::aside::{SliceBudget, source::CompiledStory};
 use reel_player::{
-    aside_session::{StoryProgress, StoryState},
+    session::{Progress, StoryState},
     assets::AssetOptions,
 };
 use reel_ui::{
@@ -48,23 +48,26 @@ fn render_at(story: CompiledStory, assets: &Path, mouse: bool) -> RenderFrame {
         let _ = send.send(());
     }));
     for _ in 0..10_000 {
-        match driver.tick(SliceBudget::default(), 256, || 0).unwrap() {
-            StoryProgress::Finished => break,
-            StoryProgress::Faulted(_) => panic!("{:?}", driver.fault().unwrap()),
-            StoryProgress::HostFailed(_) => panic!("{:?}", driver.host_failure()),
+        match driver
+            .run_script(SliceBudget::default(), 256, || 0)
+            .unwrap()
+        {
+            Progress::Finished => break,
+            Progress::Faulted(_) => panic!("{:?}", driver.session.fault().unwrap()),
+
             _ => {}
         }
     }
-    assert_eq!(driver.state(), StoryState::Finished);
+    assert_eq!(driver.session.state(), StoryState::Finished);
     let (mut bridge, root_id) = support::bridge(&driver);
     driver.sync(&mut bridge, root_id).unwrap();
-    while driver.ui().images_pending() {
+    while driver.images_pending() {
         receive
             .recv_timeout(Duration::from_secs(10))
             .expect("image worker must wake its host");
         driver.sync(&mut bridge, root_id).unwrap();
     }
-    assert_eq!(driver.ui().image_resources().len(), 2);
+    assert_eq!(driver.image_resources().len(), 2);
     if mouse {
         let (first, receipt) = driver
             .record(&mut bridge, root_id, FrameId(0))
@@ -78,7 +81,7 @@ fn render_at(story: CompiledStory, assets: &Path, mouse: bool) -> RenderFrame {
             )),
             NoticeResult::Accepted
         );
-        driver.presented(&bridge, &receipt).unwrap();
+        driver.presented_frame(&bridge, &receipt, None, 0).unwrap();
         use reel_ui::{core::*, dpi::PhysicalPosition};
         driver
             .handle_pointer(
@@ -114,8 +117,7 @@ fn render_at(story: CompiledStory, assets: &Path, mouse: bool) -> RenderFrame {
     let key = source.key();
 
     let resources =
-        ResourceSnapshot::capture(driver.ui().image_resources().iter().cloned().map(Ok), &pool)
-            .unwrap();
+        ResourceSnapshot::capture(driver.image_resources().iter().cloned().map(Ok), &pool).unwrap();
     let frame = support::build_frame(source, resources, &pool, [640, 420], &[]);
     assert_eq!(
         bridge.resolve(PresentationNotice::new(
@@ -125,7 +127,7 @@ fn render_at(story: CompiledStory, assets: &Path, mouse: bool) -> RenderFrame {
         )),
         NoticeResult::Accepted
     );
-    driver.presented(&bridge, &receipt).unwrap();
+    driver.presented_frame(&bridge, &receipt, None, 0).unwrap();
     frame
 }
 
@@ -323,16 +325,16 @@ mod author_cursor {
             let (mut b, root) = bridge(&d);
             present(&mut d, &mut b, root, 1);
             assert_eq!(
-                d.adapter()
+                d.session
                     .stage()
                     .nodes()
                     .filter(|n| n.kind == NodeKind::Cursor)
                     .count(),
                 2
             );
-            assert!(d.activities_need_time());
-            let heap = d.adapter().vm().heap().stats();
-            let revision = d.adapter().stage().revision();
+            assert!(d.session.activities_need_time());
+            let heap = d.session.vm().heap().stats();
+            let revision = d.session.stage().revision();
             let started = std::time::Instant::now();
             for frame in 2..202 {
                 d.handle_pointer(
@@ -354,23 +356,23 @@ mod author_cursor {
                 .unwrap();
                 present(&mut d, &mut b, root, frame);
             }
-            let after = d.adapter().vm().heap().stats();
+            let after = d.session.vm().heap().stats();
             assert_eq!(after.chunk_allocations, heap.chunk_allocations);
             assert_eq!(after.charged_bytes, heap.charged_bytes);
-            assert_eq!(d.adapter().stage().revision(), revision);
+            assert_eq!(d.session.stage().revision(), revision);
             eprintln!(
                 "cursor 200 mouse/present cycles: {:?}; VM chunks delta=0, VM bytes delta=0, stage revision delta=0",
                 started.elapsed()
             );
-            while d.advance_time(0.15, 16).unwrap().pending {}
+            support::sample(&mut d, 0.15, 16);
             settle(&mut d);
             let pointer = d
-                .adapter()
+                .session
                 .stage()
                 .nodes()
                 .find(|n| n.kind == NodeKind::Cursor && !n.children.is_empty())
                 .unwrap();
-            let mark = d.adapter().stage().node(pointer.children[0]).unwrap();
+            let mark = d.session.stage().node(pointer.children[0]).unwrap();
             assert!(
                 (mark.props.opacity - 0.675).abs() < 0.001,
                 "ordinary cursor subtree animation"
@@ -380,7 +382,7 @@ mod author_cursor {
             click_at(&mut d, &mut b, 250., 260.);
             present(&mut d, &mut b, root, 203);
             assert_eq!(
-                d.adapter()
+                d.session
                     .stage()
                     .nodes()
                     .filter(|n| n.kind == NodeKind::Cursor)
@@ -388,10 +390,10 @@ mod author_cursor {
                 0
             );
             assert!(
-                !d.activities_need_time(),
+                !d.session.activities_need_time(),
                 "retirement cancels the cursor's ordinary activity"
             );
-            d.cancel().unwrap();
+            d.close().unwrap();
         }
     }
 }
@@ -401,13 +403,13 @@ mod author_geometry {
     #[allow(dead_code)]
     use super::support;
     use reel_core::identity::{FrameId, SurfaceEpoch};
-    use reel_player::aside_session::AsideSessionUi;
+    use reel_player::session::Game;
     use reel_ui::bridge::{PresentationNotice, PresentationOutcome};
     use reel_ui::stage::NodeKind;
     use support::*;
-    fn done(driver: &AsideSessionUi) -> bool {
+    fn done(driver: &Game) -> bool {
         driver
-            .adapter()
+            .session
             .stage()
             .nodes()
             .any(|n| n.kind == NodeKind::Text("done".into()))
@@ -433,7 +435,7 @@ mod author_geometry {
                 })
                 .expect("layout preparation must produce a candidate");
 
-            driver.presented(&bridge, &stale).unwrap();
+            driver.presented_frame(&bridge, &stale, None, 0).unwrap();
             settle(&mut driver);
             assert!(!done(&driver), "candidate is not accepted");
             bridge.resolve(PresentationNotice::new(
@@ -441,20 +443,20 @@ mod author_geometry {
                 SurfaceEpoch(1),
                 PresentationOutcome::Skipped,
             ));
-            driver.presented(&bridge, &stale).unwrap();
+            driver.presented_frame(&bridge, &stale, None, 0).unwrap();
             settle(&mut driver);
             assert!(!done(&driver), "skipped candidate is not accepted");
             for frame in first_frame + 1..first_frame + 30 {
                 present(&mut driver, &mut bridge, root, frame);
                 settle(&mut driver);
                 // Old receipts cannot change the accepted-frame confirmation.
-                driver.presented(&bridge, &stale).unwrap();
+                driver.presented_frame(&bridge, &stale, None, 0).unwrap();
                 if done(&driver) {
                     break;
                 }
             }
             assert!(done(&driver));
-            driver.cancel().unwrap();
+            driver.close().unwrap();
         }
     }
     #[test]
@@ -593,7 +595,7 @@ mod author_geometry {
             SurfaceEpoch(1),
             PresentationOutcome::Accepted(FrameId(1)),
         ));
-        driver.presented(&bridge, &stale).unwrap();
+        driver.presented_frame(&bridge, &stale, None, 0).unwrap();
         settle(&mut driver);
         assert!(!done(&driver));
         let (current, receipt) = driver
@@ -606,7 +608,7 @@ mod author_geometry {
             SurfaceEpoch(2),
             PresentationOutcome::Accepted(FrameId(2)),
         ));
-        driver.presented(&bridge, &receipt).unwrap();
+        driver.presented_frame(&bridge, &receipt, None, 0).unwrap();
         settle(&mut driver);
         assert!(done(&driver));
     }
@@ -630,11 +632,11 @@ mod author_geometry {
                 SurfaceEpoch(1),
                 PresentationOutcome::Accepted(FrameId(1)),
             ));
-            driver.presented(&bridge, &receipt).unwrap();
+            driver.presented_frame(&bridge, &receipt, None, 0).unwrap();
             settle(&mut driver);
-            assert!(driver.adapter().geometry_queries().next().is_some());
+            assert!(driver.session.geometry_queries().next().is_some());
             // Keep both the accepted old source and its receipt alive across request 2.
-            driver.presented(&bridge, &receipt).unwrap();
+            driver.presented_frame(&bridge, &receipt, None, 0).unwrap();
             settle(&mut driver);
             assert!(!done(&driver));
             // A recording before sync contains the old widget tree and its old watermark.
@@ -647,12 +649,16 @@ mod author_geometry {
                 SurfaceEpoch(1),
                 PresentationOutcome::Accepted(FrameId(2)),
             ));
-            driver.presented(&bridge, &unsynced_receipt).unwrap();
+            driver
+                .presented_frame(&bridge, &unsynced_receipt, None, 0)
+                .unwrap();
             settle(&mut driver);
             assert!(!done(&driver));
             driver.sync(&mut bridge, root).unwrap();
-            driver.presented(&bridge, &receipt).unwrap();
-            driver.presented(&bridge, &unsynced_receipt).unwrap();
+            driver.presented_frame(&bridge, &receipt, None, 0).unwrap();
+            driver
+                .presented_frame(&bridge, &unsynced_receipt, None, 0)
+                .unwrap();
             settle(&mut driver);
             assert!(!done(&driver));
             present(&mut driver, &mut bridge, root, 3);

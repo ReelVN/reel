@@ -4,7 +4,7 @@ use crate::assets::{AssetOptions, Assets};
 use std::time::Duration;
 
 fn starting_player(code: &str) -> (Player<Backend>, Host) {
-    let driver = AsideSessionUi::from_compiled(
+    let driver = Game::from_compiled(
         session(),
         reel_engine::aside::source::compile_story(code, "queued_redraw", 1, "main").unwrap(),
         "en",
@@ -36,7 +36,7 @@ fn starting_player(code: &str) -> (Player<Backend>, Host) {
         cancelled: Vec::new(),
     };
     let player = Player::new(
-        StoryRuntime::new(driver, None),
+        driver,
         backend,
         &mut host,
         &PlayerOptions {
@@ -53,13 +53,13 @@ fn ready_player(code: &str) -> (Player<Backend>, Host) {
     let (mut player, mut host) = starting_player(code);
     for _ in 0..1000 {
         player.tick(&mut host).unwrap();
-        if !player.settings_pending() && player.session.frame_ready() {
+        if !player.settings_pending() && player.content.as_ref().unwrap().frame_ready() {
             break;
         }
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(!player.settings_pending());
-    assert!(player.session.frame_ready());
+    assert!(player.content.as_ref().unwrap().frame_ready());
     (player, host)
 }
 
@@ -72,9 +72,9 @@ fn gaining_focus_before_fonts_are_ready_resumes_reading() {
     );
     assert!(player.settings_pending());
     player.text_event(WindowFocusChange(false)).unwrap();
-    assert!(!player.session.ui().unwrap().reading_focused);
+    assert!(!player.content.as_deref().unwrap().reading_focused);
     player.text_event(WindowFocusChange(true)).unwrap();
-    assert!(player.session.ui().unwrap().reading_focused);
+    assert!(player.content.as_deref().unwrap().reading_focused);
 }
 
 #[test]
@@ -105,22 +105,22 @@ fn queued_settled_projection_is_recorded_before_redraw_can_run_the_next_transact
         .complete_render(player.backend.inner.last_submission().unwrap());
     player.poll_completions().unwrap();
     player.tick(&mut host).unwrap();
-    let story = player.story_mut().unwrap();
-    let node = story.driver().adapter().stage().nodes().next().unwrap();
+    let story = player.game_mut().unwrap();
+    let node = story.session.stage().nodes().next().unwrap();
     assert_eq!([node.props.x, node.props.y], [1., 1.]);
-    let before = story.driver().adapter().vm().stats();
+    let before = story.session.vm().stats();
     assert!(player.needs_redraw());
     host.request_redraw();
     player.redraw_requested(&mut host).unwrap();
     assert_ne!(player.presentation.bridge.accepted_key(), Some(&first));
-    let story = player.story_mut().unwrap();
-    let node = story.driver().adapter().stage().nodes().next().unwrap();
+    let story = player.game_mut().unwrap();
+    let node = story.session.stage().nodes().next().unwrap();
     assert_eq!([node.props.x, node.props.y], [1., 1.]);
     assert_eq!(
-        story.driver().adapter().vm().stats().native_entries,
+        story.session.vm().stats().native_entries,
         before.native_entries
     );
-    assert_eq!(story.driver().adapter().vm().stats().slices, before.slices);
+    assert_eq!(story.session.vm().stats().slices, before.slices);
 }
 
 #[test]
@@ -146,20 +146,19 @@ fn accepted_animation_frames_keep_the_sampling_deadline_while_script_waits() {
     player.poll_completions().unwrap();
     for _ in 0..100 {
         player.tick(&mut host).unwrap();
-        let story = player.story_mut().unwrap();
-        if !story.driver().has_runnable_tasks() && !story.driver().activities_pending() {
+        let story = player.game_mut().unwrap();
+        if !story.has_runnable_tasks() && !story.session.activities_pending() {
             break;
         }
     }
-    assert!(!player.story_mut().unwrap().driver().has_runnable_tasks());
+    assert!(!player.game_mut().unwrap().has_runnable_tasks());
     host.now = MonoTime(16_666_667);
     player.tick(&mut host).unwrap();
     let x = |player: &mut Player<Backend>| {
         player
-            .story_mut()
+            .game_mut()
             .unwrap()
-            .driver()
-            .adapter()
+            .session
             .stage()
             .nodes()
             .find(|node| node.props.width == Some(64.))
@@ -170,10 +169,9 @@ fn accepted_animation_frames_keep_the_sampling_deadline_while_script_waits() {
     let sampled = x(&mut player);
     assert!(sampled > 0.);
     let native_entries = player
-        .story_mut()
+        .game_mut()
         .unwrap()
-        .driver()
-        .adapter()
+        .session
         .vm()
         .stats()
         .native_entries;
@@ -193,10 +191,9 @@ fn accepted_animation_frames_keep_the_sampling_deadline_while_script_waits() {
         );
         assert_eq!(
             player
-                .story_mut()
+                .game_mut()
                 .unwrap()
-                .driver()
-                .adapter()
+                .session
                 .vm()
                 .stats()
                 .native_entries,
@@ -220,10 +217,10 @@ fn accept_frame(player: &mut Player<Backend>, host: &mut Host) {
 fn settle_player(player: &mut Player<Backend>, host: &mut Host) {
     for _ in 0..1000 {
         player.tick(host).unwrap();
-        let story = player.story_mut().unwrap();
-        if !story.driver().has_runnable_tasks()
-            && !story.driver().activities_pending()
-            && story.driver().adapter().stage_ready()
+        let story = player.game_mut().unwrap();
+        if !story.has_runnable_tasks()
+            && !story.session.activities_pending()
+            && story.session.stage_ready()
             && player
                 .story_deadline(host.now)
                 .is_none_or(|deadline| deadline > host.now)
@@ -291,7 +288,7 @@ fn check_native_scroll_bounce(animated: bool) {
     player.dispatch_pointer(touch("up", (20., 60.))).unwrap();
     settle_player(&mut player, &mut host);
     assert!(player.presentation.bridge.root().needs_anim());
-    let before = player.story_mut().unwrap().driver().adapter().vm().stats();
+    let before = player.game_mut().unwrap().session.vm().stats();
     let presented = host.presents;
     let animation_started = host.now;
     for _ in 0..80 {
@@ -308,7 +305,7 @@ fn check_native_scroll_bounce(animated: bool) {
                 !player.presentation.bridge.root().needs_anim(),
                 "animation lost its deadline: model={:?}, ready={}, redraw={}",
                 player.presentation.demand.model,
-                player.session.frame_ready(),
+                player.content.as_ref().unwrap().frame_ready(),
                 player.needs_redraw()
             );
             break;
@@ -323,10 +320,10 @@ fn check_native_scroll_bounce(animated: bool) {
     }
     assert!(!player.presentation.bridge.root().needs_anim());
     assert!(host.presents > presented + 2);
-    let driver = player.story_mut().unwrap().driver();
+    let driver = player.game_mut().unwrap();
     if animated {
         let background = driver
-            .adapter()
+            .session
             .stage()
             .nodes()
             .find(|node| node.props.width == Some(10.))
@@ -341,7 +338,7 @@ fn check_native_scroll_bounce(animated: bool) {
             "native animation created a second frame cadence"
         );
     } else {
-        let after = driver.adapter().vm().stats();
+        let after = driver.session.vm().stats();
         assert_eq!(after.slices, before.slices);
         assert_eq!(after.native_entries, before.native_entries);
         assert!(player.story_deadline(host.now).is_none());
@@ -350,10 +347,9 @@ fn check_native_scroll_bounce(animated: bool) {
 
 fn animated_x(player: &mut Player<Backend>) -> f64 {
     player
-        .story_mut()
+        .game_mut()
         .unwrap()
-        .driver()
-        .adapter()
+        .session
         .stage()
         .nodes()
         .find(|node| node.props.width == Some(64.) && node.props.height == Some(64.))
@@ -379,28 +375,14 @@ fn queued_clock_projection_coalesces_until_the_next_candidate_slot() {
     host.now = MonoTime(20_000_000);
     settle_player(&mut player, &mut host);
     let sampled = animated_x(&mut player);
-    let slices = player
-        .story_mut()
-        .unwrap()
-        .driver()
-        .adapter()
-        .vm()
-        .stats()
-        .slices;
+    let slices = player.game_mut().unwrap().session.vm().stats().slices;
     assert!(sampled > 0.);
     for ms in [40, 100, 500] {
         host.now = MonoTime(ms * 1_000_000);
         settle_player(&mut player, &mut host);
         assert_eq!(animated_x(&mut player), sampled);
         assert_eq!(
-            player
-                .story_mut()
-                .unwrap()
-                .driver()
-                .adapter()
-                .vm()
-                .stats()
-                .slices,
+            player.game_mut().unwrap().session.vm().stats().slices,
             slices
         );
     }
@@ -440,17 +422,9 @@ fn retained_candidate_keeps_finite_activity_deadlines_running() {
     assert_eq!(player.story_deadline(host.now), Some(MonoTime(150_000_000)));
     host.now = MonoTime(150_000_001);
     settle_player(&mut player, &mut host);
-    let story = player.story_mut().unwrap();
+    let story = player.game_mut().unwrap();
     assert_eq!(
-        story
-            .driver()
-            .adapter()
-            .stage()
-            .nodes()
-            .next()
-            .unwrap()
-            .props
-            .opacity,
+        story.session.stage().nodes().next().unwrap().props.opacity,
         0.25
     );
     assert!(
@@ -485,10 +459,9 @@ fn queued_projection_preserves_clock_next_and_input_wakes() {
     settle_player(&mut player, &mut host);
     assert_eq!(
         player
-            .story_mut()
+            .game_mut()
             .unwrap()
-            .driver()
-            .adapter()
+            .session
             .stage()
             .nodes()
             .next()
@@ -522,18 +495,12 @@ fn unchanged_projection_leaves_the_next_sampling_slot_available() {
     );
     accept_frame(&mut player, &mut host);
     settle_player(&mut player, &mut host);
-    let revision = player
-        .story_mut()
-        .unwrap()
-        .driver()
-        .adapter()
-        .stage()
-        .revision();
+    let revision = player.game_mut().unwrap().session.stage().revision();
     for ms in [20, 200] {
         host.now = MonoTime(ms * 1_000_000);
         settle_player(&mut player, &mut host);
-        let story = player.story_mut().unwrap();
-        assert_eq!(story.driver().adapter().stage().revision(), revision);
+        let story = player.game_mut().unwrap();
+        assert_eq!(story.session.stage().revision(), revision);
         assert_eq!(player.presentation.demand.model, crate::demand::Model::Idle);
         assert!(
             player.story_deadline(host.now).unwrap() > host.now,

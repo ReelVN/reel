@@ -1,26 +1,23 @@
 //! Host scheduling, memory and reclamation regressions.
 use aside_vm::GcPhase;
 use reel_engine::{
-    Epoch, Session, SessionId,
+    Epoch, Reading, SessionId,
     aside::{SliceBudget, VmLimits},
 };
-use reel_player::{aside_session::AsideSessionUi, story_runtime::StoryRuntime};
-fn runtime(source: &str) -> StoryRuntime {
-    StoryRuntime::new(
-        AsideSessionUi::from_compiled(
-            Session::new(SessionId(91), Epoch(1)).unwrap(),
-            reel_engine::aside::source::compile_story(source, "runtime_cost", 1, "main").unwrap(),
-            "en",
-            VmLimits::default(),
-            reel_player::assets::Assets::selected(Default::default(), Default::default()),
-            Default::default(),
-        )
-        .unwrap(),
-        None,
+use reel_player::session::Game;
+fn runtime(source: &str) -> Game {
+    Game::from_compiled(
+        Reading::new(SessionId(91), Epoch(1)).unwrap(),
+        reel_engine::aside::source::compile_story(source, "runtime_cost", 1, "main").unwrap(),
+        "en",
+        VmLimits::default(),
+        reel_player::assets::Assets::selected(Default::default(), Default::default()),
+        Default::default(),
     )
+    .unwrap()
 }
 
-fn settle(runtime: &mut StoryRuntime, now: u64) {
+fn settle(runtime: &mut Game, now: u64) {
     for _ in 0..30_000 {
         runtime.tick(SliceBudget::default(), || now).unwrap();
         if !runtime.needs_tick() || runtime.tick_interval() > std::time::Duration::from_millis(1) {
@@ -103,16 +100,16 @@ fn history_and_script_collection_clear_reclaim_before_sleeping() {
         };
         let mut runtime = runtime(&source);
         settle(&mut runtime, 0);
-        let before = runtime.driver().adapter().vm().heap().stats();
+        let before = runtime.session.vm().heap().stats();
         settle(&mut runtime, 2_000_000_000);
-        let after = runtime.driver().adapter().vm().heap().stats();
+        let after = runtime.session.vm().heap().stats();
         assert!(after.collections > before.collections, "{clear}");
         assert!(
             after.live_objects < before.live_objects / 2,
             "{clear}: {before:?} -> {after:?}"
         );
         assert_eq!(after.pending_bytes, 0);
-        assert!(!runtime.driver().adapter().vm().heap().collection_due());
+        assert!(!runtime.session.vm().heap().collection_due());
     }
 }
 
@@ -140,35 +137,31 @@ fn one_dict_removal_uses_allocation_pressure_while_clear_requests_reclamation() 
     "#,
     );
     settle(&mut runtime, 0);
-    runtime.driver_mut().unwrap().begin_collection().unwrap();
-    while runtime.driver().adapter().vm().heap().phase() != GcPhase::Idle {
-        runtime
-            .driver_mut()
-            .unwrap()
-            .gc_step(Default::default())
-            .unwrap();
+    runtime.session.begin_collection().unwrap();
+    while runtime.session.vm().heap().phase() != GcPhase::Idle {
+        runtime.session.gc_step(Default::default()).unwrap();
     }
-    let before = runtime.driver().adapter().vm().heap().stats();
+    let before = runtime.session.vm().heap().stats();
     settle(&mut runtime, 2_000_000_000);
-    let removed = runtime.driver().adapter().vm().heap().stats();
+    let removed = runtime.session.vm().heap().stats();
     assert_eq!(
         removed.collections, before.collections,
         "one removal must not rescan the retained heap"
     );
-    assert!(!runtime.driver().adapter().vm().heap().collection_due());
-    assert!(runtime.driver().adapter().stage().nodes().any(|node| matches!(&node.kind, reel_ui::stage::NodeKind::Text(text) if text.as_ref() == "left=1")));
+    assert!(!runtime.session.vm().heap().collection_due());
+    assert!(runtime.session.stage().nodes().any(|node| matches!(&node.kind, reel_ui::stage::NodeKind::Text(text) if text.as_ref() == "left=1")));
     settle(&mut runtime, 4_000_000_000);
-    let cleared = runtime.driver().adapter().vm().heap().stats();
+    let cleared = runtime.session.vm().heap().stats();
     assert!(cleared.collections > removed.collections);
     assert!(cleared.live_objects < before.live_objects / 2);
     assert_eq!(cleared.pending_bytes, 0);
-    assert!(!runtime.driver().adapter().vm().heap().collection_due());
-    assert!(runtime.driver().adapter().stage().nodes().any(|node| matches!(&node.kind, reel_ui::stage::NodeKind::Text(text) if text.as_ref() == "left=0")));
+    assert!(!runtime.session.vm().heap().collection_due());
+    assert!(runtime.session.stage().nodes().any(|node| matches!(&node.kind, reel_ui::stage::NodeKind::Text(text) if text.as_ref() == "left=0")));
 }
 
 #[test]
 fn finite_object_quota_can_reclaim_short_lived_values() {
-    let driver = AsideSessionUi::from_compiled(Session::new(SessionId(91), Epoch(1)).unwrap(), reel_engine::aside::source::compile_story("fn main() { for i in 0..1000 { let garbage = [i]; } narrator(\"done\", history: false); }", "finite_cost", 1, "main").unwrap(), "en", VmLimits {
+    let driver = Game::from_compiled(Reading::new(SessionId(91), Epoch(1)).unwrap(), reel_engine::aside::source::compile_story("fn main() { for i in 0..1000 { let garbage = [i]; } narrator(\"done\", history: false); }", "finite_cost", 1, "main").unwrap(), "en", VmLimits {
             heap: aside_vm::HeapLimits {
                 max_objects: 256,
                 ..Default::default()
@@ -176,7 +169,7 @@ fn finite_object_quota_can_reclaim_short_lived_values() {
             ..Default::default()
         }, reel_player::assets::Assets::selected(Default::default(), Default::default()), Default::default())
     .unwrap();
-    let mut runtime = StoryRuntime::new(driver, None);
+    let mut runtime = driver;
     for _ in 0..100_000 {
         runtime
             .tick(
@@ -188,7 +181,7 @@ fn finite_object_quota_can_reclaim_short_lived_values() {
             )
             .unwrap();
         if !runtime.needs_tick() {
-            assert!(matches!(runtime.driver().ui().session().view().interaction,
+            assert!(matches!(runtime.session.reader().view().interaction,
                 Some(reel_engine::InteractionView::Dialogue(dialogue)) if dialogue.text() == "done"));
             return;
         }
@@ -241,11 +234,11 @@ fn constructing_animated_layers_makes_progress_with_short_slices() {
                 },
             )
             .unwrap();
-        if runtime.driver().adapter().game_settings().title == "finished" {
+        if runtime.session.game_settings().title == "finished" {
             return;
         }
     }
-    let adapter = runtime.driver().adapter();
+    let adapter = &runtime.session;
     panic!(
         "construction stalled: nodes={} location={:?} stats={:?}",
         adapter.stage().nodes().count(),
@@ -280,12 +273,12 @@ fn low_allocation_wakeups_do_not_rescan_retained_values() {
     let mut runtime = runtime(&source);
     settle(&mut runtime, 0);
     settle(&mut runtime, 2_000_000_000);
-    let before = runtime.driver().adapter().vm().heap().stats();
+    let before = runtime.session.vm().heap().stats();
     for i in 1..=101 {
         settle(&mut runtime, (i + 1) * 2_000_000_000);
     }
-    let after = runtime.driver().adapter().vm().heap().stats();
-    assert!(runtime.driver().ui().session().view().interaction.is_some());
+    let after = runtime.session.vm().heap().stats();
+    assert!(runtime.session.reader().view().interaction.is_some());
     assert!(
         after.collections - before.collections < 20,
         "low-allocation wakeups repeatedly scanned the retained graph"

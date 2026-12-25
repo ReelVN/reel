@@ -1,6 +1,6 @@
 use super::*;
 
-impl SessionVm {
+impl Session {
     pub(super) fn virtual_anchor(&mut self, s: Value) -> Result<(), AdapterError> {
         let scroll = get(self.vm.heap(), s, S::Scroll)?;
         if scroll.tag() == ValueTag::Null {

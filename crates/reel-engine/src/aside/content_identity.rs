@@ -57,7 +57,7 @@ impl OrdinaryPath<'_> {
     }
 }
 
-impl SessionVm {
+impl Session {
     fn content_path<'a>(
         &'a self,
         ticket: &'a HostTicket,

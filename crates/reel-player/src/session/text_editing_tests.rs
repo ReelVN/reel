@@ -1,7 +1,7 @@
-//! Accepted editing work passes through the real SessionUi input and projection gates.
+//! Accepted editing work passes through the player input and projection gates.
 use super::tests::{mount_with_font, session};
 use super::*;
-use crate::aside_session::{AsideSessionUi, StoryProgress, StoryState};
+use crate::session::{Game, Progress, StoryState};
 use reel_core::identity::{FrameId, SurfaceEpoch};
 use reel_engine::aside::{SliceBudget, VmLimits, source};
 use reel_ui::{
@@ -10,10 +10,10 @@ use reel_ui::{
 };
 use std::sync::Arc;
 
-fn drive(driver: &mut AsideSessionUi) {
+fn drive(driver: &mut Game) {
     for _ in 0..10_000 {
         let progress = driver
-            .tick(
+            .run_script(
                 SliceBudget {
                     instructions: 1,
                     ..Default::default()
@@ -22,23 +22,14 @@ fn drive(driver: &mut AsideSessionUi) {
                 || 0,
             )
             .unwrap();
-        assert_eq!(driver.state(), StoryState::Running, "{progress:?}");
-        if matches!(
-            progress,
-            StoryProgress::Idle | StoryProgress::Vm(reel_engine::aside::RunOutcome::Waiting(_))
-        ) && !driver.has_runnable_tasks()
-        {
+        assert_eq!(driver.session.state(), StoryState::Running, "{progress:?}");
+        if matches!(progress, Progress::Idle | Progress::Waiting) && !driver.has_runnable_tasks() {
             return;
         }
     }
     panic!("input callback did not settle");
 }
-fn present(
-    driver: &mut AsideSessionUi,
-    bridge: &mut PresentationBridge,
-    root: WidgetId,
-    frame: u64,
-) {
+fn present(driver: &mut Game, bridge: &mut PresentationBridge, root: WidgetId, frame: u64) {
     driver.sync(bridge, root).unwrap();
     let (recording, receipt) = driver
         .record(bridge, root, FrameId(frame))
@@ -52,11 +43,11 @@ fn present(
         )),
         NoticeResult::Accepted
     );
-    driver.presented(bridge, &receipt).unwrap();
+    driver.presented_frame(bridge, &receipt, None, 0).unwrap();
 }
-fn input(driver: &AsideSessionUi, node: NodeId) -> (&str, bool) {
+fn input(driver: &Game, node: NodeId) -> (&str, bool) {
     let NodeKind::TextInput { value, options, .. } =
-        &driver.adapter().stage().node(node).unwrap().kind
+        &driver.session.stage().node(node).unwrap().kind
     else {
         unreachable!()
     };
@@ -81,7 +72,7 @@ fn accepted_text_replays_after_undo_outside_physical_dispatch() {
             )
             .unwrap();
         }
-        let mut driver = AsideSessionUi::from_compiled(
+        let mut driver = Game::from_compiled(
             session(),
             story,
             "en",
@@ -92,7 +83,7 @@ fn accepted_text_replays_after_undo_outside_physical_dispatch() {
         .unwrap();
         drive(&mut driver);
         let node = driver
-            .adapter()
+            .session
             .stage()
             .nodes()
             .find(|n| matches!(n.kind, NodeKind::TextInput { .. }))
@@ -107,7 +98,7 @@ fn accepted_text_replays_after_undo_outside_physical_dispatch() {
                 .to_vec(),
             )))
         };
-        let (mut bridge, root) = mount_with_font(driver.ui(), font());
+        let (mut bridge, root) = mount_with_font(&driver, font());
         present(&mut driver, &mut bridge, root, 1);
         driver
             .handle_text(
@@ -161,7 +152,7 @@ fn accepted_text_replays_after_undo_outside_physical_dispatch() {
         );
         assert!(
             driver
-                .adapter()
+                .session
                 .stage()
                 .nodes()
                 .any(|n| matches!(&n.kind,NodeKind::Text(text) if text.as_ref()=="changes:4")),

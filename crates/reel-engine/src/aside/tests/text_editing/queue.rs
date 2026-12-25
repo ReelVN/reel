@@ -20,7 +20,7 @@ struct Editor {
     events: Events,
 }
 impl Editor {
-    fn focused(vm: &SessionVm, node: NodeId) -> Self {
+    fn focused(vm: &Session, node: NodeId) -> Self {
         let NodeKind::TextInput { value, options, .. } = &vm.stage().node(node).unwrap().kind
         else {
             unreachable!()
@@ -70,7 +70,7 @@ impl Editor {
             events,
         }
     }
-    fn sync(&mut self, vm: &SessionVm) {
+    fn sync(&mut self, vm: &Session) {
         let NodeKind::TextInput { value, options, .. } = &vm.stage().node(self.node).unwrap().kind
         else {
             unreachable!()
@@ -84,33 +84,30 @@ impl Editor {
         });
         self.ui.redraw();
     }
-    fn send(&mut self, vm: &mut SessionVm, session: &mut Session) {
+    fn send(&mut self, vm: &mut Session) {
         let events = std::mem::take(&mut *self.events.borrow_mut());
         for event in events {
             assert!(
-                vm.text_input(
-                    session,
-                    &NodeText {
-                        node: self.node,
-                        event
-                    }
-                )
+                vm.text_input(&NodeText {
+                    node: self.node,
+                    event
+                })
                 .unwrap()
             );
         }
     }
 
-    fn move_to_end(&mut self, vm: &mut SessionVm, session: &mut Session) {
+    fn move_to_end(&mut self, vm: &mut Session) {
         self.ui
             .handle_text_event(TextEvent::key_down(Key::Named(NamedKey::End)));
-        self.send(vm, session);
+        self.send(vm);
     }
 
-    fn paste_and_sync(&mut self, vm: &mut SessionVm, session: &mut Session, text: &str) {
+    fn paste_and_sync(&mut self, vm: &mut Session, text: &str) {
         self.ui
             .handle_text_event(TextEvent::ClipboardPaste(text.into()));
-        self.send(vm, session);
-        drive(vm, session);
+        self.send(vm);
+        drive(vm);
         self.sync(vm);
     }
 }
@@ -125,7 +122,7 @@ fn command(key: &str) -> TextEvent {
     };
     TextEvent::Keyboard(e)
 }
-fn value(vm: &SessionVm, node: NodeId) -> &str {
+fn value(vm: &Session, node: NodeId) -> &str {
     let NodeKind::TextInput { value, .. } = &vm.stage().node(node).unwrap().kind else {
         unreachable!()
     };
@@ -133,7 +130,7 @@ fn value(vm: &SessionVm, node: NodeId) -> &str {
 }
 
 #[track_caller]
-fn replay_id(vm: &SessionVm, node: NodeId) -> TextInputReplayId {
+fn replay_id(vm: &Session, node: NodeId) -> TextInputReplayId {
     input_options(vm, node).replay.as_ref().unwrap().id
 }
 
@@ -141,14 +138,14 @@ fn replay_id(vm: &SessionVm, node: NodeId) -> TextInputReplayId {
 fn replay_ack_and_composition_cancel_publish_without_heap_writes() {
     use reel_ui::widgets::TextInputIntent;
     for cancel in [false, true] {
-        let (mut session, mut vm) = models::prepared(
+        let mut vm = models::prepared(
             r#"fn opening(){
                 stage.replace(column { text_input(value:"committed"); text("unchanged"); });
                 narrator("wait");
             }"#,
             false,
         );
-        drive(&mut vm, &mut session);
+        drive(&mut vm);
         let node = editor_id(&vm);
         let revision = input_options(&vm, node).selection_revision;
         for intent in [
@@ -159,16 +156,13 @@ fn replay_ack_and_composition_cancel_publish_without_heap_writes() {
             TextInputIntent::Paste("accepted".into()),
         ] {
             assert!(
-                vm.text_input(
-                    &mut session,
-                    &NodeText {
-                        node,
-                        event: TextInputEvent::Deferred {
-                            intent: Arc::new(intent),
-                            revision
-                        },
-                    }
-                )
+                vm.text_input(&NodeText {
+                    node,
+                    event: TextInputEvent::Deferred {
+                        intent: Arc::new(intent),
+                        revision
+                    },
+                })
                 .unwrap()
             );
         }
@@ -176,17 +170,14 @@ fn replay_ack_and_composition_cancel_publish_without_heap_writes() {
         let visits = vm.stage.projection_visits;
         let before = vm.vm.heap().mutation_revision();
         assert!(
-            vm.text_input(
-                &mut session,
-                &NodeText {
-                    node,
-                    event: if cancel {
-                        TextInputEvent::CompositionCancelled
-                    } else {
-                        TextInputEvent::ReplayCompleted(first)
-                    },
-                }
-            )
+            vm.text_input(&NodeText {
+                node,
+                event: if cancel {
+                    TextInputEvent::CompositionCancelled
+                } else {
+                    TextInputEvent::ReplayCompleted(first)
+                },
+            })
             .unwrap()
         );
         assert_eq!(vm.vm.heap().mutation_revision(), before);
@@ -204,13 +195,10 @@ fn replay_ack_and_composition_cancel_publish_without_heap_writes() {
         assert_eq!(retained.tickets, 1);
         assert!(retained.bytes > next.intent.text_bytes() as u64);
         assert!(
-            vm.text_input(
-                &mut session,
-                &NodeText {
-                    node,
-                    event: TextInputEvent::ReplayCompleted(next.id),
-                }
-            )
+            vm.text_input(&NodeText {
+                node,
+                event: TextInputEvent::ReplayCompleted(next.id),
+            })
             .unwrap()
         );
         assert_eq!(vm.vm.heap().mutation_revision(), before);
@@ -240,21 +228,21 @@ fn accepted_typing_keeps_order_after_partial_undo_and_focus_loss() {
     }}"#
     );
 
-    let (mut session, mut vm) = models::prepared(&code, false);
-    drive(&mut vm, &mut session);
+    let mut vm = models::prepared(&code, false);
+    drive(&mut vm);
     let node = editor_id(&vm);
     let mut editor = Editor::focused(&vm, node);
-    editor.move_to_end(&mut vm, &mut session);
-    editor.paste_and_sync(&mut vm, &mut session, "tail");
+    editor.move_to_end(&mut vm);
+    editor.paste_and_sync(&mut vm, "tail");
     assert_eq!(value(&vm, node), format!("{prefix}tail"));
     editor.ui.handle_text_event(command("z"));
-    editor.send(&mut vm, &mut session);
+    editor.send(&mut vm);
     // Stop after the first actual undo native slice, with its builder rooted.
     let budget = SessionBudget::RetryMinimum(instructions(7));
     for _ in 0..1000 {
-        match vm.step(&mut session, budget, || 0).unwrap() {
+        match vm.run_slice(&mut None, budget, || 0).unwrap() {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(64))
+                vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(64))
                     .unwrap();
                 break;
             }
@@ -284,12 +272,12 @@ fn accepted_typing_keeps_order_after_partial_undo_and_focus_loss() {
             .iter()
             .all(|e| matches!(e, TextInputEvent::Deferred { .. }))
     );
-    editor.send(&mut vm, &mut session);
+    editor.send(&mut vm);
     editor.ui.focus_on(None); // Accepted text survives losing focus.
     let mut observed = Vec::new();
     for _ in 0..64 {
-        editor.send(&mut vm, &mut session);
-        drive(&mut vm, &mut session);
+        editor.send(&mut vm);
+        drive(&mut vm);
         editor.sync(&vm);
         let current = value(&vm, node).to_owned();
         if observed.last() != Some(&current) {
@@ -309,7 +297,7 @@ fn accepted_typing_keeps_order_after_partial_undo_and_focus_loss() {
 
 #[test]
 fn editing_queue_rejects_before_mutation_and_node_retirement_releases_accepted_payloads() {
-    let (mut session, mut vm) = models::prepared(
+    let mut vm = models::prepared(
         r#"fn opening() {
             let editor = text_input();
             if editor.undo().redo() != editor { throw "no-op identity"; }
@@ -319,7 +307,7 @@ fn editing_queue_rejects_before_mutation_and_node_retirement_releases_accepted_p
         }"#,
         false,
     );
-    drive(&mut vm, &mut session);
+    drive(&mut vm);
     vm.set_text_input_editing_limits(reel_ui::widgets::TextInputEditingLimits {
         max_events: 2,
         max_text_bytes: 2,
@@ -339,15 +327,15 @@ fn editing_queue_rejects_before_mutation_and_node_retirement_releases_accepted_p
     );
     assert!(vm.vm.bind_host_method(Value::int(1), "undo").is_err());
     let mut editor = Editor::focused(&vm, node);
-    editor.paste_and_sync(&mut vm, &mut session, "original");
+    editor.paste_and_sync(&mut vm, "original");
     editor.ui.handle_text_event(command("z"));
-    editor.send(&mut vm, &mut session);
+    editor.send(&mut vm);
     for key in ["A", "B"] {
         editor
             .ui
             .handle_text_event(TextEvent::key_down(Key::Character(key.into())));
     }
-    editor.send(&mut vm, &mut session);
+    editor.send(&mut vm);
     let pool = vm.stage.text_queue_budget(node).unwrap();
     assert_eq!(pool.usage().tickets, 2);
     let payload: Arc<str> = "too large".into();
@@ -366,7 +354,7 @@ fn editing_queue_rejects_before_mutation_and_node_retirement_releases_accepted_p
         "portable event, intent and replay share one payload"
     );
     assert!(matches!(
-        vm.text_input(&mut session, &NodeText { node, event }),
+        vm.text_input(&NodeText { node, event }),
         Err(AdapterError::InputQueue(_))
     ));
     assert_eq!(value(&vm, node), "original");
@@ -375,8 +363,8 @@ fn editing_queue_rejects_before_mutation_and_node_retirement_releases_accepted_p
         2,
         "rejection preserves accepted queue"
     );
-    vm.click(&mut session, button(&vm, "close")).unwrap();
-    drive(&mut vm, &mut session);
+    vm.click(button(&vm, "close")).unwrap();
+    drive(&mut vm);
     assert_eq!(vm.stage().nodes().count(), 1);
     assert_eq!(vm.stage.text_history_entries(node), None);
     drop(editor);
@@ -386,7 +374,7 @@ fn editing_queue_rejects_before_mutation_and_node_retirement_releases_accepted_p
 
 #[test]
 fn replacing_history_keeps_old_acknowledgement_out_of_new_replay_queue() {
-    let (mut session, mut vm) = models::prepared(
+    let mut vm = models::prepared(
         r#"fn opening(){
         let data=model({body:"original"});
         let editor=text_input(value:bind(data.body));
@@ -395,18 +383,18 @@ fn replacing_history_keeps_old_acknowledgement_out_of_new_replay_queue() {
     }"#,
         false,
     );
-    drive(&mut vm, &mut session);
+    drive(&mut vm);
     let node = editor_id(&vm);
     let mut editor = Editor::focused(&vm, node);
-    editor.move_to_end(&mut vm, &mut session);
-    editor.paste_and_sync(&mut vm, &mut session, "!");
+    editor.move_to_end(&mut vm);
+    editor.paste_and_sync(&mut vm, "!");
     editor.ui.handle_text_event(command("z"));
-    editor.send(&mut vm, &mut session);
+    editor.send(&mut vm);
     editor
         .ui
         .handle_text_event(TextEvent::key_down(Key::Character("A".into())));
-    editor.send(&mut vm, &mut session);
-    drive(&mut vm, &mut session);
+    editor.send(&mut vm);
+    drive(&mut vm);
     editor.sync(&vm);
     let events = std::mem::take(&mut *editor.events.borrow_mut());
     let old_id = events
@@ -423,27 +411,24 @@ fn replacing_history_keeps_old_acknowledgement_out_of_new_replay_queue() {
         .into_iter()
         .filter(|e| !matches!(e, TextInputEvent::ReplayCompleted(_)))
     {
-        assert!(
-            vm.text_input(&mut session, &NodeText { node, event })
-                .unwrap()
-        );
+        assert!(vm.text_input(&NodeText { node, event }).unwrap());
     }
-    drive(&mut vm, &mut session);
+    drive(&mut vm);
     editor.sync(&vm);
     assert_eq!(value(&vm, node), "originalA");
-    vm.click(&mut session, button(&vm, "replace")).unwrap();
-    drive(&mut vm, &mut session);
+    vm.click(button(&vm, "replace")).unwrap();
+    drive(&mut vm);
     editor.sync(&vm);
     assert_eq!(vm.stage.text_history_entries(node), None);
-    editor.move_to_end(&mut vm, &mut session);
-    editor.paste_and_sync(&mut vm, &mut session, "!");
+    editor.move_to_end(&mut vm);
+    editor.paste_and_sync(&mut vm, "!");
     editor.ui.handle_text_event(command("z"));
-    editor.send(&mut vm, &mut session);
+    editor.send(&mut vm);
     editor
         .ui
         .handle_text_event(TextEvent::key_down(Key::Character("B".into())));
-    editor.send(&mut vm, &mut session);
-    drive(&mut vm, &mut session);
+    editor.send(&mut vm);
+    drive(&mut vm);
     let new_id = replay_id(&vm, node);
     assert_eq!(old_id.sequence, 1);
     assert_eq!(new_id.sequence, 1);
@@ -452,13 +437,10 @@ fn replacing_history_keeps_old_acknowledgement_out_of_new_replay_queue() {
         "new queue keeps a unique generation"
     );
     assert!(
-        vm.text_input(
-            &mut session,
-            &NodeText {
-                node,
-                event: TextInputEvent::ReplayCompleted(old_id)
-            }
-        )
+        vm.text_input(&NodeText {
+            node,
+            event: TextInputEvent::ReplayCompleted(old_id)
+        })
         .unwrap()
     );
     assert_eq!(
@@ -467,8 +449,8 @@ fn replacing_history_keeps_old_acknowledgement_out_of_new_replay_queue() {
         "late acknowledgement cannot consume a new queue head"
     );
     editor.sync(&vm);
-    editor.send(&mut vm, &mut session);
-    drive(&mut vm, &mut session);
+    editor.send(&mut vm);
+    drive(&mut vm);
     editor.sync(&vm);
     assert_eq!(value(&vm, node), "replacementB", "ASB=false");
     let options = input_options(&vm, node);
@@ -477,7 +459,7 @@ fn replacing_history_keeps_old_acknowledgement_out_of_new_replay_queue() {
 
 #[test]
 fn direct_concurrent_undo_rejects_without_spinning_and_the_accepted_queue_still_finishes() {
-    let (mut session, mut vm) = models::prepared(
+    let mut vm = models::prepared(
         r#"fn opening(){
             let status=text("status");
             let editor=text_input(value:"original");
@@ -494,26 +476,26 @@ fn direct_concurrent_undo_rejects_without_spinning_and_the_accepted_queue_still_
         }"#,
         false,
     );
-    drive(&mut vm, &mut session);
+    drive(&mut vm);
     let node = editor_id(&vm);
     let mut editor = Editor::focused(&vm, node);
-    editor.move_to_end(&mut vm, &mut session);
-    editor.paste_and_sync(&mut vm, &mut session, "!");
+    editor.move_to_end(&mut vm);
+    editor.paste_and_sync(&mut vm, "!");
     editor.ui.handle_text_event(command("z"));
-    editor.send(&mut vm, &mut session);
+    editor.send(&mut vm);
     editor
         .ui
         .handle_text_event(TextEvent::key_down(Key::Character("A".into())));
-    editor.send(&mut vm, &mut session);
-    drive(&mut vm, &mut session);
+    editor.send(&mut vm);
+    drive(&mut vm);
     assert_eq!(value(&vm, node), "original");
-    vm.click(&mut session, button(&vm, "concurrent")).unwrap();
-    drive(&mut vm, &mut session);
+    vm.click(button(&vm, "concurrent")).unwrap();
+    drive(&mut vm);
     assert_eq!(text_x(&vm, "status"), 2.);
     assert_eq!(value(&vm, node), "original");
     editor.sync(&vm);
-    editor.send(&mut vm, &mut session);
-    drive(&mut vm, &mut session);
+    editor.send(&mut vm);
+    drive(&mut vm);
     editor.sync(&vm);
     assert_eq!(value(&vm, node), "originalA");
 }
@@ -537,14 +519,14 @@ fn exact_editor_retries_charge_queue_and_history_at_commit() {
         narrator("waiting");
     }"#
     .replace("replacement", &replacement);
-    let (mut session, mut vm) = models::prepared(&code, true);
-    drive(&mut vm, &mut session);
+    let mut vm = models::prepared(&code, true);
+    drive(&mut vm);
     let node = editor_id(&vm);
     let edit = NodeText {
         node,
         event: TextInputEvent::replace_all("old", "x", 0),
     };
-    assert!(vm.text_input(&mut session, &edit).unwrap());
+    assert!(vm.text_input(&edit).unwrap());
     let selection = NodeText {
         node,
         event: TextInputEvent::Deferred {
@@ -557,16 +539,16 @@ fn exact_editor_retries_charge_queue_and_history_at_commit() {
             revision: 0,
         },
     };
-    assert!(vm.text_input(&mut session, &selection).unwrap());
+    assert!(vm.text_input(&selection).unwrap());
 
-    let run = |vm: &mut SessionVm, session: &mut Session| {
+    let run = |vm: &mut Session| {
         for _ in 0..1000 {
-            let RunOutcome::HostCall(ticket) = next(vm, session) else {
+            let RunOutcome::HostCall(ticket) = next(vm) else {
                 panic!("expected editor call")
             };
             let filter = native_symbol(vm, ticket) == stage::text_input::filter::SYMBOL;
             let blocked = vm
-                .dispatch(session, ticket, "en", NativeBudget::Exact(0))
+                .dispatch(&mut None, ticket, "en", NativeBudget::Exact(0))
                 .unwrap();
             let NativeDispatch::BudgetYield {
                 work: 0,
@@ -578,12 +560,12 @@ fn exact_editor_retries_charge_queue_and_history_at_commit() {
                     ticket.input
                 );
             };
-            let RunOutcome::HostCall(retry) = next(vm, session) else {
+            let RunOutcome::HostCall(retry) = next(vm) else {
                 panic!("missing retry ticket")
             };
             if ticket != retry {
                 assert!(
-                    vm.dispatch(session, ticket, "en", NativeBudget::Exact(required_work))
+                    vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(required_work))
                         .is_err()
                 );
             }
@@ -605,7 +587,7 @@ fn exact_editor_retries_charge_queue_and_history_at_commit() {
                     None
                 };
             let progress = vm
-                .dispatch(session, retry, "en", NativeBudget::Exact(required_work))
+                .dispatch(&mut None, retry, "en", NativeBudget::Exact(required_work))
                 .unwrap();
             let work = match progress {
                 NativeDispatch::Ready { work }
@@ -629,13 +611,13 @@ fn exact_editor_retries_charge_queue_and_history_at_commit() {
             if matches!(progress, NativeDispatch::Ready { .. })
                 && !(filter && ticket.input == NativeInput::Entry)
             {
-                drive(vm, session);
+                drive(vm);
                 return;
             }
         }
         panic!("editor did not finish at the advertised minimum");
     };
-    run(&mut vm, &mut session);
+    run(&mut vm);
     assert_eq!(value(&vm, node), replacement);
     assert_eq!(vm.stage.text_history_entries(node), Some(1));
     let replay = input_options(&vm, node).replay.as_ref().unwrap();
@@ -652,12 +634,12 @@ fn exact_editor_retries_charge_queue_and_history_at_commit() {
         node,
         event: TextInputEvent::ReplayCompleted(replay.id),
     };
-    assert!(vm.text_input(&mut session, &completed).unwrap());
-    vm.click(&mut session, button(&vm, "undo")).unwrap();
-    run(&mut vm, &mut session);
+    assert!(vm.text_input(&completed).unwrap());
+    vm.click(button(&vm, "undo")).unwrap();
+    run(&mut vm);
     assert_eq!(value(&vm, node), "old");
-    vm.click(&mut session, button(&vm, "reset")).unwrap();
-    run(&mut vm, &mut session);
+    vm.click(button(&vm, "reset")).unwrap();
+    run(&mut vm);
     assert_eq!(value(&vm, node), "语");
     assert_eq!(
         input_options(&vm, node).selection,
@@ -675,17 +657,17 @@ fn exact_editor_retries_charge_queue_and_history_at_commit() {
 fn accepted_explicit_selection_maps_once_and_late_old_geometry_is_rejected() {
     use reel_ui::widgets::{TextInputIntent, TextSelection};
 
-    let (mut session, mut vm) = models::prepared(
+    let mut vm = models::prepared(
         r#"fn opening(){stage.replace(text_input(value:"abcdef"));narrator("wait");}"#,
         false,
     );
-    drive(&mut vm, &mut session);
+    drive(&mut vm);
     let node = editor_id(&vm);
     let mut editor = Editor::focused(&vm, node);
-    editor.move_to_end(&mut vm, &mut session);
-    editor.paste_and_sync(&mut vm, &mut session, "XYZ");
+    editor.move_to_end(&mut vm);
+    editor.paste_and_sync(&mut vm, "XYZ");
     editor.ui.handle_text_event(command("z"));
-    editor.send(&mut vm, &mut session);
+    editor.send(&mut vm);
     let select = |anchor, focus, revision| NodeText {
         node,
         event: TextInputEvent::Deferred {
@@ -695,11 +677,11 @@ fn accepted_explicit_selection_maps_once_and_late_old_geometry_is_rejected() {
             revision,
         },
     };
-    assert!(vm.text_input(&mut session, &select(8, 9, 0)).unwrap());
-    drive(&mut vm, &mut session);
+    assert!(vm.text_input(&select(8, 9, 0)).unwrap());
+    drive(&mut vm);
     editor.sync(&vm);
-    editor.send(&mut vm, &mut session);
-    drive(&mut vm, &mut session);
+    editor.send(&mut vm);
+    drive(&mut vm);
     editor.sync(&vm);
     let options = input_options(&vm, node);
     assert_eq!(
@@ -711,39 +693,36 @@ fn accepted_explicit_selection_maps_once_and_late_old_geometry_is_rejected() {
     );
     assert_eq!(options.selection_revision, 1);
     assert!(
-        !vm.text_input(&mut session, &select(1, 2, 0)).unwrap(),
+        !vm.text_input(&select(1, 2, 0)).unwrap(),
         "old displayed byte coordinates are rejected before acceptance"
     );
     assert!(
-        vm.text_input(
-            &mut session,
-            &NodeText {
-                node,
-                event: TextInputEvent::Deferred {
-                    intent: Arc::new(TextInputIntent::Character {
-                        text: "A".into(),
-                        modifiers: 0,
-                        repeat: false
-                    }),
-                    revision: 0
-                }
+        vm.text_input(&NodeText {
+            node,
+            event: TextInputEvent::Deferred {
+                intent: Arc::new(TextInputIntent::Character {
+                    text: "A".into(),
+                    modifiers: 0,
+                    repeat: false
+                }),
+                revision: 0
             }
-        )
+        })
         .unwrap(),
         "relative accepted input still resolves after preceding edits"
     );
     editor.sync(&vm);
-    editor.send(&mut vm, &mut session);
-    drive(&mut vm, &mut session);
+    editor.send(&mut vm);
+    drive(&mut vm);
     editor.sync(&vm);
     assert_eq!(value(&vm, node), "abcdefA");
     assert!(
-        vm.text_input(&mut session, &select(0, 2, 1)).unwrap(),
+        vm.text_input(&select(0, 2, 1)).unwrap(),
         "current explicit byte selection is accepted"
     );
     editor.sync(&vm);
-    editor.send(&mut vm, &mut session);
-    drive(&mut vm, &mut session);
+    editor.send(&mut vm);
+    drive(&mut vm);
     editor.sync(&vm);
     let options = input_options(&vm, node);
     assert_eq!(
@@ -757,7 +736,7 @@ fn accepted_explicit_selection_maps_once_and_late_old_geometry_is_rejected() {
 
 #[test]
 fn script_value_write_discards_the_invalidated_journal_before_projection() {
-    let (mut session, mut vm) = models::prepared(
+    let mut vm = models::prepared(
         r#"fn opening(){
             let editor=text_input(value:"initial");
             stage.replace(column{editor;button("replace",on_click:||{editor.value="é"; if !editor.can_redo {throw "readonly outputs advanced before maintenance";} editor.undo().redo(); if editor.can_undo || editor.can_redo {throw "native edit did not see invalidation";} });});
@@ -765,28 +744,28 @@ fn script_value_write_discards_the_invalidated_journal_before_projection() {
         }"#,
         false,
     );
-    drive(&mut vm, &mut session);
+    drive(&mut vm);
     let node = editor_id(&vm);
     let mut editor = Editor::focused(&vm, node);
     editor
         .ui
         .handle_text_event(TextEvent::key_down(Key::Named(NamedKey::ArrowRight)));
-    editor.send(&mut vm, &mut session);
-    editor.paste_and_sync(&mut vm, &mut session, "!");
+    editor.send(&mut vm);
+    editor.paste_and_sync(&mut vm, "!");
     editor.ui.handle_text_event(command("z"));
-    editor.send(&mut vm, &mut session);
+    editor.send(&mut vm);
     editor
         .ui
         .handle_text_event(TextEvent::key_down(Key::Character("A".into())));
-    editor.send(&mut vm, &mut session);
-    drive(&mut vm, &mut session);
+    editor.send(&mut vm);
+    drive(&mut vm);
     let old_id = replay_id(&vm, node);
     let host = vm.stage.value(vm.vm.heap(), node).unwrap();
-    vm.click(&mut session, button(&vm, "replace")).unwrap();
+    vm.click(button(&vm, "replace")).unwrap();
     let mut found = false;
     let budget = SessionBudget::RetryMinimum(instructions(1));
     for _ in 0..1000 {
-        vm.step(&mut session, budget, || 0).unwrap();
+        vm.run_slice(&mut None, budget, || 0).unwrap();
         let current = vm
             .vm
             .heap()
@@ -803,7 +782,7 @@ fn script_value_write_discards_the_invalidated_journal_before_projection() {
         "é",
         "pause at the script budget boundary before stage maintenance"
     );
-    drive(&mut vm, &mut session);
+    drive(&mut vm);
     assert_eq!(value(&vm, node), "é");
     assert_eq!(vm.stage.text_history_entries(node), None);
     let options = input_options(&vm, node);
@@ -831,30 +810,27 @@ fn script_value_write_discards_the_invalidated_journal_before_projection() {
         );
     }
     let mut editor = Editor::focused(&vm, node);
-    editor.paste_and_sync(&mut vm, &mut session, "B");
+    editor.paste_and_sync(&mut vm, "B");
     editor.ui.handle_text_event(command("z"));
-    editor.send(&mut vm, &mut session);
+    editor.send(&mut vm);
     editor
         .ui
         .handle_text_event(TextEvent::key_down(Key::Character("C".into())));
-    editor.send(&mut vm, &mut session);
-    drive(&mut vm, &mut session);
+    editor.send(&mut vm);
+    drive(&mut vm);
     let new_id = replay_id(&vm, node);
     assert_eq!(new_id.sequence, old_id.sequence);
     assert_ne!(new_id.generation, old_id.generation);
     assert!(
-        vm.text_input(
-            &mut session,
-            &NodeText {
-                node,
-                event: TextInputEvent::ReplayCompleted(old_id)
-            }
-        )
+        vm.text_input(&NodeText {
+            node,
+            event: TextInputEvent::ReplayCompleted(old_id)
+        })
         .unwrap()
     );
     editor.sync(&vm);
-    editor.send(&mut vm, &mut session);
-    drive(&mut vm, &mut session);
+    editor.send(&mut vm);
+    drive(&mut vm);
     editor.sync(&vm);
     assert_eq!(
         value(&vm, node),
@@ -882,8 +858,8 @@ fn external_value_write_then_native_noop_resets_once_without_a_prior_journal() {
                 narrator("wait");
             }}"#
             );
-            let (mut session, mut vm) = models::prepared(&code, encoded);
-            drive(&mut vm, &mut session);
+            let mut vm = models::prepared(&code, encoded);
+            drive(&mut vm);
             let node = editor_id(&vm);
             assert_eq!(value(&vm, node), expected);
             assert_eq!(vm.stage.text_history_entries(node), None);
@@ -897,10 +873,10 @@ fn external_value_write_then_native_noop_resets_once_without_a_prior_journal() {
 }
 
 impl Editor {
-    fn settle(&mut self, vm: &mut SessionVm, session: &mut Session) {
+    fn settle(&mut self, vm: &mut Session) {
         for _ in 0..32 {
-            self.send(vm, session);
-            drive(vm, session);
+            self.send(vm);
+            drive(vm);
             self.sync(vm);
             let options = input_options(vm, self.node);
             if !options.pending_edit && self.events.borrow().is_empty() {
@@ -931,8 +907,8 @@ fn edit_filter_uses_real_typing_paste_and_ime_with_one_history_publication() {
         narrator("wait");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    drive(&mut vm, &mut session);
+    let mut vm = models::prepared(code, false);
+    drive(&mut vm);
     let node = editor_id(&vm);
     let mut editor = Editor::focused(&vm, node);
     // A second character in the same presentation already uses Deferred.
@@ -946,12 +922,12 @@ fn edit_filter_uses_real_typing_paste_and_ime_with_one_history_publication() {
         editor.events.borrow()[1],
         TextInputEvent::Deferred { .. }
     ));
-    editor.settle(&mut vm, &mut session);
+    editor.settle(&mut vm);
     assert_eq!(value(&vm, node), "ab");
     editor
         .ui
         .handle_text_event(TextEvent::ClipboardPaste("xy".into()));
-    editor.settle(&mut vm, &mut session);
+    editor.settle(&mut vm);
     assert_eq!(value(&vm, node), "abXY");
     let options = input_options(&vm, node);
     assert_eq!(
@@ -964,7 +940,7 @@ fn edit_filter_uses_real_typing_paste_and_ime_with_one_history_publication() {
     editor
         .ui
         .handle_text_event(TextEvent::ClipboardPaste("reject".into()));
-    editor.settle(&mut vm, &mut session);
+    editor.settle(&mut vm);
     assert_eq!(value(&vm, node), "abXY");
     assert_eq!(text_x(&vm, "status"), 3.);
     editor
@@ -973,24 +949,24 @@ fn edit_filter_uses_real_typing_paste_and_ime_with_one_history_publication() {
             "preedit".into(),
             None,
         )));
-    editor.send(&mut vm, &mut session);
+    editor.send(&mut vm);
     assert_eq!(node_y(&vm, "status"), 4.);
     editor
         .ui
         .handle_text_event(TextEvent::Ime(reel_ui::core::Ime::Commit("中".into())));
-    editor.settle(&mut vm, &mut session);
+    editor.settle(&mut vm);
     assert_eq!(value(&vm, node), "abXY語");
     assert_eq!(text_x(&vm, "status"), 4.);
     assert_eq!(node_y(&vm, "status"), 5.);
     editor.ui.handle_text_event(command("z"));
-    editor.settle(&mut vm, &mut session);
+    editor.settle(&mut vm);
     assert_eq!(value(&vm, node), "abXY");
     editor.ui.handle_text_event(command("y"));
-    editor.settle(&mut vm, &mut session);
+    editor.settle(&mut vm);
     assert_eq!(value(&vm, node), "abXY語");
     assert_eq!(node_y(&vm, "status"), 5., "undo/redo bypass filtering");
-    vm.click(&mut session, button(&vm, "author")).unwrap();
-    drive(&mut vm, &mut session);
+    vm.click(button(&vm, "author")).unwrap();
+    drive(&mut vm);
     assert_eq!(value(&vm, node), "author");
     assert_eq!(
         node_y(&vm, "status"),
@@ -1000,33 +976,30 @@ fn edit_filter_uses_real_typing_paste_and_ime_with_one_history_publication() {
     let options = input_options(&vm, node);
     let revision = options.selection_revision;
     assert!(
-        vm.text_input(
-            &mut session,
-            &NodeText {
-                node,
-                event: TextInputEvent::Changed {
-                    previous: "author".into(),
-                    value: "Qauthor".into(),
-                    edit: reel_ui::widgets::TextEdit {
-                        range: 0..0,
-                        before: TextSelection {
-                            anchor: 0,
-                            focus: 0
-                        },
-                        after: TextSelection {
-                            anchor: 1,
-                            focus: 0
-                        },
-                        kind: reel_ui::widgets::TextEditKind::Transaction,
-                        revision,
-                        replay: None,
-                    }
+        vm.text_input(&NodeText {
+            node,
+            event: TextInputEvent::Changed {
+                previous: "author".into(),
+                value: "Qauthor".into(),
+                edit: reel_ui::widgets::TextEdit {
+                    range: 0..0,
+                    before: TextSelection {
+                        anchor: 0,
+                        focus: 0
+                    },
+                    after: TextSelection {
+                        anchor: 1,
+                        focus: 0
+                    },
+                    kind: reel_ui::widgets::TextEditKind::Transaction,
+                    revision,
+                    replay: None,
                 }
             }
-        )
+        })
         .unwrap()
     );
-    drive(&mut vm, &mut session);
+    drive(&mut vm);
     let options = input_options(&vm, node);
     assert_eq!(
         options.selection,
@@ -1053,23 +1026,23 @@ fn edit_filter_pending_callback_keeps_queue_order_and_can_retire_without_committ
     }"#;
 
     for cancel in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, false);
-        drive(&mut vm, &mut session);
+        let mut vm = models::prepared(code, false);
+        drive(&mut vm);
         let node = editor_id(&vm);
         let mut editor = Editor::focused(&vm, node);
-        editor.move_to_end(&mut vm, &mut session);
+        editor.move_to_end(&mut vm);
         editor
             .ui
             .handle_text_event(TextEvent::ClipboardPaste("B".repeat(256).into()));
         editor
             .ui
             .handle_text_event(TextEvent::key_down(Key::Character("q".into())));
-        editor.send(&mut vm, &mut session);
+        editor.send(&mut vm);
         let budget = SessionBudget::RetryMinimum(instructions(7));
         for _ in 0..3000 {
-            match vm.step(&mut session, budget, || 0).unwrap() {
+            match vm.run_slice(&mut None, budget, || 0).unwrap() {
                 SessionStep::Vm(RunOutcome::HostCall(t)) => {
-                    vm.dispatch(&mut session, t, "en", NativeBudget::RetryMinimum(64))
+                    vm.dispatch(&mut None, t, "en", NativeBudget::RetryMinimum(64))
                         .unwrap();
                 }
                 SessionStep::Vm(RunOutcome::Fault(id)) => panic!("{id:?}"),
@@ -1111,7 +1084,7 @@ fn edit_filter_pending_callback_keeps_queue_order_and_can_retire_without_committ
         if cancel {
             let host = vm.stage.value(vm.vm.heap(), node).unwrap();
             vm.stage.remove_node(vm.vm.heap_mut(), host).unwrap();
-            drive(&mut vm, &mut session);
+            drive(&mut vm);
             assert!(vm.stage().node(node).is_none());
             assert_eq!(
                 text_x(&vm, "status"),
@@ -1121,7 +1094,7 @@ fn edit_filter_pending_callback_keeps_queue_order_and_can_retire_without_committ
             assert_eq!(vm.stage.text_history_entries(node), None);
             assert!(vm.scheduler.callbacks().is_empty());
         } else {
-            editor.settle(&mut vm, &mut session);
+            editor.settle(&mut vm);
             assert_eq!(value(&vm, node), format!("old{}!q", "B".repeat(256)));
             assert_eq!(text_x(&vm, "status"), 2.);
             assert_eq!(node_y(&vm, "status"), 2.);
@@ -1141,37 +1114,34 @@ fn edit_filter_fault_and_wait_rejection_preserve_value_and_history() {
         let code = format!(
             r#"fn opening(){{{setup}let editor=text_input(value:"old",edit_filter:|e:TextEdit|{{{body}}});stage.replace(editor);narrator("wait");}}"#
         );
-        let (mut session, mut vm) = models::prepared(&code, false);
-        drive(&mut vm, &mut session);
+        let mut vm = models::prepared(&code, false);
+        drive(&mut vm);
         let node = editor_id(&vm);
         assert!(
-            vm.text_input(
-                &mut session,
-                &NodeText {
-                    node,
-                    event: TextInputEvent::replace_all("old", "new", 0)
-                }
-            )
+            vm.text_input(&NodeText {
+                node,
+                event: TextInputEvent::replace_all("old", "new", 0)
+            })
             .unwrap()
         );
         let mut faulted = false;
         let budget = SessionBudget::RetryMinimum(instructions(7));
         for _ in 0..3000 {
-            match vm.step(&mut session, budget, || 0).unwrap() {
+            match vm.run_slice(&mut None, budget, || 0).unwrap() {
                 SessionStep::Vm(RunOutcome::HostCall(t)) => {
-                    vm.dispatch(&mut session, t, "en", NativeBudget::RetryMinimum(64))
+                    vm.dispatch(&mut None, t, "en", NativeBudget::RetryMinimum(64))
                         .unwrap();
                 }
                 SessionStep::Vm(RunOutcome::Fault(_)) => {
                     faulted = true;
-                    vm.discard_delivery(&mut session).unwrap();
+                    vm.discard_delivery().unwrap();
                     break;
                 }
                 _ => {}
             }
         }
         assert!(faulted);
-        drive(&mut vm, &mut session);
+        drive(&mut vm);
         assert_eq!(value(&vm, node), "old");
         assert_eq!(vm.stage.text_history_entries(node), Some(0));
         let options = input_options(&vm, node);

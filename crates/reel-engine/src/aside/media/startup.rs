@@ -23,7 +23,11 @@ pub(super) fn observe(
     Ok(false)
 }
 
-pub(super) fn validate(vm: &mut SessionVm, value: Value) -> Result<(), AdapterError> {
+pub(super) fn validate(
+    devices: &mut MediaOutput,
+    vm: &mut Session,
+    value: Value,
+) -> Result<(), AdapterError> {
     let flag = vm.vm.heap().host_payload(value, Slot::Started as u32)?;
     if flag.as_bool().is_none() {
         return Err(AdapterError::Input(
@@ -44,10 +48,8 @@ pub(super) fn validate(vm: &mut SessionVm, value: Value) -> Result<(), AdapterEr
         {
             return Ok(());
         }
-        let backend = vm
-            .media
-            .backend
-            .active()
+        let backend = devices
+            .as_deref()
             .ok_or(AdapterError::Input("media backend missing"))?;
         // Explicit use must diagnose unsupported custom hosts. Ordinary playback
         // keeps working on hosts which do not implement this optional observation.

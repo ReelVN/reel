@@ -9,11 +9,7 @@ use reel_ui::{
     resources::{ResourceLease, ResourceRegistry},
     stage::NodeKind,
 };
-use std::{
-    collections::{BTreeMap, VecDeque},
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 // Engine contracts use a deterministic host; real codec/mixer tests live in
 // reel-media and reel-player and do not require a graphical device.
@@ -26,7 +22,6 @@ struct Backend {
     next: u64,
     frame: ResourceLease,
     closed: bool,
-    release: VecDeque<Result<bool, String>>,
 }
 impl Backend {
     fn new() -> Self {
@@ -64,7 +59,6 @@ impl Backend {
             next: 0,
             frame,
             closed: false,
-            release: VecDeque::new(),
         }
     }
 }
@@ -177,68 +171,26 @@ impl MediaBackend for Backend {
     }
     fn poll_cleanup(&mut self) -> Result<bool, String> {
         assert!(self.closed);
-        self.release.pop_front().unwrap_or(Ok(true))
+        Ok(true)
     }
 }
 
-#[test]
-fn failed_media_release_keeps_its_owner_while_vm_retirement_progresses() {
-    let source = r#"fn opening() { stage.replace(text("retiring")); await completion(); }"#;
-    let (mut session, mut vm) = models::prepared(source, true);
-    let mut backend = Backend::new();
-    backend.release = [Err("release failed".into()), Ok(false), Ok(true)].into();
-    vm.set_media(Box::new(backend)).unwrap();
-    models::drive(&mut vm, &mut session, false);
-    let owner = session.root_owner();
-    let unclaimed = session.create_owner().unwrap();
-    let budget = SessionBudget::RetryMinimum(SliceBudget::default());
-
-    vm.revoke(&mut session).unwrap();
-    assert_eq!(
-        session.owner_lifecycle(unclaimed),
-        Some(OwnerLifecycle::Retired)
-    );
-    assert!(matches!(
-        vm.cleanup_step(&mut session, 1, budget, || 0),
-        Err(AdapterError::Asset(_))
-    ));
-    let progress = session.owner_retirement(owner).unwrap();
-    assert_eq!(progress.root_cursor, 1);
-    assert!(progress.external_resources_pending);
-
-    vm.revoke(&mut session).unwrap();
-    vm.cleanup_step(&mut session, u32::MAX, budget, || 0)
-        .unwrap();
-    assert!(vm.cleanup_pending());
-    assert_eq!(
-        session.owner_lifecycle(owner),
-        Some(OwnerLifecycle::Revoked)
-    );
-    assert!(vm.task().is_none());
-    assert_eq!(vm.cleanup_step(&mut session, 1, budget, || 0).unwrap(), 0);
-    assert_eq!(
-        session.owner_lifecycle(owner),
-        Some(OwnerLifecycle::Retired)
-    );
-    assert!(!vm.cleanup_pending());
-}
-
-fn pump(vm: &mut SessionVm, session: &mut Session) {
+fn pump(vm: &mut Session, devices: &mut MediaOutput) {
     for _ in 0..50 {
-        box_style::drive(vm, session);
-        let media = vm.maintain_media().unwrap();
-        let sampled = vm.advance_time(session, vm.logical_time(), 64).unwrap();
+        models::drive_devices(vm, devices, false);
+        let media = vm.maintain_media(devices).unwrap();
+        let sampled = vm.advance_time(vm.logical_time(), 64).unwrap();
         if !media && !sampled.woke {
             return;
         }
     }
     panic!("media failed to settle");
 }
-fn advance(vm: &mut SessionVm, session: &mut Session) {
-    reveal_and_advance(session);
-    pump(vm, session);
+fn advance(vm: &mut Session, devices: &mut MediaOutput) {
+    reveal_and_advance(&mut vm.reading);
+    pump(vm, devices);
 }
-fn has_frame(vm: &SessionVm) -> bool {
+fn has_frame(vm: &Session) -> bool {
     vm.stage()
         .nodes()
         .any(|n| matches!(&n.kind, NodeKind::Image { source, .. } if source.lease().is_some()))
@@ -251,16 +203,16 @@ fn terminal_video_collected_before_publication_retains_its_picture() {
             if await playing!="Completed" || playing.position()!=1 {throw "terminal position or result";}
             narrator("done");
         }"#;
-    let (mut session, mut vm) = models::prepared(source, false);
-    vm.set_media(Box::new(Backend::new())).unwrap();
-    pump(&mut vm, &mut session);
-    activities::advance_clock(&mut vm, &session, 2., 16);
-    vm.maintain_media().unwrap();
-    assert_eq!(vm.media_poll_after(), Some(Duration::ZERO));
-    advance(&mut vm, &mut session);
+    let mut vm = models::prepared(source, false);
+    let mut devices: MediaOutput = Some(Box::new(Backend::new()));
+    pump(&mut vm, &mut devices);
+    activities::advance_clock(&mut vm, 2., 16);
+    vm.maintain_media(&mut devices).unwrap();
+    assert_eq!(vm.media_poll_after(&devices), Some(Duration::ZERO));
+    advance(&mut vm, &mut devices);
     assert!(has_frame(&vm));
     assert!(
-        matches!(session.view().interaction,Some(crate::InteractionView::Dialogue(d)) if d.text()=="done")
+        matches!(vm.reading.view().interaction,Some(crate::InteractionView::Dialogue(d)) if d.text()=="done")
     );
 }
 
@@ -281,7 +233,7 @@ fn video_alpha_layout_binds_and_configures_from_source_and_asb() {
         if !rejected || movie.alpha_layout != "top_bottom" { throw "alpha validation"; }
         narrator("configured");
     }"#;
-    let layout = |vm: &SessionVm| {
+    let layout = |vm: &Session| {
         vm.stage()
             .nodes()
             .find_map(|node| match &node.kind {
@@ -303,13 +255,13 @@ fn video_alpha_layout_binds_and_configures_from_source_and_asb() {
             .unwrap()
     };
 
-    let (mut session, mut vm) = models::prepared(source, false);
-    vm.set_media(Box::new(Backend::new())).unwrap();
-    pump(&mut vm, &mut session);
+    let mut vm = models::prepared(source, false);
+    let mut devices: MediaOutput = Some(Box::new(Backend::new()));
+    pump(&mut vm, &mut devices);
     assert_eq!(layout(&vm), ImageAlphaLayout::TopBottom);
-    advance(&mut vm, &mut session);
+    advance(&mut vm, &mut devices);
     assert_eq!(layout(&vm), ImageAlphaLayout::Native);
-    advance(&mut vm, &mut session);
+    advance(&mut vm, &mut devices);
     assert_eq!(layout(&vm), ImageAlphaLayout::TopBottom);
 }
 #[test]
@@ -364,31 +316,31 @@ fn video_nodes_share_activity_ownership_and_keep_terminal_frames() {
         stage.replace(text("passed"));
     }"#;
     for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        vm.set_media(Box::new(Backend::new())).unwrap();
-        pump(&mut vm, &mut session);
+        let mut vm = models::prepared(code, encoded);
+        let mut devices: MediaOutput = Some(Box::new(Backend::new()));
+        pump(&mut vm, &mut devices);
         assert!(has_frame(&vm));
         collect(&mut vm);
         if encoded {
             assert!(has_frame(&vm));
         }
-        advance(&mut vm, &mut session);
-        activities::advance_clock(&mut vm, &session, 10., 16);
-        pump(&mut vm, &mut session);
-        advance(&mut vm, &mut session);
-        activities::advance_clock(&mut vm, &session, 10.3, 16);
-        pump(&mut vm, &mut session);
-        advance(&mut vm, &mut session);
+        advance(&mut vm, &mut devices);
+        activities::advance_clock(&mut vm, 10., 16);
+        pump(&mut vm, &mut devices);
+        advance(&mut vm, &mut devices);
+        activities::advance_clock(&mut vm, 10.3, 16);
+        pump(&mut vm, &mut devices);
+        advance(&mut vm, &mut devices);
         assert!(has_frame(&vm));
-        advance(&mut vm, &mut session);
+        advance(&mut vm, &mut devices);
         assert!(
             vm.stage()
                 .nodes()
                 .any(|n| n.kind == NodeKind::Text("passed".into()))
         );
         collect(&mut vm);
-        vm.sync_stage(&session).unwrap();
-        vm.maintain_media().unwrap();
+        vm.sync_stage().unwrap();
+        vm.maintain_media(&mut devices).unwrap();
         assert!(!vm.media.active());
     }
 }
@@ -417,23 +369,23 @@ fn reparent_preserves_video_transport_until_new_parent_retires() {
         stage.replace(text("passed"));
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    vm.set_media(Box::new(Backend::new())).unwrap();
-    pump(&mut vm, &mut session);
-    activities::advance_clock(&mut vm, &session, 0.2, 16);
-    pump(&mut vm, &mut session);
-    advance(&mut vm, &mut session);
+    let mut vm = models::prepared(code, false);
+    let mut devices: MediaOutput = Some(Box::new(Backend::new()));
+    pump(&mut vm, &mut devices);
+    activities::advance_clock(&mut vm, 0.2, 16);
+    pump(&mut vm, &mut devices);
+    advance(&mut vm, &mut devices);
     collect(&mut vm);
-    vm.sync_stage(&session).unwrap();
+    vm.sync_stage().unwrap();
     assert!(has_frame(&vm));
     assert!(vm.media.active());
-    advance(&mut vm, &mut session);
+    advance(&mut vm, &mut devices);
     assert!(
         vm.stage()
             .nodes()
             .any(|node| node.kind == NodeKind::Text("passed".into()))
     );
     collect(&mut vm);
-    vm.maintain_media().unwrap();
+    vm.maintain_media(&mut devices).unwrap();
     assert!(!vm.media.active());
 }

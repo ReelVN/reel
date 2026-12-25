@@ -19,8 +19,8 @@ fn composed_mask_source_asb_and_parameter_identity() {
         narrator("cleared");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, false);
     let root = vm.stage().root().unwrap();
     let original = vm.stage().node(root).unwrap().props.mask.clone().unwrap();
     assert_eq!(
@@ -49,7 +49,7 @@ fn composed_mask_source_asb_and_parameter_identity() {
         .clone()
         .expect("existing constructor DAG selects the prepared effect definition");
     assert_eq!(compiled.textures(), original.sources());
-    models::advance_dialogue(&mut vm, &mut session);
+    models::advance_dialogue(&mut vm);
     let props = &vm.stage().node(root).unwrap().props;
     assert_eq!((props.mask_x, props.mask_progress), (0.25, 1.));
     assert!(Arc::ptr_eq(
@@ -70,7 +70,7 @@ fn composed_mask_source_asb_and_parameter_identity() {
     ));
     let weak = Arc::downgrade(props.mask.as_ref().unwrap());
     drop(original);
-    models::advance_dialogue(&mut vm, &mut session);
+    models::advance_dialogue(&mut vm);
     assert!(vm.stage().node(root).unwrap().props.mask.is_none());
     assert!(weak.upgrade().is_none());
     collect(&mut vm);
@@ -92,8 +92,8 @@ fn opening() {
 }
 "#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, false);
     let root = vm.stage().node(vm.stage().root().unwrap()).unwrap();
     for (&child, (path, offset)) in root
         .children
@@ -130,9 +130,9 @@ fn mask_construction_rejects_invalid_values_at_author_calls() {
         if rejected != 8 { throw f"rejected {rejected}"; }
         narrator("checked");
     }"#;
-    let (mut session, mut vm) = models::prepared(code, true);
-    models::drive(&mut vm, &mut session, false);
-    assert!(session.view().interaction.is_some());
+    let mut vm = models::prepared(code, true);
+    models::drive(&mut vm, false);
+    assert!(vm.reading.view().interaction.is_some());
 }
 
 #[test]
@@ -153,21 +153,21 @@ fn mask_uniform_properties_share_tween_binding_and_owner_cancellation() {
         narrator("removed");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, false);
     let root = vm.stage().root().unwrap();
     let original = vm.stage().node(root).unwrap().props.mask.clone().unwrap();
-    activities::advance_clock(&mut vm, &session, 1., 1);
-    vm.sync_stage(&session).unwrap();
+    activities::advance_clock(&mut vm, 1., 1);
+    vm.sync_stage().unwrap();
     let props = &vm.stage().node(root).unwrap().props;
     assert_eq!(
         (props.mask_x, props.mask_y, props.mask_progress),
         (0.5, -0.25, 0.5)
     );
     assert!(Arc::ptr_eq(&original, props.mask.as_ref().unwrap()));
-    models::advance_dialogue(&mut vm, &mut session);
+    models::advance_dialogue(&mut vm);
     assert_eq!(vm.stage().node(root).unwrap().props.mask_y, -0.75);
-    models::advance_dialogue(&mut vm, &mut session);
+    models::advance_dialogue(&mut vm);
     assert!(vm.stage().root().is_none());
     assert!(!vm.activities_need_time());
 }

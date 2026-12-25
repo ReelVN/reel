@@ -1,4 +1,6 @@
-//! Compiler-to-container checks and a built author scene on the real SessionVm.
+//! Compiler-to-container checks and a built author scene on the real Session.
+#[path = "support/run.rs"]
+pub mod run;
 use reel_package::{self as rp, ErrorKind, Limits};
 
 fn artifact(source: &str, entry: Option<&str>) -> reel_cli::Artifact {
@@ -713,8 +715,6 @@ fn repeated_source_slots_must_keep_their_b01_binding_contract() {
 
 #[test]
 fn authored_scene_builds_loads_and_runs_without_recompilation() {
-    use reel_engine::aside::{NativeDispatch, RunOutcome, SessionVm, SliceBudget, VmLimits};
-    use reel_engine::{Epoch, InputAction, Session, SessionId};
     let text = "文".repeat(350_000); // A single UTF-8 constant exceeds the old 1 MiB cap.
     let narration = format!("{text} 完整结束");
     let source = format!(
@@ -738,90 +738,24 @@ fn authored_scene_builds_loads_and_runs_without_recompilation() {
             .index()],
         "main"
     );
-    let mut session = Session::new(SessionId(1), Epoch(1)).unwrap();
-    let mut vm = SessionVm::load(&session, story.program, VmLimits::default()).unwrap();
-    let mut entry = Some(story.entry);
-    vm.start(&session, story.initializer).unwrap();
-    let mut original = None;
-    let mut publications = 0;
-    let mut finished = false;
-    for _ in 0..20_000 {
-        let reel_engine::aside::SessionStep::Vm(outcome) = vm
-            .step(
-                &mut session,
-                reel_engine::aside::SessionBudget::Exact(SliceBudget::default()),
-                || 0,
-            )
-            .unwrap()
-        else {
-            panic!("expected main task progress");
-        };
-        match outcome {
-            RunOutcome::BudgetYield(_) => {}
-            RunOutcome::HostCall(ticket) => {
-                if let NativeDispatch::Published { interaction, .. } = vm
-                    .dispatch(
-                        &mut session,
-                        ticket,
-                        "zh-CN",
-                        reel_engine::aside::NativeBudget::RetryMinimum(64),
-                    )
-                    .unwrap()
-                {
-                    vm.sync_stage(&session).unwrap();
-                    let stage = vm.stage();
-                    let root = stage.root().unwrap();
-                    let column = stage.node(root).unwrap().children[1];
-                    let title = stage.node(column).unwrap().children[1];
-                    let kind = stage.node(title).unwrap().kind.clone();
-                    if let Some((old_root, old_title, old_kind)) = &original {
-                        assert_eq!(root, *old_root);
-                        assert_eq!(title, *old_title);
-                        assert_ne!(&kind, old_kind);
-                    } else {
-                        original = Some((root, title, kind));
-                    }
-                    if publications == 0 {
-                        let Some(reel_engine::InteractionView::Dialogue(line)) =
-                            session.view().interaction
-                        else {
-                            panic!("expected narration")
-                        };
-                        assert_eq!(line.text(), narration);
-                        assert!(session.view().history.is_empty());
-                    }
-                    publications += 1;
-                    let owner = session.root_owner();
-                    session
-                        .handle_local_input(owner, InputAction::Advance(interaction))
-                        .unwrap();
-                    session
-                        .handle_local_input(owner, InputAction::Advance(interaction))
-                        .unwrap();
-                }
-            }
-            RunOutcome::Returned(_) => {
-                vm.discard_delivery(&mut session).unwrap();
-                if let Some(entry) = entry.take() {
-                    vm.start(&session, entry).unwrap();
-                } else {
-                    vm.finish(&mut session).unwrap();
-                    finished = true;
-                    break;
-                }
-            }
-            outcome => panic!("built scene failed: {outcome:?}"),
-        }
-    }
-    assert!(finished);
-    assert_eq!(publications, 2);
-    while vm.cleanup_pending() {
-        vm.cleanup_step(
-            &mut session,
-            64,
-            reel_engine::aside::SessionBudget::Exact(SliceBudget::default()),
-            || 0,
-        )
-        .unwrap();
-    }
+    let mut vm = run::open(story);
+    let Some(reel_engine::InteractionView::Dialogue(line)) = vm.reader().view().interaction else {
+        panic!("expected narration")
+    };
+    assert_eq!(line.text(), narration);
+    assert!(vm.reader().view().history.is_empty());
+    let title = |vm: &reel_engine::Session| {
+        let stage = vm.stage();
+        let root = stage.root().unwrap();
+        let column = stage.node(root).unwrap().children[1];
+        let id = stage.node(column).unwrap().children[1];
+        (root, id, stage.node(id).unwrap().kind.clone())
+    };
+    let before = title(&vm);
+    run::advance(&mut vm);
+    let after = title(&vm);
+    assert_eq!((before.0, before.1), (after.0, after.1));
+    assert_ne!(before.2, after.2);
+    run::advance(&mut vm);
+    assert_eq!(vm.state(), reel_engine::aside::StoryState::Finished);
 }

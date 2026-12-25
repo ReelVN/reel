@@ -6,11 +6,11 @@ mod lifecycle;
 #[test]
 fn vm_snapshot_reports_selected_task_execution_and_collection_progress() {
     use reel_engine::{
-        Epoch, Session, SessionId,
+        Epoch, Reading, SessionId,
         aside::{SliceBudget, VmLimits},
     };
-    let driver = crate::aside_session::AsideSessionUi::from_source(
-        Session::new(SessionId(1), Epoch(1)).unwrap(),
+    let driver = crate::session::Game::from_source(
+        Reading::new(SessionId(1), Epoch(1)).unwrap(),
         "fn main() { await delay(1).run(); }",
         "probe_wait",
         1,
@@ -19,7 +19,7 @@ fn vm_snapshot_reports_selected_task_execution_and_collection_progress() {
         VmLimits::default(),
     )
     .unwrap();
-    let mut story = StoryRuntime::new(driver, None);
+    let mut story = driver;
     for _ in 0..1000 {
         story.tick(SliceBudget::default(), || 0).unwrap();
         if story.tick_interval() == std::time::Duration::from_secs(1) {
@@ -31,7 +31,7 @@ fn vm_snapshot_reports_selected_task_execution_and_collection_progress() {
     let field = |sample: [u64; VM_NAMES.len()], name| {
         sample[VM_NAMES.iter().position(|value| *value == name).unwrap()]
     };
-    let vm = story.driver().adapter().vm();
+    let vm = story.session.vm();
     let location = vm.task_location(vm.task_id().unwrap()).unwrap().unwrap();
     assert_eq!(field(sample, "fn"), u64::from(location.code.function.0));
     assert_eq!(field(sample, "pc"), u64::from(location.pc.0));
@@ -51,14 +51,10 @@ fn vm_snapshot_reports_selected_task_execution_and_collection_progress() {
     assert_eq!(field(sample, "derived_task"), 0);
     let collections = field(sample, "collections");
     let units = field(sample, "gc_units");
-    story.driver_mut().unwrap().begin_collection().unwrap();
+    story.session.begin_collection().unwrap();
     assert_ne!(field(vm_sample(Some(&story)), "gc_phase"), 0);
-    while story.driver().adapter().vm().heap().phase() != aside_vm::GcPhase::Idle {
-        story
-            .driver_mut()
-            .unwrap()
-            .gc_step(Default::default())
-            .unwrap();
+    while story.session.vm().heap().phase() != aside_vm::GcPhase::Idle {
+        story.session.gc_step(Default::default()).unwrap();
     }
     let collected = vm_sample(Some(&story));
     assert!(field(collected, "collections") > collections);
@@ -70,13 +66,7 @@ fn vm_snapshot_reports_selected_task_execution_and_collection_progress() {
     recording.record(Instant::now(), Some(&story), 1024, "waiting");
     assert_eq!(
         recording.segment.1.vm,
-        story
-            .driver()
-            .adapter()
-            .vm()
-            .heap()
-            .budget_usage()
-            .charged_bytes()
+        story.session.vm().heap().budget_usage().charged_bytes()
     );
     assert_eq!(recording.segment.1.gpu, 1024);
 }

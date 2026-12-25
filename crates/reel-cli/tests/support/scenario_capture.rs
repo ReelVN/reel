@@ -6,11 +6,10 @@ use reel_core::{
     wake::WakeSignal,
 };
 use reel_player::{
-    aside_session::AsideSessionUi,
+    session::Game,
     assets::{AssetKind, LoadId},
     capture::CaptureService,
     player::PlayerOptions,
-    story_runtime::StoryRuntime,
 };
 use reel_render::{
     capture::{CaptureBackend, CapturedPixels},
@@ -431,7 +430,7 @@ impl ScenarioCapture {
         }
     }
 
-    pub fn bridge(&mut self, driver: &AsideSessionUi) -> (PresentationBridge, WidgetId) {
+    pub fn bridge(&mut self, driver: &Game) -> (PresentationBridge, WidgetId) {
         let Some([width, height]) = self.physical_size else {
             return super::support::bridge(driver);
         };
@@ -556,7 +555,7 @@ impl ScenarioCapture {
         }
     }
 
-    pub fn drive(&mut self, driver: &mut AsideSessionUi) -> bool {
+    pub fn drive(&mut self, driver: &mut Game) -> bool {
         let Some(backend) = &mut self.backend else {
             return false;
         };
@@ -572,8 +571,8 @@ impl ScenarioCapture {
         }
     }
 
-    fn configure(&mut self, driver: &AsideSessionUi, bridge: &mut PresentationBridge) -> bool {
-        let settings = driver.adapter().game_settings();
+    fn configure(&mut self, driver: &Game, bridge: &mut PresentationBridge) -> bool {
+        let settings = driver.session.game_settings();
         let canvas_size = settings.canvas_size.unwrap_or([640, 420]);
         if self.canvas_size != Some(canvas_size) {
             if let Some(id) = self.canvas_id {
@@ -598,7 +597,7 @@ impl ScenarioCapture {
         if self.active_fonts == settings.fonts {
             return true;
         }
-        let assets = driver.ui().assets();
+        let assets = driver.assets();
         self.font_requests.retain(|path, id| {
             if settings.fonts.contains(path) {
                 true
@@ -650,7 +649,7 @@ impl ScenarioCapture {
 
     pub fn present(
         &mut self,
-        runtime: &mut StoryRuntime,
+        runtime: &mut Game,
         bridge: &mut PresentationBridge,
         root: WidgetId,
         frame: u64,
@@ -663,7 +662,7 @@ impl ScenarioCapture {
         let (candidate, receipt, title) = if let Some(pending) = self.pending.take() {
             pending
         } else {
-            let driver = runtime.driver_mut().unwrap();
+            let driver = &mut *runtime;
             if !self.configure(driver, bridge) {
                 return;
             }
@@ -674,7 +673,7 @@ impl ScenarioCapture {
                 // continuation turns retain their existing producer cadence.
                 runtime.wake_input();
             }
-            let driver = runtime.driver();
+            let driver = &runtime;
             let Some((source, receipt)) = driver.record(bridge, root, FrameId(frame)).unwrap()
             else {
                 return;
@@ -682,7 +681,7 @@ impl ScenarioCapture {
             let leases = self
                 .fonts
                 .values()
-                .chain(driver.ui().image_resources())
+                .chain(driver.image_resources())
                 .chain(driver.transition_resources())
                 .cloned()
                 .map(Ok)
@@ -720,13 +719,13 @@ impl ScenarioCapture {
             (
                 candidate,
                 receipt,
-                driver.adapter().game_settings().title.clone(),
+                driver.session.game_settings().title.clone(),
             )
         };
         let key = candidate.key();
         let frame = candidate.frame_id().0;
         let size = candidate.info().physical_size;
-        let driver = runtime.driver();
+        let driver = &runtime;
         if let Some(backend) = &mut self.backend {
             let result = backend.present(&candidate);
             let usage = backend.usage();
@@ -772,10 +771,10 @@ impl ScenarioCapture {
                     self.rejected_frames += 1;
                     let rejection = error.to_string();
                     if self.last_rejection.as_ref() != Some(&rejection) {
-                        dump_topology(&candidate, &error, &driver.adapter().game_settings().title);
+                        dump_topology(&candidate, &error, &driver.session.game_settings().title);
                         eprintln!(
                             "scenario GPU rejected frame={frame} title={:?} size={size:?}: {error}; usage={:?}",
-                            driver.adapter().game_settings().title,
+                            driver.session.game_settings().title,
                             usage
                         );
                         self.last_rejection = Some(rejection);
@@ -788,11 +787,11 @@ impl ScenarioCapture {
                     return;
                 }
                 Err(error) => {
-                    dump_topology(&candidate, &error, &driver.adapter().game_settings().title);
+                    dump_topology(&candidate, &error, &driver.session.game_settings().title);
                     write_usage_report(&self.kind, &self.scene_usage, self.profile());
                     panic!(
                         "scenario GPU frame={frame} title={:?} size={size:?}: {error}; usage={:?}",
-                        driver.adapter().game_settings().title,
+                        driver.session.game_settings().title,
                         usage
                     )
                 }
@@ -800,7 +799,7 @@ impl ScenarioCapture {
             if self.last_quality != Some(quality) {
                 eprintln!(
                     "scenario GPU frame={frame} title={:?} quality={quality:?} usage={:?}",
-                    driver.adapter().game_settings().title,
+                    driver.session.game_settings().title,
                     usage
                 );
                 self.last_quality = Some(quality);
@@ -815,7 +814,7 @@ impl ScenarioCapture {
             NoticeResult::Accepted
         );
         runtime
-            .presented_frame(bridge, &receipt, &candidate, host_ns)
+            .presented_frame(bridge, &receipt, Some(&candidate), host_ns)
             .unwrap();
         self.accepted = Some(candidate);
         self.accepted_frames += 1;

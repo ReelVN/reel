@@ -2,17 +2,17 @@ use super::*;
 use reel_ui::stage::NodeProps;
 
 #[track_caller]
-pub(super) fn drive(vm: &mut SessionVm, session: &mut Session) {
-    drive_stage(vm, session, 100_000, 1, StageGc::AfterDispatch);
+pub(super) fn drive(vm: &mut Session) {
+    drive_stage(vm, 100_000, 1, StageGc::AfterDispatch);
 }
 
-fn props(vm: &SessionVm) -> &NodeProps {
+fn props(vm: &Session) -> &NodeProps {
     &vm.stage().node(vm.stage().root().unwrap()).unwrap().props
 }
 
-fn advance(vm: &mut SessionVm, session: &mut Session) {
-    reveal_and_advance(session);
-    drive(vm, session);
+fn advance(vm: &mut Session) {
+    reveal_and_advance(&mut vm.reading);
+    drive(vm);
 }
 
 #[test]
@@ -62,8 +62,8 @@ fn box_style_source_asb_defaults_binding_writes_and_atomic_configuration_failure
         narrator("verified");
     }"##;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    drive(&mut vm, &mut session);
+    let mut vm = models::prepared(code, false);
+    drive(&mut vm);
     let p = props(&vm);
     assert_eq!((p.border_width, p.corner_radius), (1000., 1000.));
     assert_eq!(p.border_color, [0x11, 0x22, 0x33, 0x44]);
@@ -90,37 +90,37 @@ fn box_style_source_asb_tween_completion_and_stop_preserve_bound_values() {
         narrator("done");
     }"##;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    drive(&mut vm, &mut session);
+    let mut vm = models::prepared(code, false);
+    drive(&mut vm);
     let id = vm.stage().root().unwrap();
     let chunks = vm.vm.heap().stats().chunk_allocations;
     for frame in 1..=60 {
-        activities::advance_clock(&mut vm, &session, f64::from(frame) / 60., 64);
+        activities::advance_clock(&mut vm, f64::from(frame) / 60., 64);
     }
     assert_eq!(vm.vm.heap().stats().chunk_allocations, chunks);
-    vm.sync_stage(&session).unwrap();
+    vm.sync_stage().unwrap();
     assert_eq!(
         (props(&vm).border_width, props(&vm).corner_radius),
         (6., 12.)
     );
     assert_eq!(props(&vm).border_color, [0x88, 0x99, 0xaa, 255]);
     assert_eq!(vm.stage().root(), Some(id));
-    activities::advance_clock(&mut vm, &session, 2., 64);
-    vm.sync_stage(&session).unwrap();
+    activities::advance_clock(&mut vm, 2., 64);
+    vm.sync_stage().unwrap();
     assert_eq!(
         (props(&vm).border_width, props(&vm).corner_radius),
         (10., 20.)
     );
-    advance(&mut vm, &mut session);
-    activities::advance_clock(&mut vm, &session, 3., 64);
-    vm.sync_stage(&session).unwrap();
+    advance(&mut vm);
+    activities::advance_clock(&mut vm, 3., 64);
+    vm.sync_stage().unwrap();
     assert_eq!(
         (props(&vm).border_width, props(&vm).corner_radius),
         (20., 30.)
     );
-    advance(&mut vm, &mut session);
-    activities::advance_clock(&mut vm, &session, 10., 64);
-    vm.sync_stage(&session).unwrap();
+    advance(&mut vm);
+    activities::advance_clock(&mut vm, 10., 64);
+    vm.sync_stage().unwrap();
     assert_eq!(
         (props(&vm).border_width, props(&vm).corner_radius),
         (20., 30.)
@@ -185,19 +185,19 @@ fn font_projection_reuses_text_and_tracks_binding_overrides() {
         });
         narrator("updated");
     }"#;
-    let (mut session, mut vm) = models::prepared(code, false);
-    drive(&mut vm, &mut session);
+    let mut vm = models::prepared(code, false);
+    drive(&mut vm);
     let font = props(&vm).font.clone();
     let copy = props(&vm).clone();
     assert!(Arc::ptr_eq(&font, &copy.font));
-    advance(&mut vm, &mut session);
+    advance(&mut vm);
     assert!(Arc::ptr_eq(&font, &props(&vm).font));
     assert_eq!((props(&vm).x, props(&vm).opacity), (10., 0.5));
-    advance(&mut vm, &mut session);
+    advance(&mut vm);
     assert_eq!(&*props(&vm).font, "黑体, system-ui");
-    advance(&mut vm, &mut session);
+    advance(&mut vm);
     assert_eq!(&*props(&vm).font, "temporary");
-    advance(&mut vm, &mut session);
+    advance(&mut vm);
     assert_eq!(&*props(&vm).font, "黑体, system-ui");
 }
 
@@ -216,8 +216,8 @@ fn equivalent_text_keeps_its_projection_when_other_properties_change() {
         clock.sample = 20;
         narrator("next second");
     }"##;
-    let (mut session, mut vm) = models::prepared(code, true);
-    let texts = |vm: &SessionVm| {
+    let mut vm = models::prepared(code, true);
+    let texts = |vm: &Session| {
         vm.stage()
             .nodes()
             .filter_map(|node| match &node.kind {
@@ -228,10 +228,10 @@ fn equivalent_text_keeps_its_projection_when_other_properties_change() {
             })
             .collect::<Vec<_>>()
     };
-    drive(&mut vm, &mut session);
+    drive(&mut vm);
     let before = texts(&vm);
     assert_eq!(before.len(), 2);
-    advance(&mut vm, &mut session);
+    advance(&mut vm);
     for (rich, original, _) in &before {
         let projected = texts(&vm)
             .into_iter()
@@ -241,7 +241,7 @@ fn equivalent_text_keeps_its_projection_when_other_properties_change() {
         assert_eq!(projected.1.as_ref(), "1s");
         assert!(std::ptr::eq(original.as_ref(), projected.1.as_ref()));
     }
-    advance(&mut vm, &mut session);
+    advance(&mut vm);
     for (_, value, _) in texts(&vm) {
         assert_eq!(value.as_ref(), "2s");
     }

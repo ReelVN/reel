@@ -1,7 +1,7 @@
 //! Owned asset results reuse the shared result/wait and immutable byte storage.
 use super::budget::transfer_bytes;
 use super::queue::ChargedQueue;
-use super::{AdapterError, HostTicket, SessionVm, results, text};
+use super::{AdapterError, HostTicket, Session, results, text};
 use crate::assets::{AssetData, AssetLoader};
 use aside_vm::{Heap, RootKind, RootToken, Value, executor::Vm};
 use reel_core::identity::ContentVersion;
@@ -57,23 +57,23 @@ impl AssetReads {
     }
 }
 
-impl SessionVm {
+impl Session {
     /// Install the host's shared asset adapter before driving source or restored
     /// requests. Replacing an adapter with submitted IO would lose its ownership.
     pub fn set_asset_loader(&mut self, loader: Box<dyn AssetLoader>) -> Result<(), AdapterError> {
-        if !self.phase.active() {
+        if !self.active() {
             return Err(AdapterError::Input("owner revoked"));
         }
         self.requests.assets.install(loader)
     }
 
     pub fn asset_reads_pending(&self) -> bool {
-        self.phase.active() && self.requests.assets.active()
+        self.active() && self.requests.assets.active()
     }
     /// The VM owns submission and incremental copies. Once submitted, only the
     /// loader knows whether the request needs work before the next host wake.
     pub fn asset_reads_need_work(&self) -> bool {
-        self.phase.active() && self.requests.assets.needs_work()
+        self.active() && self.requests.assets.needs_work()
     }
 
     pub(super) fn dispatch_asset_read(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {

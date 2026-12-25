@@ -51,7 +51,7 @@ pub(in crate::aside) fn presentation_current(
     Ok(false)
 }
 
-impl SessionVm {
+impl Session {
     pub(super) fn virtual_geometry(
         &self,
         s: Value,

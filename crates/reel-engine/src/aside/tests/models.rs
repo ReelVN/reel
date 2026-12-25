@@ -1,16 +1,11 @@
 use super::*;
 use reel_ui::stage::{ControlValue, NodeChange, NodeKind};
 
-pub(super) fn prepared(code: &str, encoded: bool) -> (Session, SessionVm) {
+pub(super) fn prepared(code: &str, encoded: bool) -> Session {
     prepared_with(code, encoded, 1, VmLimits::default())
 }
-pub(super) fn prepared_with(
-    code: &str,
-    encoded: bool,
-    version: u64,
-    limits: VmLimits,
-) -> (Session, SessionVm) {
-    let mut session = session();
+pub(super) fn prepared_with(code: &str, encoded: bool, version: u64, limits: VmLimits) -> Session {
+    let session = session();
     let mut story = source::compile_story(code, "model", version, "opening").unwrap();
     if encoded {
         let bytes = bc::encode(story.program.package(), bc::Limits::default()).unwrap();
@@ -22,31 +17,47 @@ pub(super) fn prepared_with(
     }
     let initializer = story.initializer;
     let entry = story.entry;
-    let mut vm = SessionVm::load_story(&session, story, limits).unwrap();
-    vm.start(&session, initializer).unwrap();
-    drive(&mut vm, &mut session, true);
-    vm.start(&session, entry).unwrap();
-    (session, vm)
+    let mut vm = Session::load_story(session, story, limits).unwrap();
+    vm.start(initializer).unwrap();
+    drive(&mut vm, true);
+    vm.start(entry).unwrap();
+    vm
 }
 
 #[track_caller]
-pub(super) fn advance_dialogue(vm: &mut SessionVm, session: &mut Session) {
-    reveal_and_advance(session);
-    drive(vm, session, false);
+pub(super) fn advance_dialogue(vm: &mut Session) {
+    reveal_and_advance(&mut vm.reading);
+    drive(vm, false);
 }
 
-pub(super) fn drive(vm: &mut SessionVm, session: &mut Session, collect_copies: bool) -> usize {
+pub(super) fn drive(vm: &mut Session, collect_copies: bool) -> usize {
+    drive_devices(vm, &mut None, collect_copies)
+}
+
+pub(super) fn drive_devices(
+    vm: &mut Session,
+    devices: &mut MediaOutput,
+    collect_copies: bool,
+) -> usize {
     let mut copies = 0;
     let budget = SessionBudget::RetryMinimum(instructions(7));
     for _ in 0..100_000 {
+        vm.maintain_media(devices).unwrap();
         poll_services(vm);
-        match vm.step(session, budget, || 0).unwrap() {
+        match vm.run_slice(devices, budget, || 0).unwrap() {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
                 let model = native_symbol(vm, ticket) == "reel::model";
                 if model {
                     copies += 1;
                 }
-                dispatch_or_reject(vm, session, ticket, if model { 1 } else { 32 });
+                if let Err(error) = vm.dispatch(
+                    devices,
+                    ticket,
+                    "en",
+                    NativeBudget::RetryMinimum(if model { 1 } else { 32 }),
+                ) {
+                    vm.reject_native(ticket, error).unwrap();
+                }
                 if model && collect_copies {
                     collect(vm);
                 }
@@ -59,11 +70,11 @@ pub(super) fn drive(vm: &mut SessionVm, session: &mut Session, collect_copies: b
             SessionStep::Vm(RunOutcome::ResourceBlocked(error)) => {
                 panic!("model resource: {error:?}")
             }
-            SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery(session).unwrap(),
+            SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery().unwrap(),
             SessionStep::Idle | SessionStep::Vm(RunOutcome::Waiting(_))
                 if !vm.has_runnable_tasks() && !vm.activities_pending() =>
             {
-                vm.sync_stage(session).unwrap();
+                vm.sync_stage().unwrap();
                 return copies;
             }
             _ => {}
@@ -129,10 +140,10 @@ fn numeric_bindings_capture_coefficients_and_reject_partial_writes() {
         }
     "#;
 
-    let (mut session, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut session, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     assert!(
-        matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "done")
+        matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "done")
     );
 }
 
@@ -155,9 +166,9 @@ fn sequence_search_tracks_content_and_source_replacement_in_derived_properties()
         narrator("ready");
     }"#;
 
-    let (mut session, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut session, true);
-    let find = |vm: &SessionVm, name: &str| {
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
+    let find = |vm: &Session, name: &str| {
         vm.stage()
             .nodes()
             .find(|node| node.kind == NodeKind::Text(name.into()))
@@ -177,8 +188,8 @@ fn sequence_search_tracks_content_and_source_replacement_in_derived_properties()
     ] {
         if let Some(label) = action {
             let button = stage_driver::button(&vm, label);
-            assert!(vm.click(&mut session, button).unwrap());
-            drive(&mut vm, &mut session, true);
+            assert!(vm.click(button).unwrap());
+            drive(&mut vm, true);
             collect(&mut vm);
         }
         assert_eq!(vm.stage().node(position).unwrap().props.x, x, "{action:?}");
@@ -220,11 +231,11 @@ fn dict_remove_preserves_model_bindings_and_recomputes_derived_lookup_from_sourc
         narrator("ready");
     }"#;
 
-    let (mut session, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut session, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     let button = stage_driver::button(&vm, "remove");
-    assert!(vm.click(&mut session, button).unwrap());
-    drive(&mut vm, &mut session, true);
+    assert!(vm.click(button).unwrap());
+    drive(&mut vm, true);
     collect(&mut vm);
     assert!(
         vm.stage()
@@ -238,8 +249,8 @@ fn dict_remove_preserves_model_bindings_and_recomputes_derived_lookup_from_sourc
         .unwrap();
     assert_eq!(bound.props.x, 6.);
     let later = stage_driver::button(&vm, "later");
-    assert!(vm.click(&mut session, later).unwrap());
-    drive(&mut vm, &mut session, true);
+    assert!(vm.click(later).unwrap());
+    drive(&mut vm, true);
     assert!(
         vm.stage()
             .nodes()
@@ -307,9 +318,9 @@ fn model_graphs_bind_controls_and_views_from_source_and_asb() {
         narrator("model ready");
     }"#;
 
-    let (mut session, mut vm) = prepared(code, false);
+    let mut vm = prepared(code, false);
     assert!(
-        drive(&mut vm, &mut session, true) > 1,
+        drive(&mut vm, true) > 1,
         "copy must yield between work units"
     );
     collect(&mut vm);
@@ -320,17 +331,14 @@ fn model_graphs_bind_controls_and_views_from_source_and_asb() {
         .unwrap()
         .id;
     assert!(
-        vm.change(
-            &mut session,
-            &NodeChange {
-                node: slider,
-                value: ControlValue::Number(6.),
-                range: Some(reel_ui::widgets::SliderRange::new(0., 10., None).unwrap())
-            }
-        )
+        vm.change(&NodeChange {
+            node: slider,
+            value: ControlValue::Number(6.),
+            range: Some(reel_ui::widgets::SliderRange::new(0., 10., None).unwrap())
+        })
         .unwrap()
     );
-    drive(&mut vm, &mut session, false);
+    drive(&mut vm, false);
     let view = vm
         .stage()
         .nodes()
@@ -343,8 +351,8 @@ fn model_graphs_bind_controls_and_views_from_source_and_asb() {
         .find(|node| matches!(node.kind, NodeKind::Button { .. }))
         .unwrap()
         .id;
-    assert!(vm.click(&mut session, button).unwrap());
-    drive(&mut vm, &mut session, false);
+    assert!(vm.click(button).unwrap());
+    drive(&mut vm, false);
     assert!(
         vm.stage()
             .nodes()
@@ -442,8 +450,8 @@ fn class_models_preserve_types_methods_aliases_and_control_transactions() {
     }
     "#;
 
-    let (mut session, mut vm) = prepared(code, false);
-    assert!(drive(&mut vm, &mut session, true) > 1);
+    let mut vm = prepared(code, false);
+    assert!(drive(&mut vm, true) > 1);
     collect(&mut vm);
     assert!(
         vm.stage()
@@ -457,17 +465,14 @@ fn class_models_preserve_types_methods_aliases_and_control_transactions() {
         .unwrap()
         .id;
     assert!(
-        vm.change(
-            &mut session,
-            &NodeChange {
-                node: slider,
-                value: ControlValue::Number(6.),
-                range: Some(reel_ui::widgets::SliderRange::new(0., 10., None).unwrap()),
-            }
-        )
+        vm.change(&NodeChange {
+            node: slider,
+            value: ControlValue::Number(6.),
+            range: Some(reel_ui::widgets::SliderRange::new(0., 10., None).unwrap()),
+        })
         .unwrap()
     );
-    drive(&mut vm, &mut session, false);
+    drive(&mut vm, false);
     assert_eq!(
         vm.stage()
             .nodes()
@@ -483,8 +488,8 @@ fn class_models_preserve_types_methods_aliases_and_control_transactions() {
         .find(|node| matches!(node.kind, NodeKind::Button { .. }))
         .unwrap()
         .id;
-    assert!(vm.click(&mut session, button).unwrap());
-    drive(&mut vm, &mut session, false);
+    assert!(vm.click(button).unwrap());
+    drive(&mut vm, false);
     assert!(
         vm.stage()
             .nodes()
@@ -499,12 +504,12 @@ fn class_models_preserve_types_methods_aliases_and_control_transactions() {
             .x,
         4.
     );
-    vm.revoke(&mut session).unwrap();
+    vm.revoke(&mut None).unwrap();
 }
 
 #[test]
 fn cancelling_a_large_model_copy_releases_its_work_graph() {
-    let (mut session, mut vm) = setup(
+    let mut vm = setup(
         r#"class Entry {
             let index: int;
             fn init(self, index: int) { self.index = index; }
@@ -517,14 +522,14 @@ fn cancelling_a_large_model_copy_releases_its_work_graph() {
     }"#,
         Context::Ordinary,
     );
-    let RunOutcome::HostCall(ticket) = next(&mut vm, &mut session) else {
+    let RunOutcome::HostCall(ticket) = next(&mut vm) else {
         panic!("expected the model native call");
     };
-    vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(16))
+    vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(16))
         .unwrap();
     collect(&mut vm);
     let before = vm.vm.heap().stats();
-    stage_driver::revoke_and_drain(&mut vm, &mut session, 1, SliceBudget::default());
+    stage_driver::revoke_and_drain(&mut vm, 1, SliceBudget::default());
     collect(&mut vm);
     let after = vm.vm.heap().stats();
     assert!(after.live_objects + 256 < before.live_objects);

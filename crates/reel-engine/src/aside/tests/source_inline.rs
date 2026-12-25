@@ -28,9 +28,9 @@ fn inline_literals_extract_once_and_run_from_source_and_asb() {
         }
     }
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
-    let Some(crate::InteractionView::Dialogue(line)) = session.view().interaction else {
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
+    let Some(crate::InteractionView::Dialogue(line)) = vm.reading.view().interaction else {
         panic!("dialogue")
     };
     assert_eq!(line.text(), "inline complete");
@@ -68,8 +68,8 @@ fn interpolation_evaluates_source_once_in_argument_order_and_reuses_values() {
         narrator("once");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
     let texts = vm
         .stage()
         .nodes()

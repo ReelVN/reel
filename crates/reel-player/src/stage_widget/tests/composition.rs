@@ -714,10 +714,10 @@ fn camera_accepted_frame_pointer_clip_and_composition_cost() {
     );
     let press = |f: &mut Fixture, x, y| {
         let events =
-            f.ui.handle_pointer(&mut f.bridge, pointer(true, x, y))
+            f.ui.route_pointer(&mut f.bridge, pointer(true, x, y))
                 .unwrap()
                 .events;
-        f.ui.handle_pointer(&mut f.bridge, pointer(false, x, y))
+        f.ui.route_pointer(&mut f.bridge, pointer(false, x, y))
             .unwrap();
         events.into_iter().find_map(|event| match event {
             NodeEvent::Pointer(event) if event.phase == PointerPhase::Pressed => Some(event),
@@ -725,7 +725,7 @@ fn camera_accepted_frame_pointer_clip_and_composition_cost() {
         })
     };
     let hover = |f: &mut Fixture, x, y| {
-        f.ui.handle_pointer(
+        f.ui.route_pointer(
             &mut f.bridge,
             cursor::pointer(PointerType::Mouse, (x, y), None),
         )
@@ -749,7 +749,7 @@ fn camera_accepted_frame_pointer_clip_and_composition_cost() {
     );
     assert!(
         !f.ui
-            .handle_pointer(&mut f.bridge, pointer(false, 200., 160.))
+            .route_pointer(&mut f.bridge, pointer(false, 200., 160.))
             .unwrap()
             .events
             .iter()

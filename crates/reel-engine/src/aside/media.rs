@@ -1,10 +1,11 @@
+use crate::media::MediaOutput;
 use super::queue::ChargedQueue;
-use super::{AdapterError, HostTicket, SessionVm, observable, set_host_type, stage, text};
+use super::{AdapterError, HostTicket, Session, observable, set_host_type, stage, text};
 use crate::media::{
     ContentRate, MediaBackend, MediaCommand, MediaCompletion, MediaId, MediaResult, MediaRetirement,
 };
 use crate::{
-    Interaction, Session,
+    Interaction,
     audio::{AudioGroup, AudioLoopRegion, AudioRequest},
     video::VideoRequest,
 };
@@ -124,47 +125,8 @@ impl Live {
         }
     }
 }
-// Closing keeps the physical owner for maintenance but no longer grants
-// transport control. Only the transition out of Active calls the host's close.
-#[derive(Default)]
-enum Backend {
-    #[default]
-    Vacant,
-    Active(Box<dyn MediaBackend>),
-    Closing(Box<dyn MediaBackend>),
-    Closed,
-}
-
-impl Backend {
-    fn active(&self) -> Option<&dyn MediaBackend> {
-        match self {
-            Self::Active(backend) => Some(backend.as_ref()),
-            _ => None,
-        }
-    }
-
-    fn active_mut(&mut self) -> Option<&mut dyn MediaBackend> {
-        match self {
-            Self::Active(backend) => Some(backend.as_mut()),
-            _ => None,
-        }
-    }
-
-    fn close(&mut self) {
-        *self = match std::mem::take(self) {
-            Self::Vacant => Self::Closed,
-            Self::Active(mut backend) => {
-                backend.close();
-                Self::Closing(backend)
-            }
-            other => other,
-        };
-    }
-}
-
 #[derive(Default)]
 pub(super) struct Media {
-    backend: Backend,
     live: Vec<Live>,
     owner_revision: Option<(u64, u64)>,
     owner_scan_remaining: usize,
@@ -183,19 +145,24 @@ impl Media {
     // Admit the VM root and live slot before opening a backend transport.
     fn start_live(
         &mut self,
+        devices: &mut MediaOutput,
         heap: &mut Heap,
         owner: aside_vm::RootOwner,
         value: Value,
         latest_position: Duration,
         event: usize,
         one_shot: bool,
-        open: impl FnOnce(&mut Self, &mut Heap) -> Result<(MediaId, Transport), AdapterError>,
+        open: impl FnOnce(
+            &mut Self,
+            &mut MediaOutput,
+            &mut Heap,
+        ) -> Result<(MediaId, Transport), AdapterError>,
     ) -> Result<(), AdapterError> {
         self.live
             .try_reserve(1)
             .map_err(|_| AdapterError::Allocation)?;
         let root = heap.add_root(owner, RootKind::Host, value)?;
-        let (id, transport) = match open(self, heap) {
+        let (id, transport) = match open(self, devices, heap) {
             Ok(started) => started,
             Err(error) => {
                 heap.release_root(root)?;
@@ -203,9 +170,8 @@ impl Media {
             }
         };
         if let Err(error) = heap.set_host_payload(value, Slot::Id as u32, Value::int(id.0 as i64)) {
-            let _ = self
-                .backend
-                .active_mut()
+            let _ = devices
+                .as_deref_mut()
                 .expect("live media backend")
                 .retire(id, MediaRetirement::Cancelled);
             heap.release_root(root)?;
@@ -224,15 +190,15 @@ impl Media {
 
     fn open(
         &mut self,
+        devices: &mut MediaOutput,
         heap: &mut Heap,
         task: TaskId,
         request: StartRequest,
         paused: bool,
         seeking: bool,
     ) -> Result<(MediaId, Transport), AdapterError> {
-        let backend = self
-            .backend
-            .active_mut()
+        let backend = devices
+            .as_deref_mut()
             .ok_or_else(|| AdapterError::Asset("media output is not installed".into()))?;
         match request {
             StartRequest::Audio(request, continuous) => {
@@ -292,6 +258,7 @@ impl Media {
 
     fn retire_unowned(
         &mut self,
+        devices: &mut MediaOutput,
         heap: &mut Heap,
         stage: &stage::StageBinding,
     ) -> Result<bool, AdapterError> {
@@ -320,7 +287,7 @@ impl Media {
             if !lost_target && super::scopes::owner_live(heap, owner) {
                 continue;
             }
-            let backend = self.backend.active_mut().expect("live media backend");
+            let backend = devices.as_deref_mut().expect("live media backend");
             if matches!(live.transport, Transport::Audio { .. }) {
                 // Preserve a start already accepted before this cancellation.
                 startup::observe(heap, value, backend, live.id)?;
@@ -338,7 +305,13 @@ impl Media {
         Ok(start == 0)
     }
 
-    pub(super) fn finish_batch(&mut self, task: TaskId, commit: bool, seeking: bool) {
+    pub(super) fn finish_batch(
+        &mut self,
+        devices: &mut MediaOutput,
+        task: TaskId,
+        commit: bool,
+        seeking: bool,
+    ) {
         for live in &mut self.live {
             let Transport::Audio { pending_start, .. } = &mut live.transport else {
                 continue;
@@ -347,7 +320,7 @@ impl Media {
                 continue;
             }
             *pending_start = None;
-            let backend = self.backend.active_mut().expect("live media backend");
+            let backend = devices.as_deref_mut().expect("live media backend");
             if commit {
                 if !seeking {
                     backend.commit_audio(live.id);
@@ -361,11 +334,6 @@ impl Media {
                 self.pending_terminals += 1;
             }
         }
-    }
-}
-impl Drop for Media {
-    fn drop(&mut self) {
-        self.backend.close();
     }
 }
 pub(super) fn is_media(heap: &Heap, value: Value) -> bool {
@@ -569,23 +537,10 @@ fn omit_during_skip(heap: &Heap, policy: Value) -> Result<bool, AdapterError> {
     Err(AdapterError::Input("audio skip must be keep or omit"))
 }
 
-impl SessionVm {
-    /// Install once before executing author code. No platform dependency enters the VM.
-    pub fn set_media(&mut self, backend: Box<dyn MediaBackend>) -> Result<(), AdapterError> {
-        if !self.phase.active() || !matches!(self.media.backend, Backend::Vacant) {
-            return Err(AdapterError::Input(
-                "media backend already installed or session retired",
-            ));
-        }
-        self.media.last_time = self.logical_time();
-        self.media.backend = Backend::Active(backend);
-        Ok(())
-    }
-    pub fn media_poll_after(&self) -> Option<std::time::Duration> {
-        let backend = match &self.media.backend {
-            Backend::Active(backend) | Backend::Closing(backend) => backend.poll_after(),
-            Backend::Vacant | Backend::Closed => None,
-        };
+impl Session {
+    /// Earliest logical cue, terminal or device notification.
+    pub fn media_poll_after(&self, devices: &MediaOutput) -> Option<Duration> {
+        let backend = devices.as_deref().and_then(MediaBackend::poll_after);
         if self.media.cue_remaining != 0
             || self.media.pending_terminals != 0
             || self.media.owner_scan_remaining != 0
@@ -595,34 +550,29 @@ impl SessionVm {
             backend.or_else(|| (!self.media.waits.is_empty()).then_some(Duration::from_millis(10)))
         }
     }
-    pub fn suspend_media(&mut self) {
-        if let Some(backend) = self.media.backend.active_mut() {
-            backend.suspend();
-        }
-    }
+    /// Reset elapsed device time when the platform resumes.
     pub fn resume_media(&mut self) {
         self.media.last_time = self.logical_time();
-        if let Some(backend) = self.media.backend.active_mut() {
-            backend.resume();
-        }
     }
     /// Collect transport progress and request a reactive sampling turn when a
     /// frame, cue, waiter or unpublished terminal result needs delivery.
-    pub fn maintain_media(&mut self) -> Result<bool, AdapterError> {
-        if !self.phase.active() {
-            self.media.poll_cleanup()?;
+    pub fn maintain_media(&mut self, devices: &mut MediaOutput) -> Result<bool, AdapterError> {
+        if !self.active() {
             return Ok(false);
         }
         // An activity must not accept startup after its owner retired while
         // the initial queue was still preparing.
-        if !self.media.retire_unowned(self.vm.heap_mut(), &self.stage)? {
+        if !self
+            .media
+            .retire_unowned(devices, self.vm.heap_mut(), &self.stage)?
+        {
             return Ok(true);
         }
         let now = self.logical_time();
         let elapsed = std::time::Duration::from_secs_f64((now - self.media.last_time).max(0.));
         self.media.last_time = now;
         let mut changed = false;
-        if let Some(backend) = self.media.backend.active_mut() {
+        if let Some(backend) = devices.as_deref_mut() {
             backend.maintain(elapsed);
             for _ in 0..self.media.live.len().min(64) {
                 if self.media.cursor >= self.media.live.len() {
@@ -661,7 +611,7 @@ impl SessionVm {
         } else if !self.media.live.is_empty() {
             return Err(AdapterError::Input("live media backend missing"));
         }
-        self.media.retire_ducks(self.vm.heap_mut())?;
+        self.media.retire_ducks(devices, self.vm.heap_mut())?;
         // Terminal delivery happens at the reactive sampling boundary. Request
         // that turn even for sounds with no waiter; an immediate poll alone
         // would keep waking the host without advancing the pending result.
@@ -753,21 +703,24 @@ impl SessionVm {
         Ok(())
     }
 
-    pub(super) fn playback_level(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
+    pub(super) fn playback_level(
+        &mut self,
+        devices: &mut MediaOutput,
+        ticket: HostTicket,
+    ) -> Result<(), AdapterError> {
         let args = self.vm.host_arguments(ticket)?;
         let level = match active_audio(&self.media.live, self.vm.heap(), args[0])? {
-            Some((id, _)) => self
-                .media
-                .backend
-                .active()
-                .expect("live media backend")
-                .level(id),
+            Some((id, _)) => devices.as_deref().expect("live media backend").level(id),
             None => 0.,
         };
         self.respond_ready(ticket, Value::float(f64::from(level)))
     }
 
-    pub(super) fn duck_audio(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
+    pub(super) fn duck_audio(
+        &mut self,
+        devices: &mut MediaOutput,
+        ticket: HostTicket,
+    ) -> Result<(), AdapterError> {
         let args = self.vm.host_arguments(ticket)?;
         let target = args[0];
         let voice = args[1];
@@ -776,14 +729,18 @@ impl SessionVm {
         let release = args[4];
         let heap = self.vm.heap_mut();
         let link = heap.alloc_tuple(&[target, gain, release])?;
-        if !self.media.apply_duck(heap, voice, link, attack)? {
+        if !self.media.apply_duck(devices, heap, voice, link, attack)? {
             return self.media_error(ticket, "audio duck requires two live audio playbacks");
         }
         heap.set_host_payload(voice, Slot::Duck as u32, link)?;
         self.respond_ready(ticket, target)
     }
 
-    pub(super) fn audio_group_volume(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
+    pub(super) fn audio_group_volume(
+        &mut self,
+        devices: &mut MediaOutput,
+        ticket: HostTicket,
+    ) -> Result<(), AdapterError> {
         let args = self.vm.host_arguments(ticket)?;
         let group = if text::matches_string(self.vm.heap(), args[0], MASTER_GROUP)? {
             None
@@ -797,18 +754,16 @@ impl SessionVm {
                     "audio group volume duration needs a value",
                 ));
             }
-            self.media
-                .backend
-                .active()
+            devices
+                .as_deref()
                 .ok_or("media output is not installed")
                 .and_then(|backend| backend.group_volume_target(group))
                 .map(Value::float)
                 .map_err(str::to_owned)
         } else {
             let value = volume(self.vm.heap(), args[1])?;
-            self.media
-                .backend
-                .active_mut()
+            devices
+                .as_deref_mut()
                 .ok_or_else(|| "media output is not installed".to_owned())
                 .and_then(|backend| backend.group_volume(group, value, duration))
                 .map(|()| Value::NULL)
@@ -821,7 +776,7 @@ impl SessionVm {
 
     pub(super) fn play_audio(
         &mut self,
-        session: &Session,
+        devices: &mut MediaOutput,
         ticket: HostTicket,
     ) -> Result<(), AdapterError> {
         let args = self.vm.host_arguments(ticket)?;
@@ -842,8 +797,11 @@ impl SessionVm {
             return self.media_error(ticket, "audio skip omit requires group voice");
         }
         let omit = omit
-            && session.skipping_effects().is_some()
-            && matches!(&session.reading_data.active, Some(Interaction::Dialogue(_)));
+            && self.reading.skipping_effects().is_some()
+            && matches!(
+                &self.reading.reading_data.active,
+                Some(Interaction::Dialogue(_))
+            );
         if omit {
             if self.vm.heap().info(args[0])?.kind != aside_vm::ObjectKind::String {
                 return Err(AdapterError::Input("expected immutable string"));
@@ -873,6 +831,7 @@ impl SessionVm {
             end_position,
         };
         self.start_media(
+            devices,
             ticket,
             StartRequest::Audio(request, continuous),
             owner,
@@ -880,7 +839,11 @@ impl SessionVm {
         )
     }
 
-    pub(super) fn play_video(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
+    pub(super) fn play_video(
+        &mut self,
+        devices: &mut MediaOutput,
+        ticket: HostTicket,
+    ) -> Result<(), AdapterError> {
         let args = self.vm.host_arguments(ticket)?;
         let (target, source) = self.stage.video_playback_source(self.vm.heap(), args[0])?;
         let source = text::read_string(self.vm.heap(), source)?;
@@ -918,6 +881,7 @@ impl SessionVm {
             return Err(AdapterError::Input("video replay needs a cover on Vita"));
         }
         self.start_media(
+            devices,
             ticket,
             StartRequest::Video {
                 request,
@@ -932,6 +896,7 @@ impl SessionVm {
 
     pub(super) fn dispatch_playback(
         &mut self,
+        devices: &mut MediaOutput,
         ticket: HostTicket,
         call: PlaybackCall,
     ) -> Result<(), AdapterError> {
@@ -953,7 +918,7 @@ impl SessionVm {
                 return self.respond_ready(ticket, position);
             }
             PlaybackCall::Started => {
-                startup::validate(self, value)?;
+                startup::validate(devices, self, value)?;
                 return self.start_media_cue(ticket, value, Value::float(0.), true);
             }
             PlaybackCall::At => return self.start_media_cue(ticket, value, args[1], false),
@@ -967,7 +932,7 @@ impl SessionVm {
                     end_position: audio_end(self.vm.heap(), start_position, args[3])?,
                     loop_region: audio_loop(self.vm.heap(), args[4], args[5], args[6])?,
                 };
-                return self.queue_audio(ticket, value, item);
+                return self.queue_audio(devices, ticket, value, item);
             }
             PlaybackCall::Seek => MediaCommand::Seek(duration(self.vm.heap(), args[1])?),
             PlaybackCall::Volume => MediaCommand::Volume {
@@ -991,11 +956,12 @@ impl SessionVm {
                 }
             }
         };
-        self.apply_media_command(ticket, value, command)
+        self.apply_media_command(devices, ticket, value, command)
     }
 
     fn queue_audio(
         &mut self,
+        devices: &mut MediaOutput,
         ticket: HostTicket,
         playback: Value,
         item: crate::audio::AudioQueueItem,
@@ -1008,7 +974,7 @@ impl SessionVm {
             };
             return self.media_error(ticket, reason);
         };
-        let backend = self.media.backend.active_mut().expect("live media backend");
+        let backend = devices.as_deref_mut().expect("live media backend");
         match backend.queue_audio(id, item) {
             Ok(()) => self.respond_ready(ticket, Value::NULL),
             Err(error) => self.media_error(ticket, &error),
@@ -1032,6 +998,7 @@ impl SessionVm {
 
     pub(super) fn control_media(
         &mut self,
+        devices: &mut MediaOutput,
         ticket: HostTicket,
         value: Value,
         command: super::activity::Command,
@@ -1048,11 +1015,12 @@ impl SessionVm {
                 ));
             }
         };
-        self.apply_media_command(ticket, value, command)
+        self.apply_media_command(devices, ticket, value, command)
     }
 
     fn apply_media_command(
         &mut self,
+        devices: &mut MediaOutput,
         ticket: HostTicket,
         value: Value,
         command: MediaCommand,
@@ -1069,7 +1037,7 @@ impl SessionVm {
             {
                 return self.respond_ready(ticket, if seek { Value::NULL } else { value });
             }
-            let backend = self.media.backend.active_mut().expect("live media backend");
+            let backend = devices.as_deref_mut().expect("live media backend");
             let command = if self.story.jump_in_progress()
                 && let Some(Live {
                     transport: Transport::Video { resume, .. },
@@ -1087,10 +1055,8 @@ impl SessionVm {
             }
             if seek {
                 self.settle_source_cues(value)?;
-                let position = self
-                    .media
-                    .backend
-                    .active()
+                let position = devices
+                    .as_deref()
                     .expect("live media backend")
                     .position(id)
                     .ok_or(AdapterError::Input("media transport missing"))?;
@@ -1185,12 +1151,13 @@ impl SessionVm {
     }
     fn start_media(
         &mut self,
+        devices: &mut MediaOutput,
         ticket: HostTicket,
         request: StartRequest,
         owner_value: Value,
         paused: bool,
     ) -> Result<(), AdapterError> {
-        match self.admit_media(ticket.task, request, owner_value, paused) {
+        match self.admit_media(devices, ticket.task, request, owner_value, paused) {
             Ok(value) => self.respond_ready(ticket, value),
             Err(AdapterError::Asset(error)) => self.media_error(ticket, &error),
             Err(error) => Err(error),
@@ -1199,6 +1166,7 @@ impl SessionVm {
 
     pub(super) fn start_dialogue_voice(
         &mut self,
+        devices: &mut MediaOutput,
         task: TaskId,
         owner: Value,
         request: AudioRequest,
@@ -1207,7 +1175,13 @@ impl SessionVm {
             let stopped = self.vm.heap_mut().alloc_string("Stopped")?;
             return self.playback_value(Duration::ZERO, Value::NULL, Value::NULL, stopped);
         }
-        match self.admit_media(task, StartRequest::Audio(request, None), owner, false) {
+        match self.admit_media(
+            devices,
+            task,
+            StartRequest::Audio(request, None),
+            owner,
+            false,
+        ) {
             Err(AdapterError::Asset(error)) => {
                 let message = self.vm.heap_mut().alloc_string(&error)?;
                 let value =
@@ -1221,7 +1195,11 @@ impl SessionVm {
         }
     }
 
-    pub(super) fn stop_dialogue_voice(&mut self, value: Value) -> Result<(), AdapterError> {
+    pub(super) fn stop_dialogue_voice(
+        &mut self,
+        devices: &mut MediaOutput,
+        value: Value,
+    ) -> Result<(), AdapterError> {
         if value.tag() == ValueTag::Null {
             return Ok(());
         }
@@ -1238,9 +1216,8 @@ impl SessionVm {
                 .iter()
                 .any(|live| live.id == id && !live.ended())
         {
-            self.media
-                .backend
-                .active_mut()
+            devices
+                .as_deref_mut()
                 .expect("live media backend")
                 .command(id, MediaCommand::Stop)
                 .map_err(AdapterError::Asset)?;
@@ -1250,6 +1227,7 @@ impl SessionVm {
 
     fn admit_media(
         &mut self,
+        devices: &mut MediaOutput,
         task: TaskId,
         request: StartRequest,
         owner_value: Value,
@@ -1263,13 +1241,14 @@ impl SessionVm {
         let seeking = self.jumping();
         let one_shot = matches!(&request,StartRequest::Audio(a,_) if a.group!=AudioGroup::Music && a.loop_region.is_none());
         self.media.start_live(
+            devices,
             self.vm.heap_mut(),
             self.root_owner,
             value,
             start,
             self.story.event_index(),
             one_shot,
-            |media, heap| media.open(heap, task, request, paused, seeking),
+            |media, devices, heap| media.open(devices, heap, task, request, paused, seeking),
         )?;
         Ok(value)
     }
@@ -1289,26 +1268,14 @@ impl Media {
     pub fn active(&self) -> bool {
         !self.live.is_empty()
     }
-    // Closing owns the physical backend even when a poll fails. A later
-    // retry must neither lose it nor issue a second close.
-    pub(super) fn poll_cleanup(&mut self) -> Result<bool, AdapterError> {
-        if let Backend::Closing(backend) = &mut self.backend
-            && backend.poll_cleanup().map_err(AdapterError::Asset)?
-        {
-            self.backend = Backend::Closed;
-        }
-        Ok(matches!(self.backend, Backend::Closed))
-    }
-    pub(super) fn close(&mut self) -> bool {
+    pub(super) fn close(&mut self) {
         self.waits = Default::default();
-        self.live.clear(); // Session owner scan releases the retained heap roots.
+        self.live.clear(); // Reading owner scan releases the retained heap roots.
         self.ducks = Default::default();
         self.cues = Default::default();
         self.cue_remaining = 0;
         self.pending_terminals = 0;
         self.owner_scan_remaining = 0;
-        self.backend.close();
-        matches!(self.backend, Backend::Closing(_))
     }
 }
 

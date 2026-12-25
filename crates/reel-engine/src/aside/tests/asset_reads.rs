@@ -90,7 +90,7 @@ impl AssetLoader for Loader {
 
 #[test]
 fn a_deferred_read_observes_capacity_returned_by_a_later_read_across_slices() {
-    let (mut session, mut vm) = models::prepared(
+    let mut vm = models::prepared(
         r#"
         fn opening(){
             let first = assets.read("long/deferred");
@@ -103,7 +103,7 @@ fn a_deferred_read_observes_capacity_returned_by_a_later_read_across_slices() {
     );
     let loader = Loader::new(vec![1], false);
     vm.set_asset_loader(Box::new(loader.clone())).unwrap();
-    models::drive(&mut vm, &mut session, false);
+    models::drive(&mut vm, false);
     for _ in 0..4 {
         assert!(!vm.maintain_asset_reads(1).unwrap());
         assert!(!vm.asset_reads_need_work());
@@ -129,16 +129,16 @@ fn native_reentry_leaves_external_completion_polling_to_the_host_turn() {
     let code = r#"fn opening(){ let bytes=await assets.read("sample");
         if bytes.len()!=3 {throw "asset result";} narrator("completed"); }"#;
     let loader = Loader::new(vec![1, 2, 3], false);
-    let (mut session, mut vm) = models::prepared(code, false);
+    let mut vm = models::prepared(code, false);
     vm.set_asset_loader(Box::new(loader.clone())).unwrap();
-    models::drive(&mut vm, &mut session, false);
+    models::drive(&mut vm, false);
     assert!(!vm.asset_reads_need_work());
     let maintains = loader.state.borrow().maintains;
     loader.state.borrow_mut().ready = true;
     for _ in 0..128 {
         assert!(matches!(
-            vm.step(
-                &mut session,
+            vm.run_slice(
+                &mut None,
                 SessionBudget::Exact(SliceBudget::default()),
                 || 0
             )
@@ -148,18 +148,18 @@ fn native_reentry_leaves_external_completion_polling_to_the_host_turn() {
     }
     assert_eq!(loader.state.borrow().maintains, maintains);
     assert!(vm.maintain_asset_reads(64).unwrap());
-    models::drive(&mut vm, &mut session, false);
+    models::drive(&mut vm, false);
     assert!(
-        matches!(session.view().interaction,Some(crate::InteractionView::Dialogue(dialogue)) if dialogue.text()=="completed")
+        matches!(vm.reading.view().interaction,Some(crate::InteractionView::Dialogue(dialogue)) if dialogue.text()=="completed")
     );
 }
 
-fn settle(vm: &mut SessionVm, session: &mut Session) {
+fn settle(vm: &mut Session) {
     for _ in 0..1000 {
-        models::drive(vm, session, false);
+        models::drive(vm, false);
         vm.maintain_asset_reads(4).unwrap();
         if !vm.asset_reads_pending() {
-            models::drive(vm, session, false);
+            models::drive(vm, false);
             return;
         }
     }
@@ -191,23 +191,23 @@ fn asset_bytes_share_terminal_storage_and_validate_chunk_indices_source_bytecode
     data[4096] = 255;
     data[8192] = 255;
     let loader = Loader::new(data, true);
-    let (mut session, mut vm) = models::prepared(code, false);
+    let mut vm = models::prepared(code, false);
     vm.set_asset_loader(Box::new(loader.clone())).unwrap();
-    settle(&mut vm, &mut session);
+    settle(&mut vm);
     assert_eq!(loader.state.borrow().reads.len(), 1);
     assert!(
-        matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.lines()[0].content().fallback.plain().as_ref()=="save")
+        matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.lines()[0].content().fallback.plain().as_ref()=="save")
     );
-    let id = session.view().interaction.unwrap().id();
+    let id = vm.reading.view().interaction.unwrap().id();
     for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+        vm.reading
+            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
             .unwrap();
     }
-    models::drive(&mut vm, &mut session, false);
+    models::drive(&mut vm, false);
     assert!(!vm.asset_reads_pending());
     assert!(
-        matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.lines()[0].content().fallback.plain().as_ref()=="done")
+        matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.lines()[0].content().fallback.plain().as_ref()=="done")
     );
 }
 
@@ -219,9 +219,9 @@ fn asset_pending_io_and_partial_copy_share_one_read() {
         let mut data = vec![0; 32769];
         data[32768] = 231;
         let loader = Loader::new(data, false);
-        let (mut session, mut vm) = models::prepared(code, false);
+        let mut vm = models::prepared(code, false);
         vm.set_asset_loader(Box::new(loader.clone())).unwrap();
-        models::drive(&mut vm, &mut session, false);
+        models::drive(&mut vm, false);
         assert!(vm.asset_reads_pending());
         assert!(
             !vm.asset_reads_need_work(),
@@ -234,10 +234,10 @@ fn asset_pending_io_and_partial_copy_share_one_read() {
             assert!(vm.asset_reads_pending());
         }
         loader.state.borrow_mut().ready = true;
-        settle(&mut vm, &mut session);
+        settle(&mut vm);
         assert_eq!(loader.state.borrow().reads.len(), 1);
         assert!(
-            matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.lines()[0].content().fallback.plain().as_ref()=="done")
+            matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.lines()[0].content().fallback.plain().as_ref()=="done")
         );
     }
 }
@@ -256,12 +256,12 @@ fn asset_empty_failure_and_owner_cancellation_are_stable() {
         try {await scoped;throw "scope survived";}catch e {if core.error_info().code!="Cancelled" {throw "scope cancel";}}
         narrator("done");
     }"#;
-    let (mut session, mut vm) = models::prepared(code, false);
+    let mut vm = models::prepared(code, false);
     let loader = Loader::new(Vec::new(), true);
     vm.set_asset_loader(Box::new(loader.clone())).unwrap();
-    settle(&mut vm, &mut session);
+    settle(&mut vm);
     assert!(
-        matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.lines()[0].content().fallback.plain().as_ref()=="done")
+        matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.lines()[0].content().fallback.plain().as_ref()=="done")
     );
     assert!(!vm.asset_reads_pending());
 }
@@ -274,23 +274,23 @@ fn cancelling_one_asset_waiter_preserves_the_shared_producer() {
         let bytes=await request;if bytes.len()!=3 || bytes[2]!=255 {throw "shared request";}
         narrator("kept");
     }"#;
-    let (mut session, mut vm) = models::prepared(code, false);
+    let mut vm = models::prepared(code, false);
     let loader = Loader::new(vec![0, 127, 255], false);
     vm.set_asset_loader(Box::new(loader.clone())).unwrap();
-    models::drive(&mut vm, &mut session, false);
-    let id = session.view().interaction.unwrap().id();
+    models::drive(&mut vm, false);
+    let id = vm.reading.view().interaction.unwrap().id();
     for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+        vm.reading
+            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
             .unwrap();
     }
-    models::drive(&mut vm, &mut session, false);
+    models::drive(&mut vm, false);
     assert!(loader.state.borrow().cancelled.is_empty());
     assert!(vm.asset_reads_pending());
     loader.state.borrow_mut().ready = true;
-    settle(&mut vm, &mut session);
+    settle(&mut vm);
     assert_eq!(loader.state.borrow().reads.len(), 1);
     assert!(
-        matches!(session.view().interaction,Some(crate::InteractionView::Dialogue(d)) if d.lines()[0].content().fallback.plain().as_ref()=="kept")
+        matches!(vm.reading.view().interaction,Some(crate::InteractionView::Dialogue(d)) if d.lines()[0].content().fallback.plain().as_ref()=="kept")
     );
 }

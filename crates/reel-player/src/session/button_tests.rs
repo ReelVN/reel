@@ -3,8 +3,7 @@ mod focus;
 use super::tests::{mount, mouse, session};
 use super::*;
 use crate::{
-    aside_session::{AsideSessionUi, StoryState},
-    story_runtime::StoryRuntime,
+    session::{Game, StoryState},
 };
 use reel_core::identity::{FrameId, SurfaceEpoch};
 use reel_engine::aside::{SliceBudget, VmLimits};
@@ -47,11 +46,11 @@ text(value: derive(|| f"count={stats.count}"), y: 100);
             },
             wake,
         );
-        StoryRuntime::new(story_driver(SOURCE), Some(service))
+        story_driver(SOURCE).with_storage(Some(service))
     };
-    let wait = |runtime: &mut StoryRuntime| {
+    let wait = |runtime: &mut Game| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while runtime.needs_tick() && !runtime.driver().adapter().jump_ready() {
+        while runtime.needs_tick() && !runtime.session.jump_ready() {
             assert!(
                 std::time::Instant::now() < deadline,
                 "save/load did not settle"
@@ -62,22 +61,19 @@ text(value: derive(|| f"count={stats.count}"), y: 100);
             std::thread::yield_now();
         }
     };
-    let activate = |runtime: &mut StoryRuntime, bridge: &mut PresentationBridge, x: f64| {
+    let activate = |runtime: &mut Game, bridge: &mut PresentationBridge, x: f64| {
         for kind in ["move", "down", "up"] {
             runtime
-                .driver_mut()
-                .unwrap()
                 .handle_pointer(bridge, mouse(kind, (x, 20.)))
                 .unwrap();
         }
         runtime.wake_input();
         wait(runtime);
     };
-    let has_count = |runtime: &StoryRuntime, expected: &str| {
+    let has_count = |runtime: &Game, expected: &str| {
         assert!(
             runtime
-                .driver()
-                .adapter()
+                .session
                 .stage()
                 .nodes()
                 .any(|node| matches!(&node.kind,NodeKind::Text(t) if t.as_ref()==expected)),
@@ -86,7 +82,7 @@ text(value: derive(|| f"count={stats.count}"), y: 100);
     };
     let mut first = create();
     wait(&mut first);
-    let (mut bridge, root) = mount(first.driver().ui());
+    let (mut bridge, root) = mount(&first);
     present(&mut first, &mut bridge, root, 1);
     activate(&mut first, &mut bridge, 40.);
     has_count(&first, "count=2");
@@ -100,15 +96,15 @@ text(value: derive(|| f"count={stats.count}"), y: 100);
 
     let mut second = create();
     wait(&mut second);
-    let (mut bridge, root) = mount(second.driver().ui());
+    let (mut bridge, root) = mount(&second);
     present(&mut second, &mut bridge, root, 1);
     activate(&mut second, &mut bridge, 240.);
     has_count(&second, "count=11");
     present(&mut second, &mut bridge, root, 2);
-    let identity = second.driver().ui().session().identity();
+    let identity = second.session.reader().identity();
     activate(&mut second, &mut bridge, 140.);
-    assert!(second.driver().adapter().jump_ready());
-    let driver = second.host_driver();
+    assert!(second.session.jump_ready());
+    let driver = &mut second;
     driver.sync(&mut bridge, root).unwrap();
     let (rejected, stamp) = driver
         .record(&mut bridge, root, FrameId(3))
@@ -119,8 +115,8 @@ text(value: derive(|| f"count={stats.count}"), y: 100);
         SurfaceEpoch(1),
         PresentationOutcome::Error,
     ));
-    driver.presented(&bridge, &stamp).unwrap();
-    assert!(driver.adapter().jump_ready());
+    driver.presented_frame(&bridge, &stamp, None, 0).unwrap();
+    assert!(driver.session.jump_ready());
     second
         .fail_jump(5_000_000_000, "frame refused".into())
         .unwrap();
@@ -129,8 +125,8 @@ text(value: derive(|| f"count={stats.count}"), y: 100);
     present(&mut second, &mut bridge, root, 4);
     activate(&mut second, &mut bridge, 140.);
     present(&mut second, &mut bridge, root, 5);
-    assert!(!second.driver().adapter().jumping());
-    assert_eq!(second.driver().ui().session().identity(), identity);
+    assert!(!second.session.jumping());
+    assert_eq!(second.session.reader().identity(), identity);
     has_count(&second, "count=2");
     activate(&mut second, &mut bridge, 240.);
     has_count(&second, "count=12");
@@ -154,12 +150,12 @@ text(value: derive(|| f"count={stats.count}"), y: 100);
     assert!(folder.path().read_dir().unwrap().next().is_none());
 }
 
-fn runtime(source: &str) -> StoryRuntime {
-    StoryRuntime::new(story_driver(source), None)
+fn runtime(source: &str) -> Game {
+    story_driver(source)
 }
 
-fn story_driver(source: &str) -> AsideSessionUi {
-    AsideSessionUi::from_source(
+fn story_driver(source: &str) -> Game {
+    Game::from_source(
         session(),
         source,
         "buttons",
@@ -231,26 +227,23 @@ fn initial_interaction_state_tracks_bindings_and_ancestor_disable_from_source_an
                 )
                 .unwrap();
             }
-            let mut story = StoryRuntime::new(
-                AsideSessionUi::from_compiled(
-                    session(),
-                    compiled,
-                    "en",
-                    VmLimits::default(),
-                    crate::assets::tests::cwd_assets(Default::default()),
-                    Default::default(),
-                )
-                .unwrap(),
-                None,
-            );
+            let mut story = Game::from_compiled(
+                session(),
+                compiled,
+                "en",
+                VmLimits::default(),
+                crate::assets::tests::cwd_assets(Default::default()),
+                Default::default(),
+            )
+            .unwrap();
             drain(&mut story);
-            let (mut bridge, root) = mount(story.driver().ui());
+            let (mut bridge, root) = mount(&story);
             for frame in 1..=5 {
                 for _ in 0..16 {
-                    story.driver_mut().unwrap().sync(&mut bridge, root).unwrap();
+                    story.sync(&mut bridge, root).unwrap();
                     story.wake_input();
                     drain(&mut story);
-                    if story.driver().adapter().stage_ready() {
+                    if story.session.stage_ready() {
                         break;
                     }
                 }
@@ -259,7 +252,7 @@ fn initial_interaction_state_tracks_bindings_and_ancestor_disable_from_source_an
                 drain(&mut story);
             }
             assert!(
-                story.driver().adapter().stage().nodes().any(
+                story.session.stage().nodes().any(
                     |node| matches!(&node.kind, NodeKind::Text(text) if text.as_ref() == "complete")
                 ),
                 "asb={encoded} parent_enabled={parent_enabled}"
@@ -270,10 +263,10 @@ fn initial_interaction_state_tracks_bindings_and_ancestor_disable_from_source_an
 
 #[test]
 fn interaction_appearance_preserves_pointer_press_and_tracks_ancestor_disable() {
-    let publish = |story: &mut StoryRuntime, bridge: &mut PresentationBridge, root, frame| {
+    let publish = |story: &mut Game, bridge: &mut PresentationBridge, root, frame| {
         for _ in 0..16 {
-            story.driver_mut().unwrap().sync(bridge, root).unwrap();
-            if story.driver().adapter().stage_ready() {
+            story.sync(bridge, root).unwrap();
+            if story.session.stage_ready() {
                 present(story, bridge, root, frame);
                 return;
             }
@@ -298,51 +291,44 @@ fn interaction_appearance_preserves_pointer_press_and_tracks_ancestor_disable() 
     }"##,
     );
     drain(&mut story);
-    let (mut bridge, root) = mount(story.driver().ui());
+    let (mut bridge, root) = mount(&story);
     publish(&mut story, &mut bridge, root, 1);
-    let authored = story.driver().adapter().stage_authored_revision();
-    let id = story.driver().adapter().stage().nodes().find(|node|
+    let authored = story.session.stage_authored_revision();
+    let id = story.session.stage().nodes().find(|node|
         matches!(&node.kind, NodeKind::Button { label: Some(label), .. } if label == "Action")).unwrap().id;
     for (index, kind) in ["move", "down", "up"].into_iter().enumerate() {
         story
-            .driver_mut()
-            .unwrap()
             .handle_pointer(&mut bridge, mouse(kind, (50., 20.)))
             .unwrap();
         story.wake_input();
         drain(&mut story);
         if kind == "down" {
-            let props = &story.driver().adapter().stage().node(id).unwrap().props;
+            let props = &story.session.stage().node(id).unwrap().props;
             assert_eq!(props.scale_x, 0.98);
             assert_eq!(props.color, [0, 0, 0, 255]);
-            assert_eq!(story.driver().adapter().stage_authored_revision(), authored);
+            assert_eq!(story.session.stage_authored_revision(), authored);
         } else if kind == "up" {
             // The click's derived label was published in the VM, but the player
             // has not consumed it yet. Hover feedback must keep that author edit.
-            assert_ne!(story.driver().adapter().stage_authored_revision(), authored);
+            assert_ne!(story.session.stage_authored_revision(), authored);
             story
-                .driver_mut()
-                .unwrap()
                 .handle_pointer(&mut bridge, mouse("move", (116., 20.)))
                 .unwrap();
-            let pending = story.driver().ui().pending_stage.as_ref().unwrap();
-            assert!(pending.matches(story.driver().adapter().stage()));
+            let pending = story.pending_stage.as_ref().unwrap();
+            assert!(pending.matches(story.session.stage()));
             assert!(!pending.feedback);
         }
         publish(&mut story, &mut bridge, root, index as u64 + 2);
     }
     assert!(
         story
-            .driver()
-            .adapter()
+            .session
             .stage()
             .nodes()
             .any(|node| matches!(&node.kind, NodeKind::Text(text) if text.as_ref() == "clicks:1"))
     );
     for kind in ["move", "down", "up"] {
         story
-            .driver_mut()
-            .unwrap()
             .handle_pointer(&mut bridge, mouse(kind, (180., 20.)))
             .unwrap();
     }
@@ -352,20 +338,11 @@ fn interaction_appearance_preserves_pointer_press_and_tracks_ancestor_disable() 
     story.wake_input();
     drain(&mut story);
     assert_eq!(
-        story
-            .driver()
-            .adapter()
-            .stage()
-            .node(id)
-            .unwrap()
-            .props
-            .background,
+        story.session.stage().node(id).unwrap().props.background,
         Some([48, 48, 48, 255])
     );
     for kind in ["move", "down", "up"] {
         story
-            .driver_mut()
-            .unwrap()
             .handle_pointer(&mut bridge, mouse(kind, (50., 20.)))
             .unwrap();
     }
@@ -373,8 +350,7 @@ fn interaction_appearance_preserves_pointer_press_and_tracks_ancestor_disable() 
     drain(&mut story);
     assert!(
         story
-            .driver()
-            .adapter()
+            .session
             .stage()
             .nodes()
             .any(|node| matches!(&node.kind, NodeKind::Text(text) if text.as_ref() == "clicks:1"))
@@ -397,23 +373,20 @@ fn radio_group_keyboard_navigation_updates_the_shared_selection_once() {
     "#,
     );
     drain(&mut story);
-    let (mut bridge, root) = mount(story.driver().ui());
+    let (mut bridge, root) = mount(&story);
     present(&mut story, &mut bridge, root, 1);
-    let press = |story: &mut StoryRuntime, bridge: &mut PresentationBridge, named| {
+    let press = |story: &mut Game, bridge: &mut PresentationBridge, named| {
         for state in [keyboard::KeyState::Down, keyboard::KeyState::Up] {
             story
-                .driver_mut()
-                .unwrap()
                 .handle_text(bridge, key(state, keyboard::Key::Named(named)))
                 .unwrap();
         }
         story.wake_input();
         drain(story);
     };
-    let state = |story: &StoryRuntime| {
+    let state = |story: &Game| {
         story
-            .driver()
-            .adapter()
+            .session
             .stage()
             .nodes()
             .find_map(|node| match &node.kind {
@@ -435,7 +408,7 @@ fn radio_group_keyboard_navigation_updates_the_shared_selection_once() {
         "the shared selection wraps and emits one change"
     );
 }
-fn drain(runtime: &mut StoryRuntime) {
+fn drain(runtime: &mut Game) {
     for _ in 0..10_000 {
         if !runtime.needs_tick() {
             return;
@@ -452,15 +425,9 @@ fn drain(runtime: &mut StoryRuntime) {
     }
     panic!("button runtime did not sleep");
 }
-fn present(
-    runtime: &mut StoryRuntime,
-    bridge: &mut PresentationBridge,
-    root: WidgetId,
-    frame: u64,
-) {
-    runtime.driver_mut().unwrap().sync(bridge, root).unwrap();
+fn present(runtime: &mut Game, bridge: &mut PresentationBridge, root: WidgetId, frame: u64) {
+    runtime.sync(bridge, root).unwrap();
     let (recording, stamp) = runtime
-        .driver()
         .record(bridge, root, FrameId(frame))
         .unwrap()
         .expect("settled frame");
@@ -472,17 +439,11 @@ fn present(
         )),
         NoticeResult::Accepted
     );
-    runtime
-        .driver_mut()
-        .unwrap()
-        .presented(bridge, &stamp)
-        .unwrap();
+    runtime.presented_frame(bridge, &stamp, None, 0).unwrap();
 }
-fn click(runtime: &mut StoryRuntime, bridge: &mut PresentationBridge) {
+fn click(runtime: &mut Game, bridge: &mut PresentationBridge) {
     for kind in ["move", "down", "up"] {
         runtime
-            .driver_mut()
-            .unwrap()
             .handle_pointer(bridge, mouse(kind, (50., 30.)))
             .unwrap();
     }
@@ -521,7 +482,7 @@ fn nested_view_centers_content_and_routes_unfocused_control_keys() {
     "#,
     );
     drain(&mut runtime);
-    let (mut bridge, root) = mount(runtime.driver().ui());
+    let (mut bridge, root) = mount(&runtime);
     present(&mut runtime, &mut bridge, root, 1);
     let mut event = key(
         keyboard::KeyState::Down,
@@ -531,11 +492,7 @@ fn nested_view_centers_content_and_routes_unfocused_control_keys() {
         unreachable!()
     };
     physical.code = keyboard::Code::ControlLeft;
-    runtime
-        .driver_mut()
-        .unwrap()
-        .handle_text(&mut bridge, event)
-        .unwrap();
+    runtime.handle_text(&mut bridge, event).unwrap();
     runtime.wake_input();
     drain(&mut runtime);
     assert_eq!(
@@ -545,8 +502,6 @@ fn nested_view_centers_content_and_routes_unfocused_control_keys() {
     );
     present(&mut runtime, &mut bridge, root, 2);
     runtime
-        .driver_mut()
-        .unwrap()
         .handle_text(&mut bridge, TextEvent::WindowFocusChange(false))
         .unwrap();
     runtime.wake_input();
@@ -557,15 +512,11 @@ fn nested_view_centers_content_and_routes_unfocused_control_keys() {
         "focus loss releases held actions"
     );
     runtime
-        .driver_mut()
-        .unwrap()
         .handle_text(&mut bridge, TextEvent::WindowFocusChange(true))
         .unwrap();
     present(&mut runtime, &mut bridge, root, 3);
     for kind in ["move", "down", "up"] {
         runtime
-            .driver_mut()
-            .unwrap()
             .handle_pointer(&mut bridge, mouse(kind, (300., 200.)))
             .unwrap();
     }
@@ -580,10 +531,9 @@ fn nested_view_centers_content_and_routes_unfocused_control_keys() {
     drain(&mut runtime);
 }
 
-fn caption(runtime: &StoryRuntime) -> String {
+fn caption(runtime: &Game) -> String {
     runtime
-        .driver()
-        .adapter()
+        .session
         .stage()
         .nodes()
         .find_map(|node| match &node.kind {
@@ -614,22 +564,13 @@ fn text_input_ime_selection_cancel_submit_and_focus_use_the_real_stage() {
     );
     // Reveal scheduling is part of the pending narrative; settle it once.
     drain(&mut runtime);
-    let (mut bridge, root) =
-        super::tests::mount_with_font(runtime.driver().ui(), Some(font.into()));
+    let (mut bridge, root) = super::tests::mount_with_font(&runtime, Some(font.into()));
     let mut frame = 1;
     present(&mut runtime, &mut bridge, root, frame);
-    let interaction = runtime
-        .driver()
-        .ui()
-        .session()
-        .view()
-        .interaction
-        .unwrap()
-        .id();
-    let state = |runtime: &StoryRuntime| {
+    let interaction = runtime.session.reader().view().interaction.unwrap().id();
+    let state = |runtime: &Game| {
         runtime
-            .driver()
-            .adapter()
+            .session
             .stage()
             .nodes()
             .find_map(|node| match &node.kind {
@@ -638,16 +579,12 @@ fn text_input_ime_selection_cancel_submit_and_focus_use_the_real_stage() {
             })
             .unwrap()
     };
-    let mut send = |runtime: &mut StoryRuntime, bridge: &mut PresentationBridge, event| {
-        runtime
-            .driver_mut()
-            .unwrap()
-            .handle_text(bridge, event)
-            .unwrap();
+    let mut send = |runtime: &mut Game, bridge: &mut PresentationBridge, event| {
+        runtime.handle_text(bridge, event).unwrap();
         runtime.wake_input();
         // One clock value; no real-time sleeps or native window/GPU dependency.
         drain(runtime);
-        assert_eq!(runtime.driver().state(), StoryState::Running);
+        assert_eq!(runtime.session.state(), StoryState::Running);
         frame += 1;
         present(runtime, bridge, root, frame);
     };
@@ -760,14 +697,7 @@ fn text_input_ime_selection_cancel_submit_and_focus_use_the_real_stage() {
     );
     assert_eq!(state(&runtime), "戻る:5:1");
     assert_eq!(
-        runtime
-            .driver()
-            .ui()
-            .session()
-            .view()
-            .interaction
-            .unwrap()
-            .id(),
+        runtime.session.reader().view().interaction.unwrap().id(),
         interaction
     );
 }
@@ -789,14 +719,12 @@ fn author_buttons_route_accepted_pointer_and_keyboard_without_desktop_backend() 
     }"#,
     );
     drain(&mut runtime);
-    assert_eq!(runtime.driver().state(), StoryState::Running);
-    let (mut bridge, root) = mount(runtime.driver().ui());
+    assert_eq!(runtime.session.state(), StoryState::Running);
+    let (mut bridge, root) = mount(&runtime);
     click(&mut runtime, &mut bridge);
     assert_eq!(caption(&runtime), "Ready", "unpresented input");
     present(&mut runtime, &mut bridge, root, 1);
     runtime
-        .driver_mut()
-        .unwrap()
         .handle_text(
             &mut bridge,
             key(
@@ -811,8 +739,6 @@ fn author_buttons_route_accepted_pointer_and_keyboard_without_desktop_backend() 
         .expect("Tab enters the button");
     // Release without a matching Down must not activate.
     runtime
-        .driver_mut()
-        .unwrap()
         .handle_pointer(&mut bridge, mouse("up", (50., 30.)))
         .unwrap();
     drain(&mut runtime);
@@ -820,11 +746,7 @@ fn author_buttons_route_accepted_pointer_and_keyboard_without_desktop_backend() 
     click(&mut runtime, &mut bridge);
     assert_eq!(caption(&runtime), "Pointer");
     assert_eq!(bridge.root().focused_widget(), Some(focus));
-    runtime
-        .driver_mut()
-        .unwrap()
-        .sync(&mut bridge, root)
-        .unwrap();
+    runtime.sync(&mut bridge, root).unwrap();
     click(&mut runtime, &mut bridge);
     assert_eq!(
         caption(&runtime),
@@ -839,8 +761,6 @@ fn author_buttons_route_accepted_pointer_and_keyboard_without_desktop_backend() 
     );
     for state in [keyboard::KeyState::Down, keyboard::KeyState::Up] {
         runtime
-            .driver_mut()
-            .unwrap()
             .handle_text(
                 &mut bridge,
                 key(state, keyboard::Key::Named(keyboard::NamedKey::Enter)),
@@ -853,8 +773,6 @@ fn author_buttons_route_accepted_pointer_and_keyboard_without_desktop_backend() 
     present(&mut runtime, &mut bridge, root, 3);
     for state in [keyboard::KeyState::Down, keyboard::KeyState::Up] {
         runtime
-            .driver_mut()
-            .unwrap()
             .handle_text(
                 &mut bridge,
                 key(state, keyboard::Key::Character(" ".into())),
@@ -884,32 +802,16 @@ fn control_click_does_not_advance_dialogue_and_callback_fault_keeps_source() {
         "fn main() {\n    stage.replace(button(\"Fail\", width: 180, height: 60, on_click: |event| {\n        throw \"callback failure\";\n    }));\n    narrator(\"still reading\");\n}",
     );
     drain(&mut runtime);
-    let interaction = runtime
-        .driver()
-        .ui()
-        .session()
-        .view()
-        .interaction
-        .unwrap()
-        .id();
-    let (mut bridge, root) = mount(runtime.driver().ui());
+    let interaction = runtime.session.reader().view().interaction.unwrap().id();
+    let (mut bridge, root) = mount(&runtime);
     present(&mut runtime, &mut bridge, root, 1);
     for kind in ["move", "down", "up"] {
         runtime
-            .driver_mut()
-            .unwrap()
             .handle_pointer(&mut bridge, mouse(kind, (50., 30.)))
             .unwrap();
     }
     assert_eq!(
-        runtime
-            .driver()
-            .ui()
-            .session()
-            .view()
-            .interaction
-            .unwrap()
-            .id(),
+        runtime.session.reader().view().interaction.unwrap().id(),
         interaction
     );
     runtime.wake_input();
@@ -943,39 +845,32 @@ fn suspended_button_animation_advances_without_polling_vm_and_closes_its_wait() 
     }"#,
     );
     drain(&mut runtime);
-    let (mut bridge, root) = mount(runtime.driver().ui());
+    let (mut bridge, root) = mount(&runtime);
     present(&mut runtime, &mut bridge, root, 1);
     for kind in ["move", "down", "up"] {
         runtime
-            .driver_mut()
-            .unwrap()
             .handle_pointer(&mut bridge, mouse(kind, (50., 30.)))
             .unwrap();
     }
     runtime.wake_input();
     for step in 0..10_000 {
         runtime.tick(SliceBudget::default(), || 0).unwrap();
-        if runtime.driver().activities_need_time()
-            && !runtime.driver().has_runnable_tasks()
-            && runtime.driver().adapter().vm().heap().phase() == aside_vm::GcPhase::Idle
+        if runtime.session.activities_need_time()
+            && !runtime.has_runnable_tasks()
+            && runtime.session.vm().heap().phase() == aside_vm::GcPhase::Idle
         {
             break;
         }
         assert!(step < 9999, "waiting callback did not finish collection");
     }
-    let before = runtime.driver().adapter().vm().stats().slices;
+    let before = runtime.session.vm().stats().slices;
     for ns in [100_000_000, 200_000_000, 300_000_000] {
         runtime.tick(SliceBudget::default(), || ns).unwrap();
     }
-    assert_eq!(runtime.driver().adapter().vm().stats().slices, before);
-    runtime
-        .driver_mut()
-        .unwrap()
-        .sync(&mut bridge, root)
-        .unwrap();
+    assert_eq!(runtime.session.vm().stats().slices, before);
+    runtime.sync(&mut bridge, root).unwrap();
     let target = runtime
-        .driver()
-        .adapter()
+        .session
         .stage()
         .nodes()
         .find(|node| matches!(&node.kind, NodeKind::Text(value) if value.as_ref() == "moving"))
@@ -997,7 +892,7 @@ fn concurrent_touch_callbacks_keep_their_own_presented_down_stamp() {
     }"#,
     );
     drain(&mut runtime);
-    let (mut bridge, root) = mount(runtime.driver().ui());
+    let (mut bridge, root) = mount(&runtime);
     present(&mut runtime, &mut bridge, root, 1);
     let touch = |kind, id, x| {
         let mut e = mouse(kind, (x, 25.));
@@ -1023,18 +918,13 @@ fn concurrent_touch_callbacks_keep_their_own_presented_down_stamp() {
         touch("cancel", 3, 125.),
         touch("up", 2, 25.),
     ] {
-        runtime
-            .driver_mut()
-            .unwrap()
-            .handle_pointer(&mut bridge, e)
-            .unwrap();
+        runtime.handle_pointer(&mut bridge, e).unwrap();
     }
     runtime.wake_input();
     drain(&mut runtime);
     assert!(
         runtime
-            .driver()
-            .adapter()
+            .session
             .stage()
             .nodes()
             .any(|n| n.kind == NodeKind::Text("left".into()))
@@ -1046,15 +936,11 @@ fn concurrent_touch_callbacks_keep_their_own_presented_down_stamp() {
         touch("up", 2, 25.),
         touch("up", 3, 125.),
     ] {
-        runtime
-            .driver_mut()
-            .unwrap()
-            .handle_pointer(&mut bridge, e)
-            .unwrap();
+        runtime.handle_pointer(&mut bridge, e).unwrap();
     }
     runtime.wake_input();
     drain(&mut runtime);
-    assert_eq!(runtime.driver().adapter().stage().nodes().filter(|n| matches!(&n.kind, NodeKind::Button { label: Some(label), .. } if label == "Pressed")).count(), 2);
+    assert_eq!(runtime.session.stage().nodes().filter(|n| matches!(&n.kind, NodeKind::Button { label: Some(label), .. } if label == "Pressed")).count(), 2);
 }
 
 #[test]
@@ -1094,14 +980,14 @@ fn control_acceptance_tracks_its_content_and_cancels_replaced_press_pairs() {
         .create(NodeKind::Stack, NodeProps::default(), vec![control, other])
         .unwrap();
     stage.replace(root).unwrap();
-    let mut ui = SessionUi::new(
+    let mut ui = Game::empty(
         session(),
         crate::assets::tests::cwd_assets(Default::default()),
     )
     .unwrap();
     ui.set_stage(&stage);
     let (mut bridge, root) = mount(&ui);
-    ui.sync(&mut bridge, root).unwrap();
+    ui.sync_view(&mut bridge, root).unwrap();
     super::tests::accept(&mut ui, &mut bridge, root, 1);
     let clicks = |dispatch: UiDispatch| {
         dispatch
@@ -1118,9 +1004,9 @@ fn control_acceptance_tracks_its_content_and_cancels_replaced_press_pairs() {
     };
     let mut frame = 1;
     for keyboard in [false, true] {
-        let send = |ui: &mut SessionUi, bridge: &mut PresentationBridge, down| {
+        let send = |ui: &mut Game, bridge: &mut PresentationBridge, down| {
             if keyboard {
-                ui.handle_text(
+                ui.route_text(
                     bridge,
                     key(
                         if down {
@@ -1133,7 +1019,7 @@ fn control_acceptance_tracks_its_content_and_cancels_replaced_press_pairs() {
                 )
                 .unwrap()
             } else {
-                ui.handle_pointer(bridge, mouse(if down { "down" } else { "up" }, (50., 30.)))
+                ui.route_pointer(bridge, mouse(if down { "down" } else { "up" }, (50., 30.)))
                     .unwrap()
             }
         };
@@ -1145,7 +1031,7 @@ fn control_acceptance_tracks_its_content_and_cancels_replaced_press_pairs() {
                 &format!("animation {keyboard} {published}"),
             );
             ui.set_stage(&stage);
-            ui.sync(&mut bridge, root).unwrap();
+            ui.sync_view(&mut bridge, root).unwrap();
             if published {
                 frame += 1;
                 super::tests::accept(&mut ui, &mut bridge, root, frame);
@@ -1166,7 +1052,7 @@ fn control_acceptance_tracks_its_content_and_cancels_replaced_press_pairs() {
             .update(control, stage.node(control).unwrap().kind.clone(), props)
             .unwrap();
         ui.set_feedback_stage(&stage);
-        ui.sync(&mut bridge, root).unwrap();
+        ui.sync_view(&mut bridge, root).unwrap();
         assert_eq!(clicks(send(&mut ui, &mut bridge, false)), 0);
         // Pressing an unpresented replacement cannot turn into a valid release
         // just because a frame arrives while the button is held.
@@ -1183,7 +1069,7 @@ fn control_acceptance_tracks_its_content_and_cancels_replaced_press_pairs() {
         send(&mut ui, &mut bridge, true);
         edit(&mut stage, label, &format!("replacement {keyboard}"));
         ui.set_stage(&stage);
-        ui.sync(&mut bridge, root).unwrap();
+        ui.sync_view(&mut bridge, root).unwrap();
         frame += 1;
         super::tests::accept(&mut ui, &mut bridge, root, frame);
         assert_eq!(
@@ -1263,7 +1149,7 @@ fn state_images_keep_press_origin_across_callbacks_and_delayed_resources() {
                 )
                 .unwrap();
             }
-            let driver = AsideSessionUi::from_compiled(
+            let driver = Game::from_compiled(
                 session(),
                 compiled,
                 "en",
@@ -1272,37 +1158,32 @@ fn state_images_keep_press_origin_across_callbacks_and_delayed_resources() {
                 Default::default(),
             )
             .unwrap();
-            let mut runtime = StoryRuntime::new(driver, None);
+            let mut runtime = driver;
             let host = host.unwrap();
             let (send, receive) = std::sync::mpsc::channel();
-            runtime
-                .driver_mut()
-                .unwrap()
-                .set_resource_waker(Arc::new(move || {
-                    let _ = send.send(());
-                }));
+            runtime.set_resource_waker(Arc::new(move || {
+                let _ = send.send(());
+            }));
             drain(&mut runtime);
-            let (mut bridge, root) = mount(runtime.driver().ui());
-            let finish_images = |runtime: &mut StoryRuntime, bridge: &mut PresentationBridge| {
+            let (mut bridge, root) = mount(&runtime);
+            let finish_images = |runtime: &mut Game, bridge: &mut PresentationBridge| {
                 let deadline = std::time::Instant::now() + Duration::from_secs(10);
                 loop {
                     while host.borrow_mut().complete_next_read() {}
-                    runtime.driver_mut().unwrap().sync(bridge, root).unwrap();
+                    runtime.sync(bridge, root).unwrap();
                     runtime.wake_input();
                     drain(runtime);
-                    runtime.driver_mut().unwrap().sync(bridge, root).unwrap();
-                    if !runtime.driver().ui().images_pending()
-                        && runtime.driver().adapter().stage_ready()
-                    {
+                    runtime.sync(bridge, root).unwrap();
+                    if !runtime.images_pending() && runtime.session.stage_ready() {
                         break;
                     }
                     assert!(
                         std::time::Instant::now() < deadline,
                         "state image did not load: queued={:?}, state={:?}, ready={}, source={:?}",
                         host.borrow().read_usage(),
-                        runtime.driver().state(),
-                        runtime.driver().adapter().stage_ready(),
-                        runtime.driver().adapter().stage().nodes().find_map(|node| {
+                        runtime.session.state(),
+                        runtime.session.stage_ready(),
+                        runtime.session.stage().nodes().find_map(|node| {
                             if let NodeKind::Image { source, .. } = &node.kind {
                                 Some(source)
                             } else {
@@ -1317,40 +1198,24 @@ fn state_images_keep_press_origin_across_callbacks_and_delayed_resources() {
             present(&mut runtime, &mut bridge, root, 1);
             for (index, kind) in ["move", "down"].into_iter().enumerate() {
                 runtime
-                    .driver_mut()
-                    .unwrap()
                     .handle_pointer(&mut bridge, mouse(kind, (50., 20.)))
                     .unwrap();
                 runtime.wake_input();
                 // Finish both derivations and ordinary callbacks before publishing.
                 drain(&mut runtime);
-                runtime
-                    .driver_mut()
-                    .unwrap()
-                    .sync(&mut bridge, root)
-                    .unwrap();
-                assert!(
-                    runtime.driver().ui().images_pending(),
-                    "withhold the new state's IO"
-                );
+                runtime.sync(&mut bridge, root).unwrap();
+                assert!(runtime.images_pending(), "withhold the new state's IO");
                 assert!(
                     runtime
-                        .driver()
                         .record(&mut bridge, root, FrameId(9))
                         .unwrap()
                         .is_none()
                 );
-                runtime
-                    .driver_mut()
-                    .unwrap()
-                    .sync(&mut bridge, root)
-                    .unwrap();
+                runtime.sync(&mut bridge, root).unwrap();
                 finish_images(&mut runtime, &mut bridge);
                 present(&mut runtime, &mut bridge, root, index as u64 + 2);
             }
             runtime
-                .driver_mut()
-                .unwrap()
                 .handle_pointer(&mut bridge, mouse("up", (50., 20.)))
                 .unwrap();
             runtime.wake_input();
@@ -1361,7 +1226,7 @@ fn state_images_keep_press_origin_across_callbacks_and_delayed_resources() {
                 "calls:1"
             };
             assert!(
-                runtime.driver().adapter().stage().nodes().any(
+                runtime.session.stage().nodes().any(
                     |node| matches!(&node.kind,NodeKind::Text(text) if text.as_ref()==expected)
                 ),
                 "asb={encoded} replacement={replace_content}: release must follow its accepted content"
@@ -1383,12 +1248,11 @@ fn pointer_use_hides_navigation_focus_without_losing_keyboard_activation() {
     }"#,
     );
     drain(&mut runtime);
-    let (mut bridge, root) = mount(runtime.driver().ui());
+    let (mut bridge, root) = mount(&runtime);
     present(&mut runtime, &mut bridge, root, 1);
-    let state = |runtime: &StoryRuntime| {
+    let state = |runtime: &Game| {
         runtime
-            .driver()
-            .adapter()
+            .session
             .stage()
             .nodes()
             .find_map(|node| {
@@ -1403,8 +1267,6 @@ fn pointer_use_hides_navigation_focus_without_losing_keyboard_activation() {
     click(&mut runtime, &mut bridge);
     assert_eq!(state(&runtime), "true:false:true:false");
     runtime
-        .driver_mut()
-        .unwrap()
         .handle_text(
             &mut bridge,
             key(
@@ -1423,8 +1285,6 @@ fn pointer_use_hides_navigation_focus_without_losing_keyboard_activation() {
         "geometry refresh does not change modality"
     );
     runtime
-        .driver_mut()
-        .unwrap()
         .handle_pointer(&mut bridge, mouse("move", (50., 90.)))
         .unwrap();
     runtime.wake_input();
@@ -1435,8 +1295,6 @@ fn pointer_use_hides_navigation_focus_without_losing_keyboard_activation() {
         "only the hovered second button is highlighted"
     );
     runtime
-        .driver_mut()
-        .unwrap()
         .handle_text(&mut bridge, TextEvent::WindowFocusChange(false))
         .unwrap();
     runtime.wake_input();
@@ -1462,45 +1320,33 @@ fn virtual_images_cannot_settle_new_geometry_or_presentation_waits() {
             });
         }"#.replace("WAIT",wait);
         let mut runtime = runtime(&source);
-        runtime
-            .driver_mut()
-            .unwrap()
-            .ui_mut()
-            .set_assets(crate::assets::tests::with_reader(
-                Default::default(),
-                |wake| {
-                    let limits = reel_core::budget::QueueLimits {
-                        max_requests: 32,
-                        max_bytes: 768 << 20,
-                    };
-                    Box::new(reel_core::test_support::MemoryAssetIo::new(limits, wake))
-                },
-            ));
-        let (mut bridge, root) = mount(runtime.driver().ui());
+        runtime.set_assets(crate::assets::tests::with_reader(
+            Default::default(),
+            |wake| {
+                let limits = reel_core::budget::QueueLimits {
+                    max_requests: 32,
+                    max_bytes: 768 << 20,
+                };
+                Box::new(reel_core::test_support::MemoryAssetIo::new(limits, wake))
+            },
+        ));
+        let (mut bridge, root) = mount(&runtime);
         let mut serial = 0;
-        let draw =
-            |runtime: &mut StoryRuntime, bridge: &mut PresentationBridge, serial: &mut u64| {
-                runtime.driver_mut().unwrap().sync(bridge, root).unwrap();
-                *serial += 1;
-                let (source, receipt) = runtime
-                    .driver()
-                    .record(bridge, root, FrameId(*serial))
-                    .unwrap()?;
-                assert_eq!(
-                    bridge.resolve(PresentationNotice::new(
-                        source.key(),
-                        SurfaceEpoch(1),
-                        PresentationOutcome::Accepted(FrameId(*serial))
-                    )),
-                    NoticeResult::Accepted
-                );
-                runtime
-                    .driver_mut()
-                    .unwrap()
-                    .presented(bridge, &receipt)
-                    .unwrap();
-                Some(receipt)
-            };
+        let draw = |runtime: &mut Game, bridge: &mut PresentationBridge, serial: &mut u64| {
+            runtime.sync(bridge, root).unwrap();
+            *serial += 1;
+            let (source, receipt) = runtime.record(bridge, root, FrameId(*serial)).unwrap()?;
+            assert_eq!(
+                bridge.resolve(PresentationNotice::new(
+                    source.key(),
+                    SurfaceEpoch(1),
+                    PresentationOutcome::Accepted(FrameId(*serial))
+                )),
+                NoticeResult::Accepted
+            );
+            runtime.presented_frame(bridge, &receipt, None, 0).unwrap();
+            Some(receipt)
+        };
         for _ in 0..12 {
             runtime.wake_input();
             drain(&mut runtime);
@@ -1509,8 +1355,7 @@ fn virtual_images_cannot_settle_new_geometry_or_presentation_waits() {
         // The 25px overscan after this 100px viewport includes row 3 at y=120.
         // Its missing image must block fresh receipts while visible rows remain drawable.
         let buffered_row = runtime
-            .driver()
-            .adapter()
+            .session
             .stage()
             .nodes()
             .find_map(|node| match &node.kind {
@@ -1519,21 +1364,18 @@ fn virtual_images_cannot_settle_new_geometry_or_presentation_waits() {
             })
             .expect("the image row is mounted in the virtual buffer");
         assert!(buffered_row.offset >= 100. && buffered_row.offset < 125.);
-        let activate = |runtime: &mut StoryRuntime, bridge: &mut PresentationBridge, x| {
+        let activate = |runtime: &mut Game, bridge: &mut PresentationBridge, x| {
             for kind in ["move", "down", "up"] {
                 runtime
-                    .driver_mut()
-                    .unwrap()
                     .handle_pointer(bridge, mouse(kind, (x, 20.)))
                     .unwrap();
             }
             runtime.wake_input();
             drain(runtime);
         };
-        let state = |runtime: &StoryRuntime| {
+        let state = |runtime: &Game| {
             runtime
-                .driver()
-                .adapter()
+                .session
                 .stage()
                 .nodes()
                 .find_map(|n| {
@@ -1561,7 +1403,7 @@ fn virtual_images_cannot_settle_new_geometry_or_presentation_waits() {
             retained > 0,
             "a complete visible window must remain presentable"
         );
-        assert!(runtime.driver().ui().images_pending());
+        assert!(runtime.images_pending());
         activate(&mut runtime, &mut bridge, 300.);
         for _ in 0..12 {
             draw(&mut runtime, &mut bridge, &mut serial);
@@ -1620,7 +1462,7 @@ fn scene_presentation_wait_includes_image_io_and_rejects_old_or_unaccepted_frame
         );
         let compiled =
             reel_engine::aside::source::compile_story(&story, "buttons", 1, "main").unwrap();
-        let driver = AsideSessionUi::from_compiled(
+        let driver = Game::from_compiled(
             session(),
             compiled,
             "en",
@@ -1629,22 +1471,14 @@ fn scene_presentation_wait_includes_image_io_and_rejects_old_or_unaccepted_frame
             Default::default(),
         )
         .unwrap();
-        let mut runtime = StoryRuntime::new(driver, None);
+        let mut runtime = driver;
         let (send, receive) = std::sync::mpsc::channel();
-        runtime
-            .driver_mut()
-            .unwrap()
-            .set_resource_waker(std::sync::Arc::new(move || {
-                let _ = send.send(());
-            }));
-        let (mut bridge, root) = mount(runtime.driver().ui());
-        runtime
-            .driver_mut()
-            .unwrap()
-            .sync(&mut bridge, root)
-            .unwrap();
+        runtime.set_resource_waker(std::sync::Arc::new(move || {
+            let _ = send.send(());
+        }));
+        let (mut bridge, root) = mount(&runtime);
+        runtime.sync(&mut bridge, root).unwrap();
         let (recording, old) = runtime
-            .driver()
             .record(&mut bridge, root, FrameId(1))
             .unwrap()
             .expect("prepared initial frame");
@@ -1656,16 +1490,11 @@ fn scene_presentation_wait_includes_image_io_and_rejects_old_or_unaccepted_frame
             )),
             NoticeResult::Accepted
         );
-        runtime
-            .driver_mut()
-            .unwrap()
-            .presented(&bridge, &old)
-            .unwrap();
+        runtime.presented_frame(&bridge, &old, None, 0).unwrap();
         drain(&mut runtime);
-        let state = |runtime: &StoryRuntime| {
+        let state = |runtime: &Game| {
             runtime
-                .driver()
-                .adapter()
+                .session
                 .stage()
                 .nodes()
                 .find_map(|node| {
@@ -1677,25 +1506,16 @@ fn scene_presentation_wait_includes_image_io_and_rejects_old_or_unaccepted_frame
                 })
                 .unwrap()
         };
-        runtime
-            .driver_mut()
-            .unwrap()
-            .sync(&mut bridge, root)
-            .unwrap();
-        assert!(runtime.driver().ui().images_pending());
+        runtime.sync(&mut bridge, root).unwrap();
+        assert!(runtime.images_pending());
         assert!(
             runtime
-                .driver()
                 .record(&mut bridge, root, FrameId(2))
                 .unwrap()
                 .is_none(),
             "pending images retain the accepted frame without issuing a new receipt"
         );
-        runtime
-            .driver_mut()
-            .unwrap()
-            .presented(&bridge, &old)
-            .unwrap();
+        runtime.presented_frame(&bridge, &old, None, 0).unwrap();
         runtime.wake_input();
         drain(&mut runtime);
         assert_eq!(
@@ -1703,17 +1523,13 @@ fn scene_presentation_wait_includes_image_io_and_rejects_old_or_unaccepted_frame
             "waiting",
             "the retained frame has no loaded image"
         );
-        while runtime.driver().ui().images_pending() {
+        while runtime.images_pending() {
             receive
                 .recv_timeout(std::time::Duration::from_secs(10))
                 .expect("image completion wakes the host");
-            runtime
-                .driver_mut()
-                .unwrap()
-                .sync(&mut bridge, root)
-                .unwrap();
+            runtime.sync(&mut bridge, root).unwrap();
         }
-        let resources = runtime.driver().ui().image_resources();
+        let resources = runtime.image_resources();
         let handles: std::collections::BTreeSet<_> =
             resources.iter().map(|lease| lease.handle()).collect();
         assert_eq!(
@@ -1736,7 +1552,6 @@ fn scene_presentation_wait_includes_image_io_and_rejects_old_or_unaccepted_frame
         );
         present(&mut runtime, &mut bridge, root, 3);
         let (recording, first) = runtime
-            .driver()
             .record(&mut bridge, root, FrameId(4))
             .unwrap()
             .expect("settled frame");
@@ -1748,17 +1563,9 @@ fn scene_presentation_wait_includes_image_io_and_rejects_old_or_unaccepted_frame
         assert_eq!(first.stamp.presentation_request, 1);
         runtime.wake_input();
         drain(&mut runtime);
-        runtime
-            .driver_mut()
-            .unwrap()
-            .sync(&mut bridge, root)
-            .unwrap();
+        runtime.sync(&mut bridge, root).unwrap();
         assert_eq!(state(&runtime), "first");
-        runtime
-            .driver_mut()
-            .unwrap()
-            .presented(&bridge, &first)
-            .unwrap();
+        runtime.presented_frame(&bridge, &first, None, 0).unwrap();
         runtime.wake_input();
         drain(&mut runtime);
         assert_eq!(
@@ -1769,11 +1576,7 @@ fn scene_presentation_wait_includes_image_io_and_rejects_old_or_unaccepted_frame
         present(&mut runtime, &mut bridge, root, 5);
         runtime.wake_input();
         drain(&mut runtime);
-        runtime
-            .driver_mut()
-            .unwrap()
-            .sync(&mut bridge, root)
-            .unwrap();
+        runtime.sync(&mut bridge, root).unwrap();
         assert_eq!(state(&runtime), "done");
         runtime.close().unwrap();
         drain(&mut runtime);
@@ -1787,17 +1590,19 @@ fn idle_manual_advance_publishes_request_and_wakes_author_without_animation() {
         r#"fn main(){stage.replace(text("before"));narrator("A",wait:false);await when(||game.dialogue().advance_requested);stage.replace(text("done"));await completion();}"#,
     );
     drain(&mut runtime);
-    let session = runtime.driver_mut().unwrap().ui_mut().session_mut();
-    let id = session.view().interaction.unwrap().id();
-    session
-        .advance_reveal(
-            session.root_owner(),
-            id,
-            std::time::Duration::from_secs(1),
-            1000.,
+    let id = runtime.session.reader().view().interaction.unwrap().id();
+    runtime
+        .session
+        .step(
+            reel_engine::aside::Step::Reveal {
+                id,
+                elapsed: std::time::Duration::from_secs(1),
+                speed: 1000.,
+            },
+            || 0,
         )
         .unwrap();
-    let (mut bridge, root) = mount(runtime.driver().ui());
+    let (mut bridge, root) = mount(&runtime);
     present(&mut runtime, &mut bridge, root, 1);
     assert!(
         !runtime.needs_tick(),
@@ -1808,14 +1613,10 @@ fn idle_manual_advance_publishes_request_and_wakes_author_without_animation() {
         if let TextEvent::Keyboard(key) = &mut event {
             key.code = keyboard::Code::Enter;
         }
-        runtime
-            .driver_mut()
-            .unwrap()
-            .handle_text(&mut bridge, event)
-            .unwrap();
+        runtime.handle_text(&mut bridge, event).unwrap();
     }
     assert!(
-        matches!(runtime.driver().ui().session().view().interaction,Some(reel_engine::InteractionView::Dialogue(d)) if d.advance_requested()),
+        matches!(runtime.session.reader().view().interaction,Some(reel_engine::InteractionView::Dialogue(d)) if d.advance_requested()),
         "manual Enter not accepted"
     );
     runtime.wake_input();
@@ -1826,8 +1627,7 @@ fn idle_manual_advance_publishes_request_and_wakes_author_without_animation() {
     drain(&mut runtime);
     assert!(
         runtime
-            .driver()
-            .adapter()
+            .session
             .stage()
             .nodes()
             .any(|n| matches!(&n.kind,NodeKind::Text(t) if t.as_ref()=="done"))

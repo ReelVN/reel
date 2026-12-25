@@ -1,6 +1,6 @@
 use super::*;
 
-fn panel(vm: &SessionVm) -> &reel_ui::stage::StageNode {
+fn panel(vm: &Session) -> &reel_ui::stage::StageNode {
     vm.stage()
         .nodes()
         .find(|node| node.kind == NodeKind::Text("offset".into()))
@@ -32,8 +32,8 @@ fn scope_offset_sums_after_overrides_preserves_base_bindings_and_restores() {
         narrator("closed");
     }"#;
 
-    let (mut session, mut vm) = prepared(source, false);
-    drive(&mut vm, &mut session, false);
+    let mut vm = prepared(source, false);
+    drive(&mut vm, false);
     for (x, y) in [
         (13., 14.),
         (105., 15.),
@@ -44,7 +44,7 @@ fn scope_offset_sums_after_overrides_preserves_base_bindings_and_restores() {
     ] {
         assert_eq!((panel(&vm).props.x, panel(&vm).props.y), (x, y));
         assert_eq!((panel(&vm).props.x, panel(&vm).props.y), (x, y));
-        models::advance_dialogue(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm);
     }
     assert!(vm.scopes.live.is_empty());
 }
@@ -65,20 +65,20 @@ fn scope_offset_motion_is_independent_and_exit_exposes_continuing_base_motion() 
         narrator("base finished");
     }"#;
 
-    let (mut session, mut vm) = prepared(source, false);
-    drive(&mut vm, &mut session, false);
-    super::super::activities::advance_clock(&mut vm, &session, 2., 1);
-    vm.sync_stage(&session).unwrap();
+    let mut vm = prepared(source, false);
+    drive(&mut vm, false);
+    super::super::activities::advance_clock(&mut vm, 2., 1);
+    vm.sync_stage().unwrap();
     assert_eq!((panel(&vm).props.x, panel(&vm).props.y), (34., -3.));
-    super::super::activities::advance_clock(&mut vm, &session, 5., 1);
-    vm.sync_stage(&session).unwrap();
+    super::super::activities::advance_clock(&mut vm, 5., 1);
+    vm.sync_stage().unwrap();
     assert_eq!((panel(&vm).props.x, panel(&vm).props.y), (70., -3.));
-    models::advance_dialogue(&mut vm, &mut session);
+    models::advance_dialogue(&mut vm);
     assert_eq!((panel(&vm).props.x, panel(&vm).props.y), (50., 0.));
-    super::super::activities::advance_clock(&mut vm, &session, 8., 1);
-    vm.sync_stage(&session).unwrap();
+    super::super::activities::advance_clock(&mut vm, 8., 1);
+    vm.sync_stage().unwrap();
     assert_eq!(panel(&vm).props.x, 80.);
-    models::advance_dialogue(&mut vm, &mut session);
+    models::advance_dialogue(&mut vm);
     assert_eq!(panel(&vm).props.x, 100.);
 }
 
@@ -108,10 +108,10 @@ fn scope_offset_rejects_invalid_fields_and_keeps_shared_source_conflicts() {
         narrator("removed");
     }"#;
 
-    let (mut session, mut vm) = prepared(source, false);
-    drive(&mut vm, &mut session, false);
+    let mut vm = prepared(source, false);
+    drive(&mut vm, false);
     assert_eq!(panel(&vm).props.x, 20.);
-    models::advance_dialogue(&mut vm, &mut session);
+    models::advance_dialogue(&mut vm);
     assert_eq!(panel(&vm).props.x, 0.);
 }
 
@@ -139,10 +139,10 @@ fn scope_offset_fault_cancel_and_target_retirement_share_layer_cleanup() {
         narrator("cleaned");
     }"#;
 
-    let (mut session, mut vm) = prepared(source, false);
-    drive(&mut vm, &mut session, false);
+    let mut vm = prepared(source, false);
+    drive(&mut vm, false);
     assert_eq!(panel(&vm).props.x, 10.);
-    models::advance_dialogue(&mut vm, &mut session);
+    models::advance_dialogue(&mut vm);
     assert_eq!(panel(&vm).props.x, 6.);
     assert!(vm.scopes.live.is_empty());
     assert!(!vm.activities.has_active());

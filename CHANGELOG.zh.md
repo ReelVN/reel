@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- Rust `Session` 统一推进脚本、阅读与舞台。播放器持有输入、呈现和媒体服务。会话诊断改为运行普通 Aside 场景。
+
 - 存档改用章节入口数据与决策记录，移除 VM 逻辑恢复与 `REELCHK2` 格式。通过 `story.play` 和 `story.record` 运行普通函数。游戏包需要重新构建。旧存档以及 `root`、`state`、`flow`、`point`、`run_flow` 声明不再支持。
 
 - 在原生处理函数旁声明宿主重放策略。Rust `NativeBinding<I>` 接收处理函数类型，导出签名、文档和策略。已有 `#[native]` 函数的默认策略为 `Pure`。

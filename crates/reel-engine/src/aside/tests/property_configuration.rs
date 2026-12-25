@@ -2,20 +2,16 @@ use super::*;
 use aside_vm::PropertyId;
 use std::cell::Cell;
 
-fn run_configuration(
-    session: &mut Session,
-    vm: &mut SessionVm,
-    policy: NativeBudget,
-) -> (u64, usize) {
+fn run_configuration(vm: &mut Session, policy: NativeBudget) -> (u64, usize) {
     let mut work = 0;
     let mut calls = 0;
     for _ in 0..100_000 {
-        match next(vm, session) {
+        match next(vm) {
             RunOutcome::HostCall(ticket) => {
                 let configuration = native_symbol(vm, ticket).ends_with("::with");
                 let result = vm
                     .dispatch(
-                        session,
+                        &mut None,
                         ticket,
                         "en",
                         if configuration {
@@ -76,9 +72,9 @@ fn warp_writes_validate_the_complete_image_or_video_fit_before_publication() {
         true
     }"#;
     for (encoded, budget) in [(false, 4096), (true, 1)] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        run_configuration(&mut session, &mut vm, NativeBudget::RetryMinimum(budget));
-        vm.sync_stage(&session).unwrap();
+        let mut vm = models::prepared(code, encoded);
+        run_configuration(&mut vm, NativeBudget::RetryMinimum(budget));
+        vm.sync_stage().unwrap();
     }
 }
 
@@ -117,8 +113,8 @@ fn with_source_asb_preserves_identity_presence_and_final_binding_graph() {
         true
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    let (work, calls) = run_configuration(&mut session, &mut vm, NativeBudget::RetryMinimum(4096));
+    let mut vm = models::prepared(code, false);
+    let (work, calls) = run_configuration(&mut vm, NativeBudget::RetryMinimum(4096));
     eprintln!("with semantics: asb=false calls={calls} work={work}");
 }
 
@@ -132,8 +128,8 @@ fn page_stack_and_tab_bar_with_update_the_original_node() {
         pages.value == "one" && pages.width == 320 && tabs.value == "one" && tabs.width == 240
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    run_configuration(&mut session, &mut vm, NativeBudget::RetryMinimum(4096));
+    let mut vm = models::prepared(code, false);
+    run_configuration(&mut vm, NativeBudget::RetryMinimum(4096));
 }
 
 #[test]
@@ -146,8 +142,8 @@ fn scroll_projects_boundary_policy_and_logical_position() {
         narrator("hold");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, false);
     let stage = vm.stage();
     match stage.node(stage.root().unwrap()).unwrap().kind {
         reel_ui::stage::NodeKind::Scroll {
@@ -174,21 +170,21 @@ fn with_exact_zero_and_budgeted_retries_evaluates_arguments_once() {
         true
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
+    let mut vm = models::prepared(code, false);
     let mut zero = false;
     let mut resumed = false;
     for _ in 0..100_000 {
-        match next(&mut vm, &mut session) {
+        match next(&mut vm) {
             RunOutcome::HostCall(ticket) => {
                 if !native_symbol(&vm, ticket).ends_with("::with") {
-                    vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(128))
+                    vm.dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(128))
                         .unwrap();
                     continue;
                 }
                 if !zero {
                     let before = vm.vm.heap().stats();
                     assert!(matches!(
-                        vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(0))
+                        vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(0))
                             .unwrap(),
                         NativeDispatch::BudgetYield {
                             work: 0,
@@ -201,7 +197,7 @@ fn with_exact_zero_and_budgeted_retries_evaluates_arguments_once() {
                     zero = true;
                 } else {
                     let result = vm
-                        .dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(1))
+                        .dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(1))
                         .unwrap();
                     resumed |= matches!(
                         result, NativeDispatch::BudgetYield { work, .. } if work > 32
@@ -227,11 +223,11 @@ fn with_exact_zero_and_budgeted_retries_evaluates_arguments_once() {
 fn with_validation_fault_uses_the_original_call_location() {
     let code = "fn opening() {let node=text(\"invalid\"); node.with(opacity:2);}";
 
-    let (mut session, mut vm) = models::prepared(code, false);
+    let mut vm = models::prepared(code, false);
     loop {
-        match next(&mut vm, &mut session) {
+        match next(&mut vm) {
             RunOutcome::HostCall(ticket) => {
-                vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(1))
+                vm.dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(1))
                     .unwrap();
             }
             RunOutcome::Fault(id) => {
@@ -260,13 +256,13 @@ fn cancelling_a_pending_with_releases_the_plan_and_preserves_old_binding() {
         throw "cancelled configuration resumed";
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
+    let mut vm = models::prepared(code, false);
     loop {
-        let RunOutcome::HostCall(ticket) = next(&mut vm, &mut session) else {
+        let RunOutcome::HostCall(ticket) = next(&mut vm) else {
             panic!("configuration did not suspend")
         };
         if !native_symbol(&vm, ticket).ends_with("::with") {
-            vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(128))
+            vm.dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(128))
                 .unwrap();
             continue;
         }
@@ -282,7 +278,7 @@ fn cancelling_a_pending_with_releases_the_plan_and_preserves_old_binding() {
             .add_root(RootOwner(777), RootKind::Host, receiver)
             .unwrap();
         let result = vm
-            .dispatch(&mut session, ticket, "en", NativeBudget::Exact(64))
+            .dispatch(&mut None, ticket, "en", NativeBudget::Exact(64))
             .unwrap();
         assert!(matches!(result, NativeDispatch::BudgetYield { .. }));
         let baseline = vm.vm.heap().stats();
@@ -333,7 +329,7 @@ fn real_with_updates_report_vm_native_and_storage_cost_against_assignments() {
                 true
             }}"#
             );
-            let (mut session, mut vm) = models::prepared(&code, false);
+            let mut vm = models::prepared(&code, false);
             let mut vm_work = 0;
             let mut native_work = 0;
             let mut configure_dispatches = 0;
@@ -343,7 +339,7 @@ fn real_with_updates_report_vm_native_and_storage_cost_against_assignments() {
             let started = std::time::Instant::now();
             let budget = SessionBudget::RetryMinimum(instructions(1024));
             for _ in 0..100_000 {
-                let outcome = vm.step(&mut session, budget, || 0).unwrap();
+                let outcome = vm.run_slice(&mut None, budget, || 0).unwrap();
                 if let SessionStep::Vm(_) = outcome {
                     vm_work += vm.vm.stats().usage.work;
                 }
@@ -352,7 +348,7 @@ fn real_with_updates_report_vm_native_and_storage_cost_against_assignments() {
                         let configuration = native_symbol(&vm, ticket).ends_with("::with");
                         let before = vm.vm.heap().stats();
                         let result = vm
-                            .dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(4096))
+                            .dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(4096))
                             .unwrap();
                         if configuration {
                             configure_dispatches += 1;
@@ -441,8 +437,8 @@ fn with_large_actions_validates_and_adopts_model_data_before_publication() {
         true
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    let (work, calls) = run_configuration(&mut session, &mut vm, NativeBudget::RetryMinimum(1));
+    let mut vm = models::prepared(code, false);
+    let (work, calls) = run_configuration(&mut vm, NativeBudget::RetryMinimum(1));
     assert!(
         calls > 64,
         "large model data must prepare across native slices"
@@ -489,9 +485,8 @@ fn with_actions_validates_nested_model_followers_against_the_complete_proposal()
     }"#;
 
     for grant in [1, 4096] {
-        let (mut session, mut vm) = models::prepared(code, false);
-        let (_, calls) =
-            run_configuration(&mut session, &mut vm, NativeBudget::RetryMinimum(grant));
+        let mut vm = models::prepared(code, false);
+        let (_, calls) = run_configuration(&mut vm, NativeBudget::RetryMinimum(grant));
         if grant == 1 {
             assert!(
                 calls > 3,
@@ -518,8 +513,8 @@ fn with_slider_followers_preserves_budget_yields_during_joint_range_validation()
         true
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    let (_, calls) = run_configuration(&mut session, &mut vm, NativeBudget::RetryMinimum(1));
+    let mut vm = models::prepared(code, false);
+    let (_, calls) = run_configuration(&mut vm, NativeBudget::RetryMinimum(1));
     assert!(
         calls > 40,
         "large joint validation must resume under small grants"
@@ -537,11 +532,11 @@ fn with_revalidates_an_initially_empty_actions_dict_before_atomic_commit() {
         true
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
+    let mut vm = models::prepared(code, false);
     let mut injected = false;
     let mut finished = false;
     for _ in 0..100_000 {
-        match next(&mut vm, &mut session) {
+        match next(&mut vm) {
             RunOutcome::HostCall(ticket) => {
                 if native_symbol(&vm, ticket).ends_with("::with") && !injected {
                     let args = vm.vm.host_arguments(ticket).unwrap();
@@ -577,7 +572,7 @@ fn with_revalidates_an_initially_empty_actions_dict_before_atomic_commit() {
                         }
                     }
                 }
-                vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(1))
+                vm.dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(1))
                     .unwrap();
             }
             RunOutcome::Returned(id) => {
@@ -609,7 +604,7 @@ impl aside_vm::PropertyWrites for CountedWrites<'_> {
         self.values.get(index).copied()
     }
 }
-fn prepared(followers: usize) -> (SessionVm, Value, Value) {
+fn prepared(followers: usize) -> (Session, Value, Value) {
     let code = format!(
         r#"fn opening() {{
         let control=slider(value:0,min:0,max:1);
@@ -618,11 +613,11 @@ fn prepared(followers: usize) -> (SessionVm, Value, Value) {
         {{control:control,followers:followers}}
     }}"#
     );
-    let (mut session, mut vm) = setup(&code, Context::Ordinary);
+    let mut vm = setup(&code, Context::Ordinary);
     loop {
-        match next(&mut vm, &mut session) {
+        match next(&mut vm) {
             RunOutcome::HostCall(ticket) => {
-                vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(4096))
+                vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(4096))
                     .unwrap();
             }
             RunOutcome::Returned(id) => {

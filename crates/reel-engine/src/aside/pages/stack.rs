@@ -1,14 +1,8 @@
 //! Page tasks share the ordinary result and cancellation machinery.
 use super::*;
 
-impl SessionVm {
-    fn page_task(
-        &mut self,
-        session: &mut Session,
-        root: Value,
-        e: Value,
-        retry: bool,
-    ) -> Result<Value, AdapterError> {
+impl Session {
+    fn page_task(&mut self, root: Value, e: Value, retry: bool) -> Result<Value, AdapterError> {
         let task = get(self.vm.heap(), e, E::Task)?;
         if task.tag() != ValueTag::Null
             && (get(self.vm.heap(), e, E::Node)?.tag() != ValueTag::Null
@@ -26,7 +20,7 @@ impl SessionVm {
         let closure = self.vm.bind_native(request, function)?;
         self.scheduler.start_callback(
             &mut self.vm,
-            session,
+            &mut self.reading,
             CallbackTarget::Result(task),
             closure,
             &[],
@@ -37,7 +31,6 @@ impl SessionVm {
     }
     pub(super) fn page_operation(
         &mut self,
-        session: &mut Session,
         t: HostTicket,
         method: StackMethod,
     ) -> Result<(), AdapterError> {
@@ -53,8 +46,8 @@ impl SessionVm {
         let node = get(self.vm.heap(), e, E::Node)?;
         let response = match method {
             StackMethod::Get => node,
-            StackMethod::Ensure => self.page_task(session, root, e, true)?,
-            StackMethod::Select => self.select_page(session, root, s, e, key)?,
+            StackMethod::Ensure => self.page_task(root, e, true)?,
+            StackMethod::Select => self.select_page(root, s, e, key)?,
             StackMethod::Evict => {
                 if keys::compare(self.vm.heap(), field(self.vm.heap(), root, 0)?, key)?.is_eq() {
                     let message = self
@@ -83,7 +76,6 @@ impl SessionVm {
 
     fn select_page(
         &mut self,
-        session: &mut Session,
         root: Value,
         s: Value,
         e: Value,
@@ -106,7 +98,7 @@ impl SessionVm {
                 .unwrap()
                 .wrapping_add(1),
         );
-        let producer = self.page_task(session, root, e, true)?;
+        let producer = self.page_task(root, e, true)?;
         let task = self.results.create_task(&mut self.vm, root)?;
         let request = self
             .vm
@@ -115,7 +107,7 @@ impl SessionVm {
         let closure = self.vm.bind_native(request, commit)?;
         self.scheduler.start_callback(
             &mut self.vm,
-            session,
+            &mut self.reading,
             CallbackTarget::Result(task),
             closure,
             &[],
@@ -214,7 +206,6 @@ impl SessionVm {
     }
     pub(super) fn pages_watch(
         &mut self,
-        session: &mut Session,
         t: HostTicket,
         output: Value,
         s: Value,
@@ -224,7 +215,7 @@ impl SessionVm {
         let mut ready = true;
         if selected.tag() != ValueTag::Null {
             self.vm.heap_mut().observe_read(selected, None)?;
-            let task = self.page_task(session, root, selected, false)?;
+            let task = self.page_task(root, selected, false)?;
             self.vm.heap_mut().observe_read(task, Some(0))?;
             ready = !field(self.vm.heap(), task, 0)?.as_bool().unwrap();
             if ready && get(self.vm.heap(), selected, E::Node)?.tag() == ValueTag::Null {

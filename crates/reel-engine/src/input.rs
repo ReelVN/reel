@@ -1,10 +1,10 @@
-//! Session input sequencing and interaction completion.
+//! Reading input sequencing and interaction completion.
 use super::{
     ChoiceOption, CompletionOutcome, InputAction, InputEvent, InputOutcome, InputRejection,
-    InputSequence, Interaction, InteractionId, OwnerHandle, Session, SessionStatus,
+    InputSequence, Interaction, InteractionId, OwnerHandle, Reading, SessionStatus,
 };
 
-impl Session {
+impl Reading {
     /// Process each live same-session sequence at most once, even if its action is
     /// stale or invalid. Foreign/dead sources do not change the high-water mark.
     pub fn handle_input(&mut self, event: InputEvent) -> Result<InputOutcome, InputRejection> {
@@ -12,7 +12,7 @@ impl Session {
         self.apply_sequenced_input(event.sequence, event.action, true)
     }
 
-    /// Dispatch one new local action, assigning its sequence from this Session's
+    /// Dispatch one new local action, assigning its sequence from this Reading's
     /// shared watermark under the same exclusive borrow as processing the event.
     /// This follows every prior live-source event, including stale/invalid actions
     /// submitted through `handle_input`; UI attachment or replacement never resets
@@ -40,7 +40,7 @@ impl Session {
         self.apply_sequenced_input(sequence, action, false)
     }
 
-    /// The projection has checked the opaque row identity. Session admission
+    /// The projection has checked the opaque row identity. Reading admission
     /// still owns the source, sequence, pause and interaction checks.
     pub(crate) fn select_projected_choice(
         &mut self,

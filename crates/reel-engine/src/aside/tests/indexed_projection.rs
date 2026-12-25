@@ -2,7 +2,7 @@ use super::*;
 use aside_vm::PropertyId;
 use reel_ui::stage::effect::EffectValue;
 
-fn property(vm: &SessionVm, id: reel_ui::stage::NodeId, field: stage::NodeProperty) -> PropertyId {
+fn property(vm: &Session, id: reel_ui::stage::NodeId, field: stage::NodeProperty) -> PropertyId {
     let host = vm.stage.value(vm.vm.heap(), id).unwrap();
     PropertyId {
         host,
@@ -18,8 +18,8 @@ fn unrelated_writes_and_single_node_changes_preserve_projection_locality() {
         stage.replace(root);
         narrator("ready");
     }"#;
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, false);
     let root = vm.stage().root().unwrap();
     let child = vm.stage().node(root).unwrap().children[17];
     let x = property(&vm, child, stage::NodeProperty::X);
@@ -32,14 +32,14 @@ fn unrelated_writes_and_single_node_changes_preserve_projection_locality() {
             .unwrap();
     }
     assert!(vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
-    vm.sync_stage(&session).unwrap();
+    vm.sync_stage().unwrap();
     assert_eq!(vm.stage.projection_visits, visits);
     vm.vm
         .heap_mut()
         .write_host_property(x, Value::int(91), true)
         .unwrap();
     assert!(!vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
-    vm.sync_stage(&session).unwrap();
+    vm.sync_stage().unwrap();
     assert_eq!(vm.stage.projection_visits - visits, 1);
     assert_eq!(vm.stage().node(child).unwrap().props.x, 91.);
     assert!(vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
@@ -51,11 +51,11 @@ fn unrelated_writes_and_single_node_changes_preserve_projection_locality() {
             .unwrap();
     }
     assert!(!vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
-    vm.sync_stage(&session).unwrap();
+    vm.sync_stage().unwrap();
     assert_eq!(vm.stage.projection_visits - visits, 65);
     assert_eq!(vm.stage().node(child).unwrap().props.x, 512.);
     collect(&mut vm);
-    vm.sync_stage(&session).unwrap();
+    vm.sync_stage().unwrap();
     assert!(vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
 }
 
@@ -75,8 +75,8 @@ fn detached_roots_are_checked_at_the_collection_cutoff() {
         narrator("settled");
         if retained[1].x != 1 { throw "detached root lost"; }
     }"#;
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, false);
     let first = vm.stage().detached_roots().next().unwrap();
     assert_eq!(vm.stage().detached_roots().len(), 128);
     let x = property(&vm, vm.stage().root().unwrap(), stage::NodeProperty::X);
@@ -86,18 +86,18 @@ fn detached_roots_are_checked_at_the_collection_cutoff() {
             .heap_mut()
             .write_host_property(x, Value::int(frame), true)
             .unwrap();
-        vm.sync_stage(&session).unwrap();
+        vm.sync_stage().unwrap();
     }
     assert_eq!(vm.stage.detached_root_checks, checks);
 
-    let interaction = session.view().interaction.unwrap().id();
+    let interaction = vm.reading.view().interaction.unwrap().id();
     for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(interaction))
+        vm.reading
+            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(interaction))
             .unwrap();
     }
-    vm.sync_reading(&session).unwrap();
-    models::drive(&mut vm, &mut session, false);
+    vm.sync_reading().unwrap();
+    models::drive(&mut vm, false);
     let abandoned = vm.stage().detached_roots().next_back().unwrap();
     let abandoned_child = vm.stage().node(abandoned).unwrap().children[0];
     assert!(vm.stage().node(first).is_none());
@@ -113,14 +113,14 @@ fn detached_roots_are_checked_at_the_collection_cutoff() {
         .heap_mut()
         .write_host_property(x, Value::int(513), true)
         .unwrap();
-    vm.sync_stage(&session).unwrap();
+    vm.sync_stage().unwrap();
     assert!(vm.stage().node(abandoned).is_some());
     assert_eq!(vm.stage.detached_root_checks, checks);
     while vm.vm.heap().phase() == aside_vm::GcPhase::Mark {
         vm.gc_step(step).unwrap();
     }
     assert_ne!(vm.vm.heap().phase(), aside_vm::GcPhase::Idle);
-    vm.sync_stage(&session).unwrap();
+    vm.sync_stage().unwrap();
     assert!(vm.stage().node(abandoned).is_none());
     assert!(vm.stage().node(abandoned_child).is_none());
     assert_eq!(vm.stage().detached_roots().len(), 127);
@@ -128,7 +128,7 @@ fn detached_roots_are_checked_at_the_collection_cutoff() {
     while vm.vm.heap().phase() != aside_vm::GcPhase::Idle {
         vm.gc_step(step).unwrap();
     }
-    vm.sync_stage(&session).unwrap();
+    vm.sync_stage().unwrap();
     assert_eq!(vm.stage.detached_root_checks - checks, 128);
 }
 
@@ -142,8 +142,8 @@ fn opening() {
     stage.replace(stack(effect: paint) { stack(effect: paint); stack(); });
     narrator("ready");
 }"#;
-    let (mut session, mut vm) = models::prepared(code, true);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(code, true);
+    models::drive(&mut vm, false);
     let root = vm.stage().root().unwrap();
     let child = vm.stage().node(root).unwrap().children[0];
     let field = property(&vm, root, stage::NodeProperty::Effect);
@@ -164,7 +164,7 @@ fn opening() {
             .unwrap();
     }
     assert!(!vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
-    vm.sync_stage(&session).unwrap();
+    vm.sync_stage().unwrap();
     assert_eq!(vm.stage.projection_visits - visits, 2);
     for id in [root, child] {
         assert_eq!(

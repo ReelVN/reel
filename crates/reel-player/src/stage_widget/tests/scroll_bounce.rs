@@ -3,7 +3,7 @@ use reel_ui::{core::WindowEvent, widgets::ScrollOverscroll};
 use std::time::Duration;
 
 fn touch(f: &mut Fixture, point: (f64, f64), pressed: Option<bool>) -> Vec<NodeEvent> {
-    f.ui.handle_pointer(
+    f.ui.route_pointer(
         &mut f.bridge,
         super::cursor::pointer(PointerType::Touch, point, pressed),
     )
@@ -91,7 +91,7 @@ fn a_scroll_converted_to_a_stack_keeps_its_children_and_releases_the_drag() {
     let before = f.layouts();
     let down = super::cursor::pointer(PointerType::Touch, (20., 20.), Some(true));
     let contact = pointer_info(&down);
-    f.ui.handle_pointer(&mut f.bridge, down).unwrap();
+    f.ui.route_pointer(&mut f.bridge, down).unwrap();
     touch(&mut f, (20., 5.), None);
     assert_eq!(
         f.bridge.root().pointer_capture_for(contact),

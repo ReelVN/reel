@@ -1,9 +1,5 @@
-//! Sessions, reading contexts, interactions, history and author activities.
-//!
-//! [`Session`] owns dialogue admission, choice keys, input permissions and
-//! completion records. The [`aside`] adapter binds this state to VM tasks,
-//! rooted waits and the shared stage. Completion delivery validates the session,
-//! epoch, live owner and actual wait; owner reuse follows completed retirement.
+//! One engine run owns its script tasks, reading contexts, scopes and stage.
+pub use aside::Session;
 
 use std::collections::HashSet;
 
@@ -183,17 +179,11 @@ pub enum InputRejection {
     UnknownChoice,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum CancellationReason {
-    OwnerRevoked,
-    SessionCancelled,
-}
-
 #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, Clone)]
 pub enum CompletionOutcome {
     Advanced,
     Selected(String),
-    Cancelled(CancellationReason),
+    Cancelled,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -258,12 +248,6 @@ pub enum SessionError {
     DuplicateChoiceKey,
     AllocationFailed,
     IdentityExhausted,
-    OwnerUnknown,
-    OwnerNotRevoked,
-    PeerOwnerRequirementsMissing,
-    RetirementCursorRegression,
-    RetirementCursorOutOfRange,
-    RetirementBudgetExceeded,
 }
 
 impl std::fmt::Display for SessionError {
@@ -282,96 +266,12 @@ impl std::fmt::Display for InputRejection {
 
 impl std::error::Error for InputRejection {}
 
-/// Conservative backing-storage estimate, not OS resident memory or allocator
-/// overhead. Includes dialogue, history and the pending selected-key buffer;
-/// shared text is counted per retained reference. Excludes Arc headers, the
-/// in-struct `Session` and a completion already moved to its caller.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StorageUsage {
-    pub allocated_capacity_bytes: usize,
-    pub reserved_owner_slots: usize,
-    pub reserved_history_slots: usize,
-    pub active_grapheme_boundary_slots: usize,
-    pub retained_history_text_bytes: usize,
-    /// One retirement record is reserved inside every owner storage slot.
-    pub reserved_retirement_records: usize,
-    pub pending_owner_retirements: usize,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum OwnerLifecycle {
-    Live,
-    Revoked,
-    Retired,
-}
-
-/// Obligations declared by a future real cleanup coordinator before revocation.
-/// `root_slots_end` freezes the single-root slot upper bound, not a root count
-/// or a claim that roots have been released. A scanned empty slot still advances
-/// the cursor and consumes work. Host-owned non-task root ranges are a separate
-/// obligation: the real coordinator must use its own bounded range-release
-/// cursor and keep `external_resources_pending` set until those ranges and all
-/// other external resources are released. This host does not allocate VM roots.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct OwnerRetirementRequirements {
-    pub root_slots_end: usize,
-    pub tasks_pending: bool,
-    pub external_resources_pending: bool,
-}
-
-/// Rust lifecycle bookkeeping only. These fields do not prove VM task stopping,
-/// GC, root release or device/resource cleanup; the real adapter reports them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct OwnerRetirementView {
-    pub root_cursor: usize,
-    pub root_slots_end: usize,
-    pub tasks_pending: bool,
-    pub external_resources_pending: bool,
-}
-
-#[derive(Debug, serde::Serialize, serde::Deserialize, Clone)]
-struct OwnerEntry {
-    handle: OwnerHandle,
-    lifecycle: OwnerLifecycle,
-    retirement: Option<OwnerRetirementView>,
-}
-
-impl OwnerEntry {
-    fn revoke(&mut self, requirements: OwnerRetirementRequirements) {
-        debug_assert_eq!(self.lifecycle, OwnerLifecycle::Live);
-        self.lifecycle = OwnerLifecycle::Revoked;
-        self.retirement = Some(OwnerRetirementView {
-            root_cursor: 0,
-            root_slots_end: requirements.root_slots_end,
-            tasks_pending: requirements.tasks_pending,
-            external_resources_pending: requirements.external_resources_pending,
-        });
-        self.retire_if_complete();
-    }
-
-    fn retire_if_complete(&mut self) {
-        if self.retirement.is_some_and(|record| {
-            record.root_cursor == record.root_slots_end
-                && !record.tasks_pending
-                && !record.external_resources_pending
-        }) {
-            debug_assert_ne!(self.lifecycle, OwnerLifecycle::Live);
-            self.lifecycle = OwnerLifecycle::Retired;
-        }
-    }
-}
-
-/// Runtime story session managing reading contexts, interactions, and saved state.
-///
-/// Suspended parent contexts keep their own state. Each interaction prepares its
-/// data and grapheme boundaries before publication and moves its completion into
-/// an inline slot that must be claimed before the next interaction begins.
-#[derive(Debug, serde::Serialize, serde::Deserialize, Clone)]
-pub struct Session {
+/// Reading contexts, input permissions and the pending interaction of one run.
+#[derive(Debug)]
+pub struct Reading {
     identity: SessionIdentity,
     status: SessionStatus,
-    owners: Vec<OwnerEntry>,
-    #[serde(skip)]
+    owners: Vec<OwnerHandle>,
     owner_revocation_revision: u64,
     next_owner: Option<u64>,
     next_interaction: Option<u64>,
@@ -381,13 +281,11 @@ pub struct Session {
     next_reading: Option<u64>,
     parked_readings: Vec<reading::ParkedReading>,
     auto_delay: std::time::Duration,
-    #[serde(skip)]
     read_progress: ReadProgress,
-    #[serde(skip)]
     history_limits: HistoryLimits,
 }
 
-impl Session {
+impl Reading {
     /// Construct a new identity namespace. The runtime must assign a fresh
     /// `(SessionId, Epoch)` pair when replacing or restarting a session; reusing
     /// that pair would deliberately make the old scoped identities equivalent.
@@ -406,11 +304,7 @@ impl Session {
             id: OwnerId(1),
         };
         let mut owners = reserved_vec(1)?;
-        owners.push(OwnerEntry {
-            handle: root_owner,
-            lifecycle: OwnerLifecycle::Live,
-            retirement: None,
-        });
+        owners.push(root_owner);
         Ok(Self {
             identity,
             status: SessionStatus::Running,
@@ -433,8 +327,7 @@ impl Session {
         self.identity
     }
 
-    /// Runtime version of owner permission revocation. Restoring a session
-    /// starts a new version sequence; lifetime observers must rebuild checks.
+    /// Changes when a UI owner loses permission.
     pub fn owner_revocation_revision(&self) -> u64 {
         self.owner_revocation_revision
     }
@@ -522,79 +415,6 @@ impl Session {
 
     pub fn pause_reading(&mut self, paused: bool) {
         self.reading_data.control.pause(paused);
-    }
-
-    /// Inspect allocated backing capacity outside the input/render hot path.
-    pub fn storage_usage(&self) -> StorageUsage {
-        let mut bytes = vector_capacity_bytes(&self.owners)
-            + vector_capacity_bytes(&self.parked_readings)
-            + self.read_progress.storage_bytes();
-        let mut history_text_bytes = 0;
-        let mut active_grapheme_boundary_slots = 0;
-        let mut reserved_history_slots = 0;
-        for data in
-            std::iter::once(&self.reading_data).chain(self.parked_readings.iter().map(|p| &p.data))
-        {
-            bytes += data.history.retained_bytes();
-            reserved_history_slots += data.history.capacity();
-            for history in data.history.iter() {
-                history_text_bytes += history.page_locale.len();
-                for line in &history.lines {
-                    history_text_bytes += line.speaker_id.as_ref().map_or(0, String::len)
-                        + line.speaker_name.len()
-                        + line.content.id.len()
-                        + line.content.fallback.len();
-                }
-            }
-            match &data.active {
-                Some(Interaction::Dialogue(dialogue)) => {
-                    bytes += vector_capacity_bytes(&dialogue.lines)
-                        + vector_capacity_bytes(&dialogue.current_line_ids)
-                        + vector_capacity_bytes(&dialogue.pending_read_ids)
-                        + dialogue
-                            .pending_read_ids
-                            .iter()
-                            .map(String::capacity)
-                            .sum::<usize>()
-                        + dialogue.page_locale.capacity();
-                    for line in &dialogue.lines {
-                        bytes += line.speaker_id.as_ref().map_or(0, String::capacity)
-                            + line.speaker_name.capacity()
-                            + line.content.id.capacity()
-                            + line.content.fallback.storage_bytes()
-                            + line.grapheme_boundaries.len() * size_of::<usize>();
-                        active_grapheme_boundary_slots += line.grapheme_boundaries.len();
-                    }
-                }
-                Some(Interaction::Choice(choice)) => {
-                    bytes += vector_capacity_bytes(&choice.options);
-                    for option in &choice.options {
-                        bytes += option.id.key.capacity() + option.label.capacity();
-                    }
-                }
-                None => {}
-            }
-            if let Some(Completion {
-                outcome: CompletionOutcome::Selected(key),
-                ..
-            }) = &data.completion
-            {
-                bytes += key.capacity();
-            }
-        }
-        StorageUsage {
-            allocated_capacity_bytes: bytes,
-            reserved_owner_slots: self.owners.capacity(),
-            reserved_history_slots,
-            active_grapheme_boundary_slots,
-            retained_history_text_bytes: history_text_bytes,
-            reserved_retirement_records: self.owners.capacity(),
-            pending_owner_retirements: self
-                .owners
-                .iter()
-                .filter(|entry| entry.lifecycle == OwnerLifecycle::Revoked)
-                .count(),
-        }
     }
 
     pub fn view(&self) -> SessionView<'_> {
@@ -927,40 +747,6 @@ impl Session {
         self.reading_data.completion.take()
     }
 
-    /// End a successfully idle pure-Rust session after its result was claimed.
-    /// This zero-obligation shortcut asserts all still-live owners have no
-    /// external cleanup. Previously declared revoked records remain pending.
-    pub fn end(&mut self) -> Result<(), SessionError> {
-        self.ensure_running()?;
-        if self.reading_data.active.as_ref().is_some_and(|active| {
-            !matches!(active,
-            Interaction::Dialogue(d) if d.open && !d.awaiting_advance)
-        }) {
-            return Err(SessionError::InteractionActive);
-        }
-        if self.reading_data.completion.is_some() {
-            return Err(SessionError::CompletionPending);
-        }
-        self.status = SessionStatus::Ended;
-        self.reading_data.active = None;
-        self.retire_live_owners_without_obligations();
-        Ok(())
-    }
-
-    /// Pure-Rust zero-obligation session shortcut. This asserts that still-live
-    /// owners have no executor tasks, host roots or external resources; pending
-    /// records already declared for revoked owners are never overwritten.
-    /// Cancellation is idempotent and preserves already-written history.
-    pub fn cancel(&mut self) -> bool {
-        if self.status != SessionStatus::Running {
-            return false;
-        }
-        self.status = SessionStatus::Cancelled;
-        self.retire_live_owners_without_obligations();
-        self.cancel_interaction(CancellationReason::SessionCancelled);
-        true
-    }
-
     fn ensure_running(&self) -> Result<(), SessionError> {
         if self.status == SessionStatus::Running {
             Ok(())
@@ -1045,13 +831,13 @@ impl Session {
         });
     }
 
-    fn cancel_interaction(&mut self, reason: CancellationReason) {
+    fn cancel_interaction(&mut self) {
         if let Some(interaction) = self.reading_data.active.take() {
             debug_assert!(self.reading_data.completion.is_none());
             self.reading_data.completion = Some(Completion {
                 interaction_id: interaction.id(),
                 owner: self.root_owner(),
-                outcome: CompletionOutcome::Cancelled(reason),
+                outcome: CompletionOutcome::Cancelled,
                 delivery: CompletionDelivery::CleanupOnly,
             });
         } else if let Some(completion) = &mut self.reading_data.completion {
@@ -1091,17 +877,13 @@ fn copy_content(line: &DialogueLineInput<'_>) -> Result<TextContent, SessionErro
     })
 }
 
-fn vector_capacity_bytes<T>(data: &Vec<T>) -> usize {
-    data.capacity() * std::mem::size_of::<T>()
-}
-
 #[cfg(test)]
 mod identity_tests {
     use super::*;
 
     #[test]
     fn interaction_generation_exhaustion_never_wraps_or_changes_history() {
-        let mut session = Session::new(SessionId(1), Epoch(1)).unwrap();
+        let mut session = Reading::new(SessionId(1), Epoch(1)).unwrap();
         let root = session.root_owner();
         session.next_interaction = Some(u64::MAX);
         let id = session.begin_say(root, &[], "en", true).unwrap();
@@ -1114,26 +896,22 @@ mod identity_tests {
             })
             .unwrap();
         session.take_completion().unwrap();
-        let before = session.storage_usage();
         assert_eq!(
             session.begin_say(root, &[], "en", true),
             Err(SessionError::IdentityExhausted)
         );
-        assert_eq!(session.storage_usage(), before);
         assert_eq!(session.view().history.len(), 1);
         assert!(session.view().interaction.is_none());
     }
 
     #[test]
     fn owner_generation_exhaustion_does_not_reuse_a_retired_id() {
-        let mut session = Session::new(SessionId(1), Epoch(1)).unwrap();
+        let mut session = Reading::new(SessionId(1), Epoch(1)).unwrap();
         session.next_owner = Some(u64::MAX);
         let last = session.create_owner().unwrap();
         assert_eq!(last.owner_id(), OwnerId(u64::MAX));
         session.revoke_owner(last).unwrap();
-        let before = session.storage_usage();
         assert_eq!(session.create_owner(), Err(SessionError::IdentityExhausted));
-        assert_eq!(session.storage_usage(), before);
         assert!(!session.is_owner_live(last));
     }
 }

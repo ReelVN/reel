@@ -1,10 +1,11 @@
 //! Source and ASB use the same real activity clock, stage and frame pipeline.
+use reel_engine::aside::{Step};
 use reel_core::{
     budget::{BudgetCategory, BudgetPool, QueueLimits},
     identity::{FrameId, SurfaceEpoch},
 };
-use reel_engine::aside::{RunOutcome, SliceBudget, source::CompiledStory};
-use reel_player::aside_session::StoryProgress;
+use reel_engine::aside::{SliceBudget, source::CompiledStory};
+use reel_player::session::Progress;
 use reel_ui::{
     bridge::{NoticeResult, PresentationNotice, PresentationOutcome},
     frame::{FrameDraw, FrameOp},
@@ -25,14 +26,17 @@ const SOURCE: &str = r##"fn main() {
 fn frames(story: CompiledStory, canvas: Option<[u32; 2]>) -> Vec<[f64; 6]> {
     let mut driver = support::session_ui(story);
     for _ in 0..10000 {
-        match driver.tick(SliceBudget::default(), 256, || 0).unwrap() {
-            StoryProgress::Vm(RunOutcome::Waiting(_)) => break,
-            StoryProgress::Faulted(_) => panic!("{:?}", driver.fault().unwrap()),
-            StoryProgress::HostFailed(_) => panic!("{:?}", driver.host_failure()),
+        match driver
+            .run_script(SliceBudget::default(), 256, || 0)
+            .unwrap()
+        {
+            Progress::Waiting => break,
+            Progress::Faulted(_) => panic!("{:?}", driver.session.fault().unwrap()),
+
             _ => {}
         }
     }
-    assert!(driver.activities_need_time());
+    assert!(driver.session.activities_need_time());
     let (mut bridge, root_id) = support::bridge_with_options(&driver, None, canvas);
     let pool = BudgetPool::new(
         BudgetCategory::CpuOutput,
@@ -45,7 +49,19 @@ fn frames(story: CompiledStory, canvas: Option<[u32; 2]>) -> Vec<[f64; 6]> {
     for second in 0..=2 {
         let mut woke = false;
         loop {
-            let progress = driver.advance_time(second as f64, 8).unwrap();
+            let Progress::Time(progress) = driver
+                .session
+                .step(
+                    Step::Time {
+                        seconds: second as f64,
+                        work: 8,
+                    },
+                    || 0,
+                )
+                .unwrap()
+            else {
+                panic!("expected active time sample")
+            };
             assert!(progress.work <= 8);
             woke |= progress.woke;
             if !progress.pending {
@@ -91,12 +107,14 @@ fn frames(story: CompiledStory, canvas: Option<[u32; 2]>) -> Vec<[f64; 6]> {
             )),
             NoticeResult::Accepted
         );
-        driver.presented(&bridge, &receipt).unwrap();
+        driver.presented_frame(&bridge, &receipt, None, 0).unwrap();
     }
     for _ in 0..10000 {
         if matches!(
-            driver.tick(SliceBudget::default(), 256, || 0).unwrap(),
-            StoryProgress::Finished
+            driver
+                .run_script(SliceBudget::default(), 256, || 0)
+                .unwrap(),
+            Progress::Finished
         ) {
             return transforms;
         }
@@ -185,64 +203,64 @@ mod author_transitions {
                 .record(&mut bridge, root, FrameId(1))
                 .unwrap()
                 .unwrap();
-            driver.presented(&bridge, &receipt).unwrap();
+            driver.presented_frame(&bridge, &receipt, None, 0).unwrap();
             settle(&mut driver);
-            assert_eq!(driver.adapter().game_settings().title, "before");
+            assert_eq!(driver.session.game_settings().title, "before");
             bridge.resolve(PresentationNotice::new(
                 recording.key(),
                 SurfaceEpoch(1),
                 PresentationOutcome::Skipped,
             ));
-            driver.presented(&bridge, &receipt).unwrap();
+            driver.presented_frame(&bridge, &receipt, None, 0).unwrap();
             settle(&mut driver);
-            assert_eq!(driver.adapter().game_settings().title, "before");
+            assert_eq!(driver.session.game_settings().title, "before");
             let mut frame = 1;
             for _ in 0..30 {
                 frame += 1;
                 present(&mut driver, &mut bridge, root, frame);
                 settle(&mut driver);
                 if driver
-                    .adapter()
+                    .session
                     .transition_views()
                     .any(|view| view.phase() == TransitionPhase::Playing)
                 {
                     break;
                 }
             }
-            assert_eq!(driver.adapter().game_settings().title, "changing");
+            assert_eq!(driver.session.game_settings().title, "changing");
             assert!(
                 driver
-                    .adapter()
+                    .session
                     .transition_views()
                     .any(|view| view.phase() == TransitionPhase::Playing)
             );
             click_at(&mut driver, &mut bridge, 50., 30.);
-            assert_eq!(driver.adapter().game_settings().title, "changing");
+            assert_eq!(driver.session.game_settings().title, "changing");
             click_at(&mut driver, &mut bridge, 250., 30.);
-            assert_eq!(driver.adapter().game_settings().title, "outside");
+            assert_eq!(driver.session.game_settings().title, "outside");
             assert!(
                 driver
-                    .adapter()
+                    .session
                     .stage()
                     .nodes()
                     .all(|node| node.props.enabled)
             );
-            while driver.advance_time(1., 64).unwrap().pending {}
+            support::sample(&mut driver, 1., 64);
             settle(&mut driver);
             assert_eq!(
-                driver.adapter().game_settings().title,
+                driver.session.game_settings().title,
                 "outside",
                 "time alone finished a transition"
             );
             frame += 1;
             present(&mut driver, &mut bridge, root, frame);
             settle(&mut driver);
-            assert_eq!(driver.adapter().game_settings().title, "completed");
+            assert_eq!(driver.session.game_settings().title, "completed");
             frame += 1;
             present(&mut driver, &mut bridge, root, frame);
             click_at(&mut driver, &mut bridge, 50., 30.);
-            assert_eq!(driver.adapter().game_settings().title, "inside");
-            driver.cancel().unwrap();
+            assert_eq!(driver.session.game_settings().title, "inside");
+            driver.close().unwrap();
         }
     }
 }
@@ -250,7 +268,7 @@ mod author_transitions {
 mod author_scopes {
     //! The creator example starts and retires one effect through presented UI input.
     use super::support;
-    use reel_player::aside_session::AsideSessionUi;
+    use reel_player::session::Game;
     use reel_ui::{input::GamepadButton, stage::NodeKind};
     use support::*;
 
@@ -267,19 +285,19 @@ mod author_scopes {
             gamepad_press(&mut driver, &mut bridge, GamepadButton::South);
             present(&mut driver, &mut bridge, root, 2);
             settle(&mut driver);
-            while driver.advance_time(0.21, 16).unwrap().pending {}
+            support::sample(&mut driver, 0.21, 16);
             settle(&mut driver);
             assert!(
                 driver
-                    .adapter()
+                    .session
                     .stage()
                     .nodes()
                     .any(|n| n.kind == NodeKind::Text("Scope ticks: 1".into()))
             );
-            assert!(driver.activities_need_time());
+            assert!(driver.session.activities_need_time());
             assert!(
                 driver
-                    .adapter()
+                    .session
                     .stage()
                     .nodes()
                     .any(|n| n.kind == NodeKind::Text("Scoped effect is running".into()))
@@ -288,16 +306,16 @@ mod author_scopes {
             gamepad_press(&mut driver, &mut bridge, GamepadButton::DpadRight);
             gamepad_press(&mut driver, &mut bridge, GamepadButton::South);
             settle(&mut driver);
-            assert!(!driver.activities_need_time());
+            assert!(!driver.session.activities_need_time());
             assert!(
                 !driver
-                    .adapter()
+                    .session
                     .stage()
                     .nodes()
                     .any(|n| n.kind == NodeKind::Text("Scoped effect is running".into()))
             );
             let panel = driver
-                .adapter()
+                .session
                 .stage()
                 .nodes()
                 .find(|n| n.props.width == Some(220.))
@@ -306,16 +324,16 @@ mod author_scopes {
                 panel.props.opacity, 0.6,
                 "Stop exposes the latest read-only derived base value"
             );
-            while driver.advance_time(2., 16).unwrap().pending {}
+            support::sample(&mut driver, 2., 16);
             settle(&mut driver);
             assert!(
                 driver
-                    .adapter()
+                    .session
                     .stage()
                     .nodes()
                     .any(|n| n.kind == NodeKind::Text("Scope ticks: 1".into()))
             );
-            driver.cancel().unwrap();
+            driver.close().unwrap();
         }
     }
 
@@ -327,12 +345,12 @@ mod author_scopes {
         ) {
             let mut driver = support::settled_ui(story);
             let (mut bridge, root) = bridge(&driver);
-            while driver.advance_time(1., 64).unwrap().pending {}
+            support::sample(&mut driver, 1., 64);
             settle(&mut driver);
             present(&mut driver, &mut bridge, root, 1);
-            let position = |driver: &AsideSessionUi| {
+            let position = |driver: &Game| {
                 let panel = driver
-                    .adapter()
+                    .session
                     .stage()
                     .nodes()
                     .find(|n| {
@@ -345,7 +363,7 @@ mod author_scopes {
             assert_eq!(position(&driver), (120., 100.));
             click_at(&mut driver, &mut bridge, 60., 40.);
             assert_eq!(position(&driver), (120., 97.));
-            while driver.advance_time(1.025, 64).unwrap().pending {}
+            support::sample(&mut driver, 1.025, 64);
             settle(&mut driver);
             let (x, y) = position(&driver);
             assert!((x - 125.).abs() < 0.001);
@@ -354,23 +372,23 @@ mod author_scopes {
             click_at(&mut driver, &mut bridge, 180., 40.);
             assert!((position(&driver).0 - 122.).abs() < 0.001);
             assert_eq!(position(&driver).1, 100.);
-            assert!(driver.activities_need_time());
-            while driver.advance_time(2., 64).unwrap().pending {}
+            assert!(driver.session.activities_need_time());
+            support::sample(&mut driver, 2., 64);
             settle(&mut driver);
             present(&mut driver, &mut bridge, root, 3);
             click_at(&mut driver, &mut bridge, 60., 40.);
-            while driver.advance_time(2.8, 64).unwrap().pending {}
+            support::sample(&mut driver, 2.8, 64);
             settle(&mut driver);
             assert!((position(&driver).0 - 264.).abs() < 0.001);
             assert_eq!(position(&driver).1, 100.);
             assert!(
                 driver
-                    .adapter()
+                    .session
                     .stage()
                     .nodes()
                     .any(|n| n.kind == NodeKind::Text("Base movement continues".into()))
             );
-            driver.cancel().unwrap();
+            driver.close().unwrap();
         }
     }
 
@@ -400,9 +418,9 @@ mod author_scopes {
         for story in project_and_asb(source, "offset_geometry.aside") {
             let mut driver = support::settled_ui(story);
             let (mut bridge, root) = bridge(&driver);
-            let has = |driver: &AsideSessionUi, text: &str| {
+            let has = |driver: &Game, text: &str| {
                 driver
-                    .adapter()
+                    .session
                     .stage()
                     .nodes()
                     .any(|n| n.kind == NodeKind::Text(text.into()))
@@ -430,7 +448,7 @@ mod author_scopes {
             assert!(has(&driver, "hits:1"));
             click_at(&mut driver, &mut bridge, 40., 100.);
             assert!(has(&driver, "hits:2"));
-            driver.cancel().unwrap();
+            driver.close().unwrap();
         }
     }
 }

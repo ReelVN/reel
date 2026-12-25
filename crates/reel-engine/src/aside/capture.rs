@@ -1,7 +1,7 @@
 //! Frame capture requests. The host supplies pixels; the language owns no GPU handles.
 use super::budget::transfer_bytes;
 use super::queue::ChargedQueue;
-use super::{AdapterError, HostTicket, SessionVm, data, results};
+use super::{AdapterError, HostTicket, Session, data, results};
 use aside_vm::{Heap, RootKind, RootToken, Value, ValueTag, executor::Vm};
 use std::sync::Arc;
 
@@ -56,10 +56,10 @@ impl Captures {
     }
 }
 
-impl SessionVm {
+impl Session {
     /// Whether a capture is queued for the host to claim.
     pub fn has_capture_requests(&self) -> bool {
-        self.phase.active()
+        self.active()
             && self
                 .requests
                 .captures
@@ -113,7 +113,7 @@ impl SessionVm {
 
     /// Claim the oldest queued capture that still has a live owner.
     pub fn take_capture_request(&mut self) -> Result<Option<CaptureRequest>, AdapterError> {
-        if !self.phase.active() {
+        if !self.active() {
             return Ok(None);
         }
         self.maintain_capture_results(0)?;
@@ -145,7 +145,7 @@ impl SessionVm {
 
     /// Accept one response to a claimed capture. Stale, cancelled and duplicate
     /// responses return false without replacing a result already owned by the VM.
-    pub fn complete_capture_request(
+    pub(super) fn complete_capture_request(
         &mut self,
         id: CaptureId,
         result: Result<Vec<u8>, String>,

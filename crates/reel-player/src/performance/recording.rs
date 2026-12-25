@@ -1,5 +1,5 @@
 //! Bounded measurements collected in memory and emitted through the process output.
-use crate::story_runtime::StoryRuntime;
+use crate::session::Game;
 use reel_core::profile::{GeometryUploads, NAMES, Sample};
 use std::{
     collections::VecDeque,
@@ -60,7 +60,7 @@ static VM_SAMPLE: [AtomicU64; VM_NAMES.len()] = [const { AtomicU64::new(ABSENT) 
 
 /// The live thread requests one snapshot per second. The event loop otherwise
 /// reads only the memory ledger and this flag, without walking VM task frames.
-fn publish_vm(story: Option<&StoryRuntime>, _timing: bool) {
+fn publish_vm(story: Option<&Game>, _timing: bool) {
     if !VM_REQUESTED.swap(false, Ordering::Relaxed) {
         return;
     }
@@ -74,11 +74,11 @@ fn publish_vm(story: Option<&StoryRuntime>, _timing: bool) {
     VM_SEQUENCE.fetch_add(1, Ordering::Release);
 }
 
-fn vm_sample(story: Option<&StoryRuntime>) -> [u64; VM_NAMES.len()] {
+fn vm_sample(story: Option<&Game>) -> [u64; VM_NAMES.len()] {
     let Some(story) = story else {
         return [ABSENT; VM_NAMES.len()];
     };
-    let adapter = story.driver().adapter();
+    let adapter = &story.session;
     let vm = adapter.vm();
     let task = vm.task_id();
     let location = task.and_then(|task| vm.task_location(task).ok().flatten());
@@ -391,19 +391,13 @@ impl Recording {
     pub(crate) fn record(
         &mut self,
         started: Instant,
-        story: Option<&StoryRuntime>,
+        story: Option<&Game>,
         gpu: u64,
         title: &str,
     ) -> bool {
         let _observer = reel_core::profile::Scope::new(reel_core::profile::Phase::Observer);
         let vm = story.map_or(0, |story| {
-            story
-                .driver()
-                .adapter()
-                .vm()
-                .heap()
-                .budget_usage()
-                .charged_bytes()
+            story.session.vm().heap().budget_usage().charged_bytes()
         });
         VM_BYTES.store(vm, Ordering::Relaxed);
         GPU_BYTES.store(gpu, Ordering::Relaxed);
@@ -441,7 +435,7 @@ impl Recording {
         self.record_row(title, row, story)
     }
 
-    fn record_row(&mut self, title: &str, row: Row, story: Option<&StoryRuntime>) -> bool {
+    fn record_row(&mut self, title: &str, row: Row, story: Option<&Game>) -> bool {
         self.timeline.record(title, &row, story);
         self.frames.record(title, &row);
         self.total.add(row);

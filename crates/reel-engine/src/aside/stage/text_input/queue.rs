@@ -1,14 +1,12 @@
 //! Only unresolved editor work enters this charged, node-owned intent queue.
 use super::*;
-use crate::aside::{CallbackTarget, SessionVm};
+use crate::aside::{CallbackTarget, Session};
 use aside_vm::{HeapReservation, bytecode::Context, executor::TaskId};
 use reel_core::{
     budget::{BudgetCategory, BudgetPool, BudgetTicket, QueueLimits},
     result::{RejectCode, RejectReason},
 };
-use reel_ui::widgets::{
-    TextInputEditingLimits, TextInputIntent, TextInputReplay, TextInputReplayId,
-};
+use reel_ui::widgets::{TextInputEditingLimits, TextInputIntent, TextInputReplay, TextInputReplayId};
 use std::collections::VecDeque;
 
 const REPLAY_OVERHEAD: usize = size_of::<TextInputIntent>()
@@ -398,12 +396,11 @@ impl StageBinding {
     }
 }
 
-impl SessionVm {
+impl Session {
     /// Reserve before creating a task. Only the owner of a live task can consume
     /// an asynchronous replay, even if its widget has already acknowledged it.
     pub(in crate::aside) fn start_text_operation(
         &mut self,
-        session: &mut crate::Session,
         input: &NodeText,
         method: Value,
         arguments: &[Value],
@@ -416,7 +413,7 @@ impl SessionVm {
         }
         let task = self.scheduler.start_callback(
             &mut self.vm,
-            session,
+            &mut self.reading,
             CallbackTarget::Node(input.node),
             method,
             arguments,

@@ -17,7 +17,7 @@ fn callback_retirement_preserves_next_task_and_wait_order() {
             button("resume", on_click: || { gate.resolve(); log.value += "R"; });
         });
     }"#;
-    let click = |vm: &mut SessionVm, session: &mut Session, label: &str| {
+    let click = |vm: &mut Session, label: &str| {
         let id = vm
             .stage()
             .nodes()
@@ -28,9 +28,9 @@ fn callback_retirement_preserves_next_task_and_wait_order() {
                 _ => None,
             })
             .unwrap();
-        assert!(vm.click(session, id).unwrap());
+        assert!(vm.click(id).unwrap());
     };
-    let log = |vm: &SessionVm| {
+    let log = |vm: &Session| {
         vm.stage()
             .nodes()
             .find_map(|node| match &node.kind {
@@ -40,12 +40,12 @@ fn callback_retirement_preserves_next_task_and_wait_order() {
             .unwrap()
     };
 
-    let (mut session, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut session, false);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, false);
     for label in ["A", "B", "C"] {
-        click(&mut vm, &mut session, label);
+        click(&mut vm, label);
     }
-    drive(&mut vm, &mut session, false);
+    drive(&mut vm, false);
     assert_eq!(
         log(&vm),
         "ABC",
@@ -58,16 +58,16 @@ fn callback_retirement_preserves_next_task_and_wait_order() {
             .is_some_and(|wait| vm.vm.wait_is_pending(wait))
     );
     for label in ["A", "C"] {
-        click(&mut vm, &mut session, label);
+        click(&mut vm, label);
     }
-    drive(&mut vm, &mut session, false);
+    drive(&mut vm, false);
     assert_eq!(
         log(&vm),
         "ABCAC",
         "new callbacks retain order beside a suspended task"
     );
-    click(&mut vm, &mut session, "resume");
-    drive(&mut vm, &mut session, false);
+    click(&mut vm, "resume");
+    drive(&mut vm, false);
     assert_eq!(
         log(&vm),
         "ABCACRb",
@@ -75,9 +75,9 @@ fn callback_retirement_preserves_next_task_and_wait_order() {
     );
     assert!(vm.scheduler.callbacks().is_empty());
     for label in ["A", "C"] {
-        click(&mut vm, &mut session, label);
+        click(&mut vm, label);
     }
-    drive(&mut vm, &mut session, false);
+    drive(&mut vm, false);
     assert_eq!(
         log(&vm),
         "ABCACRbAC",
@@ -151,8 +151,8 @@ fn owned_script_tasks_share_results_faults_and_cancellation_from_source_and_asb(
         stage.replace(text("tasks completed"));
     }"#;
 
-    let (mut session, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut session, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     collect(&mut vm);
     assert!(
         vm.stage()
@@ -161,7 +161,7 @@ fn owned_script_tasks_share_results_faults_and_cancellation_from_source_and_asb(
     );
     assert!(vm.scheduler.callbacks().is_empty());
     assert!(!vm.has_runnable_tasks());
-    stage_driver::revoke_and_drain(&mut vm, &mut session, 1, SliceBudget::default());
+    stage_driver::revoke_and_drain(&mut vm, 1, SliceBudget::default());
 }
 
 #[test]
@@ -172,21 +172,16 @@ fn session_shutdown_releases_waiting_script_task_roots() {
         await started;
     }"#;
 
-    let (mut session, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut session, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     assert_eq!(vm.scheduler.callbacks().len(), 1);
-    vm.revoke(&mut session).unwrap();
+    vm.revoke(&mut None).unwrap();
     for _ in 0..100_000 {
         if !vm.cleanup_pending() {
             break;
         }
-        vm.cleanup_step(
-            &mut session,
-            1,
-            SessionBudget::Exact(SliceBudget::default()),
-            || 0,
-        )
-        .unwrap();
+        vm.cleanup_step(1, SessionBudget::Exact(SliceBudget::default()), || 0)
+            .unwrap();
     }
     assert!(!vm.cleanup_pending());
     assert!(vm.scheduler.callbacks().is_empty());
@@ -198,11 +193,11 @@ fn session_shutdown_releases_waiting_script_task_roots() {
 fn task_fault_keeps_original_source_as_a_cause_after_gc_and_await() {
     let code = "fn broken() { throw \"original failure\"; }\nfn opening() { let task = spawn(broken); await task; }";
 
-    let (mut session, mut vm) = prepared(code, false);
+    let mut vm = prepared(code, false);
     loop {
-        match next(&mut vm, &mut session) {
+        match next(&mut vm) {
             RunOutcome::HostCall(ticket) => {
-                vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))
+                vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(32))
                     .unwrap();
             }
             RunOutcome::Fault(delivery) => {
@@ -223,7 +218,7 @@ fn task_fault_keeps_original_source_as_a_cause_after_gc_and_await() {
                         .index()],
                     "broken"
                 );
-                vm.discard_delivery(&mut session).unwrap();
+                vm.discard_delivery().unwrap();
                 break;
             }
             _ => {}
@@ -247,17 +242,17 @@ fn completed_awaits_yield_to_other_tasks_even_on_a_slow_host() {
                     root.remove(); stage.replace(text("continued"));
                 }}"#
             );
-            let (mut session, mut vm) = prepared(&code, false);
+            let mut vm = prepared(&code, false);
             let main = vm.task().unwrap();
             let mut ready_awaits = 0;
             let mut finished = false;
             for step in 0..2000 {
                 // Each tiny VM/native slice costs a full 16 ms host frame.
                 // Short activities therefore finish before their await is entered.
-                vm.advance_time(&session, step as f64 * 0.016, 64).unwrap();
+                vm.advance_time(step as f64 * 0.016, 64).unwrap();
                 match vm
-                    .step(
-                        &mut session,
+                    .run_slice(
+                        &mut None,
                         SessionBudget::Exact(SliceBudget {
                             instructions,
                             ..Default::default()
@@ -267,7 +262,7 @@ fn completed_awaits_yield_to_other_tasks_even_on_a_slow_host() {
                     .unwrap()
                 {
                     SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                        vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(32))
+                        vm.dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(32))
                             .unwrap();
                         if ticket.task != main
                             && ticket.await_activation.is_some()
@@ -277,7 +272,7 @@ fn completed_awaits_yield_to_other_tasks_even_on_a_slow_host() {
                         }
                     }
                     SessionStep::Vm(RunOutcome::Returned(_)) => {
-                        vm.discard_delivery(&mut session).unwrap();
+                        vm.discard_delivery().unwrap();
                         finished = true;
                         break;
                     }
@@ -296,7 +291,7 @@ fn completed_awaits_yield_to_other_tasks_even_on_a_slow_host() {
                 ready_awaits > 0,
                 "exercise a completed await, not only a pending wait"
             );
-            drive(&mut vm, &mut session, false);
+            drive(&mut vm, false);
             assert!(
                 vm.stage()
                     .nodes()
@@ -322,8 +317,8 @@ fn ordinary_wait_capable_calls_and_budget_slices_keep_the_sync_segment() {
         stage.replace(text("atomic"));
     }"#;
 
-    let (mut session, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut session, false);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, false);
     assert!(
         vm.stage()
             .nodes()

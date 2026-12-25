@@ -215,7 +215,7 @@ pub(super) fn tab_group(
     )))
 }
 
-impl SessionVm {
+impl Session {
     fn begin_page_watch(
         &mut self,
         ticket: HostTicket,
@@ -252,7 +252,6 @@ impl SessionVm {
 
     pub(super) fn dispatch_pages(
         &mut self,
-        session: &mut Session,
         t: HostTicket,
         command: Command,
         budget: NativeBudget,
@@ -264,8 +263,8 @@ impl SessionVm {
             });
         }
         match command {
-            Command::Compose(shape) => return self.page_composition(session, t, shape, budget),
-            Command::Method(method) => self.page_operation(session, t, method)?,
+            Command::Compose(shape) => return self.page_composition(t, shape, budget),
+            Command::Method(method) => self.page_operation(t, method)?,
             Command::Produce => self.page_produce(t)?,
             Command::CommitSelection => self.commit_page_selection(t)?,
             Command::ObserveLabel => self.tab_label(t)?,
@@ -274,7 +273,6 @@ impl SessionVm {
     }
     fn page_composition(
         &mut self,
-        session: &mut Session,
         t: HostTicket,
         shape: stage::shape::Shape,
         budget: NativeBudget,
@@ -388,12 +386,11 @@ impl SessionVm {
                         if tab {
                             self.tabs_watch(t, output, s)?;
                         } else {
-                            self.pages_watch(session, t, output, s)?;
+                            self.pages_watch(t, output, s)?;
                         }
                     }
                     TAB_BUILD | TAB_BUILT => {
                         if let Err(error) = self.tabs_build(
-                            session,
                             t,
                             output,
                             s,

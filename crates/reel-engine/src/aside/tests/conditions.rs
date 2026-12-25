@@ -1,12 +1,12 @@
 use super::*;
 use reel_ui::stage::NodeKind;
 
-fn click(vm: &mut SessionVm, session: &mut Session, label: &str) {
+fn click(vm: &mut Session, label: &str) {
     let id = stage_driver::button(vm, label);
-    vm.click(session, id).unwrap();
-    models::drive(vm, session, false);
+    vm.click(id).unwrap();
+    models::drive(vm, false);
 }
-fn has_text(vm: &SessionVm, label: &str) -> bool {
+fn has_text(vm: &Session, label: &str) -> bool {
     vm.stage()
         .nodes()
         .any(|n| n.kind == NodeKind::Text(label.into()))
@@ -14,7 +14,7 @@ fn has_text(vm: &SessionVm, label: &str) -> bool {
 
 #[test]
 fn when_true_and_conditional_dependencies_resolve_without_input_consumption() {
-    let (mut session, mut vm) = models::prepared(
+    let mut vm = models::prepared(
         r#"fn opening(){
             let state=model({branch:false,a:false,b:false});
             stage.replace(column(){
@@ -31,20 +31,20 @@ fn when_true_and_conditional_dependencies_resolve_without_input_consumption() {
         }"#,
         false,
     );
-    models::drive(&mut vm, &mut session, false);
-    click(&mut vm, &mut session, "a");
+    models::drive(&mut vm, false);
+    click(&mut vm, "a");
     assert!(!has_text(&vm, "complete"));
-    click(&mut vm, &mut session, "branch");
+    click(&mut vm, "branch");
     assert!(has_text(&vm, "complete"));
     assert!(matches!(
-        session.view().interaction,
+        vm.reading.view().interaction,
         Some(crate::InteractionView::Dialogue(_))
     ));
 }
 
 #[test]
 fn when_cancel_and_owner_retirement_cancel_once() {
-    let (mut session, mut vm) = models::prepared(
+    let mut vm = models::prepared(
         r#"fn opening(){
             let owner=stack();stage.replace(owner);
             let done=when(||false,owner:owner);
@@ -59,13 +59,13 @@ fn when_cancel_and_owner_retirement_cancel_once() {
         }"#,
         false,
     );
-    models::drive(&mut vm, &mut session, false);
+    models::drive(&mut vm, false);
     assert!(has_text(&vm, "cancelled"));
 }
 
 #[test]
 fn when_refreshes_pending_dependency_and_keeps_predicate_fault_value() {
-    let (mut session, mut vm) = models::prepared(
+    let mut vm = models::prepared(
         r#"fn opening(){
             let state=model({ready:false});
             stage.replace(button("ready",on_click:||{state.ready=true;}));
@@ -82,15 +82,15 @@ fn when_refreshes_pending_dependency_and_keeps_predicate_fault_value() {
         }"#,
         false,
     );
-    models::drive(&mut vm, &mut session, false);
+    models::drive(&mut vm, false);
     assert!(!has_text(&vm, "done"));
-    click(&mut vm, &mut session, "ready");
+    click(&mut vm, "ready");
     assert!(has_text(&vm, "done"));
 }
 
 #[test]
 fn when_invalid_initial_and_changed_predicates_fail_the_same_result() {
-    let (mut session, mut vm) = models::prepared(
+    let mut vm = models::prepared(
         r#"fn opening(){
             let initial=when(||12);
             let mut caught=false;
@@ -112,7 +112,7 @@ fn when_invalid_initial_and_changed_predicates_fail_the_same_result() {
         }"#,
         false,
     );
-    models::drive(&mut vm, &mut session, false);
-    click(&mut vm, &mut session, "invalidate");
+    models::drive(&mut vm, false);
+    click(&mut vm, "invalidate");
     assert!(has_text(&vm, "invalid settled"));
 }

@@ -17,7 +17,6 @@ use crate::{
     distribution::FileStory,
     hal::{DisplayMetrics, Host, PlatformHost, WindowControl},
     player::Player,
-    story_runtime::StoryRuntime,
 };
 use reel_core::{
     budget::{BudgetCategory, BudgetGroup, BudgetPool, QueueLimits},
@@ -159,7 +158,7 @@ impl Host for VitaHost {
 }
 
 /// One native event loop and graphics device shared by successive sessions.
-/// Session resources retire at each boundary; device programs survive until
+/// Reading resources retire at each boundary; device programs survive until
 /// `run` closes the application. The GXM device is initialized once per run.
 pub struct Runtime {
     native: NativeLoop,
@@ -288,7 +287,7 @@ fn run_story_on(
     native: &mut NativeLoop,
     backend: &mut GxmBackend,
 ) -> Result<(), Error> {
-    use reel_engine::{Epoch, Session, SessionId, aside::VmLimits};
+    use reel_engine::{Epoch, Reading, SessionId, aside::VmLimits};
     let mounting = reel_core::profile::Scope::new(reel_core::profile::Phase::Mount);
     let FileStory {
         story,
@@ -358,8 +357,8 @@ fn run_story_on(
     }
     limits.max_stack_values = 65_536;
     limits.max_tasks = 256;
-    let driver = crate::aside_session::AsideSessionUi::from_compiled(
-        Session::new(SessionId(1), Epoch(1))?,
+    let driver = crate::session::Game::from_compiled(
+        Reading::new(SessionId(1), Epoch(1))?,
         story,
         &options.locale,
         limits,
@@ -378,7 +377,9 @@ fn run_story_on(
         },
         WakeSignal::new(move || notify_host()),
     );
-    let story = StoryRuntime::new(driver, Some(service)).with_media_for_all_sessions(make_media)?;
+    let story = driver
+        .with_storage(Some(service))
+        .with_media_for_all_sessions(make_media);
     let mut player = Player::new(story, backend, &mut native.host, &options)?;
     drop(mounting);
     native.drive(&mut player)
@@ -629,7 +630,7 @@ impl NativeLoop {
                     let usage = player.backend.usage();
                     let presented = recording.record(
                         probe_started,
-                        player.session.story(),
+                        player.content.as_deref(),
                         usage.total(),
                         &host.signals.title.borrow(),
                     );
@@ -660,8 +661,8 @@ impl NativeLoop {
                     {
                         let frame = frame.clone();
                         let assets = player
-                            .session
-                            .ui()
+                            .content
+                            .as_deref()
                             .expect("active performance session")
                             .assets();
                         probe.run(player.backend, &frame, &assets)?;

@@ -1,7 +1,7 @@
 //! Tab content is authored; option input and selection remain native.
 use super::*;
 
-impl SessionVm {
+impl Session {
     pub(super) fn tabs_watch(
         &mut self,
         t: HostTicket,
@@ -36,7 +36,6 @@ impl SessionVm {
     }
     pub(super) fn tabs_build(
         &mut self,
-        session: &mut Session,
         t: HostTicket,
         output: Value,
         s: Value,
@@ -81,7 +80,7 @@ impl SessionVm {
             )?;
             set_host_type(self.vm.heap_mut(), row, "reel::types::TabItem")?;
             if self.vm.heap().is_property_ref(label) {
-                self.start_tab_label(session, root, row, label)?;
+                self.start_tab_label(root, row, label)?;
             }
             put(self.vm.heap_mut(), e, E::Row, row)?;
             if build.tag() != ValueTag::Null {
@@ -206,7 +205,6 @@ impl SessionVm {
     }
     fn start_tab_label(
         &mut self,
-        session: &mut Session,
         root: Value,
         row: Value,
         label: Value,
@@ -223,7 +221,7 @@ impl SessionVm {
         let node = self.stage.id(self.vm.heap(), root)?;
         self.scheduler.start_callback(
             &mut self.vm,
-            session,
+            &mut self.reading,
             CallbackTarget::Node(node),
             closure,
             &[],

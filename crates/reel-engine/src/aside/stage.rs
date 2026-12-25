@@ -945,9 +945,17 @@ impl StageBinding {
         Ok(empty)
     }
 
-    pub fn revoke(&mut self, heap: &mut Heap) -> Result<(), AdapterError> {
+    pub(super) fn retire_scene(
+        &mut self,
+        heap: &mut Heap,
+        status: crate::SessionStatus,
+    ) -> Result<(), AdapterError> {
         self.retire_nodes(heap)?;
         let mut empty = self.fresh(heap)?;
+        // The final scene contains immutable UI values. No task or VM root survives with it.
+        if status == crate::SessionStatus::Ended {
+            std::mem::swap(&mut empty.scene, &mut self.scene);
+        }
         self.effect_projection.clear_instances();
         empty.effect_projection = std::mem::take(&mut self.effect_projection);
         *self = empty;

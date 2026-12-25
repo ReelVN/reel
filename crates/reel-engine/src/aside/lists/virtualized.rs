@@ -208,7 +208,7 @@ pub(super) fn new_entry(
     ])
 }
 
-impl SessionVm {
+impl Session {
     pub(super) fn dispatch_virtual_list(
         &mut self,
         t: HostTicket,

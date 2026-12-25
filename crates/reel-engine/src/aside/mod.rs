@@ -1,9 +1,5 @@
-//! Bounded session/VM coordination with trusted native admission.
-//!
-//! A player drives one bounded slice per turn and dispatches the returned native
-//! ticket through its trusted registry. The adapter owns the main TaskId, each
-//! wait association and all independently retained result/key roots. It never
-//! interprets bytecode or assumes a dict's private storage layout.
+//! One session owns the VM, script tasks, stage, reading and logical media.
+use crate::media::MediaOutput;
 mod activity;
 mod assets;
 mod media;
@@ -12,7 +8,10 @@ mod budget;
 mod cadence;
 mod callbacks;
 mod scheduler;
-pub use budget::{CollectionRetry, NativeBudget, SessionBudget};
+mod run;
+pub use run::{Progress, Step, StoryState};
+pub use budget::{CollectionRetry, SessionBudget};
+use budget::NativeBudget;
 use scheduler::{CallReader, CallbackTarget, NativeCall};
 pub mod capture;
 pub mod story;
@@ -58,10 +57,7 @@ mod text;
 mod views;
 pub mod window;
 
-use crate::{
-    DialogueLineInput, InteractionId, OwnerHandle, OwnerRetirementRequirements, Session,
-    SessionError, SessionIdentity,
-};
+use crate::{DialogueLineInput, InteractionId, OwnerHandle, Reading, SessionError, SessionIdentity};
 pub use aside_vm::executor::{
     DeliveryId, FaultKind, HostTicket, ResourceBlocked, RunOutcome, SliceBudget, TaskId, VmError,
     VmLimits,
@@ -94,11 +90,9 @@ fn set_host_type(heap: &mut aside_vm::Heap, value: Value, name: &str) -> Result<
     heap.set_host_type(value, heap.host_type(name)?)
 }
 
-/// Outcome of one native slice. After `Decoding` or `BudgetYield`, resume
-/// through [`SessionVm::step`] and dispatch the ticket it returns. The native
-/// may keep the current ticket or install a VM continuation with a new one.
+/// The dispatcher resumes a partially decoded native on the next VM slice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NativeDispatch {
+enum NativeDispatch {
     Ready {
         work: u32,
     },
@@ -126,7 +120,7 @@ impl NativeDispatch {
 }
 
 #[derive(Debug)]
-pub enum SessionStep {
+enum SessionStep {
     Vm(RunOutcome),
     Progress,
     Idle,
@@ -135,12 +129,14 @@ pub enum SessionStep {
 /// Owns the story and node callback tasks, their waits and retirement obligations.
 /// Native tickets must belong to an admitted live task; dispatch never selects
 /// work by the VM's most recently active task.
-pub struct SessionVm {
+pub struct Session {
+    reading: crate::Reading,
+    entry: Option<FunctionId>,
+    fault: Option<DeliveryId>,
     vm: Box<Vm>,
     natives: dispatch::Bindings,
     origins: Vec<location::Origin>,
     story: story::StoryRunner,
-    phase: lifecycle::Phase,
     owner: OwnerHandle,
     root_owner: RootOwner,
     scheduler: scheduler::Scheduler,
@@ -186,7 +182,7 @@ pub(super) struct LifetimeRevisions {
 
 mod dispatch;
 
-impl SessionVm {
+impl Session {
     /// Bounds only accepted input waiting for an asynchronous editor operation.
     /// Ordinary typing/paste retain their usual text capacity. Existing accepted
     /// queues keep their admission limits until drained; new queues use this value.
@@ -199,8 +195,8 @@ impl SessionVm {
     /// Admit a source compilation with its generated locale catalogs through
     /// one loading boundary. Catalog text is shared, parsed only when requested,
     /// and remains available when the host selects another asset loader.
-    pub fn load_story(
-        session: &Session,
+    fn load_story(
+        session: Reading,
         story: source::CompiledStory,
         limits: VmLimits,
     ) -> Result<Self, AdapterError> {
@@ -210,7 +206,7 @@ impl SessionVm {
         Ok(vm)
     }
     /// Share the current compilation with a fresh session. The host selects
-    /// both entry points, checked by [`Self::load_story`] before execution.
+    /// both entry points, checked by [`Self::open`] before execution.
     pub fn story_for_entry(
         &self,
         initializer: source::StoryFunction,
@@ -225,15 +221,16 @@ impl SessionVm {
         }
     }
     /// Start a bare program without catalog data.
-    pub fn load(
-        session: &Session,
+    #[cfg(test)]
+    fn load(
+        session: Reading,
         program: VerifiedProgram,
         limits: VmLimits,
     ) -> Result<Self, AdapterError> {
         Self::load_program(session, program, Default::default(), limits)
     }
     fn load_program(
-        session: &Session,
+        session: Reading,
         program: VerifiedProgram,
         catalogs: std::sync::Arc<source::CatalogProducts>,
         limits: VmLimits,
@@ -257,11 +254,13 @@ impl SessionVm {
         let stage = stage::StageBinding::new(vm.heap())?;
         let natives = dispatch::resolve(vm.program())?;
         Ok(Self {
+            reading: session,
+            entry: None,
+            fault: None,
             vm,
             natives,
             origins: Vec::new(),
             story: Default::default(),
-            phase: lifecycle::Phase::Active,
             owner,
             root_owner: RootOwner(owner.owner_id().0),
             scheduler: scheduler::Scheduler::default(),
@@ -278,6 +277,16 @@ impl SessionVm {
             game: std::sync::Arc::new(GameSettings::default()),
             narratives: narrative::Contexts::default(),
         })
+    }
+
+    /// The current reading context. Mutations are applied by this session.
+    pub fn reader(&self) -> &Reading {
+        &self.reading
+    }
+
+    /// Stop fast-forward when the window loses focus or opens a modal.
+    pub fn stop_skip(&mut self) {
+        self.reading.set_skip_reading(false, false, false);
     }
 
     pub fn vm(&self) -> &Vm {
@@ -383,9 +392,9 @@ impl SessionVm {
     }
 
     /// Publish the properties of the same mounted objects after script work.
-    pub fn sync_stage(&mut self, session: &Session) -> Result<(), AdapterError> {
+    pub fn sync_stage(&mut self) -> Result<(), AdapterError> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::UiStageSync);
-        self.same_session(session)?;
+
         if !self.reactive_settled() && !self.virtual_feedback_boundary() {
             return Ok(());
         }
@@ -404,17 +413,12 @@ impl SessionVm {
     /// Advance the session's monotonic logical clock, independently of VM slice
     /// timing. Work counts graph nodes, transitions and cleanup steps, each with
     /// fixed-schema property work. Drain pending before publishing the new frame.
-    pub fn advance_time(
-        &mut self,
-        session: &Session,
-        seconds: f64,
-        work: u32,
-    ) -> Result<ActivityProgress, AdapterError> {
-        self.live(session)?;
+    fn advance_time(&mut self, seconds: f64, work: u32) -> Result<ActivityProgress, AdapterError> {
+        self.live()?;
         self.activities.observe_time(seconds)?;
         let sample = self.reactive_settled();
         let media_woke = sample && self.sample_media_positions()?;
-        self.sync_effect_reading(session);
+        self.sync_effect_reading();
         if sample {
             self.particles.begin(seconds)?;
         }
@@ -440,25 +444,25 @@ impl SessionVm {
         }
         progress.pending |= self.particles.needs_work(self.stage.retirement_revision);
         if self.scheduler.batch_closed() && sample {
-            self.sync_narrative(session)?;
+            self.sync_narrative()?;
         }
         progress.woke |= self.vm.heap().derived_pending() || self.scheduler.derived().is_some();
         Ok(progress)
     }
 
     pub fn activities_pending(&self) -> bool {
-        self.phase.active() && self.animation_work_pending()
+        self.active() && self.animation_work_pending()
     }
 
     pub fn activities_need_time(&self) -> bool {
-        self.phase.active() && (self.activities.needs_time() || self.cadence_producers_active())
+        self.active() && (self.activities.needs_time() || self.cadence_producers_active())
     }
 
     /// Whether active clocks, tweens, particles or transitions require repeated
     /// time sampling. This constant-time query excludes pure delay deadlines;
     /// [`Self::activities_poll_after`] still reports those deadlines normally.
     pub fn continuous_time_pending(&self) -> bool {
-        self.phase.active()
+        self.active()
             && (self.activities.continuous_time_pending() || self.cadence_producers_active())
     }
 
@@ -474,7 +478,7 @@ impl SessionVm {
 
     /// Delay from the latest logical sample to the next producer deadline.
     pub fn activities_poll_after(&self) -> Option<std::time::Duration> {
-        if !self.phase.active() {
+        if !self.active() {
             return None;
         }
         let sampling = self.animation_sample_after();
@@ -489,19 +493,15 @@ impl SessionVm {
     /// Unobserved clock intervals and intermediate animation samples may be
     /// combined while a previous drawing occupies the frame production slot.
     pub fn activities_deadline_after(&self) -> Option<std::time::Duration> {
-        (self.phase.active())
+        (self.active())
             .then(|| self.activities.deadline_poll_after(&self.vm))
             .flatten()
     }
 
-    fn check_ticket(
-        &self,
-        session: &Session,
-        ticket: HostTicket,
-    ) -> Result<&[Value], AdapterError> {
-        self.live(session)?;
+    fn check_ticket(&self, ticket: HostTicket) -> Result<&[Value], AdapterError> {
+        self.live()?;
         if self.scheduler.ticket() != Some(ticket)
-            || self.task_owner(session, ticket.task) != Some(ticket.owner)
+            || self.task_owner(ticket.task) != Some(ticket.owner)
         {
             return Err(AdapterError::Input("foreign or consumed native ticket"));
         }
@@ -620,8 +620,8 @@ impl SessionVm {
         Ok(())
     }
 
-    fn check_story_wait(&self, session: &Session, ticket: HostTicket) -> Result<(), AdapterError> {
-        self.check_ticket(session, ticket)?;
+    fn check_story_wait(&self, ticket: HostTicket) -> Result<(), AdapterError> {
+        self.check_ticket(ticket)?;
         self.check_story_wait_context(ticket)
     }
 
@@ -636,13 +636,12 @@ impl SessionVm {
         Ok(())
     }
 
-    pub fn reject_native(
+    fn reject_native(
         &mut self,
-        session: &Session,
         ticket: HostTicket,
         error: AdapterError,
     ) -> Result<(), AdapterError> {
-        self.check_ticket(session, ticket)?;
+        self.check_ticket(ticket)?;
         let Some(kind) = error.native_fault_kind() else {
             return Err(error);
         };
@@ -657,26 +656,9 @@ impl SessionVm {
             .cancel_native(self.vm.heap_mut(), ticket.task)
     }
 
-    /// Publish a narrator line using its complete logical caller path as the
-    /// content identity. The identity is independent of locale and source maps.
-    /// An insufficient exact budget retains the native ticket without publishing.
-    pub fn dispatch_narrator(
-        &mut self,
-        session: &mut Session,
-        ticket: HostTicket,
-        locale: &str,
-        budget: NativeBudget,
-    ) -> Result<NativeDispatch, AdapterError> {
-        self.check_story_wait(session, ticket)?;
-        if !self.natives.route(ticket).is_narrator() {
-            return Err(AdapterError::Input("not narrator"));
-        }
-        self.publish_narrator(session, ticket, locale, budget)
-    }
-
     fn publish_narrator(
         &mut self,
-        session: &mut Session,
+        devices: &mut MediaOutput,
         ticket: HostTicket,
         locale: &str,
         budget: NativeBudget,
@@ -714,7 +696,7 @@ impl SessionVm {
         let voice = dialogue::voice_input(self.vm.heap(), *voice, *voice_volume)?;
         let portrait = *portrait;
         let interaction = self.publish_say(
-            session,
+            devices,
             ticket,
             &[DialogueLineInput {
                 history: history.input(),
@@ -738,7 +720,7 @@ impl SessionVm {
     /// The host decoder must use the real author schema; this is not a script API.
     fn publish_say(
         &mut self,
-        session: &mut Session,
+        devices: &mut MediaOutput,
         ticket: HostTicket,
         lines: &[DialogueLineInput<'_>],
         locale: &str,
@@ -758,9 +740,11 @@ impl SessionVm {
             Value::NULL
         };
         let mut publication = if wait {
-            session.prepare_say(self.owner, lines, locale, reveal_skippable)?
+            self.reading
+                .prepare_say(self.owner, lines, locale, reveal_skippable)?
         } else {
-            session.prepare_open_say(self.owner, lines, locale, reveal_skippable)?
+            self.reading
+                .prepare_open_say(self.owner, lines, locale, reveal_skippable)?
         };
         let media = dialogue::history_media::read(self.vm.heap(), portrait, &voice)?;
         if let Some(group) = &mut publication.history
@@ -775,17 +759,17 @@ impl SessionVm {
                 interaction,
                 story_wait::StoryInput::Advance(Value::NULL),
             )?;
-            publication.commit(session);
+            publication.commit(&mut self.reading);
         } else {
             let handle = self.speech_handle(interaction)?;
-            publication.commit(session);
-            self.sync_narrative(session)?;
+            publication.commit(&mut self.reading);
+            self.sync_narrative()?;
             self.respond_ready(ticket, handle)?;
         }
-        if session.skipping_effects().is_some() {
+        if self.reading.skipping_effects().is_some() {
             voice.clear();
         }
-        self.set_dialogue_voices(ticket.task, voice_owner, voice)?;
+        self.set_dialogue_voices(devices, ticket.task, voice_owner, voice)?;
         Ok(interaction)
     }
 

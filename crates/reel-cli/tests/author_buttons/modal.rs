@@ -6,10 +6,10 @@ fn source_and_asb_modal_menu_isolates_dialogue_and_restores_keyboard_focus() {
     const MODAL: &str = include_str!("../fixtures/scripts/author_modal.aside");
     for story in standalone_and_asb(MODAL, "author_modal.aside") {
         let mut driver = settled_ui(story);
-        driver.reveal_more(usize::MAX).unwrap();
+        reveal(&mut driver);
         let (mut bridge, root) = bridge(&driver);
         present(&mut driver, &mut bridge, root, 1);
-        let press = |driver: &mut AsideSessionUi, bridge: &mut PresentationBridge, key| {
+        let press = |driver: &mut Game, bridge: &mut PresentationBridge, key| {
             driver
                 .handle_text(bridge, TextEvent::key_down(keyboard::Key::Named(key)))
                 .unwrap();
@@ -20,7 +20,7 @@ fn source_and_asb_modal_menu_isolates_dialogue_and_restores_keyboard_focus() {
         press(&mut driver, &mut bridge, keyboard::NamedKey::Tab);
         let opener = bridge.root().focused_widget().unwrap();
         let caption = driver
-            .adapter()
+            .session
             .stage()
             .nodes()
             .find(|node| node.kind == NodeKind::Text("Ready".into()))
@@ -34,14 +34,14 @@ fn source_and_asb_modal_menu_isolates_dialogue_and_restores_keyboard_focus() {
         click_at(&mut driver, &mut bridge, 400., 350.);
         click_at(&mut driver, &mut bridge, 50., 50.);
         assert_eq!(
-            driver.adapter().stage().node(caption).unwrap().kind,
+            driver.session.stage().node(caption).unwrap().kind,
             NodeKind::Text("Ready".into())
         );
         press(&mut driver, &mut bridge, keyboard::NamedKey::Enter);
         settle(&mut driver);
         present(&mut driver, &mut bridge, root, 3);
         assert_eq!(
-            driver.adapter().stage().node(caption).unwrap().kind,
+            driver.session.stage().node(caption).unwrap().kind,
             NodeKind::Text("Confirmed".into())
         );
         press(&mut driver, &mut bridge, keyboard::NamedKey::Tab);
@@ -52,13 +52,18 @@ fn source_and_asb_modal_menu_isolates_dialogue_and_restores_keyboard_focus() {
         click_at(&mut driver, &mut bridge, 400., 350.);
         present(&mut driver, &mut bridge, root, 5);
         assert_eq!(
-            driver.adapter().stage().node(caption).unwrap().kind,
+            driver.session.stage().node(caption).unwrap().kind,
             NodeKind::Text("Story continued".into())
         );
-        driver.cancel().unwrap();
-        while driver.cleanup_pending() {
+        driver.close().unwrap();
+        while driver.session.cleanup_pending() {
             driver
-                .cleanup_step(1, SliceBudget::default(), || 0)
+                .session
+                .cleanup_step(
+                    1,
+                    reel_engine::aside::SessionBudget::RetryMinimum(SliceBudget::default()),
+                    || 0,
+                )
                 .unwrap();
         }
     }
@@ -86,7 +91,7 @@ fn source_and_asb_hud_clicks_preserve_gameplay_focus_through_a_modal() {
     for story in project_and_asb(source, "hud-focus.aside") {
         let mut driver = settled_ui(story);
         let marker = driver
-            .adapter()
+            .session
             .stage()
             .nodes()
             .find(|node| matches!(node.kind, NodeKind::Stack))
@@ -94,15 +99,14 @@ fn source_and_asb_hud_clicks_preserve_gameplay_focus_through_a_modal() {
             .id;
         let (mut bridge, root) = bridge(&driver);
         let mut frame = 0;
-        let flush =
-            |driver: &mut AsideSessionUi, bridge: &mut PresentationBridge, frame: &mut u64| {
-                for _ in 0..2 {
-                    settle(driver);
-                    *frame += 1;
-                    present(driver, bridge, root, *frame);
-                }
-            };
-        let press = |driver: &mut AsideSessionUi, bridge: &mut PresentationBridge, key| {
+        let flush = |driver: &mut Game, bridge: &mut PresentationBridge, frame: &mut u64| {
+            for _ in 0..2 {
+                settle(driver);
+                *frame += 1;
+                present(driver, bridge, root, *frame);
+            }
+        };
+        let press = |driver: &mut Game, bridge: &mut PresentationBridge, key| {
             for state in [keyboard::KeyState::Down, keyboard::KeyState::Up] {
                 driver
                     .handle_text(
@@ -134,7 +138,7 @@ fn source_and_asb_hud_clicks_preserve_gameplay_focus_through_a_modal() {
                 assert_eq!(bridge.root().focused_widget(), Some(gameplay_focus));
             }
         }
-        assert_eq!(driver.adapter().stage().node(marker).unwrap().props.y, 201.);
+        assert_eq!(driver.session.stage().node(marker).unwrap().props.y, 201.);
         assert_ne!(bridge.root().focused_widget(), Some(gameplay_focus));
         press(&mut driver, &mut bridge, keyboard::NamedKey::Enter);
         flush(&mut driver, &mut bridge, &mut frame);
@@ -153,7 +157,7 @@ fn source_and_asb_hud_clicks_preserve_gameplay_focus_through_a_modal() {
         }
         flush(&mut driver, &mut bridge, &mut frame);
         assert_eq!(
-            driver.adapter().stage().node(marker).unwrap().props.x,
+            driver.session.stage().node(marker).unwrap().props.x,
             1.,
             "South must return to gameplay after a pointer-opened modal"
         );
@@ -168,7 +172,7 @@ fn source_and_asb_hud_clicks_preserve_gameplay_focus_through_a_modal() {
         gamepad_press(&mut driver, &mut bridge, GamepadButton::South);
         flush(&mut driver, &mut bridge, &mut frame);
         assert_eq!(
-            driver.adapter().stage().node(marker).unwrap().props.y,
+            driver.session.stage().node(marker).unwrap().props.y,
             202.,
             "a focused HUD button still accepts controller confirmation"
         );
@@ -186,15 +190,14 @@ fn source_and_asb_composed_dropdown_confirms_or_cancels_and_restores_its_trigger
         let mut driver = settled_ui(story);
         let (mut bridge, root) = bridge(&driver);
         let mut frame = 0;
-        let flush =
-            |driver: &mut AsideSessionUi, bridge: &mut PresentationBridge, frame: &mut u64| {
-                for _ in 0..6 {
-                    *frame += 1;
-                    present(driver, bridge, root, *frame);
-                    settle(driver);
-                }
-            };
-        let press = |driver: &mut AsideSessionUi, bridge: &mut PresentationBridge, key| {
+        let flush = |driver: &mut Game, bridge: &mut PresentationBridge, frame: &mut u64| {
+            for _ in 0..6 {
+                *frame += 1;
+                present(driver, bridge, root, *frame);
+                settle(driver);
+            }
+        };
+        let press = |driver: &mut Game, bridge: &mut PresentationBridge, key| {
             for event in [
                 TextEvent::key_down(keyboard::Key::Named(key)),
                 TextEvent::key_up(keyboard::Key::Named(key)),
@@ -204,9 +207,9 @@ fn source_and_asb_composed_dropdown_confirms_or_cancels_and_restores_its_trigger
             settle(driver);
         };
         flush(&mut driver, &mut bridge, &mut frame);
-        let count = driver.adapter().stage().nodes().count();
+        let count = driver.session.stage().nodes().count();
         let trigger = driver
-            .adapter()
+            .session
             .stage()
             .nodes()
             .find(|node| {
@@ -215,18 +218,18 @@ fn source_and_asb_composed_dropdown_confirms_or_cancels_and_restores_its_trigger
             })
             .unwrap()
             .id;
-        let caption = |driver: &AsideSessionUi| {
+        let caption = |driver: &Game| {
             let NodeKind::Button {
                 label: Some(label), ..
-            } = &driver.adapter().stage().node(trigger).unwrap().kind
+            } = &driver.session.stage().node(trigger).unwrap().kind
             else {
                 panic!("missing trigger");
             };
             label.clone()
         };
-        let popups = |driver: &AsideSessionUi| {
+        let popups = |driver: &Game| {
             driver
-                .adapter()
+                .session
                 .stage()
                 .nodes()
                 .filter(|node| matches!(node.kind, NodeKind::Popup(_)))
@@ -239,7 +242,7 @@ fn source_and_asb_composed_dropdown_confirms_or_cancels_and_restores_its_trigger
         assert_eq!(popups(&driver), 1);
         assert!(
             driver
-                .adapter()
+                .session
                 .stage()
                 .nodes()
                 .any(|node| matches!(&node.kind,
@@ -289,7 +292,7 @@ fn source_and_asb_composed_dropdown_confirms_or_cancels_and_restores_its_trigger
             );
             assert_eq!(bridge.root().focused_widget(), Some(focus));
             assert_eq!(
-                driver.adapter().stage().nodes().count(),
+                driver.session.stage().nodes().count(),
                 count,
                 "the menu scope retires its nodes"
             );

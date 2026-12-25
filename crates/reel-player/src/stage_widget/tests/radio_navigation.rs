@@ -26,16 +26,16 @@ fn radio_group_deferred_selection_requires_current_anchor_and_accepted_frame() {
                 value: 1.,
             })
         };
-        f.ui.handle_text(&mut f.bridge, nav(A::Down, P::Pressed))
+        f.ui.route_text(&mut f.bridge, nav(A::Down, P::Pressed))
             .unwrap();
-        f.ui.handle_text(&mut f.bridge, nav(A::Down, P::Released))
+        f.ui.route_text(&mut f.bridge, nav(A::Down, P::Released))
             .unwrap();
-        f.ui.handle_text(&mut f.bridge, nav(A::Down, P::Pressed))
+        f.ui.route_text(&mut f.bridge, nav(A::Down, P::Pressed))
             .unwrap();
-        f.ui.handle_text(&mut f.bridge, nav(A::Down, P::Released))
+        f.ui.route_text(&mut f.bridge, nav(A::Down, P::Released))
             .unwrap();
         // A confirm started before the destination exists must not select twice.
-        f.ui.handle_text(&mut f.bridge, nav(A::Confirm, P::Pressed))
+        f.ui.route_text(&mut f.bridge, nav(A::Confirm, P::Pressed))
             .unwrap();
         let second = f
             .stage
@@ -103,12 +103,12 @@ fn radio_group_deferred_selection_requires_current_anchor_and_accepted_frame() {
             "recording is not acceptance"
         );
         if cancellation == "focus" {
-            f.ui.handle_text(&mut f.bridge, TextEvent::WindowFocusChange(false))
+            f.ui.route_text(&mut f.bridge, TextEvent::WindowFocusChange(false))
                 .unwrap();
         }
         if cancellation == "clear" {
             f.bridge.clear();
-            f.ui.clear_presented();
+            f.ui.clear_presented().unwrap();
             assert_eq!(
                 f.bridge.resolve(PresentationNotice::new(
                     pending.key(),
@@ -147,7 +147,7 @@ fn radio_group_deferred_selection_requires_current_anchor_and_accepted_frame() {
             );
         }
         let release =
-            f.ui.handle_text(&mut f.bridge, nav(A::Confirm, P::Released))
+            f.ui.route_text(&mut f.bridge, nav(A::Confirm, P::Released))
                 .unwrap();
         assert!(
             !release

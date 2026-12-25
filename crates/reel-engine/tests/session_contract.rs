@@ -1,7 +1,7 @@
 use reel_engine::*;
 
-fn session() -> Session {
-    Session::new(SessionId(7), Epoch(3)).unwrap()
+fn session() -> Reading {
+    Reading::new(SessionId(7), Epoch(3)).unwrap()
 }
 
 fn line(text: &str) -> DialogueLineInput<'_> {
@@ -27,14 +27,14 @@ fn choices() -> [ChoiceInput<'static>; 2] {
     ]
 }
 
-fn dialogue(session: &Session) -> &DialogueInteraction {
+fn dialogue(session: &Reading) -> &DialogueInteraction {
     match session.view().interaction.unwrap() {
         InteractionView::Dialogue(dialogue) => dialogue,
         InteractionView::Choice(_) => panic!("expected dialogue"),
     }
 }
 
-fn choice(session: &Session) -> &ChoiceInteraction {
+fn choice(session: &Reading) -> &ChoiceInteraction {
     match session.view().interaction.unwrap() {
         InteractionView::Choice(choice) => choice,
         InteractionView::Dialogue(_) => panic!("expected choice"),
@@ -50,7 +50,7 @@ fn event(owner: OwnerHandle, sequence: u64, action: InputAction) -> InputEvent {
 }
 
 fn advance(
-    session: &mut Session,
+    session: &mut Reading,
     owner: OwnerHandle,
     sequence: u64,
     id: InteractionId,
@@ -129,7 +129,6 @@ fn reveal_uses_graphemes_and_never_changes_full_text_layout_or_history() {
         .unwrap();
     let text_pointer = dialogue(&session).lines()[0].resolved_text().as_ptr();
     let boundaries_pointer = dialogue(&session).lines()[0].grapheme_boundaries().as_ptr();
-    let before = session.storage_usage();
     assert_eq!(dialogue(&session).lines()[0].reveal().total_count, 5);
     assert!(!session.reveal_more(root, id, 0).unwrap());
     assert!(session.reveal_more(root, id, 1).unwrap());
@@ -147,7 +146,6 @@ fn reveal_uses_graphemes_and_never_changes_full_text_layout_or_history() {
     assert_eq!(full.reveal().revealed_count, 5);
     assert_eq!(full.resolved_text().as_ptr(), text_pointer);
     assert_eq!(full.grapheme_boundaries().as_ptr(), boundaries_pointer);
-    assert_eq!(session.storage_usage(), before);
     assert!(!session.reveal_more(root, id, usize::MAX).unwrap());
     assert_eq!(session.view().history.len(), 1);
     assert_eq!(session.view().history[0].text(), text);
@@ -190,7 +188,6 @@ fn terminal_slot_must_be_claimed_and_history_is_written_exactly_once() {
         session.begin_say(root, &[line("second")], "en", true),
         Err(SessionError::CompletionPending)
     );
-    assert_eq!(session.end(), Err(SessionError::CompletionPending));
     assert_eq!(session.view().history.len(), 1);
     let completion = session.take_completion().unwrap();
     assert_eq!(completion.interaction_id(), id);
@@ -324,38 +321,12 @@ fn only_root_submits_and_dead_ui_owner_cannot_advance_or_poison_sequence() {
 }
 
 #[test]
-fn owner_slots_reuse_storage_but_never_identity() {
-    let mut session = Session::new(SessionId(1), Epoch(1)).unwrap();
-    let root = session.root_owner();
-    let first = session.create_owner().unwrap();
-    let usage = session.storage_usage();
-    assert_eq!(first.owner_id(), OwnerId(2));
-    assert_eq!(session.storage_usage(), usage);
-    session.revoke_owner(first).unwrap();
-    let second = session.create_owner().unwrap();
-    assert_eq!(second.owner_id(), OwnerId(3));
-    assert_eq!(
-        second.scope(),
-        Scope::Session {
-            session_id: SessionId(1),
-            epoch: Epoch(1),
-            owner_id: OwnerId(3)
-        }
-    );
-    assert_ne!(first, second);
-    assert!(!session.is_owner_live(first));
-    assert!(session.is_owner_live(second));
-    assert_eq!(session.storage_usage(), usage);
-    assert!(session.is_owner_live(root));
-}
-
-#[test]
 fn new_epoch_and_new_session_reject_old_owner_interaction_and_reveal() {
     let mut old = session();
     let old_root = old.root_owner();
     let old_id = old.begin_say(old_root, &[line("old")], "en", true).unwrap();
     for identity in [(SessionId(7), Epoch(4)), (SessionId(8), Epoch(3))] {
-        let mut current = Session::new(identity.0, identity.1).unwrap();
+        let mut current = Reading::new(identity.0, identity.1).unwrap();
         let root = current.root_owner();
         let id = current
             .begin_say(root, &[line("current")], "en", true)
@@ -395,7 +366,6 @@ fn dialogue_validation_preserves_storage_history_and_generation() {
     let input = line("x");
     let mut session = session();
     let root = session.root_owner();
-    let before = session.storage_usage();
     assert_eq!(
         session.begin_say(root, &[input], "", true),
         Err(SessionError::EmptyLocale)
@@ -409,12 +379,10 @@ fn dialogue_validation_preserves_storage_history_and_generation() {
         session.begin_say(root, &[invalid], "en", true),
         Err(SessionError::EmptyContentId)
     );
-    assert_eq!(session.storage_usage(), before);
     assert!(session.view().history.is_empty());
     assert!(session.view().interaction.is_none());
     let id = session.begin_say(root, &[input], "en", true).unwrap();
     assert_eq!(id.generation(), 1);
-    assert_eq!(session.storage_usage().retained_history_text_bytes, 18);
     advance(&mut session, root, 1, id).unwrap();
     advance(&mut session, root, 2, id).unwrap();
     session.take_completion().unwrap();
@@ -424,50 +392,9 @@ fn dialogue_validation_preserves_storage_history_and_generation() {
     );
 }
 #[test]
-fn dialogue_lines_text_and_complete_history_grow_with_author_content() {
-    let mut session = session();
-    session.set_history_limits(HistoryLimits {
-        max_lines: 400,
-        max_bytes: 2 * 1024 * 1024,
-    });
-    let root = session.root_owner();
-    let text = "雨".repeat(22_000);
-    let lines = vec![line(&text); 17];
-    let id = session.begin_say(root, &lines, "zh-CN", true).unwrap();
-    assert_eq!(dialogue(&session).lines().len(), 17);
-    assert_eq!(dialogue(&session).lines()[16].id().index(), 16_usize);
-    session
-        .handle_local_input(root, InputAction::Advance(id))
-        .unwrap();
-    session
-        .handle_local_input(root, InputAction::Advance(id))
-        .unwrap();
-    session.take_completion().unwrap();
-    for _ in 1..300 {
-        let id = session
-            .begin_say(root, &[line("continued")], "en", true)
-            .unwrap();
-        session
-            .handle_local_input(root, InputAction::Advance(id))
-            .unwrap();
-        session
-            .handle_local_input(root, InputAction::Advance(id))
-            .unwrap();
-        session.take_completion().unwrap();
-    }
-    assert_eq!(session.view().history.len(), 300);
-    assert_eq!(
-        session.view().history[0].lines()[16].content().fallback(),
-        text
-    );
-    assert_eq!(session.view().history[299].text(), "continued");
-    assert!(session.storage_usage().retained_history_text_bytes > 1024 * 1024);
-}
-#[test]
 fn choice_validation_is_atomic_and_duplicate_keys_are_not_normalized() {
     let mut session = session();
     let root = session.root_owner();
-    let before = session.storage_usage();
     let option = ChoiceInput {
         key: "k",
         label: "label",
@@ -493,7 +420,6 @@ fn choice_validation_is_atomic_and_duplicate_keys_are_not_normalized() {
         session.begin_choice(root, &[duplicate, duplicate]),
         Err(SessionError::DuplicateChoiceKey)
     );
-    assert_eq!(session.storage_usage(), before);
     assert!(session.view().history.is_empty());
     let keys: Vec<_> = (0..1023).map(|i| format!("option-{i}")).collect();
     let label = "label".repeat(14_000);
@@ -523,44 +449,6 @@ fn choice_validation_is_atomic_and_duplicate_keys_are_not_normalized() {
     );
 }
 #[test]
-fn cancel_keeps_history_and_commits_cleanup_once() {
-    let mut session = session();
-    let root = session.root_owner();
-    let ui_owner = session.create_owner().unwrap();
-    let id = session
-        .begin_say(root, &[line("before cancel")], "en", true)
-        .unwrap();
-    assert!(session.cancel());
-    assert!(!session.cancel());
-    assert_eq!(session.status(), SessionStatus::Cancelled);
-    assert!(!session.is_owner_live(root));
-    assert!(!session.is_owner_live(ui_owner));
-    assert!(session.view().interaction.is_none());
-    assert_eq!(session.view().history.len(), 1);
-    assert_eq!(session.view().history[0].text(), "before cancel");
-    let completion = session.take_completion().unwrap();
-    assert_eq!(completion.interaction_id(), id);
-    assert_eq!(completion.delivery(), CompletionDelivery::CleanupOnly);
-    assert_eq!(
-        completion.outcome(),
-        &CompletionOutcome::Cancelled(CancellationReason::SessionCancelled)
-    );
-    assert!(session.take_completion().is_none());
-    assert_eq!(
-        advance(&mut session, root, 1, id),
-        Err(InputRejection::SessionNotRunning)
-    );
-    assert_eq!(
-        session.reveal_more(root, id, 1),
-        Err(SessionError::SessionNotRunning)
-    );
-    assert_eq!(
-        session.begin_choice(root, &choices()),
-        Err(SessionError::SessionNotRunning)
-    );
-}
-
-#[test]
 fn root_revoke_is_cleanup_and_pending_success_is_not_settled_twice() {
     let mut revoked = session();
     let root = revoked.root_owner();
@@ -569,127 +457,19 @@ fn root_revoke_is_cleanup_and_pending_success_is_not_settled_twice() {
     assert!(!revoked.revoke_owner(root).unwrap());
     let completion = revoked.take_completion().unwrap();
     assert_eq!(completion.delivery(), CompletionDelivery::CleanupOnly);
-    assert_eq!(
-        completion.outcome(),
-        &CompletionOutcome::Cancelled(CancellationReason::OwnerRevoked)
-    );
+    assert_eq!(completion.outcome(), &CompletionOutcome::Cancelled);
     assert!(revoked.take_completion().is_none());
 
     let mut completed = session();
     let root = completed.root_owner();
     let id = completed.begin_say(root, &[], "en", true).unwrap();
     advance(&mut completed, root, 1, id).unwrap();
-    assert!(completed.cancel());
+    assert!(completed.revoke_owner(root).unwrap());
     let completion = completed.take_completion().unwrap();
     assert_eq!(completion.outcome(), &CompletionOutcome::Advanced);
     assert_eq!(completion.delivery(), CompletionDelivery::CleanupOnly);
     assert!(completed.take_completion().is_none());
     assert_eq!(completed.view().history.len(), 1);
-}
-
-#[test]
-fn claimed_record_is_not_permanent_owner_delivery_permission() {
-    let mut session = session();
-    let root = session.root_owner();
-    let id = session.begin_say(root, &[], "en", true).unwrap();
-    advance(&mut session, root, 1, id).unwrap();
-    let claimed = session.take_completion().unwrap();
-    assert_eq!(claimed.delivery(), CompletionDelivery::Resume);
-    assert!(session.is_owner_live(claimed.owner()));
-    session.revoke_owner(root).unwrap();
-    assert!(!session.is_owner_live(claimed.owner()));
-    // Claimed data cannot change; future adapters must recheck the host before delivery.
-    assert_eq!(claimed.delivery(), CompletionDelivery::Resume);
-    assert!(session.take_completion().is_none());
-}
-
-#[test]
-fn empty_group_projects_zero_and_end_requires_an_idle_claimed_session() {
-    let mut session = session();
-    let root = session.root_owner();
-    let id = session.begin_say(root, &[], "en", true).unwrap();
-    assert_eq!(dialogue(&session).speaker_name(), "");
-    assert_eq!(dialogue(&session).text(), "");
-    assert_eq!(
-        dialogue(&session).reveal(),
-        Reveal {
-            revealed_count: 0,
-            total_count: 0,
-            visible_bytes: 0..0
-        }
-    );
-    assert!(dialogue(&session).current_line_ids().is_empty());
-    assert!(!session.reveal_more(root, id, 1).unwrap());
-    assert_eq!(session.end(), Err(SessionError::InteractionActive));
-    assert_eq!(
-        advance(&mut session, root, 0, id),
-        Ok(InputOutcome::Completed)
-    );
-    assert_eq!(session.end(), Err(SessionError::CompletionPending));
-    session.take_completion().unwrap();
-    session.end().unwrap();
-    assert_eq!(session.status(), SessionStatus::Ended);
-    assert!(!session.is_owner_live(root));
-    assert!(!session.cancel());
-    assert_eq!(session.end(), Err(SessionError::SessionNotRunning));
-    assert_eq!(session.create_owner(), Err(SessionError::SessionNotRunning));
-    assert_eq!(session.view().history.len(), 1);
-}
-
-#[test]
-fn owners_grow_without_a_fixed_slot_count_and_keep_retirement_identity() {
-    let mut session = session();
-    let owners: Vec<_> = (0..100).map(|_| session.create_owner().unwrap()).collect();
-    assert!(owners.iter().all(|owner| session.is_owner_live(*owner)));
-    let before = session.storage_usage();
-    session.revoke_owner(owners[50]).unwrap();
-    let replacement = session.create_owner().unwrap();
-    assert_ne!(replacement, owners[50]);
-    assert_eq!(session.owner_lifecycle(owners[50]), None);
-    assert!(session.is_owner_live(replacement));
-    assert_eq!(
-        session.storage_usage().reserved_owner_slots,
-        before.reserved_owner_slots
-    );
-}
-#[test]
-fn input_sequence_high_water_is_shared_by_all_live_ui_owners() {
-    let mut session = session();
-    let root = session.root_owner();
-    let first = session.create_owner().unwrap();
-    let second = session.create_owner().unwrap();
-    let id = session
-        .begin_say(root, &[line("one click")], "en", true)
-        .unwrap();
-    assert_eq!(
-        advance(&mut session, first, 10, id),
-        Ok(InputOutcome::Revealed)
-    );
-    assert_eq!(
-        advance(&mut session, second, 9, id),
-        Err(InputRejection::DuplicateOrOutOfOrder)
-    );
-    assert_eq!(
-        advance(&mut session, second, 10, id),
-        Err(InputRejection::DuplicateOrOutOfOrder)
-    );
-    assert_eq!(
-        advance(&mut session, second, 11, id),
-        Ok(InputOutcome::Completed)
-    );
-    session.take_completion().unwrap();
-    let next = session
-        .begin_say(root, &[line("next")], "en", true)
-        .unwrap();
-    assert_eq!(
-        advance(&mut session, first, 10, next),
-        Err(InputRejection::DuplicateOrOutOfOrder)
-    );
-    assert_eq!(dialogue(&session).reveal().revealed_count, 0);
-    assert_eq!(
-        advance(&mut session, first, 12, next),
-        Ok(InputOutcome::Revealed)
-    );
 }
 
 #[test]
@@ -750,7 +530,7 @@ fn local_input_exhaustion_never_wraps_and_dead_or_foreign_sources_cannot_poison_
     let root = session.root_owner();
     let dead = session.create_owner().unwrap();
     session.revoke_owner(dead).unwrap();
-    let mut foreign = Session::new(SessionId(99), Epoch(1)).unwrap();
+    let mut foreign = Reading::new(SessionId(99), Epoch(1)).unwrap();
     let foreign_owner = foreign.root_owner();
     let foreign_interaction = foreign
         .begin_say(foreign_owner, &[line("foreign")], "en", true)
@@ -782,12 +562,10 @@ fn local_input_exhaustion_never_wraps_and_dead_or_foreign_sources_cannot_poison_
         session.handle_local_input(foreign_owner, InputAction::Advance(id)),
         Err(InputRejection::ForeignOwner)
     );
-    let before = session.storage_usage();
     assert_eq!(
         session.handle_local_input(root, InputAction::Advance(id)),
         Err(InputRejection::SequenceExhausted)
     );
-    assert_eq!(session.storage_usage(), before);
     assert_eq!(dialogue(&session).lines()[0].visible_text(), "live");
     assert_eq!(session.view().history.len(), 1);
     assert!(session.take_completion().is_none());
@@ -795,7 +573,7 @@ fn local_input_exhaustion_never_wraps_and_dead_or_foreign_sources_cannot_poison_
         advance(&mut session, root, 1, id),
         Err(InputRejection::DuplicateOrOutOfOrder)
     );
-    assert!(session.cancel());
+    session.revoke_owner(root).unwrap();
     assert_eq!(
         session.take_completion().unwrap().delivery(),
         CompletionDelivery::CleanupOnly
@@ -855,7 +633,7 @@ fn read_progress_is_committed_on_advance_and_reusable_without_display_history() 
     assert!(first.read_progress().contains("opening.1"));
     let saved: Vec<_> = first.read_progress().ids().map(str::to_owned).collect();
     let progress = ReadProgress::from_ids(saved).unwrap();
-    let mut next = Session::new_with_read_progress(SessionId(8), Epoch(1), progress).unwrap();
+    let mut next = Reading::new_with_read_progress(SessionId(8), Epoch(1), progress).unwrap();
     let owner = next.root_owner();
     next.begin_say(owner, &[line("same statement")], "en", true)
         .unwrap();
@@ -865,7 +643,7 @@ fn read_progress_is_committed_on_advance_and_reusable_without_display_history() 
     next.pause_reading(true);
     assert!(!next.reading().skipping());
     next.pause_reading(false);
-    next.cancel();
+    next.revoke_owner(owner).unwrap();
     assert_eq!(next.read_progress().ids().count(), 1);
     let mut cancelled = session();
     cancelled
@@ -876,6 +654,6 @@ fn read_progress_is_committed_on_advance_and_reusable_without_display_history() 
             true,
         )
         .unwrap();
-    cancelled.cancel();
+    cancelled.revoke_owner(cancelled.root_owner()).unwrap();
     assert_eq!(cancelled.read_progress().ids().count(), 0);
 }

@@ -1,8 +1,8 @@
 //! Accepted pointer, text and accessibility dispatch.
 use super::*;
 
-impl SessionUi {
-    pub fn handle_pointer(
+impl Game {
+    pub(crate) fn route_pointer(
         &mut self,
         bridge: &mut PresentationBridge,
         event: PointerEvent,
@@ -57,7 +57,7 @@ impl SessionUi {
         let handled = result?;
         self.finish_input(handled)
     }
-    pub fn handle_text(
+    pub(crate) fn route_text(
         &mut self,
         bridge: &mut PresentationBridge,
         event: TextEvent,
@@ -65,9 +65,7 @@ impl SessionUi {
         let dispatch = self.dispatch_text(bridge, event);
         self.finish_text(dispatch)
     }
-    /// Route through the current widgets and authored action mappings first.
-    /// Held physical values belong to widgets; only queued actions and focus
-    /// changes need to mutate the session protected by snapshot capture.
+    /// Route through the accepted widgets and authored action mappings.
     pub(crate) fn dispatch_text(
         &self,
         bridge: &mut PresentationBridge,
@@ -97,7 +95,7 @@ impl SessionUi {
         if let Some(focused) = dispatch.focused {
             self.reading_focused = focused;
             if !focused {
-                self.session.set_skip_reading(false, false, false);
+                self.session.stop_skip();
             }
         }
         if dispatch.pause_dialogue {
@@ -106,7 +104,7 @@ impl SessionUi {
         self.finish_input(dispatch.handled)
     }
     /// Submit an accessibility action from the host through accepted UI geometry.
-    pub fn handle_access(
+    pub(crate) fn route_access(
         &mut self,
         bridge: &mut PresentationBridge,
         event: reel_ui::accesskit::ActionRequest,
@@ -117,22 +115,14 @@ impl SessionUi {
         self.finish_input(handled)
     }
     pub(super) fn finish_input(&mut self, handled: Handled) -> Result<UiDispatch, Error> {
-        if let Some(UiInput::Session { owner, action }) = self.inputs.borrow_mut().take() {
-            // Owner/session cancellation may race the final UI dispatch. Host
-            // rejections filter that event; they are not window failures.
-            // Assign the new event at final dispatch, after any external input
-            // through session_mut. Already-sequenced replays use handle_input.
-            let advance = matches!(&action, InputAction::Advance(_));
-            match self.session.handle_local_input(owner, action) {
-                Err(InputRejection::SequenceExhausted) => {
-                    return Err("input sequence exhausted".into());
-                }
-                Ok(_) if advance => {
-                    self.session.set_skip_reading(false, false, false);
-                    self.session.set_auto_reading(false, None);
-                }
-                _ => {}
-            }
+        if let Some(action) = self.inputs.borrow_mut().take() {
+            self.session.step(
+                Step::Read {
+                    owner: self.source_owner,
+                    action,
+                },
+                || 0,
+            )?;
         }
         let events = self.take_events();
         if events.iter().any(|event| {

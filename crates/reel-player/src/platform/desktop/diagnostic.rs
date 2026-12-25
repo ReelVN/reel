@@ -3,7 +3,7 @@ mod fonts;
 
 use crate::{
     player::{InitialView, PlayerOptions},
-    session::SessionHostDiagnostic,
+    session::Game,
 };
 use reel_core::{
     budget::{BudgetPool, OwnedBytes},
@@ -29,7 +29,7 @@ impl Kind {
     pub(super) fn options(self) -> PlayerOptions {
         let title = match self {
             Self::Renderer => "Reel renderer diagnostic — drag shapes; no Aside session",
-            Self::Session => "Reel Rust session host diagnostic — no Aside execution",
+            Self::Session => "Reel session diagnostic",
         };
         PlayerOptions {
             title: title.into(),
@@ -53,10 +53,28 @@ impl Kind {
         let font = font_path.map(|path| fonts::load(&path, pool)).transpose()?;
         match self {
             Self::Session => {
-                let font = font.ok_or(
-                    "set REEL_SESSION_FONT to a TTF/OTF file for the Rust session host diagnostic",
+                let font = font
+                    .ok_or("set REEL_SESSION_FONT to a TTF/OTF file for the session diagnostic")?;
+                let reading =
+                    reel_engine::Reading::new(reel_engine::SessionId(1), reel_engine::Epoch(1))?;
+                let directory =
+                    reel_package::resource_target::ResourceTarget::default().directory(".".into());
+                let assets = crate::assets::Assets::directory(Default::default(), directory);
+                let story = reel_engine::aside::source::compile_story(
+                    include_str!("session.aside"),
+                    "session",
+                    1,
+                    "main",
                 )?;
-                Ok(InitialView::preview(SessionHostDiagnostic::new()?, font))
+                let game = Game::from_compiled(
+                    reading,
+                    story,
+                    "en",
+                    Default::default(),
+                    assets,
+                    Default::default(),
+                )?;
+                Ok(InitialView::scene(game, Some(font)))
             }
             Self::Renderer => {
                 if font.is_none() {

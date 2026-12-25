@@ -4,13 +4,13 @@ use reel_ui::{
     stage::{NodeKind, StageNode},
 };
 
-fn image<'a>(vm: &'a SessionVm, key: &str) -> Option<&'a StageNode> {
+fn image<'a>(vm: &'a Session, key: &str) -> Option<&'a StageNode> {
     vm.stage()
         .nodes()
         .find(|node| matches!(&node.kind, NodeKind::Image { source, .. } if source.key() == key))
 }
 
-fn adjustment(vm: &SessionVm, image: bool) -> ImageColorAdjustment {
+fn adjustment(vm: &Session, image: bool) -> ImageColorAdjustment {
     vm.stage()
         .nodes()
         .find_map(|node| {
@@ -27,10 +27,10 @@ fn adjustment(vm: &SessionVm, image: bool) -> ImageColorAdjustment {
 }
 
 #[track_caller]
-fn drive(vm: &mut SessionVm, session: &mut Session) {
-    drive_stage(vm, session, 10_000, 1, StageGc::AfterDispatch);
+fn drive(vm: &mut Session) {
+    drive_stage(vm, 10_000, 1, StageGc::AfterDispatch);
     assert!(matches!(
-        session.view().interaction,
+        vm.reading.view().interaction,
         Some(crate::InteractionView::Dialogue(_))
     ));
 }
@@ -52,8 +52,8 @@ fn invalid_dynamic_image_fit_reports_choices_and_preserves_the_property() {
         if card.fit != "stretch" { throw "valid image fit was rejected"; }
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
 }
 
 #[test]
@@ -75,13 +75,13 @@ fn layered_images_use_shared_image_defaults_and_keep_slots_across_updates() {
         narrator("defaults");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    drive(&mut vm, &mut session);
+    let mut vm = models::prepared(code, false);
+    drive(&mut vm);
     let initial_id = image(&vm, "still.png").unwrap().id;
     for (step, changed) in [false, true, false].into_iter().enumerate() {
         if step > 0 {
-            reveal_and_advance(&mut session);
-            drive(&mut vm, &mut session);
+            reveal_and_advance(&mut vm.reading);
+            drive(&mut vm);
         }
         let current = image(&vm, "still.png").unwrap();
         assert_eq!(current.id, initial_id);
@@ -146,16 +146,16 @@ fn layered_color_tracks_each_field_across_equal_overrides_and_slot_reuse() {
         narrator("binding still connected");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
+    let mut vm = models::prepared(code, false);
     let mut ids = None;
     for (step, (body_sat, face_sat)) in [(0.5, 0.5), (0.5, 0.5), (0., 0.5), (0.25, 0.25), (1., 1.)]
         .into_iter()
         .enumerate()
     {
         if step > 0 {
-            reveal_and_advance(&mut session);
+            reveal_and_advance(&mut vm.reading);
         }
-        drive(&mut vm, &mut session);
+        drive(&mut vm);
         let current = vm
             .stage()
             .nodes()
@@ -197,7 +197,7 @@ fn layered_image_observes_slot_bindings_and_in_place_descriptor_edits() {
         pose.face = {source:"face.png", x:face_x};
         narrator("show");
     }"#;
-    let (mut session, mut vm) = models::prepared(code, true);
+    let mut vm = models::prepared(code, true);
     let mut ids = None;
     for (index, (x, visible)) in [
         (7., None),
@@ -210,9 +210,9 @@ fn layered_image_observes_slot_bindings_and_in_place_descriptor_edits() {
     .enumerate()
     {
         if index != 0 {
-            reveal_and_advance(&mut session);
+            reveal_and_advance(&mut vm.reading);
         }
-        drive(&mut vm, &mut session);
+        drive(&mut vm);
         let body = image(&vm, "body.png").unwrap();
         let face = image(&vm, "face.png");
         assert_eq!(body.props.x, x);
@@ -253,8 +253,8 @@ fn image_colors_validate_atomically_and_bind_for_images_and_video() {
         narrator("after update");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    drive(&mut vm, &mut session);
+    let mut vm = models::prepared(code, false);
+    drive(&mut vm);
     assert_eq!(
         adjustment(&vm, true),
         ImageColorAdjustment {
@@ -271,8 +271,8 @@ fn image_colors_validate_atomically_and_bind_for_images_and_video() {
             offset: [0., 0.2, 0.]
         }
     );
-    reveal_and_advance(&mut session);
-    drive(&mut vm, &mut session);
+    reveal_and_advance(&mut vm.reading);
+    drive(&mut vm);
     assert_eq!(
         adjustment(&vm, true),
         ImageColorAdjustment {
@@ -303,7 +303,7 @@ fn image_source_rect_binds_and_validates_from_source_and_asb() {
         state.frame=1; v.source_rect=null;
         narrator("after");
     }"#;
-    fn rectangles(vm: &SessionVm) -> Vec<Option<Rect>> {
+    fn rectangles(vm: &Session) -> Vec<Option<Rect>> {
         vm.stage()
             .nodes()
             .filter_map(|n| match &n.kind {
@@ -313,16 +313,16 @@ fn image_source_rect_binds_and_validates_from_source_and_asb() {
             .collect()
     }
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    drive(&mut vm, &mut session);
+    let mut vm = models::prepared(code, false);
+    drive(&mut vm);
     let expected = vec![
         Some(Rect::new(0., 0., 64., 64.)),
         Some(Rect::new(-2., 1., -1., 3.)),
     ];
     assert_eq!(rectangles(&vm), expected);
     let identities = vm.stage().nodes().map(|n| n.id).collect::<Vec<_>>();
-    reveal_and_advance(&mut session);
-    drive(&mut vm, &mut session);
+    reveal_and_advance(&mut vm.reading);
+    drive(&mut vm);
     assert_eq!(
         rectangles(&vm),
         vec![Some(Rect::new(64., 0., 128., 64.)), None]

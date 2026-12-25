@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn atomic_native_steps_quote_and_charge_once_before_publishing() {
-    let (mut session, mut vm) = models::prepared(
+    let mut vm = models::prepared(
         r#"fn opening() {
             game.configure(frame_rate:60);
             let portrait = layered_image([{source:"body.png", x:7}, null]);
@@ -11,7 +11,7 @@ fn atomic_native_steps_quote_and_charge_once_before_publishing() {
         true,
     );
     for _ in 0..64 {
-        let RunOutcome::HostCall(ticket) = next(&mut vm, &mut session) else {
+        let RunOutcome::HostCall(ticket) = next(&mut vm) else {
             panic!("stage replacement not reached");
         };
         let symbol = native_symbol(&vm, ticket);
@@ -25,7 +25,7 @@ fn atomic_native_steps_quote_and_charge_once_before_publishing() {
         let before = vm.vm.heap().mutation_revision();
         let rate = vm.game_settings().frame_rate_millihertz;
         let quote = vm
-            .dispatch(&mut session, ticket, "en", NativeBudget::Exact(0))
+            .dispatch(&mut None, ticket, "en", NativeBudget::Exact(0))
             .unwrap();
         let NativeDispatch::BudgetYield {
             work: 0,
@@ -36,7 +36,7 @@ fn atomic_native_steps_quote_and_charge_once_before_publishing() {
         };
         if cost > 1 {
             assert_eq!(
-                vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(cost - 1))
+                vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(cost - 1))
                     .unwrap(),
                 quote
             );
@@ -50,20 +50,20 @@ fn atomic_native_steps_quote_and_charge_once_before_publishing() {
         } else {
             NativeBudget::Exact(cost)
         };
-        let RunOutcome::HostCall(retry) = next(&mut vm, &mut session) else {
+        let RunOutcome::HostCall(retry) = next(&mut vm) else {
             panic!("waiting ticket disappeared");
         };
         assert_eq!(retry, ticket);
         assert_eq!(
-            vm.dispatch(&mut session, retry, "en", budget).unwrap(),
+            vm.dispatch(&mut None, retry, "en", budget).unwrap(),
             NativeDispatch::Ready { work: cost }
         );
-        assert!(vm.dispatch(&mut session, ticket, "en", budget).is_err());
+        assert!(vm.dispatch(&mut None, ticket, "en", budget).is_err());
         if replacing {
             break;
         }
     }
-    vm.sync_stage(&session).unwrap();
+    vm.sync_stage().unwrap();
     assert_eq!(vm.stage().nodes().count(), 3);
     assert_eq!(vm.game_settings().frame_rate_millihertz, Some(60_000));
 }
@@ -96,7 +96,7 @@ fn native_heap_failures_keep_their_kind_through_vm_calls() {
 
 #[test]
 fn derive_allocation_failure_reaches_script_catch() {
-    let (mut session, mut vm) = models::prepared(
+    let mut vm = models::prepared(
         r#"fn opening() {
             try {
                 derive(|| [88][0]);
@@ -107,21 +107,21 @@ fn derive_allocation_failure_reaches_script_catch() {
         }"#,
         false,
     );
-    let RunOutcome::HostCall(ticket) = next(&mut vm, &mut session) else {
+    let RunOutcome::HostCall(ticket) = next(&mut vm) else {
         panic!("expected derive native call");
     };
     let usage = vm.vm.heap().budget_usage();
     let pressure = usage.reserve(usage.remaining_bytes()).unwrap();
     let error = vm
-        .dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(32))
+        .dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(32))
         .unwrap_err();
     assert!(matches!(
         error,
         AdapterError::Vm(VmError::Heap(HeapError::ResourceLimit { .. }))
     ));
-    vm.reject_native(&session, ticket, error).unwrap();
+    vm.reject_native(ticket, error).unwrap();
     drop(pressure);
-    let RunOutcome::Returned(delivery) = next(&mut vm, &mut session) else {
+    let RunOutcome::Returned(delivery) = next(&mut vm) else {
         panic!("expected the catch branch to return");
     };
     assert_eq!(vm.vm.delivery_value(delivery).unwrap().as_int(), Some(42));
@@ -145,12 +145,12 @@ fn host_budget_retries_interrupted_calls_and_cleanup() {
         let code = format!("fn wide(n) {{ {locals} v191 }} fn opening() {{ {body} }}");
         for encoded in [false, true] {
             for cancel in [false, true] {
-                let (mut session, mut vm) = models::prepared(&code, encoded);
+                let mut vm = models::prepared(&code, encoded);
                 let mut reached_call = false;
                 let mut finished = false;
                 for _ in 0..10_000 {
                     match vm
-                        .step(&mut session, SessionBudget::RetryMinimum(small), || 0)
+                        .run_slice(&mut None, SessionBudget::RetryMinimum(small), || 0)
                         .unwrap()
                     {
                         SessionStep::Vm(RunOutcome::BudgetYield(u))
@@ -161,7 +161,7 @@ fn host_budget_retries_interrupted_calls_and_cleanup() {
                                 break;
                             }
                             let SessionStep::Vm(RunOutcome::BudgetYield(rejected)) = vm
-                                .step(&mut session, SessionBudget::Exact(small), || 0)
+                                .run_slice(&mut None, SessionBudget::Exact(small), || 0)
                                 .unwrap()
                             else {
                                 panic!("exact grant advanced")
@@ -174,7 +174,7 @@ fn host_budget_retries_interrupted_calls_and_cleanup() {
                                 ..small
                             };
                             let SessionStep::Vm(RunOutcome::BudgetYield(usage)) = vm
-                                .step(&mut session, SessionBudget::RetryMinimum(expired), || 1)
+                                .run_slice(&mut None, SessionBudget::RetryMinimum(expired), || 1)
                                 .unwrap()
                             else {
                                 panic!("expired grant advanced")
@@ -185,7 +185,7 @@ fn host_budget_retries_interrupted_calls_and_cleanup() {
                                 instructions: 1,
                                 ..small
                             };
-                            vm.step(&mut session, SessionBudget::RetryMinimum(retry), || 0)
+                            vm.run_slice(&mut None, SessionBudget::RetryMinimum(retry), || 0)
                                 .unwrap();
                             let usage = vm.vm.stats().usage;
                             assert_eq!(usage.instructions, 1);
@@ -195,12 +195,10 @@ fn host_budget_retries_interrupted_calls_and_cleanup() {
                             );
                         }
                         SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                            vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(32))
+                            vm.dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(32))
                                 .unwrap();
                         }
-                        SessionStep::Vm(RunOutcome::Returned(_)) => {
-                            vm.discard_delivery(&mut session).unwrap()
-                        }
+                        SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery().unwrap(),
                         SessionStep::Vm(RunOutcome::Fault(id)) => {
                             panic!("{:?}", vm.vm.delivery_fault(id).unwrap())
                         }
@@ -214,7 +212,7 @@ fn host_budget_retries_interrupted_calls_and_cleanup() {
                 }
                 assert!(reached_call, "{body} encoded={encoded}");
                 assert_eq!(finished, !cancel);
-                vm.revoke(&mut session).unwrap();
+                vm.revoke(&mut None).unwrap();
                 let cleanup = SessionBudget::RetryMinimum(SliceBudget {
                     instructions: 1,
                     work: 0,
@@ -226,7 +224,7 @@ fn host_budget_retries_interrupted_calls_and_cleanup() {
                     if !vm.cleanup_pending() {
                         break;
                     }
-                    vm.cleanup_step(&mut session, 64, cleanup, || 0).unwrap();
+                    vm.cleanup_step(64, cleanup, || 0).unwrap();
                     denied |= vm.vm.stats().usage.required_work != 0;
                 }
                 if cancel {
@@ -243,15 +241,15 @@ fn host_budget_retries_interrupted_calls_and_cleanup() {
 #[test]
 fn host_budget_keeps_each_rotating_callback_minimum_and_cleans_cancelled_tasks() {
     let code = "fn opening() { for i in 0..4 { spawn(|| { let marker = 7; await completion(); marker }); } }";
-    let (mut session, mut vm) = models::prepared(code, false);
+    let mut vm = models::prepared(code, false);
     loop {
-        match next(&mut vm, &mut session) {
+        match next(&mut vm) {
             RunOutcome::HostCall(ticket) => {
-                vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))
+                vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(32))
                     .unwrap();
             }
             RunOutcome::Returned(_) => {
-                vm.discard_delivery(&mut session).unwrap();
+                vm.discard_delivery().unwrap();
                 break;
             }
             outcome => panic!("{outcome:?}"),
@@ -269,7 +267,7 @@ fn host_budget_keeps_each_rotating_callback_minimum_and_cleans_cancelled_tasks()
     for index in 1..=4 {
         vm.scheduler.select_slot(index);
         let SessionStep::Vm(RunOutcome::BudgetYield(usage)) = vm
-            .step(&mut session, SessionBudget::Exact(small), || 0)
+            .run_slice(&mut None, SessionBudget::Exact(small), || 0)
             .unwrap()
         else {
             panic!("zero grant advanced");
@@ -278,7 +276,7 @@ fn host_budget_keeps_each_rotating_callback_minimum_and_cleans_cancelled_tasks()
     }
     for index in 1..=4 {
         vm.scheduler.select_slot(index);
-        vm.step(&mut session, SessionBudget::RetryMinimum(small), || 0)
+        vm.run_slice(&mut None, SessionBudget::RetryMinimum(small), || 0)
             .unwrap();
         let usage = vm.vm.stats().usage;
         assert!(
@@ -290,8 +288,8 @@ fn host_budget_keeps_each_rotating_callback_minimum_and_cleans_cancelled_tasks()
         let ticket = loop {
             vm.scheduler.select_slot(index);
             if let SessionStep::Vm(RunOutcome::HostCall(ticket)) = vm
-                .step(
-                    &mut session,
+                .run_slice(
+                    &mut None,
                     SessionBudget::RetryMinimum(SliceBudget::default()),
                     || 0,
                 )
@@ -300,12 +298,12 @@ fn host_budget_keeps_each_rotating_callback_minimum_and_cleans_cancelled_tasks()
                 break ticket;
             }
         };
-        vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))
+        vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(32))
             .unwrap();
         loop {
             vm.scheduler.select_slot(index);
             if let SessionStep::Vm(RunOutcome::BudgetYield(usage)) = vm
-                .step(&mut session, SessionBudget::RetryMinimum(small), || 0)
+                .run_slice(&mut None, SessionBudget::RetryMinimum(small), || 0)
                 .unwrap()
             {
                 assert_eq!(usage.work, 0);
@@ -314,13 +312,13 @@ fn host_budget_keeps_each_rotating_callback_minimum_and_cleans_cancelled_tasks()
             }
         }
     }
-    vm.revoke(&mut session).unwrap();
+    vm.revoke(&mut None).unwrap();
     let mut denied = false;
     for _ in 0..100_000 {
         if !vm.cleanup_pending() {
             break;
         }
-        vm.cleanup_step(&mut session, 64, SessionBudget::RetryMinimum(small), || 0)
+        vm.cleanup_step(64, SessionBudget::RetryMinimum(small), || 0)
             .unwrap();
         denied |= vm.vm.stats().usage.required_work != 0;
     }

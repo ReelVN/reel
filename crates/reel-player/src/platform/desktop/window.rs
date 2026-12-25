@@ -165,7 +165,7 @@ impl State {
         let mut host = WinitHost::new(window.clone()).with_event_wake(wake.clone());
         let player = match mode {
             Mode::Story(driver) => {
-                let story = native::story_runtime(*driver, &options, wake)?;
+                let story = native::attach_services(*driver, &options, wake)?;
                 crate::player::Player::new(story, backend, &mut host, &options)?
             }
             #[cfg(feature = "diagnostics")]
@@ -301,7 +301,7 @@ impl State {
             info,
             &self.player.pool,
             &self.player.resources,
-            &self.player.session,
+            self.player.content.as_deref(),
         )
         .map(|candidate| candidate.expect("test frame is ready").0)
     }
@@ -351,9 +351,9 @@ impl State {
     }
     #[cfg(feature = "diagnostics")]
     pub(crate) fn is_diagnostic(&self) -> bool {
-        self.player.session.story().is_none()
+        self.player.content.as_deref().is_none()
     }
-    pub(crate) fn story_deadline(&self) -> Option<(Instant, crate::story_runtime::WakeSource)> {
+    pub(crate) fn story_deadline(&self) -> Option<(Instant, crate::session::WakeSource)> {
         let now = self.host.monotonic_now();
         let (deadline, source) = self.player.story_wake(now)?;
         let at = Instant::now().checked_add(std::time::Duration::from_nanos(

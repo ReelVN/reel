@@ -1,13 +1,13 @@
 use super::*;
 
-fn one_step(vm: &mut SessionVm, session: &mut Session) {
+fn one_step(vm: &mut Session) {
     let budget = SessionBudget::Exact(instructions(3));
-    match vm.step(session, budget, || 0).unwrap() {
+    match vm.run_slice(&mut None, budget, || 0).unwrap() {
         SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-            vm.dispatch(session, ticket, "en", NativeBudget::RetryMinimum(1))
+            vm.dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(1))
                 .unwrap();
         }
-        SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery(session).unwrap(),
+        SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery().unwrap(),
         SessionStep::Vm(RunOutcome::Fault(id)) => panic!(
             "source fault: {:?}, value: {:?}",
             vm.vm.delivery_fault(id).unwrap(),
@@ -18,7 +18,7 @@ fn one_step(vm: &mut SessionVm, session: &mut Session) {
     }
 }
 
-fn position(vm: &SessionVm) -> f64 {
+fn position(vm: &Session) -> f64 {
     let mut nodes = vm.stage().nodes().filter(|node| {
         matches!(&node.kind, reel_ui::stage::NodeKind::Text(text) if text.as_ref() == "sample")
     });
@@ -53,8 +53,8 @@ fn continuous_clock_settles_sliced_derivations_before_advancing_pending_batches(
         narrator("stopped");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(source, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(source, false);
+    models::drive(&mut vm, false);
     assert_eq!(position(&vm), 0.);
     assert!(vm.continuous_time_pending());
     let mut saw_pending_batch = false;
@@ -63,10 +63,10 @@ fn continuous_clock_settles_sliced_derivations_before_advancing_pending_batches(
     for tick in 1..=4000 {
         let time = f64::from(tick) / 1000.;
         let chunks = vm.vm.heap().stats().chunk_allocations;
-        let progress = vm.advance_time(&session, time, 1).unwrap();
+        let progress = vm.advance_time(time, 1).unwrap();
         assert!(progress.work <= 1);
         assert_eq!(vm.vm.heap().stats().chunk_allocations, chunks);
-        one_step(&mut vm, &mut session);
+        one_step(&mut vm);
         let current = if vm.stage_ready() {
             position(&vm)
         } else {
@@ -91,24 +91,24 @@ fn continuous_clock_settles_sliced_derivations_before_advancing_pending_batches(
     // Stop advancing the external clock, then drain both its last requested
     // time and any already-started observer without inventing another tick.
     for _ in 0..20_000 {
-        vm.advance_time(&session, 4., 1).unwrap();
-        one_step(&mut vm, &mut session);
+        vm.advance_time(4., 1).unwrap();
+        one_step(&mut vm);
         if vm.stage_ready() && position(&vm) == 4. {
             break;
         }
     }
     assert_eq!(position(&vm), 4.);
-    let id = session.view().interaction.unwrap().id();
+    let id = vm.reading.view().interaction.unwrap().id();
     for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+        vm.reading
+            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
             .unwrap();
     }
-    models::drive(&mut vm, &mut session, false);
+    models::drive(&mut vm, false);
     assert!(!vm.activities_need_time());
     assert!(!vm.continuous_time_pending());
-    activities::advance_clock(&mut vm, &session, 100., 1);
-    models::drive(&mut vm, &mut session, false);
+    activities::advance_clock(&mut vm, 100., 1);
+    models::drive(&mut vm, false);
     assert_eq!(
         position(&vm),
         4.,
@@ -140,23 +140,22 @@ fn continuous_reveal_settles_sliced_derivations_before_the_line_finishes() {
         "a".repeat(4000)
     );
 
-    let (mut session, mut vm) = models::prepared(&source, false);
-    models::drive(&mut vm, &mut session, false);
-    let id = session.view().interaction.unwrap().id();
+    let mut vm = models::prepared(&source, false);
+    models::drive(&mut vm, false);
+    let id = vm.reading.view().interaction.unwrap().id();
     let mut last = position(&vm);
     let mut publications = 0;
     for tick in 1..=2000 {
-        session
+        vm.reading
             .advance_reveal(
-                session.root_owner(),
+                vm.reading.root_owner(),
                 id,
                 std::time::Duration::from_millis(1),
                 1000.,
             )
             .unwrap();
-        vm.advance_time(&session, f64::from(tick) / 1000., 1)
-            .unwrap();
-        one_step(&mut vm, &mut session);
+        vm.advance_time(f64::from(tick) / 1000., 1).unwrap();
+        one_step(&mut vm);
         let current = position(&vm);
         if current != last {
             assert!(current > last);
@@ -168,20 +167,20 @@ fn continuous_reveal_settles_sliced_derivations_before_the_line_finishes() {
         publications >= 2,
         "reveal must publish while its source is still changing"
     );
-    session
-        .handle_local_input(session.root_owner(), InputAction::Advance(id))
+    vm.reading
+        .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
         .unwrap();
-    models::drive(&mut vm, &mut session, false);
+    models::drive(&mut vm, false);
     assert_eq!(
         position(&vm),
         4000.,
         "the complete line must become visible"
     );
-    session
-        .handle_local_input(session.root_owner(), InputAction::Advance(id))
+    vm.reading
+        .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
         .unwrap();
-    models::drive(&mut vm, &mut session, false);
-    assert!(matches!(session.view().interaction,
+    models::drive(&mut vm, false);
+    assert!(matches!(vm.reading.view().interaction,
             Some(crate::InteractionView::Dialogue(dialogue)) if dialogue.text() == "finished"));
 }
 
@@ -194,19 +193,19 @@ fn partial_activity_drain_blocks_publication_without_becoming_runnable_script_wo
         stage.replace(root);
         narrator("waiting");
     }"#;
-    let (mut session, mut vm) = models::prepared(source, true);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(source, true);
+    models::drive(&mut vm, false);
     assert!(vm.stage_ready());
     assert!(!vm.activities_pending());
 
-    let partial = vm.advance_time(&session, 0.5, 1).unwrap();
+    let partial = vm.advance_time(0.5, 1).unwrap();
     assert!(partial.pending);
     assert!(vm.activities_pending());
     assert!(!vm.stage_ready());
     assert!(!vm.virtual_feedback_boundary());
     assert!(!vm.has_runnable_tasks());
 
-    while vm.advance_time(&session, 0.5, 64).unwrap().pending {}
+    while vm.advance_time(0.5, 64).unwrap().pending {}
     assert!(!vm.activities_pending());
     assert!(vm.stage_ready());
 
@@ -222,23 +221,18 @@ fn revoking_a_session_clears_narrative_and_scope_state() {
         let current = game.reading();
         narrator("hello");
     }"#;
-    let (mut session, mut vm) = models::prepared(source, true);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(source, true);
+    models::drive(&mut vm, false);
     assert!(vm.narratives.current.is_some());
     assert!(vm.display_page().is_some());
 
-    vm.revoke(&mut session).unwrap();
+    vm.revoke(&mut None).unwrap();
     assert!(vm.narratives.current.is_none());
     assert!(vm.display_page().is_none());
-    vm.sync_reading(&session).unwrap();
+    vm.sync_reading().unwrap();
     while vm.cleanup_pending() {
-        vm.cleanup_step(
-            &mut session,
-            1,
-            SessionBudget::RetryMinimum(SliceBudget::default()),
-            || 0,
-        )
-        .unwrap();
+        vm.cleanup_step(1, SessionBudget::RetryMinimum(SliceBudget::default()), || 0)
+            .unwrap();
     }
     assert_eq!(vm.vm.heap().stats().roots, 0);
 }

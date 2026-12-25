@@ -9,7 +9,7 @@ static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 // cannot add unrelated allocator traffic while the region is being measured.
 #[test]
 fn accepted_interactions_reveal_advance_select_and_cancel_without_allocating() {
-    let mut dialogue = Session::new(SessionId(1), Epoch(1)).unwrap();
+    let mut dialogue = Reading::new(SessionId(1), Epoch(1)).unwrap();
     let root = dialogue.root_owner();
     let ui_owner = dialogue.create_owner().unwrap();
     let id = dialogue
@@ -26,7 +26,7 @@ fn accepted_interactions_reveal_advance_select_and_cancel_without_allocating() {
             true,
         )
         .unwrap();
-    let mut choice = Session::new(SessionId(2), Epoch(1)).unwrap();
+    let mut choice = Reading::new(SessionId(2), Epoch(1)).unwrap();
     let choice_root = choice.root_owner();
     choice
         .begin_choice(
@@ -47,7 +47,7 @@ fn accepted_interactions_reveal_advance_select_and_cancel_without_allocating() {
         InteractionView::Choice(model) => model.options()[0].id().clone(),
         _ => unreachable!(),
     };
-    let mut cancelled = Session::new(SessionId(3), Epoch(1)).unwrap();
+    let mut cancelled = Reading::new(SessionId(3), Epoch(1)).unwrap();
     let cancelled_root = cancelled.root_owner();
     cancelled
         .begin_say(
@@ -63,11 +63,7 @@ fn accepted_interactions_reveal_advance_select_and_cancel_without_allocating() {
             true,
         )
         .unwrap();
-    let mut retirement = Session::new(SessionId(4), Epoch(1)).unwrap();
-    let retirement_root = retirement.root_owner();
-    let retiring = retirement.create_owner().unwrap();
-
-    let mut timed = Session::new(SessionId(5), Epoch(1)).unwrap();
+    let mut timed = Reading::new(SessionId(5), Epoch(1)).unwrap();
     let timed_root = timed.root_owner();
     let rich = reel_core::text::Text::parse(
         "[speed=0]e[pause=0.25]\u{301}👩🏽‍🚀[/speed][speed=2x]雨[speed=2]声[/speed]停[/speed][pause=0.5]"
@@ -107,30 +103,7 @@ fn accepted_interactions_reveal_advance_select_and_cancel_without_allocating() {
     let selected = choice.handle_local_input(choice_root, InputAction::Select(option_id));
     let choice_completed = choice.take_completion();
     let cancelled_now = cancelled.revoke_owner(cancelled_root);
-    let cancelled_again = cancelled.cancel();
     let cancelled_completion = cancelled.take_completion();
-    // Ledger reports only, not a VM/Heap cleanup operation.
-    let revoked = retirement.revoke_owner_with_retirement(
-        retiring,
-        OwnerRetirementRequirements {
-            root_slots_end: 5,
-            tasks_pending: true,
-            external_resources_pending: true,
-        },
-    );
-    let cursor_first = retirement.report_owner_root_progress(retiring, 2, 2);
-    let task_cleanup = retirement.confirm_owner_task_cleanup(retiring);
-    let resource_cleanup = retirement.confirm_owner_resources_released(retiring);
-    let cursor_final = retirement.report_owner_root_progress(retiring, 5, 3);
-    let root_revoked = retirement.revoke_owner_with_retirement(
-        retirement_root,
-        OwnerRetirementRequirements {
-            root_slots_end: 0,
-            tasks_pending: true,
-            external_resources_pending: false,
-        },
-    );
-    let root_retired = retirement.confirm_owner_task_cleanup(retirement_root);
     let metrics = region.change();
 
     assert_eq!(metrics.allocations, 0, "{metrics:?}");
@@ -157,20 +130,8 @@ fn accepted_interactions_reveal_advance_select_and_cancel_without_allocating() {
         &CompletionOutcome::Selected("window".to_owned())
     );
     assert_eq!(cancelled_now, Ok(true));
-    assert!(!cancelled_again);
     assert_eq!(
         cancelled_completion.unwrap().delivery(),
         CompletionDelivery::CleanupOnly
-    );
-    assert_eq!(revoked, Ok(true));
-    assert_eq!(cursor_first, Ok(OwnerLifecycle::Revoked));
-    assert_eq!(task_cleanup, Ok(OwnerLifecycle::Revoked));
-    assert_eq!(resource_cleanup, Ok(OwnerLifecycle::Revoked));
-    assert_eq!(cursor_final, Ok(OwnerLifecycle::Retired));
-    assert_eq!(root_revoked, Ok(true));
-    assert_eq!(root_retired, Ok(OwnerLifecycle::Retired));
-    println!(
-        "host terminal region: allocations={}, reallocations={}, bytes_allocated={}, deallocations={}",
-        metrics.allocations, metrics.reallocations, metrics.bytes_allocated, metrics.deallocations
     );
 }

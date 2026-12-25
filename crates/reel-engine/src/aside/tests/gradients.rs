@@ -23,8 +23,8 @@ fn text_gradient_source_asb_binding_validation() {
         space: TextGradientSpace::Bounds,
     });
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    box_style::drive(&mut vm, &mut session);
+    let mut vm = models::prepared(code, false);
+    box_style::drive(&mut vm);
     assert_eq!(
         vm.stage()
             .node(vm.stage().root().unwrap())

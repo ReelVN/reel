@@ -1,5 +1,5 @@
 //! Host-independent frame capture and background PNG encoding.
-use crate::{aside_session::AsideSessionUi, worker::Worker};
+use crate::{session::Game, worker::Worker};
 use image::ImageEncoder;
 use reel_core::{
     budget::{BudgetCategory, BudgetPool, BudgetTicket, OwnedBytes, QueueLimits},
@@ -204,12 +204,12 @@ impl<C> CaptureService<C> {
     pub fn drive<B: CaptureBackend<Capture = C>>(
         &mut self,
         backend: &mut B,
-        driver: &mut AsideSessionUi,
+        driver: &mut Game,
         frame: Option<&RenderFrame>,
     ) -> Result<bool, AdapterError> {
         let presentation_ready =
-            driver.adapter().stage_ready() && driver.ui().current_presentation_ready();
-        let adapter = driver.adapter_mut();
+            driver.session.stage_ready() && driver.current_presentation_ready();
+        let adapter = &mut driver.session;
         self.wake.acknowledge();
         // Revoke a stale capture before a cooperative poll can start encoding it.
         if let Some(active) = &self.active
@@ -226,10 +226,16 @@ impl<C> CaptureService<C> {
                 .as_ref()
                 .is_some_and(|p| p.request.id == event.id)
             {
-                changed |= adapter.complete_capture_request(
-                    event.id,
-                    event.result.map(|bytes| bytes.into_parts().0),
-                )?;
+                changed |= matches!(
+                    adapter.step(
+                        reel_engine::aside::Step::Captured(
+                            event.id,
+                            event.result.map(|bytes| bytes.into_parts().0),
+                        ),
+                        || 0
+                    )?,
+                    reel_engine::aside::Progress::Wake
+                );
                 self.active = None;
             }
         }
@@ -266,10 +272,16 @@ impl<C> CaptureService<C> {
                     feedback: frame.drawing().capture_feedback(),
                 });
             } else {
-                changed |= adapter.complete_capture_request(
-                    request.id,
-                    Err("capture requires an actually presented frame".into()),
-                )?;
+                changed |= matches!(
+                    adapter.step(
+                        reel_engine::aside::Step::Captured(
+                            request.id,
+                            Err("capture requires an actually presented frame".into()),
+                        ),
+                        || 0
+                    )?,
+                    reel_engine::aside::Progress::Wake
+                );
             }
         }
         let Some(active) = &mut self.active else {
@@ -326,7 +338,10 @@ impl<C> CaptureService<C> {
         if let Err(error) = result {
             let id = active.request.id;
             self.cancel(backend);
-            changed |= adapter.complete_capture_request(id, Err(error))?;
+            changed |= matches!(
+                adapter.step(reel_engine::aside::Step::Captured(id, Err(error)), || 0)?,
+                reel_engine::aside::Progress::Wake
+            );
         }
         Ok(changed)
     }

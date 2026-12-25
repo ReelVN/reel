@@ -1,6 +1,6 @@
 use super::*;
 
-fn setup(bound: bool) -> (Session, SessionVm) {
+fn setup(bound: bool) -> Session {
     let position = if bound { "bind(position.y)" } else { "0" };
     let code = format!(
         r#"
@@ -25,37 +25,37 @@ fn setup(bound: bool) -> (Session, SessionVm) {
         narrator("ready");
     }}"#
     );
-    let (mut session, mut vm) = models::prepared(&code, true);
-    drive(&mut vm, &mut session);
+    let mut vm = models::prepared(&code, true);
+    drive(&mut vm);
     for _ in 0..3 {
-        feedback(&mut vm, &mut session, 0., 320., &[]);
+        feedback(&mut vm, 0., 320., &[]);
     }
-    (session, vm)
+    vm
 }
-fn offset(vm: &SessionVm) -> f64 {
+fn offset(vm: &Session) -> f64 {
     let (_, owner) = ids(vm);
     let NodeKind::Scroll { offset, .. } = vm.stage().node(owner).unwrap().kind else {
         panic!()
     };
     offset.y
 }
-fn phase(vm: &SessionVm, expected: &str) -> bool {
+fn phase(vm: &Session, expected: &str) -> bool {
     vm.stage()
         .nodes()
         .any(|node| matches!(&node.kind, NodeKind::Text(text) if text.as_ref() == expected))
 }
-fn tick(vm: &mut SessionVm, session: &mut Session, time: f64) {
-    super::super::activities::advance_clock(vm, session, time, 64);
-    drive(vm, session);
+fn tick(vm: &mut Session, time: f64) {
+    super::super::activities::advance_clock(vm, time, 64);
+    drive(vm);
 }
-fn position(vm: &SessionVm) -> aside_vm::PropertyId {
+fn position(vm: &Session) -> aside_vm::PropertyId {
     let (_, owner) = ids(vm);
     aside_vm::PropertyId {
         host: vm.stage.value(vm.vm.heap(), owner).unwrap(),
         field: stage::scroll::ScrollField::Y.index() as u32,
     }
 }
-fn scroll(vm: &mut SessionVm, session: &mut Session, input: bool, actual: f64, content: f64) {
+fn scroll(vm: &mut Session, input: bool, actual: f64, content: f64) {
     let (_, owner) = ids(vm);
     let event = NodeScroll {
         input,
@@ -65,14 +65,13 @@ fn scroll(vm: &mut SessionVm, session: &mut Session, input: bool, actual: f64, c
         viewport: Size::new(320., 120.),
         content: Size::new(320., content),
     };
-    vm.interactions(session, &[NodeEvent::Scroll(event)])
-        .unwrap();
-    drive(vm, session);
+    vm.interactions(&[NodeEvent::Scroll(event)]).unwrap();
+    drive(vm);
 }
 
 #[test]
 fn unchanged_virtual_anchor_feedback_does_not_publish_an_author_write() {
-    let (mut session, mut vm) = setup(false);
+    let mut vm = setup(false);
     let property = position(&vm);
     vm.vm.heap_mut().track_host_writes(property.host).unwrap();
     let version = vm
@@ -80,7 +79,7 @@ fn unchanged_virtual_anchor_feedback_does_not_publish_an_author_write() {
         .heap()
         .host_write_version(property.host, property.field)
         .unwrap();
-    feedback(&mut vm, &mut session, 0., 300., &[]);
+    feedback(&mut vm, 0., 300., &[]);
     assert_eq!(
         vm.vm
             .heap()
@@ -94,11 +93,11 @@ fn unchanged_virtual_anchor_feedback_does_not_publish_an_author_write() {
 #[test]
 fn virtual_refills_and_measurement_changes_preserve_both_author_scroll_tween_durations() {
     for bound in [false, true] {
-        let (mut session, mut vm) = setup(bound);
-        click(&mut vm, &mut session, "start");
+        let mut vm = setup(bound);
+        click(&mut vm, "start");
         for step in 1..=16 {
             let time = f64::from(step) / 10.;
-            tick(&mut vm, &mut session, time);
+            tick(&mut vm, time);
             let expected = if step <= 8 {
                 time * 800.
             } else {
@@ -114,9 +113,8 @@ fn virtual_refills_and_measurement_changes_preserve_both_author_scroll_tween_dur
                 let mut measurements = demand.measurements.to_vec();
                 measurements[0].height += 40.;
                 demand.measurements = measurements.into();
-                vm.interactions(&mut session, &[NodeEvent::VirtualList(demand)])
-                    .unwrap();
-                drive(&mut vm, &mut session);
+                vm.interactions(&[NodeEvent::VirtualList(demand)]).unwrap();
+                drive(&mut vm);
                 assert_eq!(
                     offset(&vm),
                     current,
@@ -124,7 +122,7 @@ fn virtual_refills_and_measurement_changes_preserve_both_author_scroll_tween_dur
                 );
             }
             let current = offset(&vm);
-            feedback(&mut vm, &mut session, current, 320., &[]);
+            feedback(&mut vm, current, 320., &[]);
             assert!(
                 phase(
                     &vm,
@@ -146,16 +144,16 @@ fn virtual_refills_and_measurement_changes_preserve_both_author_scroll_tween_dur
 #[test]
 fn layout_clamp_keeps_author_activity_ownership_and_manual_scroll_takes_it_over() {
     for bound in [false, true] {
-        let (mut session, mut vm) = setup(bound);
-        click(&mut vm, &mut session, "start");
-        tick(&mut vm, &mut session, 0.2);
+        let mut vm = setup(bound);
+        click(&mut vm, "start");
+        tick(&mut vm, 0.2);
         let property = position(&vm);
         let version = vm
             .vm
             .heap()
             .host_write_version(property.host, property.field)
             .unwrap();
-        scroll(&mut vm, &mut session, false, 120., 240.);
+        scroll(&mut vm, false, 120., 240.);
         assert_eq!(offset(&vm), 120.);
         assert_eq!(
             vm.vm
@@ -164,12 +162,12 @@ fn layout_clamp_keeps_author_activity_ownership_and_manual_scroll_takes_it_over(
                 .unwrap(),
             version
         );
-        tick(&mut vm, &mut session, 0.3);
+        tick(&mut vm, 0.3);
         assert!((offset(&vm) - 240.).abs() < 1e-7);
         assert!(phase(&vm, "down"));
         let current = offset(&vm);
-        scroll(&mut vm, &mut session, true, current, 3200.);
-        tick(&mut vm, &mut session, 0.31);
+        scroll(&mut vm, true, current, 3200.);
+        tick(&mut vm, 0.31);
         assert!(
             phase(&vm, "Stopped"),
             "a user scroll intent takes ownership even at the same position"
@@ -181,11 +179,11 @@ fn layout_clamp_keeps_author_activity_ownership_and_manual_scroll_takes_it_over(
 #[test]
 fn direct_same_value_assignment_and_explicit_list_positioning_still_stop_scroll_tweens() {
     for command in ["same", "jump"] {
-        let (mut session, mut vm) = setup(true);
-        click(&mut vm, &mut session, "start");
-        tick(&mut vm, &mut session, 0.2);
-        click(&mut vm, &mut session, command);
-        tick(&mut vm, &mut session, 0.21);
+        let mut vm = setup(true);
+        click(&mut vm, "start");
+        tick(&mut vm, 0.2);
+        click(&mut vm, command);
+        tick(&mut vm, 0.21);
         assert!(phase(&vm, "Stopped"), "{command}");
         assert!(!vm.activities_need_time());
     }

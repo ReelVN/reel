@@ -1,22 +1,22 @@
 use super::*;
 use reel_ui::stage::{InteractionState, NodeId, NodeInteraction, NodeKind};
 
-fn control(vm: &SessionVm) -> NodeId {
+fn control(vm: &Session) -> NodeId {
     vm.stage()
         .nodes()
         .find(|node| matches!(node.kind, NodeKind::Button { .. }))
         .unwrap()
         .id
 }
-fn state(vm: &mut SessionVm, session: &Session, node: NodeId, state: InteractionState) {
+fn state(vm: &mut Session, node: NodeId, state: InteractionState) {
     vm.stage
         .interaction(vm.vm.heap_mut(), &NodeInteraction { node, state })
         .unwrap();
-    vm.sync_stage(session).unwrap();
+    vm.sync_stage().unwrap();
 }
-fn advance(vm: &mut SessionVm, session: &mut Session) {
-    reveal_and_advance(session);
-    box_style::drive(vm, session);
+fn advance(vm: &mut Session) {
+    reveal_and_advance(&mut vm.reading);
+    box_style::drive(vm);
 }
 
 #[test]
@@ -32,11 +32,11 @@ fn image_skin_projects_asset_and_atlas_region_from_control_state() {
         stage.replace(control);
         narrator("ready");
     }"#;
-    let (mut session, mut vm) = models::prepared(code, false);
-    box_style::drive(&mut vm, &mut session);
+    let mut vm = models::prepared(code, false);
+    box_style::drive(&mut vm);
     let id = control(&vm);
     let art = vm.stage().node(id).unwrap().children[0];
-    let check = |vm: &SessionVm, key, crop| {
+    let check = |vm: &Session, key, crop| {
         let NodeKind::Image {
             source,
             source_rect,
@@ -51,7 +51,6 @@ fn image_skin_projects_asset_and_atlas_region_from_control_state() {
     check(&vm, "base.png", 0.);
     state(
         &mut vm,
-        &session,
         id,
         InteractionState {
             hover: true,
@@ -61,7 +60,6 @@ fn image_skin_projects_asset_and_atlas_region_from_control_state() {
     check(&vm, "atlas.png", 20.);
     state(
         &mut vm,
-        &session,
         id,
         InteractionState {
             hover: true,
@@ -72,7 +70,6 @@ fn image_skin_projects_asset_and_atlas_region_from_control_state() {
     check(&vm, "atlas.png", 60.);
     state(
         &mut vm,
-        &session,
         id,
         InteractionState {
             hover: true,
@@ -82,7 +79,7 @@ fn image_skin_projects_asset_and_atlas_region_from_control_state() {
         },
     );
     check(&vm, "base.png", 40.);
-    state(&mut vm, &session, id, InteractionState::default());
+    state(&mut vm, id, InteractionState::default());
     check(&vm, "base.png", 0.);
 }
 
@@ -96,8 +93,8 @@ fn image_quad_binding_updates_the_projected_corners() {
         pose.points = ((4, 3), (38, 0), (40, 40), (1, 35));
         narrator("tilted");
     }"#;
-    let (mut session, mut vm) = models::prepared(code, true);
-    let check = |vm: &SessionVm, expected| {
+    let mut vm = models::prepared(code, true);
+    let check = |vm: &Session, expected| {
         let node = vm
             .stage()
             .nodes()
@@ -114,11 +111,11 @@ fn image_quad_binding_updates_the_projected_corners() {
         assert_eq!(points[0], reel_ui::kurbo::Point::from(expected));
         assert_eq!(source_rect.unwrap().x0, 16.);
     };
-    box_style::drive(&mut vm, &mut session);
+    box_style::drive(&mut vm);
     check(&vm, (0., 0.));
-    advance(&mut vm, &mut session);
+    advance(&mut vm);
     check(&vm, (4., 3.));
-    vm.sync_stage(&session).unwrap();
+    vm.sync_stage().unwrap();
     check(&vm, (4., 3.));
 }
 
@@ -140,8 +137,8 @@ fn appearance_selects_paint_preserves_base_bindings_as_input_changes() {
         narrator("updated");
     }"##;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    box_style::drive(&mut vm, &mut session);
+    let mut vm = models::prepared(code, false);
+    box_style::drive(&mut vm);
     let id = control(&vm);
     assert_eq!(
         vm.stage().node(id).unwrap().props.background,
@@ -149,7 +146,6 @@ fn appearance_selects_paint_preserves_base_bindings_as_input_changes() {
     );
     state(
         &mut vm,
-        &session,
         id,
         InteractionState {
             hover: true,
@@ -167,14 +163,13 @@ fn appearance_selects_paint_preserves_base_bindings_as_input_changes() {
     );
     assert_eq!(props.color, [0, 0, 0, 255]);
     assert_eq!((props.opacity, props.border_width), (0.5, 3.));
-    advance(&mut vm, &mut session);
+    advance(&mut vm);
     assert_eq!(
         vm.stage().node(id).unwrap().props.background,
         Some([255; 4])
     );
     state(
         &mut vm,
-        &session,
         id,
         InteractionState {
             hover: true,
@@ -185,7 +180,7 @@ fn appearance_selects_paint_preserves_base_bindings_as_input_changes() {
     );
     let props = &vm.stage().node(id).unwrap().props;
     assert_eq!((props.opacity, props.background), (0.25, None));
-    state(&mut vm, &session, id, InteractionState::default());
+    state(&mut vm, id, InteractionState::default());
     let props = &vm.stage().node(id).unwrap().props;
     assert_eq!(props.background, Some([0x40, 0x50, 0x60, 255]));
     assert_eq!((props.opacity, props.border_width), (1., 1.));
@@ -216,14 +211,13 @@ fn appearance_scope_override_wins_and_constructor_rejects_mutable_or_layout_valu
         narrator("uncovered");
     }"##;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    box_style::drive(&mut vm, &mut session);
+    let mut vm = models::prepared(code, false);
+    box_style::drive(&mut vm);
     let id = control(&vm);
     assert_eq!(vm.stage().node(id).unwrap().props.opacity, 0.2);
-    advance(&mut vm, &mut session);
+    advance(&mut vm);
     state(
         &mut vm,
-        &session,
         id,
         InteractionState {
             hover: true,
@@ -233,7 +227,7 @@ fn appearance_scope_override_wins_and_constructor_rejects_mutable_or_layout_valu
     );
     assert_eq!(vm.stage().node(id).unwrap().props.opacity, 0.9);
     assert_eq!(vm.stage().node(id).unwrap().props.background, None);
-    advance(&mut vm, &mut session);
+    advance(&mut vm);
     assert_eq!(vm.stage().node(id).unwrap().props.opacity, 0.6);
     assert_eq!(
         vm.stage().node(id).unwrap().props.background,
@@ -252,13 +246,12 @@ fn scope_appearance_attaches_and_releases_interaction_observation() {
         });
         narrator("uncovered");
     }"##;
-    let (mut session, mut vm) = models::prepared(code, false);
-    box_style::drive(&mut vm, &mut session);
+    let mut vm = models::prepared(code, false);
+    box_style::drive(&mut vm);
     let id = control(&vm);
     assert!(vm.stage.has_handlers());
     state(
         &mut vm,
-        &session,
         id,
         InteractionState {
             hover: true,
@@ -266,7 +259,7 @@ fn scope_appearance_attaches_and_releases_interaction_observation() {
         },
     );
     assert_eq!(vm.stage().node(id).unwrap().props.opacity, 0.5);
-    advance(&mut vm, &mut session);
+    advance(&mut vm);
     assert!(!vm.stage.has_handlers());
     assert_eq!(vm.stage().node(id).unwrap().props.opacity, 1.);
 }
@@ -279,8 +272,8 @@ fn appearance_interaction_projection_allocates_no_vm_objects_or_tasks() {
         stage.replace(button("Continue", appearance: look, decorated: false));
         narrator("ready");
     }"##;
-    let (mut session, mut vm) = models::prepared(code, false);
-    box_style::drive(&mut vm, &mut session);
+    let mut vm = models::prepared(code, false);
+    box_style::drive(&mut vm);
     let id = control(&vm);
     collect(&mut vm);
     let before = vm.vm.heap().stats();
@@ -289,7 +282,6 @@ fn appearance_interaction_projection_allocates_no_vm_objects_or_tasks() {
     for change in 0..4096 {
         state(
             &mut vm,
-            &session,
             id,
             InteractionState {
                 hover: change % 2 == 0,
@@ -320,7 +312,7 @@ fn appearance_interaction_projection_allocates_no_vm_objects_or_tasks() {
     );
     let syncs = vm.stage.sync_count;
     for _ in 0..4096 {
-        vm.sync_stage(&session).unwrap();
+        vm.sync_stage().unwrap();
     }
     assert_eq!(
         vm.stage.sync_count, syncs,
@@ -354,11 +346,11 @@ fn shared_appearance_reduces_control_construction_storage() {
             narrator("mounted", history: false);
         }}"##
         );
-        let (mut session, mut vm) = models::prepared(&source, false);
-        box_style::drive(&mut vm, &mut session);
+        let mut vm = models::prepared(&source, false);
+        box_style::drive(&mut vm);
         collect(&mut vm);
         let baseline = vm.vm.heap().stats();
-        advance(&mut vm, &mut session);
+        advance(&mut vm);
         collect(&mut vm);
         let mounted = vm.vm.heap().stats();
         let nodes = vm.stage().nodes().count();

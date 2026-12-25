@@ -1,3 +1,4 @@
+use reel_engine::aside::{Step};
 use super::*;
 use reel_ui::dpi::PhysicalPosition;
 use std::{cell::RefCell, rc::Rc};
@@ -172,7 +173,7 @@ fn cursor_uses_window_geometry_topmost_paint_and_excludes_subtree_input() {
     let initial = f.record();
     f.accept(&initial);
     drop(initial);
-    f.ui.handle_pointer(
+    f.ui.route_pointer(
         &mut f.bridge,
         pointer(PointerType::Mouse, (110., 90.), None),
     )
@@ -195,13 +196,13 @@ fn cursor_uses_window_geometry_topmost_paint_and_excludes_subtree_input() {
         None,
         "cursor descendants cannot create input scopes"
     );
-    f.ui.handle_text(
+    f.ui.route_text(
         &mut f.bridge,
         TextEvent::key_down(keyboard::Key::Named(keyboard::NamedKey::Tab)),
     )
     .unwrap();
     assert_eq!(f.bridge.root().focused_widget(), Some(ids[&owner].0));
-    f.ui.handle_text(
+    f.ui.route_text(
         &mut f.bridge,
         TextEvent::key_down(keyboard::Key::Named(keyboard::NamedKey::Tab)),
     )
@@ -213,7 +214,7 @@ fn cursor_uses_window_geometry_topmost_paint_and_excludes_subtree_input() {
     );
     let before = f.layouts();
     for i in 0..100 {
-        f.ui.handle_pointer(
+        f.ui.route_pointer(
             &mut f.bridge,
             pointer(PointerType::Mouse, (110. + f64::from(i % 20), 90.), None),
         )
@@ -226,12 +227,12 @@ fn cursor_uses_window_geometry_topmost_paint_and_excludes_subtree_input() {
         before,
         "mouse motion does not relayout the scene or cursor"
     );
-    f.ui.handle_pointer(
+    f.ui.route_pointer(
         &mut f.bridge,
         pointer(PointerType::Mouse, (110., 90.), Some(true)),
     )
     .unwrap();
-    f.ui.handle_pointer(
+    f.ui.route_pointer(
         &mut f.bridge,
         pointer(PointerType::Mouse, (400., 300.), None),
     )
@@ -243,7 +244,7 @@ fn cursor_uses_window_geometry_topmost_paint_and_excludes_subtree_input() {
         Some(ids[&cursor].0),
         "captured owner keeps its cursor outside its bounds"
     );
-    f.ui.handle_pointer(
+    f.ui.route_pointer(
         &mut f.bridge,
         pointer(PointerType::Mouse, (400., 300.), Some(false)),
     )
@@ -262,28 +263,28 @@ fn cursor_leave_touch_override_visibility_and_retirement_follow_current_ownershi
         persistent_device_id: None,
         pointer_type: PointerType::Mouse,
     };
-    f.ui.handle_pointer(
+    f.ui.route_pointer(
         &mut f.bridge,
         pointer(PointerType::Mouse, (110., 90.), None),
     )
     .unwrap();
     let old = f.record();
     f.accept(&old);
-    f.ui.handle_pointer(&mut f.bridge, PointerEvent::Leave(mouse))
+    f.ui.route_pointer(&mut f.bridge, PointerEvent::Leave(mouse))
         .unwrap();
     assert_eq!(visibility.borrow().last(), Some(&true));
-    f.ui.handle_pointer(
+    f.ui.route_pointer(
         &mut f.bridge,
         pointer(PointerType::Mouse, (110., 90.), None),
     )
     .unwrap();
-    f.ui.handle_pointer(
+    f.ui.route_pointer(
         &mut f.bridge,
         pointer(PointerType::Touch, (110., 90.), Some(true)),
     )
     .unwrap();
     assert_eq!(visibility.borrow().last(), Some(&true));
-    f.ui.handle_pointer(
+    f.ui.route_pointer(
         &mut f.bridge,
         pointer(PointerType::Touch, (110., 90.), Some(false)),
     )
@@ -292,7 +293,7 @@ fn cursor_leave_touch_override_visibility_and_retirement_follow_current_ownershi
     f.accept(&no_mouse);
     assert_ne!(topmost_cursor(&no_mouse), Some(f.layouts()[&cursor].0));
     drop(no_mouse);
-    f.ui.handle_pointer(
+    f.ui.route_pointer(
         &mut f.bridge,
         pointer(PointerType::Mouse, (110., 90.), None),
     )
@@ -330,7 +331,7 @@ fn cursor_leave_touch_override_visibility_and_retirement_follow_current_ownershi
     let shown = f.record();
     f.accept(&shown);
     drop(shown);
-    f.ui.handle_pointer(
+    f.ui.route_pointer(
         &mut f.bridge,
         pointer(PointerType::Mouse, (110., 90.), None),
     )
@@ -351,7 +352,7 @@ fn cursor_offscreen_pixels_keep_hotspot_above_parent_clip_and_opacity() {
     let initial = f.record();
     f.accept(&initial);
     drop(initial);
-    f.ui.handle_pointer(
+    f.ui.route_pointer(
         &mut f.bridge,
         pointer(PointerType::Mouse, (110., 90.), None),
     )
@@ -392,20 +393,20 @@ fn cursor_modal_focus_loss_and_cleared_presentation_withdraw_without_stale_reviv
     let initial = f.record();
     f.accept(&initial);
     drop(initial);
-    f.ui.handle_pointer(
+    f.ui.route_pointer(
         &mut f.bridge,
         pointer(PointerType::Mouse, (110., 90.), None),
     )
     .unwrap();
     let old = f.record();
     f.accept(&old);
-    f.ui.handle_text(&mut f.bridge, TextEvent::WindowFocusChange(false))
+    f.ui.route_text(&mut f.bridge, TextEvent::WindowFocusChange(false))
         .unwrap();
     assert_eq!(visibility.borrow().last(), Some(&true));
-    f.ui.handle_text(&mut f.bridge, TextEvent::WindowFocusChange(true))
+    f.ui.route_text(&mut f.bridge, TextEvent::WindowFocusChange(true))
         .unwrap();
     assert_eq!(visibility.borrow().last(), Some(&true));
-    f.ui.handle_pointer(
+    f.ui.route_pointer(
         &mut f.bridge,
         pointer(PointerType::Mouse, (110., 90.), None),
     )
@@ -432,7 +433,7 @@ fn cursor_modal_focus_loss_and_cleared_presentation_withdraw_without_stale_reviv
     let next = f.record();
     f.accept(&next);
     drop(next);
-    f.ui.handle_pointer(
+    f.ui.route_pointer(
         &mut f.bridge,
         pointer(PointerType::Mouse, (110., 90.), None),
     )
@@ -460,32 +461,34 @@ fn cursor_modal_focus_loss_and_cleared_presentation_withdraw_without_stale_reviv
 
 #[test]
 fn cursor_subtree_keeps_its_owned_activity_running() {
-    use crate::aside_session::{AsideSessionUi, StoryProgress};
+    use crate::session::{Game, Progress};
     use reel_engine::aside::{SliceBudget, VmLimits};
-    fn drain(d: &mut AsideSessionUi) {
+    fn drain(d: &mut Game) {
         for _ in 0..10000 {
-            match d.tick(SliceBudget::default(), 32, || 0).unwrap() {
-                StoryProgress::Faulted(_) => panic!("{:?}", d.fault()),
-                StoryProgress::HostFailed(_) => panic!("{:?}", d.host_failure()),
+            match d.run_script(SliceBudget::default(), 32, || 0).unwrap() {
+                Progress::Faulted(_) => panic!("{:?}", d.session.fault()),
+
                 _ => {}
             }
-            if !d.has_runnable_tasks() && !d.activities_pending() {
+            if !d.has_runnable_tasks() && !d.session.activities_pending() {
                 return;
             }
         }
         panic!("cursor did not settle");
     }
-    let mut live=AsideSessionUi::from_source(Session::new(SessionId(1),Epoch(1)).unwrap(),
+    let mut live=Game::from_source(Reading::new(SessionId(1),Epoch(1)).unwrap(),
         r##"fn main() {
             let pointer=cursor(width:20,height:20) {stack(width:20,height:20,background:"#ff0000");};
             stage.replace(stack(width:640,height:420,children:[pointer]));
             repeat(sequence(tween(pointer,opacity:0.2,duration:1),tween(pointer,opacity:1,duration:1))).run(owner:pointer);
         }"##,"main",1,"main","en",VmLimits::default()).unwrap();
     drain(&mut live);
-    while live.advance_time(0.5, 16).unwrap().pending {}
+    while matches!(live.session.step(Step::Time {seconds:0.5,work:16},||0).unwrap(), Progress::Time(p) if p.pending)
+    {
+    }
     drain(&mut live);
     let opacity = live
-        .adapter()
+        .session
         .stage()
         .nodes()
         .find(|n| n.kind == NodeKind::Cursor)
@@ -493,18 +496,20 @@ fn cursor_subtree_keeps_its_owned_activity_running() {
         .props
         .opacity;
     assert!((opacity - 0.6).abs() < 0.001);
-    assert!(live.activities_need_time());
+    assert!(live.session.activities_need_time());
     let pointer = live
-        .adapter()
+        .session
         .stage()
         .nodes()
         .find(|n| n.kind == NodeKind::Cursor)
         .unwrap();
     assert_eq!(pointer.children.len(), 1);
-    while live.advance_time(0.75, 16).unwrap().pending {}
+    while matches!(live.session.step(Step::Time {seconds:0.75,work:16},||0).unwrap(), Progress::Time(p) if p.pending)
+    {
+    }
     drain(&mut live);
     let value = live
-        .adapter()
+        .session
         .stage()
         .nodes()
         .find(|n| n.kind == NodeKind::Cursor)
@@ -572,7 +577,7 @@ fn cursor_deepest_owner_wins_and_disabled_owner_yields_to_ancestor() {
     let first = f.record();
     f.accept(&first);
     drop(first);
-    f.ui.handle_pointer(
+    f.ui.route_pointer(
         &mut f.bridge,
         pointer(PointerType::Mouse, (110., 90.), None),
     )
@@ -605,7 +610,7 @@ fn pointer_queries_keep_accepted_feedback_geometry_without_authorizing_capture()
     let (mut f, owner, _, _, _) = fixture();
     let initial = f.record();
     f.accept(&initial);
-    f.ui.handle_pointer(
+    f.ui.route_pointer(
         &mut f.bridge,
         pointer(PointerType::Mouse, (110., 90.), None),
     )
@@ -624,7 +629,7 @@ fn pointer_queries_keep_accepted_feedback_geometry_without_authorizing_capture()
         Some([200., 150.])
     );
 
-    f.ui.clear_presented();
+    f.ui.clear_presented().unwrap();
     assert_eq!(f.ui.pointer_position(&f.bridge, f.widget), None);
     assert_eq!(
         f.ui.pointer_destination(&f.bridge, f.widget, owner, [200., 150.]),
@@ -638,7 +643,7 @@ fn pointer_queries_require_accepted_mouse_and_current_input_ownership() {
     assert_eq!(f.ui.pointer_position(&f.bridge, f.widget), None);
     let initial = f.record();
     f.accept(&initial);
-    f.ui.handle_pointer(
+    f.ui.route_pointer(
         &mut f.bridge,
         pointer(PointerType::Mouse, (110., 90.), None),
     )
@@ -651,13 +656,13 @@ fn pointer_queries_require_accepted_mouse_and_current_input_ownership() {
         f.ui.pointer_destination(&f.bridge, f.widget, owner, [200., 150.]),
         Some([200., 150.])
     );
-    f.ui.handle_text(
+    f.ui.route_text(
         &mut f.bridge,
         TextEvent::key_down(keyboard::Key::Named(keyboard::NamedKey::Tab)),
     )
     .unwrap();
     assert_eq!(f.ui.pointer_position(&f.bridge, f.widget), None);
-    f.ui.handle_pointer(
+    f.ui.route_pointer(
         &mut f.bridge,
         pointer(PointerType::Mouse, (111., 91.), None),
     )
@@ -672,7 +677,7 @@ fn pointer_queries_require_accepted_mouse_and_current_input_ownership() {
     f.edit(owner, |props| props.enabled = true);
     let restored = f.record();
     f.accept(&restored);
-    f.ui.handle_pointer(
+    f.ui.route_pointer(
         &mut f.bridge,
         pointer(PointerType::Mouse, (110., 90.), None),
     )
@@ -701,13 +706,13 @@ fn pointer_queries_require_accepted_mouse_and_current_input_ownership() {
         f.ui.pointer_destination(&f.bridge, f.widget, modal, [200., 150.]),
         Some([200., 150.])
     );
-    f.ui.handle_pointer(
+    f.ui.route_pointer(
         &mut f.bridge,
         pointer(PointerType::Touch, (110., 90.), Some(true)),
     )
     .unwrap();
     assert_eq!(f.ui.pointer_position(&f.bridge, f.widget), None);
-    f.ui.handle_pointer(
+    f.ui.route_pointer(
         &mut f.bridge,
         pointer(PointerType::Mouse, (110., 90.), None),
     )
@@ -753,7 +758,7 @@ fn pointer_coordinates_round_trip_accepted_canvas_fit_and_dpi() {
     f.accept(&initial);
     // 640x480 logical viewport: 2x canvas fit with 60px top letterbox.
     // Physical mouse (440,480) -> window (220,240) -> stage (110,90).
-    f.ui.handle_pointer(
+    f.ui.route_pointer(
         &mut f.bridge,
         pointer(PointerType::Mouse, (440., 480.), None),
     )
@@ -766,7 +771,7 @@ fn pointer_coordinates_round_trip_accepted_canvas_fit_and_dpi() {
         f.ui.pointer_destination(&f.bridge, f.widget, owner, [150., 100.])
             .unwrap();
     assert_eq!(destination, [300., 260.]);
-    f.ui.handle_pointer(
+    f.ui.route_pointer(
         &mut f.bridge,
         pointer(
             PointerType::Mouse,
@@ -809,7 +814,7 @@ fn capture_exclusions_follow_cursor_overlay_and_inherit_its_original_parent() {
         let (mut f, owner, cursor, _, _) = fixture();
         let initial = f.record();
         f.accept(&initial);
-        f.ui.handle_pointer(
+        f.ui.route_pointer(
             &mut f.bridge,
             pointer(PointerType::Mouse, (110., 90.), None),
         )

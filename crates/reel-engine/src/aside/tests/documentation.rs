@@ -16,25 +16,26 @@ fn source_api_examples_run_with_the_real_reel_registry() {
         for example in aside_compiler::documentation::examples(entry.markdown) {
             let code = format!("{}\nfn opening() {{ main() }}", example.source);
 
-            let (mut session, mut vm) = models::prepared(&code, false);
+            let mut vm = models::prepared(&code, false);
             for _ in 0..1024 {
-                models::drive(&mut vm, &mut session, false);
+                models::drive(&mut vm, false);
                 if vm.task().is_some() && entry.contract.symbol == "reel::stage::show" {
                     let button = stage_driver::button(&vm, "Continue");
-                    assert!(vm.click(&mut session, button).unwrap());
+                    assert!(vm.click(button).unwrap());
                     continue;
                 }
                 if vm.task().is_none() || vm.scheduler.interaction().is_none() {
                     break;
                 }
-                let Some(crate::InteractionView::Dialogue(dialogue)) = session.view().interaction
+                let Some(crate::InteractionView::Dialogue(dialogue)) =
+                    vm.reading.view().interaction
                 else {
                     break;
                 };
                 let id = dialogue.id();
                 let advance = dialogue.awaiting_advance();
-                let owner = session.root_owner();
-                session
+                let owner = vm.reading.root_owner();
+                vm.reading
                     .advance_reveal(
                         owner,
                         id,
@@ -43,7 +44,7 @@ fn source_api_examples_run_with_the_real_reel_registry() {
                     )
                     .unwrap();
                 if advance {
-                    session
+                    vm.reading
                         .handle_local_input(owner, InputAction::Advance(id))
                         .unwrap();
                 }

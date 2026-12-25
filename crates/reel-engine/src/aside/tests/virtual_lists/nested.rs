@@ -3,16 +3,15 @@ use super::*;
 #[test]
 fn empty_viewport_retires_normal_rows_and_preserves_retained_rows() {
     for retained in [false, true] {
-        let (mut session, mut vm) = prepared(1_000);
+        let mut vm = prepared(1_000);
         let mut e = event(&vm, 0., 320., &[]);
         let row = e.measurements[0].node;
         e.visible_end = e.visible_start;
         if retained {
             e.retained = [row].into();
         }
-        vm.interactions(&mut session, &[NodeEvent::VirtualList(e)])
-            .unwrap();
-        drive(&mut vm, &mut session);
+        vm.interactions(&[NodeEvent::VirtualList(e)]).unwrap();
+        drive(&mut vm);
         let (list, _) = ids(&vm);
         let NodeKind::VirtualList(view) = &vm.stage().node(list).unwrap().kind else {
             panic!()
@@ -22,7 +21,7 @@ fn empty_viewport_retires_normal_rows_and_preserves_retained_rows() {
             assert_eq!(view.rows[0].node, row);
         }
         for _ in 0..3 {
-            feedback(&mut vm, &mut session, 0., 320., &[]);
+            feedback(&mut vm, 0., 320., &[]);
         }
         let NodeKind::VirtualList(view) = &vm.stage().node(list).unwrap().kind else {
             panic!()
@@ -36,13 +35,12 @@ fn empty_viewport_retires_normal_rows_and_preserves_retained_rows() {
 
 #[test]
 fn empty_clip_retains_target_until_its_viewport_reopens() {
-    let (mut session, mut vm) = scroll_to::setup(100, true);
+    let mut vm = scroll_to::setup(100, true);
     let mut empty = event(&vm, 0., 320., &[]);
     empty.visible_end = empty.visible_start;
-    vm.interactions(&mut session, &[NodeEvent::VirtualList(empty)])
-        .unwrap();
-    drive(&mut vm, &mut session);
-    click(&mut vm, &mut session, "near");
+    vm.interactions(&[NodeEvent::VirtualList(empty)]).unwrap();
+    drive(&mut vm);
+    click(&mut vm, "near");
     for _ in 0..4 {
         let (_, owner) = ids(&vm);
         let NodeKind::Scroll { offset, .. } = vm.stage().node(owner).unwrap().kind else {
@@ -50,9 +48,8 @@ fn empty_clip_retains_target_until_its_viewport_reopens() {
         };
         let mut empty = event(&vm, offset.y, 320., &[]);
         empty.visible_end = empty.visible_start;
-        vm.interactions(&mut session, &[NodeEvent::VirtualList(empty)])
-            .unwrap();
-        drive(&mut vm, &mut session);
+        vm.interactions(&[NodeEvent::VirtualList(empty)]).unwrap();
+        drive(&mut vm);
         let (list, _) = ids(&vm);
         let NodeKind::VirtualList(view) = &vm.stage().node(list).unwrap().kind else {
             panic!()
@@ -70,7 +67,7 @@ fn empty_clip_retains_target_until_its_viewport_reopens() {
         );
     }
     for _ in 0..8 {
-        scaled_feedback(&mut vm, &mut session, 1.);
+        scaled_feedback(&mut vm, 1.);
     }
     assert!(
         vm.presentation_request() > 0,
@@ -78,7 +75,7 @@ fn empty_clip_retains_target_until_its_viewport_reopens() {
     );
 }
 
-fn scaled_feedback(vm: &mut SessionVm, session: &mut Session, scale: f64) {
+fn scaled_feedback(vm: &mut Session, scale: f64) {
     let (_, owner) = ids(vm);
     let NodeKind::Scroll { offset, .. } = vm.stage().node(owner).unwrap().kind else {
         panic!()
@@ -87,21 +84,20 @@ fn scaled_feedback(vm: &mut SessionVm, session: &mut Session, scale: f64) {
     e.scroll_scale = 1. / scale;
     e.visible_start = offset.y / scale;
     e.visible_end = e.visible_start + 120. / scale;
-    vm.interactions(session, &[NodeEvent::VirtualList(e)])
-        .unwrap();
-    drive(vm, session);
+    vm.interactions(&[NodeEvent::VirtualList(e)]).unwrap();
+    drive(vm);
 }
 
 #[test]
 fn scroll_to_and_anchor_use_owner_to_list_scale() {
     for scale in [0.5, 2.] {
-        let (mut session, mut vm) = scroll_to::setup(100, true);
+        let mut vm = scroll_to::setup(100, true);
         for _ in 0..3 {
-            scaled_feedback(&mut vm, &mut session, scale);
+            scaled_feedback(&mut vm, scale);
         }
-        click(&mut vm, &mut session, "near");
+        click(&mut vm, "near");
         for _ in 0..8 {
-            scaled_feedback(&mut vm, &mut session, scale);
+            scaled_feedback(&mut vm, scale);
         }
         let (list, owner) = ids(&vm);
         let NodeKind::VirtualList(view) = &vm.stage().node(list).unwrap().kind else {
@@ -115,9 +111,8 @@ fn scroll_to_and_anchor_use_owner_to_list_scale() {
             (offset.y - row.offset * scale).abs() < 0.01,
             "scale={scale}: {offset:?}, row={row:?}"
         );
-        vm.accept_presentation(&session, vm.presentation_request())
-            .unwrap();
-        drive(&mut vm, &mut session);
+        vm.accept_presentation(vm.presentation_request()).unwrap();
+        drive(&mut vm);
         let previous_offset = offset.y;
         let NodeKind::VirtualList(view) = &vm.stage().node(list).unwrap().kind else {
             panic!()
@@ -134,9 +129,8 @@ fn scroll_to_and_anchor_use_owner_to_list_scale() {
             .unwrap()
             .height += 20.;
         changed.measurements = measurements.into();
-        vm.interactions(&mut session, &[NodeEvent::VirtualList(changed)])
-            .unwrap();
-        drive(&mut vm, &mut session);
+        vm.interactions(&[NodeEvent::VirtualList(changed)]).unwrap();
+        drive(&mut vm);
         let NodeKind::Scroll { offset, .. } = vm.stage().node(owner).unwrap().kind else {
             panic!()
         };
@@ -144,7 +138,7 @@ fn scroll_to_and_anchor_use_owner_to_list_scale() {
     }
 }
 
-fn owner_feedback(vm: &mut SessionVm, session: &mut Session) {
+fn owner_feedback(vm: &mut Session) {
     let lists: Vec<_> = vm
         .stage()
         .nodes()
@@ -188,10 +182,9 @@ fn owner_feedback(vm: &mut SessionVm, session: &mut Session) {
             retained: [].into(),
             navigation: None,
         };
-        vm.interactions(session, &[NodeEvent::VirtualList(event)])
-            .unwrap();
+        vm.interactions(&[NodeEvent::VirtualList(event)]).unwrap();
     }
-    drive(vm, session);
+    drive(vm);
 }
 
 #[test]
@@ -218,10 +211,10 @@ fn manual_scroll_cancels_every_bound_nested_list_for_that_owner() {
         });
         narrator("ready");
     }"#;
-    let (mut session, mut vm) = models::prepared(code, true);
-    drive(&mut vm, &mut session);
+    let mut vm = models::prepared(code, true);
+    drive(&mut vm);
     for _ in 0..3 {
-        owner_feedback(&mut vm, &mut session);
+        owner_feedback(&mut vm);
     }
     let owner = vm
         .stage()
@@ -229,7 +222,7 @@ fn manual_scroll_cancels_every_bound_nested_list_for_that_owner() {
         .find(|node| matches!(node.kind, NodeKind::Scroll { .. }))
         .unwrap()
         .id;
-    click(&mut vm, &mut session, "all");
+    click(&mut vm, "all");
     assert!(scroll_to::status(&vm, "waiting/waiting/waiting"));
     let NodeKind::Scroll {
         offset: requested, ..
@@ -238,59 +231,54 @@ fn manual_scroll_cancels_every_bound_nested_list_for_that_owner() {
         panic!()
     };
     let clamped = (requested.y - 20.).max(0.);
-    vm.interactions(
-        &mut session,
-        &[NodeEvent::Scroll(NodeScroll {
-            input: false,
-            node: owner,
-            requested,
-            offset: Vec2::new(0., clamped),
-            viewport: Size::new(320., 120.),
-            content: Size::new(320., clamped + 120.),
-        })],
-    )
+    vm.interactions(&[NodeEvent::Scroll(NodeScroll {
+        input: false,
+        node: owner,
+        requested,
+        offset: Vec2::new(0., clamped),
+        viewport: Size::new(320., 120.),
+        content: Size::new(320., clamped + 120.),
+    })])
     .unwrap();
-    drive(&mut vm, &mut session);
+    drive(&mut vm);
     assert!(
         scroll_to::status(&vm, "waiting/waiting/waiting"),
         "layout clamps preserve targets for every list sharing this owner"
     );
     vm.virtual_scroll_input(owner).unwrap();
-    drive(&mut vm, &mut session);
+    drive(&mut vm);
     assert!(scroll_to::status(&vm, "cancelled/cancelled/waiting"));
     assert_eq!(vm.stage.virtual_scrolls.get(owner).unwrap().len(), 2);
 }
 
 #[test]
 fn unpositionable_scroll_axis_reports_a_native_source_fault() {
-    let (mut session, mut vm) = scroll_to::setup(100, true);
+    let mut vm = scroll_to::setup(100, true);
     let mut e = event(&vm, 0., 320., &[]);
     e.scroll_scale = 0.;
-    vm.interactions(&mut session, &[NodeEvent::VirtualList(e)])
-        .unwrap();
-    drive(&mut vm, &mut session);
+    vm.interactions(&[NodeEvent::VirtualList(e)]).unwrap();
+    drive(&mut vm);
     let near = stage_driver::button(&vm, "near");
-    vm.click(&mut session, near).unwrap();
+    vm.click(near).unwrap();
     let mut rejected = false;
     for _ in 0..10_000 {
         match vm
-            .step(
-                &mut session,
+            .run_slice(
+                &mut None,
                 SessionBudget::Exact(SliceBudget::default()),
                 || 0,
             )
             .unwrap()
         {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                if let Err(error) = vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))
-                {
+                if let Err(error) = vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(32)) {
                     assert!(format!("{error:?}").contains("vertical axis"));
                     assert!(ticket.location.source.is_some());
-                    vm.reject_native(&session, ticket, error).unwrap();
+                    vm.reject_native(ticket, error).unwrap();
                     rejected = true;
                 }
             }
-            SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery(&mut session).unwrap(),
+            SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery().unwrap(),
             SessionStep::Vm(RunOutcome::Fault(id)) => {
                 assert!(rejected);
                 assert!(

@@ -40,10 +40,6 @@ impl Route {
             )
         )
     }
-
-    pub(in crate::aside) fn is_narrator(self) -> bool {
-        matches!(self, Self::Native(Kind::Narrator))
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -156,10 +152,6 @@ impl Bindings {
 
     pub(in crate::aside) fn binding(&self, ticket: HostTicket) -> &'static registry::Binding {
         self.entries[ticket.native.index()]
-    }
-
-    pub(in crate::aside) fn route(&self, ticket: HostTicket) -> Route {
-        self.binding(ticket).invoke
     }
 }
 

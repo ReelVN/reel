@@ -4,7 +4,7 @@ use super::{
     *,
 };
 
-fn waiting_tasks(count: usize) -> (Session, SessionVm) {
+fn waiting_tasks(count: usize) -> Session {
     let code = format!(
         r#"fn opening() {{
         let timer = clock(interval: 1);
@@ -14,69 +14,57 @@ fn waiting_tasks(count: usize) -> (Session, SessionVm) {
         await completion();
     }}"#
     );
-    let (mut session, mut vm) = prepared(&code, false);
-    drive(&mut vm, &mut session, false);
+    let mut vm = prepared(&code, false);
+    drive(&mut vm, false);
     assert_eq!(vm.scheduler.callbacks().len(), count);
     assert_eq!(vm.scopes.live.len(), count);
-    (session, vm)
+    vm
 }
 
-fn settle_once(vm: &mut SessionVm, session: &mut Session) {
+fn settle_once(vm: &mut Session) {
     assert!(matches!(
-        vm.step(session, SessionBudget::Exact(SliceBudget::default()), || 0,)
-            .unwrap(),
+        vm.run_slice(
+            &mut None,
+            SessionBudget::Exact(SliceBudget::default()),
+            || 0,
+        )
+        .unwrap(),
         SessionStep::Vm(RunOutcome::Waiting(_))
     ));
 }
 
 #[test]
 fn restart_halts_ordinary_and_derived_execution_until_host_replacement() {
-    let (mut session, mut vm) = prepared(
+    let mut vm = prepared(
         r#"fn opening() { game.start(next); throw "ran old story"; }
            fn next() { 42 }"#,
         false,
     );
-    drive(&mut vm, &mut session, false);
+    drive(&mut vm, false);
     assert!(vm.start_requested().is_some());
     assert!(!vm.exit_requested());
     assert!(!vm.main_task_runnable());
     assert!(!vm.has_runnable_tasks());
-    let budget = SessionBudget::Exact(SliceBudget::default());
-    assert!(matches!(
-        vm.step_reactive(&session, budget, || 0).unwrap(),
-        Some(SessionStep::Idle)
-    ));
 }
 
 #[test]
 fn owner_revocation_cancels_a_cached_blocked_task_without_advancing_time() {
-    let (mut session, mut vm) = waiting_tasks(2);
-    settle_once(&mut vm, &mut session);
+    let mut vm = waiting_tasks(2);
+    settle_once(&mut vm);
     let before = vm.activities.time();
     let owner = vm.scheduler.callbacks()[0].owner;
-    session
-        .revoke_owner_with_retirement(
-            owner,
-            OwnerRetirementRequirements {
-                tasks_pending: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    drive(&mut vm, &mut session, false);
+    vm.reading.revoke_owner(owner).unwrap();
+    drive(&mut vm, false);
     assert_eq!(vm.scheduler.callbacks().len(), 1);
     assert_eq!(vm.scopes.live.len(), 1);
-    assert_eq!(
-        session.owner_lifecycle(owner),
-        Some(OwnerLifecycle::Retired)
-    );
+    assert!(!vm.reading.is_owner_live(owner));
     assert_eq!(vm.activities.time(), before);
 }
 
 #[test]
 fn cached_waits_remain_live_until_callbacks_resume() {
-    let (mut session, mut vm) = waiting_tasks(16);
-    settle_once(&mut vm, &mut session);
+    let mut vm = waiting_tasks(16);
+    settle_once(&mut vm);
     assert!(
         vm.scheduler
             .callbacks()
@@ -84,8 +72,8 @@ fn cached_waits_remain_live_until_callbacks_resume() {
             .all(|task| vm.vm.wait_is_pending(task.wait().unwrap()))
     );
     collect(&mut vm);
-    activities::advance_clock(&mut vm, &session, 1., 1);
-    drive(&mut vm, &mut session, false);
+    activities::advance_clock(&mut vm, 1., 1);
+    drive(&mut vm, false);
     assert!(vm.scheduler.callbacks().is_empty());
     assert!(vm.scopes.live.is_empty());
 }
@@ -100,25 +88,25 @@ fn scope_host_retirement_invalidates_cached_callbacks_at_the_same_time() {
         narrator("after");
     }"#;
 
-    let (mut session, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut session, false);
-    settle_once(&mut vm, &mut session);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, false);
+    settle_once(&mut vm);
     let time = vm.activities.time();
     let stage_retirement = vm.stage.retirement_revision;
     let host_retirement = vm.vm.heap().host_retirement_revision();
-    let id = session.view().interaction.unwrap().id();
+    let id = vm.reading.view().interaction.unwrap().id();
     for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+        vm.reading
+            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
             .unwrap();
     }
-    drive(&mut vm, &mut session, false);
+    drive(&mut vm, false);
     assert!(vm.scheduler.callbacks().is_empty());
     assert!(vm.scopes.live.is_empty());
     assert_eq!(vm.activities.time(), time);
     assert_eq!(vm.stage.retirement_revision, stage_retirement);
     assert!(vm.vm.heap().host_retirement_revision() > host_retirement);
     assert!(
-        matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(dialogue)) if dialogue.text() == "after")
+        matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(dialogue)) if dialogue.text() == "after")
     );
 }

@@ -2,17 +2,15 @@ pub(super) mod driver;
 
 use super::*;
 use driver::{compiled_driver, reveal_and_advance, send_input};
-use reel_engine::{
-    Epoch, InputAction, InteractionView, OwnerLifecycle, Session, SessionId, aside::VmLimits,
-};
+use reel_engine::{Epoch, InputAction, InteractionView, Reading, SessionId, aside::VmLimits};
 
-fn runtime(text: &str) -> StoryRuntime {
-    StoryRuntime::new(story_driver(text), None)
+fn runtime(text: &str) -> Game {
+    story_driver(text)
 }
 
-fn story_driver(text: &str) -> AsideSessionUi {
-    AsideSessionUi::from_source(
-        Session::new(SessionId(73), Epoch(1)).unwrap(),
+fn story_driver(text: &str) -> Game {
+    Game::from_source(
+        Reading::new(SessionId(73), Epoch(1)).unwrap(),
         text,
         "window_story",
         1,
@@ -26,7 +24,7 @@ fn story_driver(text: &str) -> AsideSessionUi {
 #[test]
 fn background_save_wakes_a_parked_story_and_persists_through_close() {
     use crate::saves::{DirectorySaves, SaveService, SaveStorage};
-    use reel_core::{budget::QueueLimits, clock::MonoTime, wake::WakeSignal};
+    use reel_core::{budget::QueueLimits, wake::WakeSignal};
     use std::{sync::Arc, sync::mpsc, time::Duration};
 
     for closing in [false, true] {
@@ -45,7 +43,7 @@ fn background_save_wakes_a_parked_story_and_persists_through_close() {
         );
         let driver =
             story_driver(r#"fn main() { await persistent.write("test", { answer: 42 }); }"#);
-        let mut story = StoryRuntime::new(driver, Some(service));
+        let mut story = driver.with_storage(Some(service));
         let budget = SliceBudget::default();
         for _ in 0..1000 {
             story.tick(budget, || 0).unwrap();
@@ -54,7 +52,7 @@ fn background_save_wakes_a_parked_story_and_persists_through_close() {
             }
         }
         assert!(story.storage_busy());
-        assert_eq!(story.wake_deadline(MonoTime(0)), None);
+        assert_eq!(story.wake_deadline(reel_core::clock::MonoTime(0)), None);
         if closing {
             story.close().unwrap();
             assert!(!story.close_complete());
@@ -70,7 +68,7 @@ fn background_save_wakes_a_parked_story_and_persists_through_close() {
         if closing {
             assert!(story.close_complete());
         } else {
-            assert_eq!(story.driver().state(), StoryState::Finished);
+            assert_eq!(story.session.state(), StoryState::Finished);
         }
     }
 }
@@ -96,8 +94,8 @@ fn new_game_waits_for_committed_writes_and_drains_one_batch_per_wake() {
         wake.clone(),
     );
     let driver = story_driver("fn main() { game.start(next); } fn next() { 42 }");
-    let session = driver.ui().session().identity();
-    let mut story = StoryRuntime::new(driver, Some(service));
+    let session = driver.session.reader().identity();
+    let mut story = driver.with_storage(Some(service));
     for _ in 0..1000 {
         story.tick(SliceBudget::default(), || 0).unwrap();
         if matches!(story.script, Script::Starting(_)) {
@@ -120,12 +118,12 @@ fn new_game_waits_for_committed_writes_and_drains_one_batch_per_wake() {
     story.wake_input();
     assert!(!story.wake_ready());
     assert!(story.needs_tick());
-    assert_eq!(story.wake_deadline(MonoTime(0)), None);
+    assert_eq!(story.wake_deadline(reel_core::clock::MonoTime(0)), None);
     story.tick(SliceBudget::default(), || 0).unwrap();
-    assert_eq!(story.driver().ui().session().identity(), session);
+    assert_eq!(story.session.reader().identity(), session);
     wakes.recv_timeout(Duration::from_secs(5)).unwrap();
     story.tick(SliceBudget::default(), || 0).unwrap();
-    assert_eq!(story.driver().ui().session().identity().epoch, Epoch(2));
+    assert_eq!(story.session.reader().identity().epoch, Epoch(2));
     assert!(storage.read_data("key9").unwrap().is_some());
 }
 
@@ -151,7 +149,7 @@ fn skip_presents_complete_lines_once_and_honors_protected_reveal_and_barriers() 
         .replace("PROTECTED", &protected.to_string())
         .replace("BARRIER", &barrier.to_string());
         let mut story = runtime(&source);
-        let (mut bridge, root) = crate::session::tests::mount(story.driver().ui());
+        let (mut bridge, root) = crate::session::tests::mount(&story);
         let mut accepted = None;
         let mut lines = Vec::new();
         let mut between_lines = 0;
@@ -160,14 +158,14 @@ fn skip_presents_complete_lines_once_and_honors_protected_reveal_and_barriers() 
             story
                 .tick(SliceBudget::default(), || turn * 1_000_000)
                 .unwrap();
-            let driver = story.driver_mut().unwrap();
+            let driver = &mut story;
             driver.sync(&mut bridge, root).unwrap();
             let stamp = driver.projection_stamp();
             if accepted != Some(stamp)
                 && let Some((source, receipt)) =
                     driver.record(&mut bridge, root, FrameId(turn)).unwrap()
             {
-                match driver.ui().session().view().interaction {
+                match driver.session.reader().view().interaction {
                     Some(InteractionView::Dialogue(dialogue)) => {
                         if dialogue.lines()[0].playback_complete() {
                             assert_eq!(dialogue.lines()[0].reveal().visible_bytes, 0..6);
@@ -176,7 +174,7 @@ fn skip_presents_complete_lines_once_and_honors_protected_reveal_and_barriers() 
                             incomplete += 1;
                         }
                     }
-                    None if !lines.is_empty() && driver.state() == StoryState::Running => {
+                    None if !lines.is_empty() && driver.session.state() == StoryState::Running => {
                         between_lines += 1;
                     }
                     _ => {}
@@ -190,16 +188,16 @@ fn skip_presents_complete_lines_once_and_honors_protected_reveal_and_barriers() 
                     )),
                     NoticeResult::Accepted
                 );
-                driver.presented(&bridge, &receipt).unwrap();
+                driver.presented_frame(&bridge, &receipt, None, 0).unwrap();
                 accepted = Some(stamp);
             }
             story.wake_input();
-            if story.driver().state() == StoryState::Finished && !story.needs_tick() {
+            if story.session.state() == StoryState::Finished && !story.needs_tick() {
                 break;
             }
         }
-        assert_eq!(story.driver().state(), StoryState::Finished);
-        assert_eq!(story.driver().ui().session().view().history.len(), 3);
+        assert_eq!(story.session.state(), StoryState::Finished);
+        assert_eq!(story.session.reader().view().history.len(), 3);
         assert_eq!(lines.len(), 3, "protected={protected} barrier={barrier}");
         assert!(lines.windows(2).all(|pair| pair[0] != pair[1]));
         assert_eq!(incomplete > 0, protected);
@@ -214,8 +212,8 @@ fn hard_capacity_finishes_collection_and_reports_the_blocked_source() {
         max_unwinds: 1,
         ..Default::default()
     };
-    let driver = AsideSessionUi::from_source(
-        Session::new(SessionId(74), Epoch(1)).unwrap(),
+    let driver = Game::from_source(
+        Reading::new(SessionId(74), Epoch(1)).unwrap(),
         code,
         "pressure",
         1,
@@ -224,8 +222,8 @@ fn hard_capacity_finishes_collection_and_reports_the_blocked_source() {
         limits,
     )
     .unwrap();
-    let mut story = StoryRuntime::new(driver, None);
-    let collections = story.driver().adapter().vm().heap().stats().collections;
+    let mut story = driver;
+    let collections = story.session.vm().heap().stats().collections;
     let mut interrupted = false;
     let mut error = None;
     for _ in 0..10_000 {
@@ -239,11 +237,11 @@ fn hard_capacity_finishes_collection_and_reports_the_blocked_source() {
         if collecting && story.gc_turn != Some(CollectionTurn::BeforeRetry) {
             assert!(!interrupted, "a yield must not grant another collection");
             interrupted = true;
-            let slices = story.driver().adapter().vm().last_slice_usage().0;
+            let slices = story.session.vm().last_slice_usage().0;
             story.suspend(0).unwrap();
             story.tick(SliceBudget::default(), || 0).unwrap();
             story.resume(0);
-            assert_eq!(story.driver().adapter().vm().last_slice_usage().0, slices);
+            assert_eq!(story.session.vm().last_slice_usage().0, slices);
 
             // The host deadline expires just as the VM enters its next slice.
             story
@@ -255,7 +253,7 @@ fn hard_capacity_finishes_collection_and_reports_the_blocked_source() {
                     || 0,
                 )
                 .unwrap();
-            let (after, usage) = story.driver().adapter().vm().last_slice_usage();
+            let (after, usage) = story.session.vm().last_slice_usage();
             assert_eq!(after, slices + 1);
             assert!(!usage.consumed_budget());
         }
@@ -265,10 +263,10 @@ fn hard_capacity_finishes_collection_and_reports_the_blocked_source() {
     assert!(error.contains("pressure:1:"), "{error}");
     assert!(error.contains("CatchRecords"), "{error}");
     assert!(error.contains("after garbage collection"), "{error}");
-    assert!(story.driver().adapter().vm().heap().stats().collections > collections);
+    assert!(story.session.vm().heap().stats().collections > collections);
 }
 
-fn drain(runtime: &mut StoryRuntime) {
+fn drain(runtime: &mut Game) {
     for _ in 0..1_000_000 {
         if !runtime.needs_tick() {
             return;
@@ -278,7 +276,7 @@ fn drain(runtime: &mut StoryRuntime) {
     panic!("fixture did not reach a wait or retirement");
 }
 
-fn window_tick(runtime: &mut StoryRuntime) -> u64 {
+fn window_tick(runtime: &mut Game) -> u64 {
     let mut clock = 0;
     runtime
         .tick(
@@ -339,9 +337,7 @@ fn external_asset_wake_polls_the_next_host_turn_after_the_vm_sleeps() {
     }"#,
     );
     story
-        .driver_mut()
-        .unwrap()
-        .adapter_mut()
+        .session
         .set_asset_loader(Box::new(Loader {
             ready: ready.clone(),
             bytes,
@@ -368,11 +364,11 @@ fn external_asset_wake_polls_the_next_host_turn_after_the_vm_sleeps() {
                 || 0,
             )
             .unwrap();
-        if story.driver().state() == StoryState::Finished {
+        if story.session.state() == StoryState::Finished {
             break;
         }
     }
-    assert_eq!(story.driver().state(), StoryState::Finished);
+    assert_eq!(story.session.state(), StoryState::Finished);
 }
 
 #[test]
@@ -407,9 +403,9 @@ fn native_derived_batches_publish_before_the_next_synchronous_transaction() {
                 },
             )
             .unwrap();
-        if story.driver().adapter().stage_ready()
+        if story.session.stage_ready()
             && let Some(node) =
-                story.driver().adapter().stage().nodes().find(
+                story.session.stage().nodes().find(
                     |node| matches!(&node.kind,NodeKind::Text(text) if text.as_ref()=="progress"),
                 )
         {
@@ -422,7 +418,7 @@ fn native_derived_batches_publish_before_the_next_synchronous_transaction() {
                 seen.push(value);
             }
         }
-        if story.driver().state() == StoryState::Finished && !story.needs_tick() {
+        if story.session.state() == StoryState::Finished && !story.needs_tick() {
             break;
         }
     }
@@ -431,7 +427,7 @@ fn native_derived_batches_publish_before_the_next_synchronous_transaction() {
         (1..=12).collect::<Vec<_>>(),
         "each settled batch must reach its host before more script work"
     );
-    assert_eq!(story.driver().state(), StoryState::Finished);
+    assert_eq!(story.session.state(), StoryState::Finished);
 }
 
 #[test]
@@ -451,7 +447,7 @@ fn particles_keep_producers_live_and_wake_awaiters_after_window_suspension() {
             }
             story.tick(SliceBudget::default(), || 0).unwrap();
         }
-        assert_eq!(story.driver().state(), StoryState::Running);
+        assert_eq!(story.session.state(), StoryState::Running);
         assert!(story.needs_tick());
         story.tick(SliceBudget::default(), || 500_000_000).unwrap();
         story.suspend(500_000_000).unwrap();
@@ -465,7 +461,7 @@ fn particles_keep_producers_live_and_wake_awaiters_after_window_suspension() {
                 .tick(SliceBudget::default(), || 22_000_000_000)
                 .unwrap();
         }
-        assert_eq!(story.driver().state(), StoryState::Finished);
+        assert_eq!(story.session.state(), StoryState::Finished);
     }
 }
 
@@ -486,24 +482,23 @@ fn repeated_same_time_ticks_finish_activity_maintenance_and_run_callbacks() {
     );
     for _ in 0..10_000 {
         story.tick(SliceBudget::default(), || 0).unwrap();
-        if story.driver().ui().session().view().interaction.is_some() {
+        if story.session.reader().view().interaction.is_some() {
             break;
         }
     }
     assert_eq!(story.clock.sampled_ns(), 0);
     assert!(matches!(
-        story.driver().ui().session().view().interaction,
+        story.session.reader().view().interaction,
         Some(InteractionView::Dialogue(_))
     ));
 }
 
 #[test]
 fn fractional_activity_deadlines_round_up_to_the_host_clock() {
-    use reel_core::clock::MonoTime;
     let mut story = runtime(
         "fn main() { await delay(0.1).run(); await delay(0.2).run(); narrator(\"ready\"); }",
     );
-    let settle = |story: &mut StoryRuntime, time| {
+    let settle = |story: &mut Game, time| {
         for _ in 0..10_000 {
             if !story.needs_work() {
                 return;
@@ -514,24 +509,25 @@ fn fractional_activity_deadlines_round_up_to_the_host_clock() {
     };
     settle(&mut story, 0);
     assert_eq!(
-        story.wake_deadline(MonoTime(0)),
-        Some(MonoTime(100_000_000))
+        story.wake_deadline(reel_core::clock::MonoTime(0)),
+        Some(reel_core::clock::MonoTime(100_000_000))
     );
     story.tick(SliceBudget::default(), || 100_000_000).unwrap();
     settle(&mut story, 100_000_000);
-    let deadline = story.wake_deadline(MonoTime(100_000_000)).unwrap();
-    assert_eq!(deadline, MonoTime(300_000_001));
+    let deadline = story
+        .wake_deadline(reel_core::clock::MonoTime(100_000_000))
+        .unwrap();
+    assert_eq!(deadline, reel_core::clock::MonoTime(300_000_001));
     story.tick(SliceBudget::default(), || deadline.0).unwrap();
     settle(&mut story, deadline.0);
     assert!(matches!(
-        story.driver().ui().session().view().interaction,
+        story.session.reader().view().interaction,
         Some(InteractionView::Dialogue(_))
     ));
 }
 
 #[test]
 fn pure_delays_sleep_at_deadlines_and_suspension_preserves_remaining_time() {
-    use reel_core::clock::MonoTime;
     let mut story = runtime("fn main() { await delay(2).run(); }");
     for _ in 0..10_000 {
         if !story.needs_work() {
@@ -542,13 +538,13 @@ fn pure_delays_sleep_at_deadlines_and_suspension_preserves_remaining_time() {
     assert!(!story.needs_work());
     assert_eq!(story.tick_interval(), std::time::Duration::from_secs(2));
     assert_eq!(
-        story.wake_deadline(MonoTime(0)),
-        Some(MonoTime(2_000_000_000))
+        story.wake_deadline(reel_core::clock::MonoTime(0)),
+        Some(reel_core::clock::MonoTime(2_000_000_000))
     );
     // Time spent executing or recording after a tick consumes the same wait.
     assert_eq!(
-        story.wake_deadline(MonoTime(500_000_000)),
-        Some(MonoTime(2_000_000_000))
+        story.wake_deadline(reel_core::clock::MonoTime(500_000_000)),
+        Some(reel_core::clock::MonoTime(2_000_000_000))
     );
     story.tick(SliceBudget::default(), || 500_000_000).unwrap();
     assert_eq!(
@@ -556,31 +552,34 @@ fn pure_delays_sleep_at_deadlines_and_suspension_preserves_remaining_time() {
         std::time::Duration::from_millis(1500)
     );
     assert_eq!(
-        story.wake_deadline(MonoTime(750_000_000)),
-        Some(MonoTime(2_000_000_000))
+        story.wake_deadline(reel_core::clock::MonoTime(750_000_000)),
+        Some(reel_core::clock::MonoTime(2_000_000_000))
     );
     story.suspend(500_000_000).unwrap();
     assert!(!story.needs_tick());
-    assert_eq!(story.wake_deadline(MonoTime(20_000_000_000)), None);
+    assert_eq!(
+        story.wake_deadline(reel_core::clock::MonoTime(20_000_000_000)),
+        None
+    );
     story
         .tick(SliceBudget::default(), || panic!("suspended timer polled"))
         .unwrap();
     story.resume(20_500_000_000);
     assert_eq!(
-        story.wake_deadline(MonoTime(20_500_000_000)),
-        Some(MonoTime(22_000_000_000))
+        story.wake_deadline(reel_core::clock::MonoTime(20_500_000_000)),
+        Some(reel_core::clock::MonoTime(22_000_000_000))
     );
     story
         .tick(SliceBudget::default(), || 21_000_000_000)
         .unwrap();
     assert_eq!(story.tick_interval(), std::time::Duration::from_secs(1));
     assert_eq!(
-        story.wake_deadline(MonoTime(21_900_000_000)),
-        Some(MonoTime(22_000_000_000))
+        story.wake_deadline(reel_core::clock::MonoTime(21_900_000_000)),
+        Some(reel_core::clock::MonoTime(22_000_000_000))
     );
     assert_eq!(
-        story.wake_deadline(MonoTime(22_100_000_000)),
-        Some(MonoTime(22_100_000_000))
+        story.wake_deadline(reel_core::clock::MonoTime(22_100_000_000)),
+        Some(reel_core::clock::MonoTime(22_100_000_000))
     );
     for _ in 0..10_000 {
         if !story.needs_tick() {
@@ -590,9 +589,12 @@ fn pure_delays_sleep_at_deadlines_and_suspension_preserves_remaining_time() {
             .tick(SliceBudget::default(), || 22_000_000_000)
             .unwrap();
     }
-    assert_eq!(story.driver().state(), StoryState::Finished);
+    assert_eq!(story.session.state(), StoryState::Finished);
     assert!(!story.needs_tick());
-    assert_eq!(story.wake_deadline(MonoTime(22_000_000_000)), None);
+    assert_eq!(
+        story.wake_deadline(reel_core::clock::MonoTime(22_000_000_000)),
+        None
+    );
 }
 
 #[test]
@@ -640,8 +642,8 @@ fn completed_speech_reveal_wakes_the_waiting_story_without_polling_incomplete_pl
             },
         )
         .unwrap();
-        let mut story = StoryRuntime::new(driver, None);
-        let settle = |story: &mut StoryRuntime, time| {
+        let mut story = driver;
+        let settle = |story: &mut Game, time| {
             for _ in 0..10_000 {
                 if !story.needs_work() {
                     return;
@@ -651,7 +653,7 @@ fn completed_speech_reveal_wakes_the_waiting_story_without_polling_incomplete_pl
             panic!("speech playback did not settle");
         };
         settle(&mut story, 0);
-        let driver = story.driver_mut().unwrap();
+        let driver = &mut story;
         driver.sync(&mut bridge, root).unwrap();
         let (source, receipt) = driver
             .record(&mut bridge, root, FrameId(1))
@@ -665,14 +667,14 @@ fn completed_speech_reveal_wakes_the_waiting_story_without_polling_incomplete_pl
             )),
             NoticeResult::Accepted
         );
-        driver.presented(&bridge, &receipt).unwrap();
+        driver.presented_frame(&bridge, &receipt, None, 0).unwrap();
         story.wake_input();
         assert!(
             !story.needs_work(),
             "incomplete reveal must leave the VM asleep"
         );
         assert!(story.needs_tick(), "accepted text needs playback time");
-        let session = story.driver().ui().session();
+        let session = story.session.reader();
         let owner = session.root_owner();
         let id = session.view().interaction.unwrap().id();
         if manual {
@@ -684,7 +686,7 @@ fn completed_speech_reveal_wakes_the_waiting_story_without_polling_incomplete_pl
         } else {
             story.tick(SliceBudget::default(), || 0).unwrap();
             story.tick(SliceBudget::default(), || 40_000_000).unwrap();
-            assert!(matches!(story.driver().ui().session().view().interaction,
+            assert!(matches!(story.session.reader().view().interaction,
                     Some(InteractionView::Dialogue(d)) if d.lines()[0].visible_text()=="A"
                         && !d.lines()[0].playback_complete() && !d.awaiting_advance()));
             assert!(
@@ -694,14 +696,13 @@ fn completed_speech_reveal_wakes_the_waiting_story_without_polling_incomplete_pl
             story.tick(SliceBudget::default(), || 100_000_000).unwrap();
         }
         settle(&mut story, 100_000_000);
-        assert!(matches!(story.driver().ui().session().view().interaction,
+        assert!(matches!(story.session.reader().view().interaction,
                 Some(InteractionView::Dialogue(d)) if d.id()==id && d.text()=="AB"
                     && d.lines()[0].playback_complete() && d.awaiting_advance()));
         assert!(
             story
-                .driver()
-                .ui()
-                .session()
+                .session
+                .reader()
                 .read_progress()
                 .ids()
                 .next()
@@ -720,7 +721,7 @@ fn completed_speech_reveal_wakes_the_waiting_story_without_polling_incomplete_pl
         );
         story.wake_input();
         settle(&mut story, 100_000_000);
-        assert!(matches!(story.driver().ui().session().view().interaction,
+        assert!(matches!(story.session.reader().view().interaction,
                 Some(InteractionView::Dialogue(d)) if d.text()=="next"));
         story.close().unwrap();
         drain(&mut story);
@@ -743,7 +744,7 @@ fn animations_progress_with_dialogue_and_paused_windows_sleep() {
         if await activity != "Completed" || node.x != 100 { throw "await not resumed"; }
     }"#,
     );
-    let work = |story: &mut StoryRuntime, ns| {
+    let work = |story: &mut Game, ns| {
         for _ in 0..10_000 {
             if !story.needs_work() {
                 return;
@@ -780,7 +781,7 @@ fn animations_progress_with_dialogue_and_paused_windows_sleep() {
         .tick(SliceBudget::default(), || 10_500_000_000)
         .unwrap();
     work(&mut story, 10_500_000_000);
-    assert_eq!(story.driver().state(), StoryState::Finished);
+    assert_eq!(story.session.state(), StoryState::Finished);
     assert!(!story.needs_tick());
 }
 
@@ -803,11 +804,11 @@ fn story_scheduling_wait_resume_finish_and_close_retire_real_vm() {
     "#;
     let mut story = runtime(text);
     window_tick(&mut story);
-    assert_eq!(story.driver().ui().session().view().history.len(), 1);
+    assert_eq!(story.session.reader().view().history.len(), 1);
     drain(&mut story);
-    assert_eq!(story.driver().ui().session().view().history.len(), 1);
+    assert_eq!(story.session.reader().view().history.len(), 1);
     assert!(matches!(
-        story.driver().ui().session().view().interaction,
+        story.session.reader().view().interaction,
         Some(InteractionView::Dialogue(_))
     ));
     story
@@ -816,8 +817,7 @@ fn story_scheduling_wait_resume_finish_and_close_retire_real_vm() {
     let owner = reveal_and_advance(&mut story);
     story.wake_input();
     drain(&mut story);
-    let Some(InteractionView::Choice(choice)) = story.driver().ui().session().view().interaction
-    else {
+    let Some(InteractionView::Choice(choice)) = story.session.reader().view().interaction else {
         panic!("choice")
     };
     let option = choice.options()[0].id().clone();
@@ -827,39 +827,33 @@ fn story_scheduling_wait_resume_finish_and_close_retire_real_vm() {
     // The synthetic clock measures yielding, not scene construction time.
     // A constructor's parameter defaults may span several bounded ticks.
     for _ in 0..8 {
-        if story.driver().adapter().stage().revision() > 0 {
+        if story.session.stage().revision() > 0 {
             break;
         }
         window_tick(&mut story);
     }
-    assert!(story.driver().adapter().stage().revision() > 0);
-    assert_eq!(story.driver().state(), StoryState::Running);
+    assert!(story.session.stage().revision() > 0);
+    assert_eq!(story.session.state(), StoryState::Running);
     assert!(clock >= 2_000_000);
     drain(&mut story);
-    assert_eq!(story.driver().state(), StoryState::Finished);
-    let heap = story.driver().adapter().vm().heap().stats();
+    assert_eq!(story.session.state(), StoryState::Finished);
+    let heap = story.session.vm().heap().stats();
     eprintln!(
         "1200 scene replacements: peak_charged_bytes={}, peak_pending_bytes={}",
         heap.peak_charged_bytes, heap.peak_pending_bytes
     );
-    assert_eq!(
-        story.driver().ui().session().owner_lifecycle(owner),
-        Some(OwnerLifecycle::Retired)
-    );
+    assert!(!story.session.reader().is_owner_live(owner));
     story.close().unwrap();
     assert!(story.close_complete());
 
     let mut waiting = runtime(text);
     drain(&mut waiting);
-    let owner = waiting.driver().ui().session().root_owner();
+    let owner = waiting.session.reader().root_owner();
     waiting.close().unwrap();
     drain(&mut waiting);
     assert!(waiting.close_complete());
-    assert_eq!(
-        waiting.driver().ui().session().owner_lifecycle(owner),
-        Some(OwnerLifecycle::Retired)
-    );
-    assert!(waiting.driver().adapter().task().is_none());
+    assert!(!waiting.session.reader().is_owner_live(owner));
+    assert!(waiting.session.task().is_none());
 
     let mut faulted = runtime("fn main() {\n    throw \"boom\";\n}");
     let mut failure = None;
@@ -872,7 +866,7 @@ fn story_scheduling_wait_resume_finish_and_close_retire_real_vm() {
     let failure = failure.unwrap();
     assert!(failure.contains("window_story:2:5:"), "{failure}");
     assert!(failure.contains("Thrown: boom"), "{failure}");
-    assert!(matches!(faulted.driver().state(), StoryState::Faulted(_)));
+    assert!(matches!(faulted.session.state(), StoryState::Faulted(_)));
     faulted.close().unwrap();
     drain(&mut faulted);
     assert!(faulted.close_complete());

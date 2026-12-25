@@ -17,6 +17,7 @@ macro_rules! constructors {
                 }
             }
 
+            #[cfg(feature = "authoring")]
             pub(super) fn from_export(name: &str) -> Option<Self> {
                 match name {
                     $($name => Some(Self::$variant),)+

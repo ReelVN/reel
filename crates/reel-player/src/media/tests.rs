@@ -1,13 +1,12 @@
 use super::track::{Preparation, Startup};
 use super::*;
 use crate::{
-    aside_session::{AsideSessionUi, StoryState},
+    session::{Game, StoryState},
     assets::AssetOptions,
-    story_runtime::StoryRuntime,
 };
 use reel_core::budget::OwnedBytes;
 use reel_engine::{
-    Epoch, Session, SessionId,
+    Epoch, Reading, SessionId,
     aside::{SliceBudget, VmLimits, source},
     audio::AudioLoopRegion,
 };
@@ -786,8 +785,8 @@ fn author_audio_source_and_bytecode_share_real_decode_playback_waits_and_retirem
             story.program =
                 aside_vm::bytecode::VerifiedProgram::decode(&bytes, Default::default()).unwrap();
         }
-        let driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
+        let driver = Game::from_compiled(
+            Reading::new(SessionId(1), Epoch(1)).unwrap(),
             story,
             "en",
             VmLimits::default(),
@@ -795,23 +794,22 @@ fn author_audio_source_and_bytecode_share_real_decode_playback_waits_and_retirem
             Default::default(),
         )
         .unwrap()
-        .with_media(Box::new(backend))
-        .unwrap();
-        let mut runtime = StoryRuntime::new(driver, None);
+        .with_media(Box::new(backend));
+        let mut runtime = driver;
         let mut peak = 0_f32;
         until(|| {
             peak = peak.max(output.render());
             runtime.tick(SliceBudget::default(), || 0).unwrap();
             assert!(
                 matches!(
-                    runtime.driver().state(),
+                    runtime.session.state(),
                     StoryState::Running | StoryState::Finished
                 ),
                 "state: {:?}, fault: {:?}",
-                runtime.driver().state(),
-                runtime.driver().fault()
+                runtime.session.state(),
+                runtime.session.fault()
             );
-            runtime.driver().state() == StoryState::Finished && !runtime.needs_tick()
+            runtime.session.state() == StoryState::Finished && !runtime.needs_tick()
         });
         assert!(peak > 0.1, "real decoded PCM must reach output");
         assert_eq!(pcm.usage().bytes, 0);
@@ -846,8 +844,8 @@ fn bounded_audio_reaches_the_real_transport_and_queue_endpoints_in_source_and_as
             compiled.program =
                 aside_vm::bytecode::VerifiedProgram::decode(&bytes, Default::default()).unwrap();
         }
-        let driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
+        let driver = Game::from_compiled(
+            Reading::new(SessionId(1), Epoch(1)).unwrap(),
             compiled,
             "en",
             VmLimits::default(),
@@ -855,24 +853,30 @@ fn bounded_audio_reaches_the_real_transport_and_queue_endpoints_in_source_and_as
             Default::default(),
         )
         .unwrap()
-        .with_media(Box::new(backend))
-        .unwrap();
-        let mut runtime = StoryRuntime::new(driver, None);
+        .with_media(Box::new(backend));
+        let mut runtime = driver;
         until(|| {
             runtime.tick(SliceBudget::default(), || 0).unwrap();
-            assert_eq!(runtime.driver().state(), StoryState::Running);
+            assert_eq!(runtime.session.state(), StoryState::Running);
             assert_eq!(
                 output.render(),
                 0.,
                 "paused initial batch must remain silent"
             );
-            runtime.driver().ui().session().view().interaction.is_some() && pcm.usage().bytes > 0
+            runtime.session.reader().view().interaction.is_some() && pcm.usage().bytes > 0
         });
-        let session = runtime.driver_mut().unwrap().ui_mut().session_mut();
-        let interaction = session.view().interaction.unwrap().id();
+        let interaction = runtime.session.reader().view().interaction.unwrap().id();
+        let owner = runtime.session.reader().root_owner();
         for _ in 0..2 {
-            session
-                .handle_local_input(session.root_owner(), InputAction::Advance(interaction))
+            runtime
+                .session
+                .step(
+                    reel_engine::aside::Step::Read {
+                        owner,
+                        action: InputAction::Advance(interaction),
+                    },
+                    || 0,
+                )
                 .unwrap();
         }
         runtime.wake_input();
@@ -882,13 +886,13 @@ fn bounded_audio_reaches_the_real_transport_and_queue_endpoints_in_source_and_as
             runtime.tick(SliceBudget::default(), || 0).unwrap();
             assert!(
                 matches!(
-                    runtime.driver().state(),
+                    runtime.session.state(),
                     StoryState::Running | StoryState::Finished
                 ),
                 "{:?}",
-                runtime.driver().fault()
+                runtime.session.fault()
             );
-            runtime.driver().state() == StoryState::Finished && !runtime.needs_tick()
+            runtime.session.state() == StoryState::Finished && !runtime.needs_tick()
         });
         assert!(peak > 0.1);
         runtime.close().unwrap();

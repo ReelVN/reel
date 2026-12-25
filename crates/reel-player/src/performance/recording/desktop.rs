@@ -1,5 +1,5 @@
 //! Desktop wake and render-completion observations on the recording timeline.
-use crate::story_runtime::WakeSource;
+use crate::session::WakeSource;
 use reel_render::RenderEvent;
 use std::{
     collections::VecDeque,

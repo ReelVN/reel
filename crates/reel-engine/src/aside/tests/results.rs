@@ -8,9 +8,9 @@ use reel_ui::widgets::TextInputEvent;
 
 mod pending;
 
-fn click(vm: &mut SessionVm, session: &mut Session, label: &str) {
-    vm.click(session, button(vm, label)).unwrap();
-    drive(vm, session, true);
+fn click(vm: &mut Session, label: &str) {
+    vm.click(button(vm, label)).unwrap();
+    drive(vm, true);
 }
 
 #[test]
@@ -19,9 +19,9 @@ fn capture_keeps_the_first_response_and_releases_its_restore_root() {
         let image = await stage.capture();
         if image[0] != 17 { throw "the captured image was replaced"; }
     }"#;
-    let (mut session, mut vm) = prepared(code, false);
+    let mut vm = prepared(code, false);
     let roots = vm.vm.heap().stats().roots;
-    drive(&mut vm, &mut session, false);
+    drive(&mut vm, false);
     let id = vm.take_capture_request().unwrap().unwrap().id;
     assert!(vm.capture_pending(id).unwrap());
     assert!(vm.complete_capture_request(id, Ok(vec![17])).unwrap());
@@ -40,7 +40,7 @@ fn capture_keeps_the_first_response_and_releases_its_restore_root() {
     assert!(!duplicate);
     assert!(!late_failure);
     assert!(!vm.complete_capture_request(id, Ok(vec![88])).unwrap());
-    drive(&mut vm, &mut session, false);
+    drive(&mut vm, false);
     assert!(vm.task().is_none());
 }
 
@@ -55,12 +55,12 @@ fn sampling_counts_accepted_frames_without_requesting_a_draw() {
         }));
     }"#;
 
-    let (mut session, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut session, true);
-    assert!(vm.accept_presentation(&session, 1).is_err());
-    vm.accept_presentation(&session, 0).unwrap();
-    vm.accept_presentation(&session, 0).unwrap();
-    click(&mut vm, &mut session, "sample");
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
+    assert!(vm.accept_presentation(1).is_err());
+    vm.accept_presentation(0).unwrap();
+    vm.accept_presentation(0).unwrap();
+    click(&mut vm, "sample");
     assert_eq!(vm.presentation_request(), 0);
     assert!(
         vm.stage()
@@ -96,27 +96,27 @@ fn presentation_requests_settle_before_late_waits_and_follow_owner_cancellation(
         stage.replace(text("done"));
     }"#;
 
-    let (mut session, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut session, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     collect(&mut vm);
     assert_eq!(vm.presentation_request(), 2);
-    vm.accept_presentation(&session, 0).unwrap();
-    drive(&mut vm, &mut session, true);
+    vm.accept_presentation(0).unwrap();
+    drive(&mut vm, true);
     assert!(
         vm.stage()
             .nodes()
             .any(|n| n.kind == NodeKind::Text("waiting".into()))
     );
-    vm.accept_presentation(&session, 2).unwrap();
-    drive(&mut vm, &mut session, true);
+    vm.accept_presentation(2).unwrap();
+    drive(&mut vm, true);
     collect(&mut vm);
     assert!(
         vm.stage()
             .nodes()
             .any(|n| n.kind == NodeKind::Text("done".into()))
     );
-    vm.accept_presentation(&session, 1).unwrap();
-    stage_driver::revoke_and_drain(&mut vm, &mut session, 1, SliceBudget::default());
+    vm.accept_presentation(1).unwrap();
+    stage_driver::revoke_and_drain(&mut vm, 1, SliceBudget::default());
     collect(&mut vm);
     assert_eq!(vm.vm.heap().stats().roots, 0);
 }
@@ -138,25 +138,22 @@ fn removing_a_hovered_control_freezes_its_pending_skin_derivations() {
         });
     }"#;
 
-    let (mut session, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut session, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     let control = button(&vm, "dismiss");
-    vm.interactions(
-        &mut session,
-        &[NodeEvent::Interaction(NodeInteraction {
-            node: control,
-            state: InteractionState {
-                hover: true,
-                ..Default::default()
-            },
-        })],
-    )
+    vm.interactions(&[NodeEvent::Interaction(NodeInteraction {
+        node: control,
+        state: InteractionState {
+            hover: true,
+            ..Default::default()
+        },
+    })])
     .unwrap();
-    drive(&mut vm, &mut session, true);
-    click(&mut vm, &mut session, "dismiss");
+    drive(&mut vm, true);
+    click(&mut vm, "dismiss");
     collect(&mut vm);
-    click(&mut vm, &mut session, "change");
-    click(&mut vm, &mut session, "reuse");
+    click(&mut vm, "change");
+    click(&mut vm, "reuse");
     assert!(vm.stage().node(control).is_none());
     assert!(
         vm.stage()
@@ -191,12 +188,12 @@ fn retired_consumers_release_conditional_skins_and_retained_derivations_can_rebi
         });
     }"#;
 
-    let (mut session, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut session, true);
-    click(&mut vm, &mut session, "dismiss");
-    click(&mut vm, &mut session, "remove first");
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
+    click(&mut vm, "dismiss");
+    click(&mut vm, "remove first");
     collect(&mut vm);
-    click(&mut vm, &mut session, "change");
+    click(&mut vm, "change");
     assert_eq!(
         vm.stage()
             .nodes()
@@ -205,17 +202,17 @@ fn retired_consumers_release_conditional_skins_and_retained_derivations_can_rebi
         1,
         "a shared consumer keeps the computed chain live"
     );
-    click(&mut vm, &mut session, "remove second");
-    click(&mut vm, &mut session, "change");
+    click(&mut vm, "remove second");
+    click(&mut vm, "change");
     collect(&mut vm);
-    click(&mut vm, &mut session, "reuse");
+    click(&mut vm, "reuse");
     assert!(
         vm.stage()
             .nodes()
             .any(|node| node.kind == NodeKind::Text("count 6".into())),
         "rebinding refreshes the entire suspended chain"
     );
-    click(&mut vm, &mut session, "change");
+    click(&mut vm, "change");
     assert!(
         vm.stage()
             .nodes()
@@ -228,30 +225,27 @@ fn form_and_child_game_return_values_without_story_interactions() {
     let code = include_str!("../../../tests/fixtures/scripts/author_results.aside")
         .replace("fn main()", "fn opening()");
 
-    let (mut session, mut vm) = prepared(&code, false);
-    drive(&mut vm, &mut session, true);
+    let mut vm = prepared(&code, false);
+    drive(&mut vm, true);
     let editor = vm
         .stage()
         .nodes()
         .find(|node| matches!(node.kind, NodeKind::TextInput { .. }))
         .unwrap()
         .id;
-    vm.text_input(
-        &mut session,
-        &NodeText {
-            node: editor,
-            event: TextInputEvent::replace_all("", "小明", 0),
-        },
-    )
+    vm.text_input(&NodeText {
+        node: editor,
+        event: TextInputEvent::replace_all("", "小明", 0),
+    })
     .unwrap();
-    drive(&mut vm, &mut session, true);
+    drive(&mut vm, true);
     collect(&mut vm);
-    click(&mut vm, &mut session, "确认");
+    click(&mut vm, "确认");
     assert!(vm.scheduler.interaction().is_none());
-    click(&mut vm, &mut session, "加一分");
-    click(&mut vm, &mut session, "加一分");
+    click(&mut vm, "加一分");
+    click(&mut vm, "加一分");
     collect(&mut vm);
-    click(&mut vm, &mut session, "完成");
+    click(&mut vm, "完成");
     assert!(
         vm.stage()
             .nodes()
@@ -301,7 +295,7 @@ fn shared_results_survive_waiter_cancellation_and_bounded_delivery_rounds() {
         stage.replace(root);
     }"#;
     for encoded in [false, true] {
-        let mut session = session();
+        let session = session();
         let mut story = source::compile_story(code, "results", 1, "opening").unwrap();
         if encoded {
             let bytes = bc::encode(story.program.package(), bc::Limits::default()).unwrap();
@@ -311,22 +305,22 @@ fn shared_results_survive_waiter_cancellation_and_bounded_delivery_rounds() {
             )
             .unwrap();
         }
-        let mut vm = SessionVm::load(&session, story.program, VmLimits::default()).unwrap();
-        vm.start(&session, story.initializer).unwrap();
-        drive(&mut vm, &mut session, true);
-        vm.start(&session, story.entry).unwrap();
-        drive(&mut vm, &mut session, true);
-        click(&mut vm, &mut session, "cancelled");
-        click(&mut vm, &mut session, "remove waiter");
+        let mut vm = Session::load(session, story.program, VmLimits::default()).unwrap();
+        vm.start(story.initializer).unwrap();
+        drive(&mut vm, true);
+        vm.start(story.entry).unwrap();
+        drive(&mut vm, true);
+        click(&mut vm, "cancelled");
+        click(&mut vm, "remove waiter");
         collect(&mut vm);
         for i in 0..130 {
-            click(&mut vm, &mut session, &format!("wait {i}"));
+            click(&mut vm, &format!("wait {i}"));
         }
         collect(&mut vm);
-        click(&mut vm, &mut session, "tail");
-        click(&mut vm, &mut session, "remove tail");
-        click(&mut vm, &mut session, "resolve");
-        click(&mut vm, &mut session, "verify");
+        click(&mut vm, "tail");
+        click(&mut vm, "remove tail");
+        click(&mut vm, "resolve");
+        click(&mut vm, "verify");
     }
 }
 
@@ -360,10 +354,10 @@ fn null_failure_owner_retirement_and_late_waits_share_terminal_state() {
         stage.replace(text("finished"));
     }"#;
 
-    let (mut session, mut vm) = prepared(code, false);
-    drive(&mut vm, &mut session, true);
+    let mut vm = prepared(code, false);
+    drive(&mut vm, true);
     collect(&mut vm);
-    click(&mut vm, &mut session, "remove");
+    click(&mut vm, "remove");
     assert!(
         vm.stage()
             .nodes()
@@ -378,20 +372,20 @@ fn embedded_puzzle_source_pauses_and_returns_to_dialogue() {
         "\nfn opening() { main(); }"
     );
     for leave in [false, true] {
-        let (mut session, mut vm) = prepared(code, true);
-        drive(&mut vm, &mut session, false);
-        let intro = session.view().interaction.unwrap().id();
+        let mut vm = prepared(code, true);
+        drive(&mut vm, false);
+        let intro = vm.reading.view().interaction.unwrap().id();
         for _ in 0..2 {
-            session
-                .handle_local_input(session.root_owner(), InputAction::Advance(intro))
+            vm.reading
+                .handle_local_input(vm.reading.root_owner(), InputAction::Advance(intro))
                 .unwrap();
         }
-        drive(&mut vm, &mut session, false);
-        click(&mut vm, &mut session, "A");
-        super::activities::advance_clock(&mut vm, &session, 0.3, 1);
-        drive(&mut vm, &mut session, false);
-        click(&mut vm, &mut session, "Pause");
-        let hint = |vm: &SessionVm| {
+        drive(&mut vm, false);
+        click(&mut vm, "A");
+        super::activities::advance_clock(&mut vm, 0.3, 1);
+        drive(&mut vm, false);
+        click(&mut vm, "Pause");
+        let hint = |vm: &Session| {
             vm.stage().nodes().find(|n| matches!(&n.kind, NodeKind::Text(t) if t.as_ref().starts_with("Match the pattern:"))).unwrap().props.opacity
         };
         let frozen = hint(&vm);
@@ -400,20 +394,21 @@ fn embedded_puzzle_source_pauses_and_returns_to_dialogue() {
             None,
             "paused puzzle does not request frames"
         );
-        super::activities::advance_clock(&mut vm, &session, 30., 1);
-        drive(&mut vm, &mut session, false);
+        super::activities::advance_clock(&mut vm, 30., 1);
+        drive(&mut vm, false);
         assert_eq!(hint(&vm), frozen);
-        drive(&mut vm, &mut session, false);
+        drive(&mut vm, false);
         assert_eq!(hint(&vm), frozen);
         assert_eq!(vm.activities_poll_after(), None);
         if leave {
-            click(&mut vm, &mut session, "Leave puzzle");
+            click(&mut vm, "Leave puzzle");
         } else {
-            click(&mut vm, &mut session, "Resume");
+            click(&mut vm, "Resume");
             assert!(vm.activities_poll_after().is_some());
-            click(&mut vm, &mut session, "B");
+            click(&mut vm, "B");
         }
-        let crate::InteractionView::Dialogue(dialogue) = session.view().interaction.unwrap() else {
+        let crate::InteractionView::Dialogue(dialogue) = vm.reading.view().interaction.unwrap()
+        else {
             panic!("story must resume");
         };
         assert_eq!(

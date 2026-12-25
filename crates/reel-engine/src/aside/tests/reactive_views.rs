@@ -12,16 +12,16 @@ fn value_of_and_collection_predicates_refresh_in_derived_views() {
         });
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, false);
     assert!(
         vm.stage()
             .nodes()
             .any(|node| node.kind == NodeKind::Text("2:false".into()))
     );
     let button = stage_driver::button(&vm, "change");
-    assert!(vm.click(&mut session, button).unwrap());
-    models::drive(&mut vm, &mut session, false);
+    assert!(vm.click(button).unwrap());
+    models::drive(&mut vm, false);
     assert!(
         vm.stage()
             .nodes()
@@ -50,16 +50,16 @@ fn derived_method_and_inherited_fields_refresh_after_nested_dependencies_change(
         narrator("ready");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, false);
     assert!(
         vm.stage()
             .nodes()
             .any(|node| node.kind == NodeKind::Text("8".into()))
     );
     let button = stage_driver::button(&vm, "change");
-    vm.click(&mut session, button).unwrap();
-    models::drive(&mut vm, &mut session, false);
+    vm.click(button).unwrap();
+    models::drive(&mut vm, false);
     assert!(
         vm.stage()
             .nodes()
@@ -84,8 +84,8 @@ fn nested_derived_guard_and_index_share_the_same_model_update() {
         narrator("ready");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, false);
     for (action, expected) in [
         ("one", "first"),
         ("two", "second"),
@@ -95,8 +95,8 @@ fn nested_derived_guard_and_index_share_the_same_model_update() {
         ("zero", "hidden"),
     ] {
         let id = stage_driver::button(&vm, action);
-        vm.click(&mut session, id).unwrap();
-        models::drive(&mut vm, &mut session, false);
+        vm.click(id).unwrap();
+        models::drive(&mut vm, false);
         assert!(
             vm.stage()
                 .nodes()
@@ -125,12 +125,12 @@ fn nested_derived_strip_uses_current_guard_after_hidden_preview_reopens() {
         });narrator("ready");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, false);
     for action in ["first", "back", "last"] {
         let id = stage_driver::button(&vm, action);
-        vm.click(&mut session, id).unwrap();
-        models::drive(&mut vm, &mut session, false);
+        vm.click(id).unwrap();
+        models::drive(&mut vm, false);
     }
 }
 
@@ -160,19 +160,19 @@ fn nested_derived_new_branch_refreshes_clean_ancestors_and_bound_fields() {
     ] {
         let code = code.replace("FORWARDING", forwarding);
 
-        let (mut session, mut vm) = models::prepared(&code, false);
-        models::drive(&mut vm, &mut session, false);
+        let mut vm = models::prepared(&code, false);
+        models::drive(&mut vm, false);
         let id = stage_driver::button(&vm, "open");
-        vm.click(&mut session, id).unwrap();
-        models::drive(&mut vm, &mut session, false);
+        vm.click(id).unwrap();
+        models::drive(&mut vm, false);
         assert!(
             vm.stage()
                 .nodes()
                 .any(|n| n.kind == NodeKind::Text("hidden".into()))
         );
         let id = stage_driver::button(&vm, "show");
-        vm.click(&mut session, id).unwrap();
-        models::drive(&mut vm, &mut session, false);
+        vm.click(id).unwrap();
+        models::drive(&mut vm, false);
         assert!(
             vm.stage()
                 .nodes()
@@ -182,14 +182,14 @@ fn nested_derived_new_branch_refreshes_clean_ancestors_and_bound_fields() {
 }
 
 #[track_caller]
-fn next_reactive_fault(vm: &mut SessionVm, session: &mut Session) -> Option<FaultInfo> {
+fn next_reactive_fault(vm: &mut Session) -> Option<FaultInfo> {
     for _ in 0..99_999 {
-        match stage_driver::step_one_instruction(vm, session) {
+        match stage_driver::step_one_instruction(vm) {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                vm.dispatch(session, ticket, "en", NativeBudget::RetryMinimum(1))
+                vm.dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(1))
                     .unwrap();
             }
-            SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery(session).unwrap(),
+            SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery().unwrap(),
             SessionStep::Vm(RunOutcome::Fault(id)) => {
                 return Some(vm.vm.delivery_fault(id).unwrap().unwrap());
             }
@@ -210,11 +210,11 @@ fn nested_derived_fault_keeps_the_producer_source_and_releases_capture() {
         });narrator("ready");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, false);
     let id = stage_driver::button(&vm, "fail");
-    vm.click(&mut session, id).unwrap();
-    let fault = next_reactive_fault(&mut vm, &mut session).expect("upstream fault did not finish");
+    vm.click(id).unwrap();
+    let fault = next_reactive_fault(&mut vm).expect("upstream fault did not finish");
     assert_eq!(fault.kind, FaultKind::Thrown);
     let span = fault.location.source.unwrap();
     assert_eq!(
@@ -236,11 +236,11 @@ fn nested_derived_cycle_reports_the_author_read() {
         });narrator("ready");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, false);
     let id = stage_driver::button(&vm, "cycle");
-    vm.click(&mut session, id).unwrap();
-    let fault = next_reactive_fault(&mut vm, &mut session).expect("cycle was not diagnosed");
+    vm.click(id).unwrap();
+    let fault = next_reactive_fault(&mut vm).expect("cycle was not diagnosed");
     assert_eq!(fault.kind, FaultKind::InvalidState);
     let span = fault.location.source.unwrap();
     assert_eq!(&code[span.start as usize..span.end as usize], "first.value");
@@ -279,9 +279,9 @@ fn dialogue_identity_and_read_styling_survive_completion_choice_and_nvl_retentio
     }"##;
     // Discover content IDs from the actual compiled call site, then restore read
     // progress into a fresh session for mixed and fully-read groups.
-    let (mut probe_session, mut probe_vm) = models::prepared(code, false);
-    models::drive(&mut probe_vm, &mut probe_session, false);
-    let crate::InteractionView::Dialogue(d) = probe_session.view().interaction.unwrap() else {
+    let mut probe_vm = models::prepared(code, false);
+    models::drive(&mut probe_vm, false);
+    let crate::InteractionView::Dialogue(d) = probe_vm.reading.view().interaction.unwrap() else {
         panic!()
     };
     let ids: Vec<_> = d
@@ -293,19 +293,19 @@ fn dialogue_identity_and_read_styling_survive_completion_choice_and_nvl_retentio
         for read_count in [1, 2] {
             let progress =
                 crate::ReadProgress::from_ids(ids[..read_count].iter().cloned()).unwrap();
-            let mut session =
-                Session::new_with_read_progress(SessionId(41), Epoch(9), progress).unwrap();
+            let session =
+                Reading::new_with_read_progress(SessionId(41), Epoch(9), progress).unwrap();
             let mut story = source::compile_story(code, "model", 1, "opening").unwrap();
             if encoded {
                 let bytes = bc::encode(story.program.package(), bc::Limits::default()).unwrap();
                 story.program = bc::VerifiedProgram::decode(&bytes, bc::Limits::default()).unwrap();
             }
-            let mut vm = SessionVm::load(&session, story.program, VmLimits::default()).unwrap();
-            vm.start(&session, story.initializer).unwrap();
-            models::drive(&mut vm, &mut session, false);
-            vm.start(&session, story.entry).unwrap();
-            models::drive(&mut vm, &mut session, false);
-            let crate::InteractionView::Dialogue(d) = session.view().interaction.unwrap() else {
+            let mut vm = Session::load(session, story.program, VmLimits::default()).unwrap();
+            vm.start(story.initializer).unwrap();
+            models::drive(&mut vm, false);
+            vm.start(story.entry).unwrap();
+            models::drive(&mut vm, false);
+            let crate::InteractionView::Dialogue(d) = vm.reading.view().interaction.unwrap() else {
                 panic!()
             };
             assert!(d.lines()[0].previously_read());
@@ -327,32 +327,33 @@ fn dialogue_identity_and_read_styling_survive_completion_choice_and_nvl_retentio
             );
             let id = d.id();
             for _ in 0..2 {
-                session
-                    .handle_local_input(session.root_owner(), InputAction::Advance(id))
+                vm.reading
+                    .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
                     .unwrap();
             }
-            models::drive(&mut vm, &mut session, false);
-            assert!(session.view().interaction.is_none());
+            models::drive(&mut vm, false);
+            assert!(vm.reading.view().interaction.is_none());
             for &(node, color) in &colors {
                 assert_eq!(vm.stage().node(node).unwrap().props.color, color);
             }
-            activities::advance_clock(&mut vm, &session, 1., 32);
-            models::drive(&mut vm, &mut session, false);
-            let crate::InteractionView::Choice(choice) = session.view().interaction.unwrap() else {
+            activities::advance_clock(&mut vm, 1., 32);
+            models::drive(&mut vm, false);
+            let crate::InteractionView::Choice(choice) = vm.reading.view().interaction.unwrap()
+            else {
                 panic!()
             };
             let option = choice.options()[0].id().clone();
-            session
-                .handle_local_input(session.root_owner(), InputAction::Select(option))
+            vm.reading
+                .handle_local_input(vm.reading.root_owner(), InputAction::Select(option))
                 .unwrap();
-            models::drive(&mut vm, &mut session, false);
-            let id = session.view().interaction.unwrap().id();
+            models::drive(&mut vm, false);
+            let id = vm.reading.view().interaction.unwrap().id();
             for _ in 0..2 {
-                session
-                    .handle_local_input(session.root_owner(), InputAction::Advance(id))
+                vm.reading
+                    .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
                     .unwrap();
             }
-            models::drive(&mut vm, &mut session, false);
+            models::drive(&mut vm, false);
         }
     }
 }
@@ -362,8 +363,8 @@ fn authored_scroll_out_example_keeps_nodes_and_reveals_the_next_line_after_exit(
     let code = include_str!("../../../tests/fixtures/scripts/author_dialogue_transition.aside")
         .replace("fn main()", "fn opening()");
 
-    let (mut session, mut vm) = models::prepared(&code, false);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(&code, false);
+    models::drive(&mut vm, false);
     let text_ids: Vec<_> = vm
         .stage()
         .nodes()
@@ -377,21 +378,21 @@ fn authored_scroll_out_example_keeps_nodes_and_reveals_the_next_line_after_exit(
         .unwrap()
         .id;
     for step in 0..2 {
-        let id = session.view().interaction.unwrap().id();
+        let id = vm.reading.view().interaction.unwrap().id();
         for _ in 0..2 {
-            session
-                .handle_local_input(session.root_owner(), InputAction::Advance(id))
+            vm.reading
+                .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
                 .unwrap();
         }
-        models::drive(&mut vm, &mut session, false);
-        assert!(session.view().interaction.is_none());
+        models::drive(&mut vm, false);
+        assert!(vm.reading.view().interaction.is_none());
         let chunks = vm.vm.heap().stats().chunk_allocations;
-        activities::advance_clock(&mut vm, &session, step as f64 * 0.25 + 0.1, 32);
-        vm.sync_stage(&session).unwrap();
+        activities::advance_clock(&mut vm, step as f64 * 0.25 + 0.1, 32);
+        vm.sync_stage().unwrap();
         assert_eq!(vm.vm.heap().stats().chunk_allocations, chunks);
         assert!(vm.stage().node(content).unwrap().props.y < 0.);
-        activities::advance_clock(&mut vm, &session, (step + 1) as f64 * 0.25, 32);
-        models::drive(&mut vm, &mut session, false);
+        activities::advance_clock(&mut vm, (step + 1) as f64 * 0.25, 32);
+        models::drive(&mut vm, false);
         for &id in &text_ids {
             assert!(vm.stage().node(id).is_some());
         }
@@ -404,7 +405,7 @@ fn authored_scroll_out_example_keeps_nodes_and_reveals_the_next_line_after_exit(
             assert_eq!(vm.stage().node(text_ids[1]).unwrap().props.reveal, Some(0));
         }
     }
-    assert!(session.view().interaction.is_none());
+    assert!(vm.reading.view().interaction.is_none());
     assert_eq!(vm.stage().node(content).unwrap().props.opacity, 0.);
 }
 
@@ -421,8 +422,8 @@ fn derived_and_conditional_views_share_model_dependencies() {
         narrator("ready");
     }"##;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
     assert!(
         vm.stage()
             .nodes()
@@ -434,8 +435,8 @@ fn derived_and_conditional_views_share_model_dependencies() {
         .find(|n| matches!(n.kind, NodeKind::Button { .. }))
         .unwrap()
         .id;
-    assert!(vm.click(&mut session, button).unwrap());
-    models::drive(&mut vm, &mut session, true);
+    assert!(vm.click(button).unwrap());
+    models::drive(&mut vm, true);
     assert!(
         vm.stage()
             .nodes()
@@ -468,8 +469,8 @@ fn derived_dict_get_tracks_missing_inserted_replaced_and_cleared_values() {
         narrator("ready");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
     let button = vm
         .stage()
         .nodes()
@@ -478,8 +479,8 @@ fn derived_dict_get_tracks_missing_inserted_replaced_and_cleared_values() {
         .id;
     for (step, expected) in ["missing", "42", "null", "missing"].iter().enumerate() {
         if step != 0 {
-            assert!(vm.click(&mut session, button).unwrap());
-            models::drive(&mut vm, &mut session, true);
+            assert!(vm.click(button).unwrap());
+            models::drive(&mut vm, true);
         }
         assert!(
             vm.stage()
@@ -531,29 +532,29 @@ fn narrative_models_compose_nvl_clear_pages_and_select_original_keys() {
         narrator("third");
     }"##;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
     for expected in ["first", "second"] {
-        let Some(crate::InteractionView::Dialogue(dialogue)) = session.view().interaction else {
+        let Some(crate::InteractionView::Dialogue(dialogue)) = vm.reading.view().interaction else {
             panic!("dialogue")
         };
         assert_eq!(dialogue.text(), expected);
         let id = dialogue.id();
-        let owner = session.root_owner();
-        session
+        let owner = vm.reading.root_owner();
+        vm.reading
             .handle_local_input(owner, crate::InputAction::Advance(id))
             .unwrap();
-        models::drive(&mut vm, &mut session, true);
+        models::drive(&mut vm, true);
         assert!(
             vm.stage()
                 .nodes()
                 .any(|node| node.kind == NodeKind::Text(expected.into())
                     && node.props.reveal == Some(expected.len()))
         );
-        session
+        vm.reading
             .handle_local_input(owner, crate::InputAction::Advance(id))
             .unwrap();
-        models::drive(&mut vm, &mut session, true);
+        models::drive(&mut vm, true);
     }
     assert!(
         vm.stage()
@@ -562,8 +563,8 @@ fn narrative_models_compose_nvl_clear_pages_and_select_original_keys() {
     );
     for _ in 0..2 {
         let button = stage_driver::button(&vm, "Clear");
-        vm.click(&mut session, button).unwrap();
-        models::drive(&mut vm, &mut session, true);
+        vm.click(button).unwrap();
+        models::drive(&mut vm, true);
     }
     assert!(
         vm.stage()
@@ -575,7 +576,7 @@ fn narrative_models_compose_nvl_clear_pages_and_select_original_keys() {
             .nodes()
             .any(|node| node.kind == NodeKind::Text("first".into()))
     );
-    assert_eq!(session.view().history.len(), 3);
+    assert_eq!(vm.reading.view().history.len(), 3);
 }
 
 #[test]
@@ -604,8 +605,8 @@ fn reactive_computation_allows_private_work_and_rejects_effects_and_cycles() {
         narrator("ready");
     }"##;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
     assert!(
         vm.stage()
             .nodes()
@@ -636,16 +637,16 @@ fn conditional_dependencies_and_rebinding_drop_old_sources() {
         narrator("ready");
     }"##;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
     for (label, expected, following) in [
         ("switch", 8., 9.),
         ("unrelated", 8., 9.),
         ("related", 109., 10.),
     ] {
         let button = stage_driver::button(&vm, label);
-        vm.click(&mut session, button).unwrap();
-        models::drive(&mut vm, &mut session, true);
+        vm.click(button).unwrap();
+        models::drive(&mut vm, true);
         for (caption, value) in [("result", expected), ("follower", following)] {
             assert_eq!(
                 vm.stage()
@@ -663,12 +664,12 @@ fn conditional_dependencies_and_rebinding_drop_old_sources() {
 #[test]
 fn cancellation_during_initial_computation_releases_capture_and_frames() {
     let code = "fn opening() { let result = derive(|| { let mut n = 0; while n < 10000 { n += 1; } n }); let _ = text(value: result); }";
-    let (mut session, mut vm) = models::prepared(code, false);
+    let mut vm = models::prepared(code, false);
     loop {
         if let SessionStep::Vm(RunOutcome::HostCall(ticket)) =
-            stage_driver::step_one_instruction(&mut vm, &mut session)
+            stage_driver::step_one_instruction(&mut vm)
         {
-            vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(1))
+            vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(1))
                 .unwrap();
             if vm.vm.heap().reactive_evaluating() {
                 break;
@@ -676,7 +677,7 @@ fn cancellation_during_initial_computation_releases_capture_and_frames() {
         }
     }
     collect(&mut vm);
-    stage_driver::revoke_and_drain(&mut vm, &mut session, 32, SliceBudget::default());
+    stage_driver::revoke_and_drain(&mut vm, 32, SliceBudget::default());
     assert!(!vm.vm.heap().reactive_evaluating());
 }
 
@@ -711,19 +712,19 @@ fn history_is_stable_readonly_incremental_and_survives_page_and_stage_replacemen
         narrator("");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
     for expected in ["first", "third", "end"] {
-        let Some(crate::InteractionView::Dialogue(d)) = session.view().interaction else {
+        let Some(crate::InteractionView::Dialogue(d)) = vm.reading.view().interaction else {
             panic!("dialogue")
         };
         assert_eq!(d.text(), expected);
         let id = d.id();
         for _ in 0..2 {
-            session
-                .handle_local_input(session.root_owner(), InputAction::Advance(id))
+            vm.reading
+                .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
                 .unwrap();
-            models::drive(&mut vm, &mut session, true);
+            models::drive(&mut vm, true);
         }
         collect(&mut vm);
     }
@@ -732,19 +733,19 @@ fn history_is_stable_readonly_incremental_and_survives_page_and_stage_replacemen
             .nodes()
             .any(|n| n.kind == NodeKind::Text("groups 4".into()))
     );
-    let id = session.view().interaction.unwrap().id();
-    session
-        .handle_local_input(session.root_owner(), InputAction::Advance(id))
+    let id = vm.reading.view().interaction.unwrap().id();
+    vm.reading
+        .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
         .unwrap();
-    models::drive(&mut vm, &mut session, true);
+    models::drive(&mut vm, true);
     // Rust hosts can submit an empty group; its history has empty shortcuts.
-    session
-        .begin_say(session.root_owner(), &[], "en", true)
+    vm.reading
+        .begin_say(vm.reading.root_owner(), &[], "en", true)
         .unwrap();
-    vm.sync_narrative(&session).unwrap();
+    vm.sync_narrative().unwrap();
     let before = vm.vm.heap().stats();
     for _ in 0..1000 {
-        vm.sync_narrative(&session).unwrap();
+        vm.sync_narrative().unwrap();
     }
     let after = vm.vm.heap().stats();
     assert_eq!(
@@ -786,16 +787,17 @@ fn reading_controls_are_observable_transactional_and_gate_narrative_input() {
         choose([{key: "ok", label: "OK"}]);
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
-    let id = session.view().interaction.unwrap().id();
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
+    let id = vm.reading.view().interaction.unwrap().id();
     assert_eq!(
-        session.handle_local_input(session.root_owner(), InputAction::Advance(id)),
+        vm.reading
+            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id)),
         Err(crate::InputRejection::ReadingPaused)
     );
     assert!(
-        !session
-            .reveal_more(session.root_owner(), id, usize::MAX)
+        !vm.reading
+            .reveal_more(vm.reading.root_owner(), id, usize::MAX)
             .unwrap()
     );
     assert!(
@@ -809,21 +811,22 @@ fn reading_controls_are_observable_transactional_and_gate_narrative_input() {
         .find(|n| matches!(n.kind, NodeKind::Button { .. }))
         .unwrap()
         .id;
-    vm.click(&mut session, button).unwrap();
-    models::drive(&mut vm, &mut session, true);
-    assert!(!session.reading().paused());
+    vm.click(button).unwrap();
+    models::drive(&mut vm, true);
+    assert!(!vm.reading.reading().paused());
     for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+        vm.reading
+            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
             .unwrap();
-        models::drive(&mut vm, &mut session, true);
+        models::drive(&mut vm, true);
     }
-    let Some(crate::InteractionView::Choice(choice)) = session.view().interaction else {
+    let Some(crate::InteractionView::Choice(choice)) = vm.reading.view().interaction else {
         panic!("choice")
     };
     let option = choice.options()[0].id().clone();
     assert_eq!(
-        session.handle_local_input(session.root_owner(), InputAction::Select(option)),
+        vm.reading
+            .handle_local_input(vm.reading.root_owner(), InputAction::Select(option)),
         Err(crate::InputRejection::ReadingPaused)
     );
 }
@@ -842,8 +845,8 @@ fn retiring_the_input_scope_clears_skipping_even_when_its_cancel_callback_cannot
         narrator("after");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
     let node = vm
         .stage()
         .nodes()
@@ -859,17 +862,17 @@ fn retiring_the_input_scope_clears_skipping_even_when_its_cancel_callback_cannot
         phase: ActionPhase::Pressed,
         bindings: bindings.clone(),
     };
-    vm.input_action(&mut session, &action).unwrap();
-    models::drive(&mut vm, &mut session, true);
-    assert!(session.reading().skipping());
-    let id = session.view().interaction.unwrap().id();
+    vm.input_action(&action).unwrap();
+    models::drive(&mut vm, true);
+    assert!(vm.reading.reading().skipping());
+    let id = vm.reading.view().interaction.unwrap().id();
     for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+        vm.reading
+            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
             .unwrap();
     }
-    models::drive(&mut vm, &mut session, true);
-    assert!(!session.reading().skipping());
+    models::drive(&mut vm, true);
+    assert!(!vm.reading.reading().skipping());
     assert!(
         vm.stage()
             .nodes()
@@ -879,14 +882,14 @@ fn retiring_the_input_scope_clears_skipping_even_when_its_cancel_callback_cannot
 
 #[test]
 fn stable_reading_controls_skip_heap_publication_and_publish_changed_fields() {
-    let (mut session, mut vm) = models::prepared(
+    let mut vm = models::prepared(
         "fn opening(){ game.reading(); narrator(\"ready\"); }",
         false,
     );
-    models::drive(&mut vm, &mut session, false);
+    models::drive(&mut vm, false);
     let before = vm.narratives.current.as_ref().unwrap().reading_publishes;
     for _ in 0..4096 {
-        vm.sync_narrative(&session).unwrap();
+        vm.sync_narrative().unwrap();
     }
     assert_eq!(
         vm.narratives.current.as_ref().unwrap().reading_publishes,
@@ -896,8 +899,8 @@ fn stable_reading_controls_skip_heap_publication_and_publish_changed_fields() {
         "reading_controls syncs=4096 publications={}",
         vm.narratives.current.as_ref().unwrap().reading_publishes - before
     );
-    session.set_skip_reading(true, true, true);
-    vm.sync_narrative(&session).unwrap();
+    vm.reading.set_skip_reading(true, true, true);
+    vm.sync_narrative().unwrap();
     assert_eq!(
         vm.narratives.current.as_ref().unwrap().reading_publishes - before,
         3

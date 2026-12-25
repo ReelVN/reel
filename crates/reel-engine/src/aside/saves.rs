@@ -1,7 +1,7 @@
 //! Slot and persistent data requests handled by the player's storage service.
 use super::budget::transfer_bytes;
 use super::queue::ChargedQueue;
-use super::{AdapterError, CallReader, HostTicket, SessionVm, observable, results, text};
+use super::{AdapterError, CallReader, HostTicket, Session, observable, results, text};
 use super::{NativeBudget, NativeDispatch, data};
 use aside_vm::{Heap, HeapReservation, RootKind, RootOwner, RootToken, Value, ValueTag, executor::Vm};
 use serde::{Deserialize, Serialize};
@@ -351,9 +351,9 @@ impl Reply {
     }
 }
 
-impl SessionVm {
+impl Session {
     pub fn has_save_requests(&self) -> bool {
-        self.phase.active()
+        self.active()
             && self
                 .requests
                 .saves
@@ -364,7 +364,6 @@ impl SessionVm {
 
     pub(super) fn dispatch_history_save(
         &mut self,
-        session: &crate::Session,
         ticket: HostTicket,
         symbol: &str,
     ) -> Result<NativeDispatch, AdapterError> {
@@ -386,7 +385,12 @@ impl SessionVm {
             }
             Value::bool(
                 self.story.can_jump(group)
-                    && session.view().history.find_interaction(group).is_some(),
+                    && self
+                        .reading
+                        .view()
+                        .history
+                        .find_interaction(group)
+                        .is_some(),
             )
         };
         self.respond_ready(ticket, result)?;
@@ -404,7 +408,6 @@ impl SessionVm {
 
     pub(super) fn dispatch_save(
         &mut self,
-        session: &crate::Session,
         ticket: HostTicket,
         symbol: &str,
         work: u32,
@@ -437,7 +440,7 @@ impl SessionVm {
                         Some(captured.data)
                     };
                     let title = if args[1].tag() == ValueTag::Null {
-                        session
+                        self.reading
                             .view()
                             .history
                             .last()
@@ -588,7 +591,7 @@ impl SessionVm {
 
     /// Claim once, in submission order. Claimed writes belong to the host service.
     pub fn take_save_request(&mut self) -> Option<SaveRequest> {
-        if !self.phase.active() {
+        if !self.active() {
             return None;
         }
         self.requests.saves.claim(self.owner.identity)
@@ -596,7 +599,7 @@ impl SessionVm {
 
     /// Accept one response to a claimed request. Further deliveries return false
     /// even while the VM is rebuilding the first response.
-    pub fn complete_save_request(
+    pub(super) fn complete_save_request(
         &mut self,
         id: SaveRequestId,
         result: SaveResult,

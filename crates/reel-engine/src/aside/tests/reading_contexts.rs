@@ -3,27 +3,28 @@ use super::*;
 use crate::{InputOutcome, InteractionView};
 use reel_ui::stage::NodeKind;
 
-fn advance(vm: &mut SessionVm, session: &mut Session) {
-    let id = session.view().interaction.unwrap().id();
+fn advance(vm: &mut Session) {
+    let id = vm.reading.view().interaction.unwrap().id();
     for _ in 0..2 {
-        if session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+        if vm
+            .reading
+            .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
             .unwrap()
             == InputOutcome::Completed
         {
             break;
         }
     }
-    models::drive(vm, session, true);
+    models::drive(vm, true);
 }
 
-fn click(vm: &mut SessionVm, session: &mut Session, label: &str) {
+fn click(vm: &mut Session, label: &str) {
     let id = stage_driver::button(vm, label);
-    vm.click(session, id).unwrap();
-    models::drive(vm, session, true);
+    vm.click(id).unwrap();
+    models::drive(vm, true);
 }
 
-fn has_text(vm: &SessionVm, text: &str) -> bool {
+fn has_text(vm: &Session, text: &str) -> bool {
     vm.stage()
         .nodes()
         .any(|n| n.kind == NodeKind::Text(text.into()))
@@ -67,24 +68,24 @@ fn reading_nested_page_restores_original_models_open_speech_and_shared_delay_sou
         stage.replace(text("reading complete"));
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
-    assert!(matches!(session.view().interaction,
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
+    assert!(matches!(vm.reading.view().interaction,
             Some(InteractionView::Dialogue(d)) if d.text()=="child checkpoint"));
-    assert_eq!(session.parked_readings.len(), 1);
-    advance(&mut vm, &mut session);
-    assert!(matches!(session.view().interaction,
+    assert_eq!(vm.reading.parked_readings.len(), 1);
+    advance(&mut vm);
+    assert!(matches!(vm.reading.view().interaction,
             Some(InteractionView::Dialogue(d)) if d.text()=="parent"));
-    assert!(session.parked_readings.is_empty());
-    assert_eq!(session.read_progress().ids().count(), 1);
-    advance(&mut vm, &mut session);
+    assert!(vm.reading.parked_readings.is_empty());
+    assert_eq!(vm.reading.read_progress().ids().count(), 1);
+    advance(&mut vm);
     assert!(
         vm.stage()
             .nodes()
             .any(|n| n.kind == NodeKind::Text("reading complete".into()))
     );
-    assert_eq!(session.read_progress().ids().count(), 2);
-    assert_eq!(session.view().history.len(), 1);
+    assert_eq!(vm.reading.read_progress().ids().count(), 2);
+    assert_eq!(vm.reading.view().history.len(), 1);
     assert!(vm.narratives.frames.is_empty());
 }
 
@@ -129,10 +130,10 @@ fn reading_event_finish_restores_parent_bindings_and_retires_paused_child_source
         narrator("parent checkpoint");
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
-    assert!(session.reading().paused());
-    assert!(!session.reading().auto_ready());
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
+    assert!(vm.reading.reading().paused());
+    assert!(!vm.reading.reading().auto_ready());
     assert!(has_text(&vm, "parent ready"));
     assert!(has_text(&vm, "active paused"));
     let condition = vm
@@ -142,39 +143,39 @@ fn reading_event_finish_restores_parent_bindings_and_retires_paused_child_source
         .unwrap()
         .condition_weak(vm.vm.heap())
         .unwrap();
-    click(&mut vm, &mut session, "parent pause");
+    click(&mut vm, "parent pause");
     assert!(has_text(&vm, "parent paused"));
     assert!(has_text(&vm, "active paused"));
-    click(&mut vm, &mut session, "parent resume");
+    click(&mut vm, "parent resume");
     assert!(has_text(&vm, "parent ready"));
     assert!(
-        session.reading().paused(),
+        vm.reading.reading().paused(),
         "parent receiver changed foreground"
     );
-    let old = session.view().interaction.unwrap().id();
-    click(&mut vm, &mut session, "leave");
+    let old = vm.reading.view().interaction.unwrap().id();
+    click(&mut vm, "leave");
     assert!(has_text(&vm, "event returned"));
     assert!(has_text(&vm, "active ready"));
     assert!(has_text(&vm, "parent ready"));
     assert!(
-        matches!(session.view().interaction,Some(InteractionView::Dialogue(d))
+        matches!(vm.reading.view().interaction,Some(InteractionView::Dialogue(d))
             if d.text()=="parent checkpoint" && d.id()!=old)
     );
-    assert!(!session.reading().automatic());
-    assert!(!session.reading().paused());
-    assert!(session.reading().auto_ready());
+    assert!(!vm.reading.reading().automatic());
+    assert!(!vm.reading.reading().paused());
+    assert!(vm.reading.reading().auto_ready());
     assert!(
         !vm.stage()
             .nodes()
             .any(|n| matches!(n.kind, NodeKind::Button { .. }))
     );
-    assert!(session.read_progress().ids().next().is_none());
+    assert!(vm.reading.read_progress().ids().next().is_none());
     collect(&mut vm);
     assert!(
         vm.vm.heap_mut().upgrade(condition).unwrap().is_none(),
         "the retired auto condition retained the old scene closure"
     );
-    advance(&mut vm, &mut session);
+    advance(&mut vm);
 }
 
 #[test]
@@ -190,11 +191,11 @@ fn reading_accepts_completed_main_awaits_without_confusing_scheduler_wait_with_i
         stage.replace(text("await then reading"));
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
     assert!(has_text(&vm, "await then reading"));
     assert!(vm.narratives.frames.is_empty());
-    assert!(session.parked_readings.is_empty());
+    assert!(vm.reading.parked_readings.is_empty());
 }
 
 #[test]
@@ -239,12 +240,12 @@ fn reading_nested_exit_paths_restore_parent_without_replaying_body_source_asb() 
             normal = matches!(exit, "return" | "throw")
         );
 
-        let (mut session, mut vm) = models::prepared(&code, false);
-        models::drive(&mut vm, &mut session, true);
+        let mut vm = models::prepared(&code, false);
+        models::drive(&mut vm, true);
         assert!(has_text(&vm, "nested complete"), "{exit}");
         assert_eq!(vm.stage().nodes().count(), 2, "{exit}");
         assert!(vm.narratives.frames.is_empty());
-        assert!(session.parked_readings.is_empty());
+        assert!(vm.reading.parked_readings.is_empty());
     }
 }
 
@@ -263,11 +264,11 @@ fn reading_rejects_non_story_tasks_and_releases_contexts_on_session_revocation()
         });
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
-    assert_eq!(session.parked_readings.len(), 2);
-    vm.revoke(&mut session).unwrap();
-    assert!(session.parked_readings.is_empty());
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
+    assert_eq!(vm.reading.parked_readings.len(), 2);
+    vm.revoke(&mut None).unwrap();
+    assert!(vm.reading.parked_readings.is_empty());
     assert!(vm.narratives.frames.is_empty());
     assert!(vm.scheduler.interaction().is_none());
 }
@@ -293,10 +294,10 @@ fn reading_outer_finish_handles_nested_wait_with_original_result_identity() {
         root.add(text("saved exit"));
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    models::drive(&mut vm, &mut session, true);
+    let mut vm = models::prepared(code, false);
+    models::drive(&mut vm, true);
     let button = stage_driver::button(&vm, "leave nested");
-    vm.click(&mut session, button).unwrap();
+    vm.click(button).unwrap();
     for _ in 0..10_000 {
         if vm
             .scopes
@@ -306,9 +307,9 @@ fn reading_outer_finish_handles_nested_wait_with_original_result_identity() {
         {
             break;
         }
-        match stage_driver::step_one_instruction(&mut vm, &mut session) {
+        match stage_driver::step_one_instruction(&mut vm) {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))
+                vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(32))
                     .unwrap();
             }
             SessionStep::Vm(RunOutcome::Fault(id)) => {
@@ -323,13 +324,13 @@ fn reading_outer_finish_handles_nested_wait_with_original_result_identity() {
             .iter()
             .any(|s| matches!(s.exit, Some(crate::aside::scopes::ScopeExit::Finish)))
     );
-    assert_eq!(session.parked_readings.len(), 2);
+    assert_eq!(vm.reading.parked_readings.len(), 2);
     collect(&mut vm);
-    models::drive(&mut vm, &mut session, true);
+    models::drive(&mut vm, true);
     assert!(has_text(&vm, "saved exit"));
     assert_eq!(vm.stage().nodes().count(), 2);
-    assert!(session.view().interaction.is_none());
-    assert!(session.parked_readings.is_empty());
+    assert!(vm.reading.view().interaction.is_none());
+    assert!(vm.reading.parked_readings.is_empty());
     assert!(vm.narratives.frames.is_empty());
 }
 
@@ -342,11 +343,11 @@ fn reading_entry_publication_failure_preserves_foreground_and_parent_models() {
         reading(body:||{});
     }"#;
 
-    let (mut session, mut vm) = models::prepared(code, false);
+    let mut vm = models::prepared(code, false);
     let mut entries = 0;
     let budget = SessionBudget::RetryMinimum(instructions(1));
     let ticket = loop {
-        match vm.step(&mut session, budget, || 0).unwrap() {
+        match vm.run_slice(&mut None, budget, || 0).unwrap() {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
                 if native_symbol(&vm, ticket) == "reel::reading"
                     && ticket.input == NativeInput::Entry
@@ -356,7 +357,7 @@ fn reading_entry_publication_failure_preserves_foreground_and_parent_models() {
                         break ticket;
                     }
                 }
-                vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))
+                vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(32))
                     .unwrap();
             }
             SessionStep::Vm(RunOutcome::Fault(id)) => {
@@ -365,26 +366,26 @@ fn reading_entry_publication_failure_preserves_foreground_and_parent_models() {
             _ => {}
         }
     };
-    let reading = session.reading();
-    let id = session.reading_id;
-    let next = session.next_reading;
+    let reading = vm.reading.reading();
+    let id = vm.reading.reading_id;
+    let next = vm.reading.next_reading;
     assert!(reading.skipping() && reading.skip_unread() && reading.skip_after_choices());
     let usage = vm.vm.heap().budget_usage();
     let charge = usage.reserve(usage.remaining_bytes()).unwrap();
-    assert!(vm.begin_reading(&mut session, ticket).is_err());
-    assert_eq!(session.reading(), reading);
-    assert_eq!(session.reading_id, id);
-    assert_eq!(session.next_reading, next);
-    assert!(session.parked_readings.is_empty());
+    assert!(vm.begin_reading(ticket).is_err());
+    assert_eq!(vm.reading.reading(), reading);
+    assert_eq!(vm.reading.reading_id, id);
+    assert_eq!(vm.reading.next_reading, next);
+    assert!(vm.reading.parked_readings.is_empty());
     assert!(vm.narratives.frames.is_empty());
     assert!(vm.narratives.current.is_some());
     assert!(vm.scopes.live.is_empty());
     drop(charge);
     // The same still-live entry succeeds once publication storage is available.
-    vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))
+    vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(32))
         .unwrap();
-    models::drive(&mut vm, &mut session, true);
-    assert!(session.parked_readings.is_empty());
+    models::drive(&mut vm, true);
+    assert!(vm.reading.parked_readings.is_empty());
     assert!(vm.narratives.frames.is_empty());
 }
 
@@ -398,10 +399,10 @@ fn reading_scope_budget_failures_preserve_parent_for_cold_and_warm_admission() {
                 reading(body:||{{}});
             }}"#
         );
-        let (mut session, mut vm) = models::prepared(&code, false);
+        let mut vm = models::prepared(&code, false);
         let mut entries = 0;
         let ticket = loop {
-            let RunOutcome::HostCall(ticket) = next(&mut vm, &mut session) else {
+            let RunOutcome::HostCall(ticket) = next(&mut vm) else {
                 panic!("reading admission");
             };
             if native_symbol(&vm, ticket) == "reel::reading" && ticket.input == NativeInput::Entry {
@@ -410,31 +411,31 @@ fn reading_scope_budget_failures_preserve_parent_for_cold_and_warm_admission() {
                     break ticket;
                 }
             }
-            vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))
+            vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(32))
                 .unwrap();
         };
-        let before = session.reading();
-        let next_id = session.next_reading;
+        let before = vm.reading.reading();
+        let next_id = vm.reading.next_reading;
         let roots = vm.vm.heap().stats().roots;
         let usage = vm.vm.heap().budget_usage();
         let reservation = usage.reserve(usage.remaining_bytes()).unwrap();
         assert!(
-            vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))
+            vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(32))
                 .is_err()
         );
-        assert_eq!(session.reading(), before);
-        assert_eq!(session.next_reading, next_id);
-        assert!(session.parked_readings.is_empty());
+        assert_eq!(vm.reading.reading(), before);
+        assert_eq!(vm.reading.next_reading, next_id);
+        assert!(vm.reading.parked_readings.is_empty());
         assert!(vm.narratives.frames.is_empty());
         assert!(vm.scopes.live.is_empty());
         assert!(vm.narratives.current.is_some());
         assert_eq!(vm.vm.heap().stats().roots, roots);
         drop(reservation);
         collect(&mut vm);
-        vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))
+        vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(32))
             .unwrap();
-        models::drive(&mut vm, &mut session, false);
-        assert!(session.parked_readings.is_empty());
+        models::drive(&mut vm, false);
+        assert!(vm.reading.parked_readings.is_empty());
     }
 }
 
@@ -447,7 +448,7 @@ fn reading_continuation_limit_rejects_before_moving_or_publishing_parent() {
     fn throw_after_entry() {throw "body entered";}
     "#;
     for encoded in [false, true] {
-        let mut session = session();
+        let session = session();
         let mut story = source::compile_story(code, "reading_limit", 1, "opening").unwrap();
         if encoded {
             story.program = bc::verify(
@@ -462,8 +463,8 @@ fn reading_continuation_limit_rejects_before_moving_or_publishing_parent() {
         }
         let initializer = story.initializer;
         let entry = story.entry;
-        let mut vm = SessionVm::load_story(
-            &session,
+        let mut vm = Session::load_story(
+            session,
             story,
             VmLimits {
                 max_continuation_values: 0,
@@ -471,30 +472,30 @@ fn reading_continuation_limit_rejects_before_moving_or_publishing_parent() {
             },
         )
         .unwrap();
-        vm.start(&session, initializer).unwrap();
-        models::drive(&mut vm, &mut session, false);
-        vm.start(&session, entry).unwrap();
+        vm.start(initializer).unwrap();
+        models::drive(&mut vm, false);
+        vm.start(entry).unwrap();
         let ticket = loop {
-            let RunOutcome::HostCall(ticket) = next(&mut vm, &mut session) else {
+            let RunOutcome::HostCall(ticket) = next(&mut vm) else {
                 panic!("reading entry");
             };
             if native_symbol(&vm, ticket) == "reel::reading" {
                 break ticket;
             }
-            vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))
+            vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(32))
                 .unwrap();
         };
-        let before = session.reading();
+        let before = vm.reading.reading();
         let roots = vm.vm.heap().stats().roots;
         assert!(before.skipping() && before.skip_unread() && before.skip_after_choices());
         assert!(matches!(
-            vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32)),
+            vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(32)),
             Err(AdapterError::Vm(VmError::Limit))
         ));
-        assert_eq!(session.reading(), before);
+        assert_eq!(vm.reading.reading(), before);
         assert_eq!(vm.vm.heap().stats().roots, roots);
-        assert_eq!(session.next_reading, Some(1));
-        assert!(session.parked_readings.is_empty());
+        assert_eq!(vm.reading.next_reading, Some(1));
+        assert!(vm.reading.parked_readings.is_empty());
         assert!(vm.narratives.frames.is_empty());
         assert!(vm.scopes.live.is_empty());
     }
@@ -523,29 +524,27 @@ fn repeated_reading_pages_reuse_parent_history_and_release_their_roots() {
         narrator("finished",history:false);
     }}"#
     );
-    let (mut session, mut vm) = models::prepared(&code, true);
-    models::drive(&mut vm, &mut session, false);
+    let mut vm = models::prepared(&code, true);
+    models::drive(&mut vm, false);
     collect(&mut vm);
     let mounted = vm.vm.heap().stats();
-    let parent_capacity = session.parked_readings[0].data.history.capacity();
+    let parent_capacity = vm.reading.parked_readings[0].data.history.capacity();
     let parent_pointer =
-        std::ptr::from_ref(session.parked_readings[0].data.history.first().unwrap());
-    let stable_capacity = session.storage_usage();
+        std::ptr::from_ref(vm.reading.parked_readings[0].data.history.first().unwrap());
     for _ in 0..8 {
-        vm.sync_stage(&session).unwrap();
-        vm.sync_reading(&session).unwrap();
+        vm.sync_stage().unwrap();
+        vm.sync_reading().unwrap();
     }
     let idle = vm.vm.heap().stats();
     assert_eq!(idle.chunk_allocations, mounted.chunk_allocations);
-    assert_eq!(session.storage_usage(), stable_capacity);
     for visit in 0..pages {
         let id = stage_driver::button(&vm, "leave");
-        vm.click(&mut session, id).unwrap();
-        models::drive(&mut vm, &mut session, false);
+        vm.click(id).unwrap();
+        models::drive(&mut vm, false);
         if visit + 1 < pages {
-            assert_eq!(session.parked_readings.len(), 1);
+            assert_eq!(vm.reading.parked_readings.len(), 1);
             assert_eq!(
-                std::ptr::from_ref(session.parked_readings[0].data.history.first().unwrap()),
+                std::ptr::from_ref(vm.reading.parked_readings[0].data.history.first().unwrap()),
                 parent_pointer,
                 "entering a reading page copied parent history"
             );
@@ -558,19 +557,15 @@ fn repeated_reading_pages_reuse_parent_history_and_release_their_roots() {
     collect(&mut vm);
     let retired = vm.vm.heap().stats();
     assert!(
-        matches!(session.view().interaction,Some(InteractionView::Dialogue(d)) if d.text()=="finished")
+        matches!(vm.reading.view().interaction,Some(InteractionView::Dialogue(d)) if d.text()=="finished")
     );
-    assert!(session.parked_readings.is_empty());
+    assert!(vm.reading.parked_readings.is_empty());
     assert!(vm.narratives.frames.is_empty());
     assert_eq!(
-        std::ptr::from_ref(session.reading_data.history.first().unwrap()),
+        std::ptr::from_ref(vm.reading.reading_data.history.first().unwrap()),
         parent_pointer
     );
-    assert_eq!(session.reading_data.history.capacity(), parent_capacity);
-    assert_eq!(
-        session.storage_usage().reserved_history_slots,
-        parent_capacity
-    );
+    assert_eq!(vm.reading.reading_data.history.capacity(), parent_capacity);
     assert!(
         retired.live_objects <= mounted.live_objects,
         "objects leaked across {pages} pages"

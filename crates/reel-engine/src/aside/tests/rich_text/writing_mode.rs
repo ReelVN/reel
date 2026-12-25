@@ -1,8 +1,8 @@
 use super::*;
 
 #[track_caller]
-fn drive(vm: &mut SessionVm, session: &mut Session) {
-    drive_stage(vm, session, 100_000, 32, StageGc::Never);
+fn drive(vm: &mut Session) {
+    drive_stage(vm, 100_000, 32, StageGc::Never);
 }
 
 #[test]
@@ -53,7 +53,7 @@ fn writing_mode_source_asb_validation_bindings_configuration() {
         narrator("ready");
     }
     "#;
-    let assert_modes = |vm: &SessionVm, mode| {
+    let assert_modes = |vm: &Session, mode| {
         for node in vm.stage().nodes() {
             match &node.kind {
                 NodeKind::Text(text)
@@ -77,19 +77,19 @@ fn writing_mode_source_asb_validation_bindings_configuration() {
         }
     };
 
-    let (mut session, mut vm) = models::prepared(code, false);
-    drive(&mut vm, &mut session);
+    let mut vm = models::prepared(code, false);
+    drive(&mut vm);
     assert_modes(&vm, reel_ui::WritingMode::VerticalRl);
-    let (session, vm) = (&mut session, &mut vm);
-    drive(vm, session);
+    let vm = &mut vm;
+    drive(vm);
     assert_modes(vm, reel_ui::WritingMode::VerticalRl);
     let button = stage_driver::button(vm, "toggle");
     for mode in [
         reel_ui::WritingMode::VerticalLr,
         reel_ui::WritingMode::VerticalRl,
     ] {
-        assert!(vm.click(session, button).unwrap());
-        drive(vm, session);
+        assert!(vm.click(button).unwrap());
+        drive(vm);
         assert_modes(vm, mode);
     }
 }
