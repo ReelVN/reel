@@ -59,6 +59,7 @@ pub(crate) fn cwd_assets(options: AssetOptions) -> Assets {
     Assets::directory(options, ResourceTarget::default().directory(".".into()))
 }
 
+pub(crate) const CHIME: &[u8] = include_bytes!("../../../reel-media/tests/fixtures/stereo.opus");
 pub(crate) fn fixture_directory() -> ResourceDirectory {
     static ROOT: LazyLock<tempfile::TempDir> = LazyLock::new(|| {
         let dir = tempfile::tempdir().unwrap();
@@ -66,11 +67,7 @@ pub(crate) fn fixture_directory() -> ResourceDirectory {
         std::fs::create_dir(&assets).unwrap();
         std::fs::write(assets.join("panels.png"), &*PANELS).unwrap();
         std::fs::write(assets.join("sun.jpg"), &*SUN).unwrap();
-        std::fs::write(
-            assets.join("chime.wav"),
-            include_bytes!("../../../../tests/fixtures/assets/chime.wav"),
-        )
-        .unwrap();
+        std::fs::write(assets.join("chime.wav"), CHIME).unwrap();
         dir
     });
     ResourceTarget::default().directory(ROOT.path().to_owned())

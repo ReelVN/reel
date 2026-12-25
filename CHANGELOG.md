@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Export and preview convert standalone audio to Ogg Opus. Re-export games for native players and use a browser with Ogg Opus support for Web playback.
+
 - Re-export artwork for lossless WebP with optional resizing and transparent-edge trimming. Layout uses the original canvas. `ResourceRegistry::register_image` takes RGBA8 pixels and drops the format argument. Image byte sources, `stage.capture` and save thumbnails use plain WebP. Texture, atlas and tile recipes and the `prepare-image` and `prepare-texture` commands have been removed.
 
 - Re-export games for ASB 3 and B02 revision 4. Native and Web players load function bodies on first use. Class definitions remain available after eviction. Rust hosts load complete images with `VerifiedProgram::decode` and range-backed images with `VerifiedProgram::decode_directory`.

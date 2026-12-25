@@ -5,8 +5,8 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 pub use reel_audio::sound::AudioRead as MediaRead;
 
-#[cfg(any(feature = "decode", feature = "opus"))]
-mod software;
+#[cfg(feature = "opus")]
+pub(crate) mod software;
 
 /// The audible source timeline after codec priming and trailing padding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,8 +46,7 @@ pub trait AudioDecoderFactory: std::fmt::Debug + Send + Sync {
     ) -> Result<Box<dyn AudioDecoder>, String>;
 }
 
-/// Opens the selected software codecs using one borrowed, reusable PCM packet.
-/// `opus` enables Ogg/Opus; `decode` adds WAV, Vorbis, FLAC and MP3.
+/// Opens Ogg Opus on a worker using one reusable PCM packet.
 #[derive(Debug, Default)]
 pub struct SoftwareAudioDecoderFactory;
 impl AudioDecoderFactory for SoftwareAudioDecoderFactory {
@@ -58,14 +57,14 @@ impl AudioDecoderFactory for SoftwareAudioDecoderFactory {
         budget: BudgetPool,
         stopped: Arc<AtomicBool>,
     ) -> Result<Box<dyn AudioDecoder>, String> {
-        #[cfg(any(feature = "decode", feature = "opus"))]
+        #[cfg(feature = "opus")]
         {
-            software::open(source, length, budget, stopped)
+            software::open(source, length, budget, stopped, false)
         }
-        #[cfg(not(any(feature = "decode", feature = "opus")))]
+        #[cfg(not(feature = "opus"))]
         {
             let _ = (source, length, budget, stopped);
-            Err("software audio decoding requires the decode or opus feature".into())
+            Err("software audio decoding requires the opus feature".into())
         }
     }
 }

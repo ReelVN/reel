@@ -1,4 +1,4 @@
-#![cfg(feature = "decode")]
+#![cfg(feature = "opus")]
 
 use reel_core::budget::BudgetPool;
 use reel_media::decode::{AudioDecoder, AudioDecoderFactory, SoftwareAudioDecoderFactory};
@@ -164,12 +164,23 @@ fn opus_conversion_preserves_lengths_across_resampling_and_partial_packets() {
     ] {
         let source = wav(rate, frames, channels);
         let pool = pool(4 << 20);
+        assert!(
+            SoftwareAudioDecoderFactory
+                .open(
+                    Box::new(Cursor::new(source.clone())),
+                    source.len() as u64,
+                    pool.clone(),
+                    Arc::new(AtomicBool::new(false)),
+                )
+                .is_err(),
+            "runtime accepted an authoring WAV"
+        );
         let mut encoded = Vec::new();
         let info = reel_media::encode::opus(
             Cursor::new(source.clone()),
-            source.len() as u64,
             &mut encoded,
-            96_000,
+            Some(96_000),
+            false,
             pool.clone(),
             &AtomicBool::new(false),
         )
@@ -223,9 +234,9 @@ fn opus_conversion_preserves_lengths_across_resampling_and_partial_packets() {
         let mut repeated = Vec::new();
         reel_media::encode::opus(
             Cursor::new(source.clone()),
-            source.len() as u64,
             &mut repeated,
-            96_000,
+            Some(96_000),
+            false,
             pool.clone(),
             &AtomicBool::new(false),
         )

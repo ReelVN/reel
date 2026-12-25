@@ -4,7 +4,7 @@ use reel_audio::sound::streaming::{Decoder, symphonia::SymphoniaDecoder};
 use reel_core::budget::Domain;
 use std::sync::atomic::Ordering;
 
-mod opus;
+pub(crate) mod opus;
 
 const READER_BYTES: u64 = 64 << 10;
 struct Software {
@@ -25,11 +25,12 @@ impl Drop for PcmOutput {
         self.pool.release(Domain::Decode, self.workspace);
     }
 }
-pub(super) fn open(
+pub(crate) fn open(
     source: Box<dyn MediaRead>,
     length: u64,
     pool: BudgetPool,
     stopped: Arc<AtomicBool>,
+    import: bool,
 ) -> Result<Box<dyn AudioDecoder>, String> {
     if stopped.load(Ordering::Acquire) {
         return Err("audio preparation cancelled".into());
@@ -38,13 +39,6 @@ pub(super) fn open(
         .map_err(|e| e.message)?;
     let mut codec_workspace = 0;
     let decoder = SymphoniaDecoder::from_reader_with_decoder(source, length, |params, start_ts| {
-        if params
-            .channels
-            .as_ref()
-            .is_none_or(|channels| !(1..=2).contains(&channels.count()))
-        {
-            return Err(reel_audio::sound::FromFileError::UnsupportedChannelConfiguration);
-        }
         if params.codec == symphonia::core::codecs::audio::well_known::CODEC_ID_OPUS {
             let bytes = opus::buffer_bytes(params)?;
             // Interleaved libopus output and the planar Symphonia buffer coexist.
@@ -52,8 +46,17 @@ pub(super) fn open(
                 .map_err(|e| std::io::Error::other(e.message))?;
             codec_workspace = bytes;
             Ok(Box::new(opus::OpusDecoder::new(params, start_ts.get())?))
-        } else {
+        } else if cfg!(feature = "encode") && import {
+            if params
+                .channels
+                .as_ref()
+                .is_none_or(|channels| !(1..=2).contains(&channels.count()))
+            {
+                return Err(reel_audio::sound::FromFileError::UnsupportedChannelConfiguration);
+            }
             Ok(symphonia::default::get_codecs().make_audio_decoder(params, &Default::default())?)
+        } else {
+            Err(std::io::Error::other("standalone audio requires Ogg Opus").into())
         }
     })
     .inspect_err(|_| pool.release(Domain::Decode, READER_BYTES + 2 * codec_workspace))

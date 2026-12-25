@@ -85,13 +85,7 @@ pub fn web_media_type(extension: &str) -> Option<&'static str> {
         "mp4" | "m4v" => "video/mp4",
         "webm" => "video/webm",
         "ogv" => "video/ogg",
-        "ogg" | "oga" | "opus" => "audio/ogg",
-        "mp3" => "audio/mpeg",
-        "wav" | "wave" => "audio/wav",
-        "m4a" => "audio/mp4",
-        "aac" => "audio/aac",
-        "flac" => "audio/flac",
-        "weba" => "audio/webm",
+        "ogg" | "opus" => "audio/ogg",
         _ => return None,
     })
 }

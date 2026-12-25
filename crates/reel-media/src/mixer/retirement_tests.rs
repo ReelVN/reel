@@ -416,12 +416,12 @@ fn service_drop_detaches_and_retains_consumers_until_late_mixer_teardown() {
     assert_eq!(pool.usage().bytes, 0);
 }
 
-#[cfg(feature = "decode")]
+#[cfg(feature = "opus")]
 #[test]
 fn completed_stream_releases_window_before_queued_infinite_successor_and_status_survives() {
     use std::sync::atomic::AtomicBool;
     fn stream(pool: &BudgetPool) -> DecodedSound {
-        let bytes = include_bytes!("../../../../tests/fixtures/assets/chime.wav").to_vec();
+        let bytes = include_bytes!("../../tests/fixtures/stereo.opus").to_vec();
         let length = bytes.len() as u64;
         DecodedSound::prepare(
             std::io::Cursor::new(bytes),

@@ -84,7 +84,7 @@ fn paused_movie_decodes_single_picture_per_seek() {
 fn video_seeks_keep_one_decoder_and_accepted_picture_lease() {
     let (mut player, output) = rig_video();
     let mut music = request(true);
-    music.source = "tests/fixtures/assets/chime.wav".into();
+    music.source = "crates/reel-media/tests/fixtures/stereo.opus".into();
     let music_id = player.play_audio(music, false).unwrap();
     player.commit_audio(music_id);
     let id = player.play_video(movie(false), false).unwrap();

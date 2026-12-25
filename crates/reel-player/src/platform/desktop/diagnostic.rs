@@ -114,15 +114,7 @@ fn checker(pool: &BudgetPool) -> Result<(ImageData, ResourceLease), super::Error
     let lease = registry
         .acquire(handle)
         .map_err(|e| format!("image lease: {e:?}"))?;
-    let descriptor = lease.image_descriptor().expect("diagnostic image");
-    let pixels = lease.read_pixels().expect("diagnostic pixels");
-    let image = ImageData {
-        data: pixels.blob(),
-        format: descriptor.format,
-        alpha_type: descriptor.alpha_type,
-        width: descriptor.width,
-        height: descriptor.height,
-    };
+    let image = crate::test_image::data(&lease);
     Ok((image, lease))
 }
 

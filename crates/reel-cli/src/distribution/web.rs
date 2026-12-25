@@ -14,8 +14,7 @@ use std::{
     path::Path,
 };
 
-// Prefer the prepared extension. A recipe can convert a logical WAV to Opus,
-// while a copy recipe can store the original under a generic cache filename.
+// Audio always ships as Ogg Opus, independent of its logical source name.
 pub(super) fn stage_media(
     index: &mut WebManifest,
     staging: &Path,
@@ -32,6 +31,11 @@ pub(super) fn stage_media(
     };
     validate_path(name)?;
     let hash = crate::input::hash_file(path)?.to_hex().to_string();
+    let extension = if extension == "opus" {
+        "ogg"
+    } else {
+        &extension
+    };
     let file = format!("media/{hash}.{extension}");
     let destination = staging.join(&file);
     let (length, added) = if destination.try_exists()? {

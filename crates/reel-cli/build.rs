@@ -17,7 +17,6 @@ fn main() -> io::Result<()> {
 
     let opus = [
         "crates/reel-cli/src/prepare_audio.rs",
-        "crates/reel-cli/src/prepare_media.rs",
         "crates/reel-media/src/encode.rs",
         "crates/reel-media/src/decode.rs",
         "crates/reel-media/src/decode",

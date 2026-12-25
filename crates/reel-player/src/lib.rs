@@ -15,7 +15,7 @@ pub mod performance;
 pub mod platform;
 pub mod player;
 pub mod presentation;
-#[cfg(test)]
+#[cfg(any(test, feature = "diagnostics"))]
 mod test_image;
 
 mod artwork;

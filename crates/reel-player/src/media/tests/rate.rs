@@ -2,14 +2,11 @@ use super::*;
 use reel_core::audio::{AudioRate, ContentRate};
 
 fn rate_rig(streaming: bool) -> (MediaPlayer, Output) {
-    rig_at(
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
-        MediaOptions {
-            static_pcm_threshold_bytes: if streaming { 0 } else { 8 << 20 },
-            stream_window_frames: 16_384,
-            ..Default::default()
-        },
-    )
+    fixture_rig(MediaOptions {
+        static_pcm_threshold_bytes: if streaming { 0 } else { 8 << 20 },
+        stream_window_frames: 16_384,
+        ..Default::default()
+    })
 }
 fn close(player: &mut MediaPlayer) {
     player.close();

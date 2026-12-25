@@ -29,7 +29,7 @@ pub(super) fn buffer_bytes(params: &AudioCodecParameters) -> Result<u64> {
     }
 }
 
-pub(super) struct OpusDecoder {
+pub(crate) struct OpusDecoder {
     // Symphonia requires Sync. The worker exclusively borrows the codec through
     // get_mut(), so this wrapper never locks or transfers native handles.
     codec: Mutex<opus::Decoder>,
@@ -41,7 +41,7 @@ pub(super) struct OpusDecoder {
 }
 
 impl OpusDecoder {
-    pub(super) fn new(params: &AudioCodecParameters, start_ts: i64) -> Result<Self> {
+    pub(crate) fn new(params: &AudioCodecParameters, start_ts: i64) -> Result<Self> {
         let Some(head) = params.extra_data.as_deref() else {
             return decode_error("opus: missing OpusHead");
         };

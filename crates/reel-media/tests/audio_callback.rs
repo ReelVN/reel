@@ -188,7 +188,7 @@ fn group_fades_and_rate_changes_use_prepared_storage() {
     assert_eq!(pool.usage().bytes, 0);
 }
 
-#[cfg(feature = "decode")]
+#[cfg(feature = "opus")]
 #[test]
 fn stream_seek_rate_and_stop_do_no_io_or_heap_work_on_the_callback() {
     use std::{
@@ -223,7 +223,7 @@ fn stream_seek_rate_and_stop_do_no_io_or_heap_work_on_the_callback() {
             self.data.seek(pos)
         }
     }
-    let bytes = include_bytes!("../../../tests/fixtures/assets/chime.wav");
+    let bytes = include_bytes!("fixtures/stereo.opus");
     let ready = Arc::new(AtomicBool::new(false));
     let reader = Reader {
         data: Cursor::new(bytes),

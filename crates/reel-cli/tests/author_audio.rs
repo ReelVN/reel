@@ -11,7 +11,6 @@ use reel_engine::{
 use reel_media::DesktopAudio;
 use reel_player::{
     session::{Game, StoryState},
-    assets::{AssetOptions, Assets},
     media::{MediaOptions, MediaPlayer},
 };
 use std::time::{Duration, Instant};
@@ -36,14 +35,18 @@ fn author_audio_source_and_asb_complete_on_native_output() {
     // The second renderer must reach its own completion after the first retires.
     let wake = reel_core::wake::WakeSignal::new(|| {});
     let endpoint = DesktopAudio::new(wake.clone());
+    let temp = tempfile::tempdir().unwrap();
+    let assets = reel_cli::playback::prepare_story_assets(
+        temp.path(),
+        Some(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures")),
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap()
+    .open()
+    .unwrap();
     for story in stories {
         let output = endpoint.clone();
-        let assets = Assets::directory(
-            AssetOptions::default(),
-            reel_package::resource_target::ResourceTarget::default().directory(
-                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
-            ),
-        );
         let backend = MediaPlayer::new(
             assets.clone(),
             MediaOptions::default(),
@@ -60,7 +63,7 @@ fn author_audio_source_and_asb_complete_on_native_output() {
             story,
             "en",
             VmLimits::default(),
-            assets,
+            assets.clone(),
             Default::default(),
         )
         .unwrap()

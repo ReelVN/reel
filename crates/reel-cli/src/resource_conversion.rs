@@ -112,7 +112,8 @@ enum Recipe {
         trim: bool,
     },
     Opus {
-        bitrate: u32,
+        bitrate: Option<u32>,
+        voice: bool,
     },
     Video {
         size: [u32; 2],
@@ -201,13 +202,15 @@ impl RuleInput {
                 }
             }
             Self::Opus { bitrate, .. } => {
-                let bitrate = bitrate.unwrap_or(96_000);
-                if !(6_000..=512_000).contains(&bitrate) {
+                if bitrate.is_some_and(|v| !(6_000..=512_000).contains(&v)) {
                     return Err(invalid(
                         "opus bitrate must be between 6000 and 512000 bits per second",
                     ));
                 }
-                Recipe::Opus { bitrate }
+                Recipe::Opus {
+                    bitrate,
+                    voice: false,
+                }
             }
         };
         Ok(Rule { matcher, recipe })
@@ -520,7 +523,6 @@ fn prepare_with_rules<'a>(
         index: None,
     };
     let mut video_tools = None;
-    let mut audio_tools = None;
     for (name, source) in selected {
         let source_bytes = fs::metadata(&source)?.len();
         prepared.report.source_bytes += source_bytes;
@@ -533,6 +535,14 @@ fn prepare_with_rules<'a>(
                 scale: 1.,
                 max_size: None,
                 trim: true,
+            },
+            Some(Recipe::Opus { bitrate, .. }) => &Recipe::Opus {
+                bitrate: *bitrate,
+                voice: crate::prepare_audio::voice(&name),
+            },
+            Some(Recipe::Copy) | None if crate::prepare_audio::matches(&name) => &Recipe::Opus {
+                bitrate: None,
+                voice: crate::prepare_audio::voice(&name),
             },
             Some(recipe) => recipe,
             None => &Recipe::Copy,
@@ -572,12 +582,6 @@ fn prepare_with_rules<'a>(
                 video_tools = Some(crate::prepare_video::external_tools_identity()?);
             }
             hash.update(video_tools.as_ref().unwrap().as_bytes());
-        }
-        if matches!(recipe, Recipe::Opus { .. }) && crate::prepare_audio::uses_external(&source) {
-            if audio_tools.is_none() {
-                audio_tools = Some(crate::prepare_audio::external_tools_identity()?);
-            }
-            hash.update(audio_tools.unwrap().as_bytes());
         }
         let key = hash.finalize().to_hex().to_string();
         let object = objects.join(&key);
@@ -670,8 +674,8 @@ fn convert(
             },
             memory_bytes,
         ),
-        Recipe::Opus { bitrate } => {
-            crate::prepare_audio::prepare(source, output, *bitrate, memory_bytes)
+        Recipe::Opus { bitrate, voice } => {
+            crate::prepare_audio::prepare(source, output, *bitrate, *voice, memory_bytes)
         }
         Recipe::Copy => unreachable!(),
     }

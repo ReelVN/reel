@@ -385,11 +385,10 @@ impl DecodedSound {
     }
 }
 
-#[cfg(all(test, feature = "decode"))]
+#[cfg(all(test, feature = "opus"))]
 mod tests {
     use super::*;
     use crate::decode::{AudioDecoderFactory, SoftwareAudioDecoderFactory};
-    use reel_audio::sound::streaming::{Decoder, symphonia::SymphoniaDecoder};
     #[test]
     fn opus_static_and_windowed_playback_share_audible_loop_positions() {
         let bytes = include_bytes!("../../tests/fixtures/stereo.opus");
@@ -452,11 +451,8 @@ mod tests {
     }
     #[test]
     fn unknown_length_seek_past_eof_scans_once_and_publishes_actual_end() {
-        let bytes = include_bytes!("../../../../tests/fixtures/assets/chime.wav").to_vec();
-        let decoder =
-            SymphoniaDecoder::from_reader(std::io::Cursor::new(bytes.clone()), bytes.len() as u64)
-                .unwrap();
-        let expected = decoder.num_frames();
+        let bytes = include_bytes!("../../tests/fixtures/stereo.opus");
+        let expected = 6576;
         let pool = BudgetPool::new(1 << 20);
         let residency = Arc::new(Residency::new(pool.clone(), 512).unwrap());
         let window = Arc::new(Window {
@@ -474,10 +470,9 @@ mod tests {
         window.control.mode(true, false);
         let (reader, writer) = blocks::channels(64);
         let worker = window.clone();
-        drop(decoder);
         let decoder = SoftwareAudioDecoderFactory
             .open(
-                Box::new(std::io::Cursor::new(bytes.clone())),
+                Box::new(std::io::Cursor::new(bytes)),
                 bytes.len() as u64,
                 pool.clone(),
                 window.stopped.clone(),
@@ -499,46 +494,5 @@ mod tests {
         drop(reader);
         drop(window);
         assert_eq!(pool.usage().bytes, 0);
-    }
-    #[test]
-    fn mp3_priming_packet_prepares_static_and_windowed_pcm_and_releases_budget() {
-        let bytes = include_bytes!("../../../reel-audio/tests/fixtures/short-tone.mp3");
-        for threshold in [0, 1 << 20] {
-            let pool = BudgetPool::new(1 << 20);
-            let sound = DecodedSound::prepare(
-                std::io::Cursor::new(bytes),
-                bytes.len() as u64,
-                pool.clone(),
-                DecodeLimits {
-                    io_deadline: None,
-                    static_threshold: threshold,
-                    window_frames: 4096,
-                },
-                Arc::new(|| {}),
-                &AtomicBool::new(false),
-                &SoftwareAudioDecoderFactory,
-            )
-            .unwrap();
-            let deadline = std::time::Instant::now() + Duration::from_secs(3);
-            loop {
-                if let Some(frame) = sound.data.frames.frame(80) {
-                    assert!(frame.left != 0. || frame.right != 0.);
-                    break;
-                }
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "priming packet prevented PCM preparation"
-                );
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            drop(sound);
-            while pool.usage().bytes != 0 {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "decoder retained residency after retirement"
-                );
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        }
     }
 }

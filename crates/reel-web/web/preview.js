@@ -192,6 +192,9 @@ function mediaSession(document, code, files, signal, options) {
         const file = files.get(source);
         if (!file) throw new Error(`Missing Web media file for ${source}.`);
         const element = document.createElement(video ? "video" : "audio");
+        if (!video && !element.canPlayType('audio/ogg; codecs="opus"')) {
+            throw new Error("Reel audio requires Ogg Opus playback (Safari 18.4 or newer).");
+        }
         const state = { playing: false, blocked: false };
         streams.set(element, state);
         if (video) {

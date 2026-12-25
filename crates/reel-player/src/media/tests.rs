@@ -52,9 +52,15 @@ impl Output {
     }
 }
 pub(crate) fn rig() -> (MediaPlayer, Output) {
-    rig_at(
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
-        MediaOptions::default(),
+    fixture_rig(MediaOptions::default())
+}
+fn fixture_rig(options: MediaOptions) -> (MediaPlayer, Output) {
+    rig_assets(
+        Assets::directory(
+            AssetOptions::default(),
+            crate::assets::tests::fixture_directory(),
+        ),
+        options,
     )
 }
 pub(super) fn rig_at(root: std::path::PathBuf, options: MediaOptions) -> (MediaPlayer, Output) {
@@ -124,7 +130,7 @@ fn initial_batch_waits_for_commit_and_fade_keeps_only_submitted_clips() {
         };
         let pool = BudgetPool::new(limits.max_bytes);
         let mut io = MemoryAssetIo::new(limits, wake.clone());
-        let bytes = include_bytes!("../../../../tests/fixtures/assets/chime.wav");
+        let bytes = crate::assets::tests::CHIME;
         for source in ["assets/chime.wav", "slow.wav"] {
             io.insert_asset(
                 ResourceVersion {
@@ -231,27 +237,34 @@ fn initial_batch_waits_for_commit_and_fade_keeps_only_submitted_clips() {
 
 #[test]
 fn long_audio_streams_seeks_and_retires_with_bounded_pcm() {
-    use std::io::Write;
+    use ogg::{
+        reading::PacketReader,
+        writing::{PacketWriter, PacketWriteEndInfo::*},
+    };
 
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path().to_owned();
     let source = "long.wav".to_owned();
-    let mut file = std::fs::File::create(root.join(&source)).unwrap();
-    let sample_rate = 22_050u32;
-    let data_len = sample_rate * 34 * 2;
-    file.write_all(b"RIFF").unwrap();
-    file.write_all(&(data_len + 36).to_le_bytes()).unwrap();
-    // PCM, mono, 16-bit. The decoded stream exceeds the PCM budget.
-    file.write_all(b"WAVEfmt \x10\0\0\0\x01\0\x01\0").unwrap();
-    file.write_all(&sample_rate.to_le_bytes()).unwrap();
-    file.write_all(&(sample_rate * 2).to_le_bytes()).unwrap();
-    file.write_all(b"\x02\0\x10\0data").unwrap();
-    file.write_all(&data_len.to_le_bytes()).unwrap();
-    let second = [0, 64].repeat(sample_rate as usize);
-    for _ in 0..34 {
-        file.write_all(&second).unwrap();
+    // Repeat 20 ms Opus packets to exceed the PCM budget without storing a long clip.
+    {
+        let mut stream = PacketReader::new(std::io::Cursor::new(crate::assets::tests::CHIME));
+        let mut file = PacketWriter::new(std::fs::File::create(root.join(&source)).unwrap());
+        for _ in 0..2 {
+            file.write_packet(stream.read_packet_expected().unwrap().data, 1, EndPage, 0)
+                .unwrap();
+        }
+        let audio = stream.read_packet_expected().unwrap().data;
+        for n in 1..=1700 {
+            let end = if n == 1700 {
+                EndStream
+            } else if n % 50 == 0 {
+                EndPage
+            } else {
+                NormalPacket
+            };
+            file.write_packet(&audio[..], 1, end, n * 960).unwrap();
+        }
     }
-    drop(file);
     let options = MediaOptions {
         pcm_bytes: 2 << 20,
         static_pcm_threshold_bytes: 2 << 20,
@@ -395,18 +408,15 @@ fn music_continuation_requires_the_same_content_and_transport() {
 
 #[test]
 fn queue_capacity_rejection_keeps_original_and_missing_successor_fails_it_once() {
-    let (mut player, output) = rig_at(
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
-        MediaOptions {
-            max_items: 2,
-            mixer: MixerLimits {
-                max_sounds: 2,
-                max_queued_segments: 2,
-                ..Default::default()
-            },
+    let (mut player, output) = fixture_rig(MediaOptions {
+        max_items: 2,
+        mixer: MixerLimits {
+            max_sounds: 2,
+            max_queued_segments: 2,
             ..Default::default()
         },
-    );
+        ..Default::default()
+    });
     let intro = request(true);
     let id = player.play_audio(intro, false).unwrap();
     player.commit_audio(id);
