@@ -1,7 +1,8 @@
-//! Build a relocatable author export through the ordinary ASB/AssetIo path.
+//! Publish a relocatable game through the shared ASB and RPK formats.
+use crate::resource_conversion::Resource;
 use crate::{BuildProfile, PreparedCode, project::Loaded, resource_conversion, resource_files};
 use reel_package::{
-    archive::{ArchiveIndex, ArchiveKind, ArchiveWriter},
+    archive::{ArchiveIndex, ArchiveKind, ArchiveWriter, Entry},
     distribution::{Distribution, LooseResources, MAIN_PACKAGE, TEXT_POOL_ENTRY, relative_path},
     resource_target::ResourceTarget,
 };
@@ -9,7 +10,7 @@ use serde::de::DeserializeOwned;
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    io::{self, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     num::NonZeroU32,
     path::{Path, PathBuf},
 };
@@ -317,75 +318,192 @@ fn finish_volume(
     Ok(())
 }
 
-fn resource_volumes(
-    manifest: &mut Distribution,
-    files: &BTreeMap<String, PathBuf>,
-    staging: &Path,
-    target: u64,
-    index: &mut Option<reel_package::distribution::WebManifest>,
+fn write_entry(
+    writer: &mut ArchiveWriter<File>,
+    name: &str,
+    asset: &Resource,
+    target: &ResourceTarget,
 ) -> io::Result<u64> {
-    let mut groups = KINDS.map(|_| Vec::new());
-    let mut bytes = 0;
-    for (name, path) in files {
-        if let Some(index) = index
-            && let Some(length) = web::stage_media(index, staging, name, path)?
-        {
-            bytes += length;
-            continue;
-        }
-        let kind = if resource_conversion::webp::matches(path) {
-            0
-        } else if crate::prepare_audio::matches(name)
-            || path.extension().is_some_and(|ext| ext == "opus")
-        {
-            1
-        } else if resource_conversion::has_mp4_extension(path)
-            && resource_conversion::has_mp4_header(&mut File::open(path)?)?
-        {
-            2
-        } else {
-            3
-        };
-        groups[kind].push((name, path));
+    let entry = if target.as_str() == "web" || asset.kind() != "data" {
+        writer.stream(name, |out| asset.write(name, target, out))?
+    } else if asset.extension().is_none() {
+        writer.add(name, &mut File::open(&asset.source)?)?
+    } else {
+        let mut font = Vec::new();
+        asset.write(name, target, &mut font)?;
+        writer.add(name, &mut font.as_slice())?
+    };
+    Ok(entry.length)
+}
+
+fn previous_volumes(root: &Path, id: &str) -> io::Result<Vec<(File, ArchiveIndex)>> {
+    let mut old = Vec::new();
+    if !root.is_dir() {
+        return Ok(old);
     }
-    for (kind, files) in KINDS.into_iter().zip(groups) {
-        if files.is_empty() {
-            continue;
-        }
-        let mut number = 0;
-        let mut start = |manifest: &mut Distribution| {
-            number += 1;
-            let name = volume_name(kind, number);
-            let file = File::create_new(staging.join(&name))?;
-            manifest.resources.push(name);
-            ArchiveWriter::new_lz4hc(file, ArchiveKind::Resources)?.with_game_id(&manifest.game_id)
-        };
-        let mut writer = start(manifest)?;
-        for (name, path) in files {
-            let mut file = File::open(path)?;
-            let length = file.metadata()?.len();
-            if !writer.is_empty()
-                && target < u64::MAX
-                && writer.raw_len_after(name, length)? > target
+    for item in fs::read_dir(root)? {
+        let item = item?;
+        if item.file_name().to_str().is_some_and(is_volume_name) && item.file_type()?.is_file() {
+            let mut file = File::open(item.path())?;
+            if let Ok(index) = ArchiveIndex::read(&mut file)
+                && index.game_id.as_ref() == id
             {
-                finish_volume(writer, manifest, index)?;
-                writer = start(manifest)?;
-            }
-            bytes += if index.is_some() || kind != "data" {
-                writer.add_raw(name, &mut file)?
-            } else {
-                writer.add(name, &mut file)?
-            }
-            .length;
-            if target < u64::MAX && writer.encoded_len()? > target {
-                return Err(io::Error::other(format!(
-                    "{name} exceeds the platform volume limit"
-                )));
+                old.push((file, index));
             }
         }
-        finish_volume(writer, manifest, index)?;
     }
-    Ok(bytes)
+    Ok(old)
+}
+
+fn previous_entry<'a>(
+    old: &'a mut [(File, ArchiveIndex)],
+    name: &str,
+    key: &[u8; 64],
+) -> io::Result<Option<(&'a mut File, Entry<'a>)>> {
+    for (file, index) in old {
+        if let Some(entry) = index.get(name)
+            && entry.offset >= reel_package::archive::HEADER_LEN + 64
+        {
+            let mut previous = [0; 64];
+            file.seek(SeekFrom::Start(entry.offset - 64))?;
+            file.read_exact(&mut previous)?;
+            if previous == *key {
+                return Ok(Some((file, entry)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+struct Volumes<'a> {
+    previous: &'a Path,
+    staging: &'a Path,
+    target: &'a ResourceTarget,
+    cap: u64,
+}
+
+impl Volumes<'_> {
+    fn pack(
+        &self,
+        manifest: &mut Distribution,
+        files: &BTreeMap<String, Resource>,
+        index: &mut Option<reel_package::distribution::WebManifest>,
+    ) -> io::Result<(u64, usize)> {
+        let mut old = previous_volumes(self.previous, &manifest.game_id)?;
+        let old_web = index
+            .as_ref()
+            .and_then(|_| web::previous_media(self.previous));
+        let mut bytes = 0;
+        let mut reused = 0;
+        let mut groups = BTreeMap::<_, Vec<_>>::new();
+        for (name, asset) in files {
+            if let Some(index) = index
+                && let Some((size, hit)) =
+                    web::stage_media(self, index, old_web.as_ref(), name, asset)?
+            {
+                bytes += size;
+                reused += hit as usize;
+            } else {
+                groups.entry(asset.kind()).or_default().push((name, asset));
+            }
+        }
+        for kind in KINDS {
+            let Some(files) = groups.remove(kind) else {
+                continue;
+            };
+            let mut number = 0;
+            let mut start = |manifest: &mut Distribution| {
+                number += 1;
+                let name = volume_name(kind, number);
+                let file = File::create_new(self.staging.join(&name))?;
+                manifest.resources.push(name);
+                ArchiveWriter::new_lz4hc(file, ArchiveKind::Resources)?
+                    .with_game_id(&manifest.game_id)
+            };
+            let mut writer = start(manifest)?;
+            for (name, asset) in files {
+                let key = asset.fingerprint(self.target)?;
+                let mut temporary;
+                let stored = if let Some(hit) = previous_entry(&mut old, name, &key)? {
+                    reused += 1;
+                    Some(hit)
+                } else if self.cap < u64::MAX
+                    && (asset.extension().is_some()
+                        || writer
+                            .encoded_len_after(name, fs::metadata(&asset.source)?.len())?
+                            .saturating_add(64)
+                            > self.cap)
+                {
+                    // Only hard-capped targets need the exact length of an unknown
+                    // or borderline entry before choosing a volume.
+                    let mut stage =
+                        ArchiveWriter::new_lz4hc(tempfile::tempfile()?, ArchiveKind::Resources)?;
+                    write_entry(&mut stage, name, asset, self.target)?;
+                    let (mut file, _) = stage.finish()?;
+                    let index = ArchiveIndex::read(&mut file)?;
+                    temporary = (file, index);
+                    Some((&mut temporary.0, temporary.1.entry_at(0).unwrap()))
+                } else {
+                    None
+                };
+                if let Some((file, entry)) = stored {
+                    let size = 64 + entry.encoded_bytes();
+                    if writer.raw_len_after(name, size)? > self.cap && !writer.is_empty() {
+                        finish_volume(writer, manifest, index)?;
+                        writer = start(manifest)?;
+                    }
+                    if writer.raw_len_after(name, size)? > self.cap {
+                        return Err(io::Error::other(format!(
+                            "{name} exceeds the platform volume limit"
+                        )));
+                    }
+                    writer.fingerprint(&key)?;
+                    writer.copy_stored(entry, file)?;
+                    bytes += entry.length;
+                } else {
+                    writer.fingerprint(&key)?;
+                    bytes += write_entry(&mut writer, name, asset, self.target)?;
+                }
+            }
+            finish_volume(writer, manifest, index)?;
+        }
+        Ok((bytes, reused))
+    }
+}
+
+#[test]
+fn volume_limit_uses_the_encoded_payload_and_complete_index() {
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("bytes");
+    fs::write(&input, [7; 4096]).unwrap();
+    let files = BTreeMap::from(
+        ["a", "b", "c"].map(|name| (name.to_owned(), Resource::copy(input.clone()))),
+    );
+    let volumes = Volumes {
+        previous: &temp.path().join("old"),
+        staging: temp.path(),
+        target: &ResourceTarget::default(),
+        cap: 540,
+    };
+    let mut manifest = Distribution {
+        game_id: "limit".into(),
+        volumes: vec![],
+        text: None,
+        resources: vec![],
+        catalogs: BTreeMap::new(),
+        loose: None,
+        vita_script_memory_mib: None,
+    };
+    volumes.pack(&mut manifest, &files, &mut None).unwrap();
+    assert_eq!(manifest.resources, ["data.rpk", "data_02.rpk"]);
+    for (name, count) in manifest.resources.iter().zip([2, 1]) {
+        let mut file = File::open(temp.path().join(name)).unwrap();
+        assert!(file.metadata().unwrap().len() <= volumes.cap);
+        assert_eq!(
+            ArchiveIndex::read(&mut file).unwrap().entries().len(),
+            count
+        );
+    }
 }
 
 /// The layout published in a successful export's output directory.
@@ -412,6 +530,8 @@ pub struct Exported {
     pub kind: ExportKind,
     /// Number of selected resources, text files and language catalogs.
     pub files: usize,
+    /// Resource payloads copied from the previous release without conversion.
+    pub reused: usize,
     /// Payload size reported by the packager, including any bundled runtime.
     pub bytes: u64,
 }
@@ -695,7 +815,10 @@ fn export_files(
         options,
         output,
         &staging.join(data),
-        stage,
+        StageOptions {
+            previous: Some(output.join(data)),
+            ..stage
+        },
     )?;
     for (name, file) in runtime_files {
         result.bytes += copy(&file, &runtime_dir.join(name))?;
@@ -743,6 +866,7 @@ fn export_application(
                     data,
                     StageOptions {
                         volume_cap,
+                        previous: Some(output.join("data")),
                         ..Default::default()
                     },
                 )
@@ -773,6 +897,7 @@ fn export_application(
 struct StageOptions {
     web_resources: bool,
     vita_script_memory_mib: Option<NonZeroU32>,
+    previous: Option<PathBuf>,
     volume_cap: Option<u64>,
 }
 
@@ -787,6 +912,7 @@ fn stage_export(
     let StageOptions {
         web_resources,
         vita_script_memory_mib,
+        previous,
         volume_cap,
     } = stage;
     let target = &options.resource_target;
@@ -806,22 +932,21 @@ fn stage_export(
             resource_files::mount(&root, &mount.prefix, variants, files)?;
         }
     }
-    let mut resources =
-        crate::resource_conversion::prepare_selected(&loaded.project_root, target, resources)?
-            .files;
-    crate::prepare_effects::merge(
-        &mut resources,
-        crate::prepare_effects::prepare(
-            &loaded.project_root,
-            &artifact.effects,
-            crate::prepare_effects::Target::for_export(target.as_str()),
-        )?,
-        None,
+    let mut resources = resource_conversion::select(&loaded.project_root, target, resources)?;
+    let shaders = crate::prepare_effects::prepare(
+        &loaded.project_root,
+        &artifact.effects,
+        crate::prepare_effects::Target::for_export(target.as_str()),
     )?;
-    if resources.values().any(|path| path.starts_with(output)) {
-        return Err(io::Error::other(
-            "export output contains a prepared resource input",
-        ));
+    for (name, path) in shaders.files {
+        if resources
+            .insert(name.clone(), Resource::copy(path))
+            .is_some()
+        {
+            return Err(io::Error::other(format!(
+                "resource conflicts with generated effect shader: {name}"
+            )));
+        }
     }
     if let Some(name) = text.keys().find(|name| resources.contains_key(*name)) {
         return Err(io::Error::other(format!(
@@ -881,21 +1006,31 @@ fn stage_export(
             finish_volume(writer, &mut manifest, &mut index)?;
             manifest.text = Some("game.rtp".into());
         }
+        let mut reused = 0;
         if release {
-            asset_bytes += resource_volumes(
-                &mut manifest,
-                &resources,
+            let volumes = Volumes {
+                previous: previous.as_deref().unwrap_or(output),
                 staging,
-                volume_cap.unwrap_or(if target.as_str() == "vita" {
+                target,
+                cap: volume_cap.unwrap_or(if target.as_str() == "vita" {
                     u64::from(u32::MAX)
                 } else {
                     u64::MAX
                 }),
-                &mut index,
-            )?;
+            };
+            let (size, hits) = volumes.pack(&mut manifest, &resources, &mut index)?;
+            asset_bytes += size;
+            reused = hits;
         } else {
             fs::create_dir_all(staging.join("resources"))?;
-            for (name, file) in resources.iter().chain(text.iter()) {
+            for (name, resource) in &resources {
+                let path = staging.join("resources").join(name);
+                fs::create_dir_all(path.parent().unwrap())?;
+                let mut file = File::create_new(&path)?;
+                resource.write(name, target, &mut file)?;
+                asset_bytes += file.metadata()?.len();
+            }
+            for (name, file) in &text {
                 asset_bytes += copy(file, &staging.join("resources").join(name))?;
             }
             manifest.loose = Some(LooseResources::Directory("resources".into()));
@@ -912,6 +1047,7 @@ fn stage_export(
         }
         Exported {
             kind: ExportKind::Directory,
+            reused,
             files: resources.len() + text.len() + catalogs.files.len(),
             bytes: encoded.len() as u64 + asset_bytes,
         }

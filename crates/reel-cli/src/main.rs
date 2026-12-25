@@ -65,8 +65,7 @@ fn run() -> io::Result<u8> {
                 }
             }
         }
-        Command::PrepareResources(args) => prepare_resources_command(args),
-        Command::Clean(args) => match cleaning::run(args.resources) {
+        Command::Clean => match cleaning::run() {
             Ok(()) => Ok(0),
             Err(error) => {
                 failure(false, "clean", None, &error.to_string())?;
@@ -127,99 +126,6 @@ fn run_package(args: commands::Run) -> io::Result<u8> {
             Ok(1)
         }
     }
-}
-
-fn prepare_resources_command(args: commands::PrepareResources) -> io::Result<u8> {
-    let json_format = args.format.json();
-    if let Some(logical) = &args.explain {
-        return explain_resource(logical, &args.resource_target, json_format);
-    }
-    let mut progress = progress::Progress::new(json_format);
-    progress.phase("Preparing resources");
-    let result = reel_cli::project::locate(Path::new(".")).and_then(|project| {
-        reel_cli::resource_conversion::prepare_project_with_limit(
-            &project.root,
-            &args.resource_target,
-            args.memory_bytes.get(),
-        )
-    });
-    match result {
-        Ok(prepared) => {
-            progress.finish("Prepared resources");
-            if json_format {
-                report_json(
-                    &json!({"schema_version":1,"status":"prepared","resource_target":args.resource_target.as_str(),
-                    "resources":prepared.files.len(),"index":prepared.index,"report":prepared.report}),
-                )?;
-            } else {
-                writeln!(
-                    io::stdout().lock(),
-                    "Prepared {} resources for {} ({} converted, {} reused, {} unchanged; {} payload bytes)",
-                    prepared.files.len(),
-                    args.resource_target.as_str(),
-                    prepared.report.converted,
-                    prepared.report.reused,
-                    prepared.report.unchanged,
-                    prepared.report.output_bytes
-                )?;
-            }
-            Ok(0)
-        }
-        Err(error) => {
-            progress.stop();
-            failure(
-                json_format,
-                "resources",
-                Some("resources.toml"),
-                &error.to_string(),
-            )?;
-            Ok(1)
-        }
-    }
-}
-
-fn explain_resource(
-    logical: &str,
-    target: &reel_package::resource_target::ResourceTarget,
-    json_format: bool,
-) -> io::Result<u8> {
-    let (source, rule) = match reel_cli::project::locate(Path::new("."))
-        .and_then(|project| reel_cli::resource_conversion::explain(&project.root, target, logical))
-    {
-        Ok(explanation) => explanation,
-        Err(error) => {
-            failure(json_format, "resources", Some(logical), &error.to_string())?;
-            return Ok(1);
-        }
-    };
-    if json_format {
-        report_json(&json!({
-            "schema_version": 1,
-            "status": "explained",
-            "resource_target": target.as_str(),
-            "logical_path": logical,
-            "source": source,
-            "rule": rule,
-        }))?;
-    } else {
-        let mut output = io::stdout().lock();
-        writeln!(
-            output,
-            "{logical} for {} uses {}",
-            target.as_str(),
-            source.display()
-        )?;
-        if let Some(rule) = rule {
-            writeln!(
-                output,
-                "Matched [[targets.{}]] rule {} ({:?})",
-                rule.target, rule.position, rule.pattern
-            )?;
-        } else {
-            writeln!(output, "Unchanged (no matching rule)")?;
-        }
-    }
-    Ok(0)
 }
 
 fn main() -> ExitCode {

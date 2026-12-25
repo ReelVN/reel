@@ -158,8 +158,9 @@ pub(super) fn export(
         artifact,
         options,
         output,
-        &staging.join(data),
+        &staging.join(&data),
         StageOptions {
+            previous: Some(output.join(data)),
             vita_script_memory_mib: metadata.script_memory_mib,
             ..Default::default()
         },

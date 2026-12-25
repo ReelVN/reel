@@ -1,22 +1,15 @@
-//! Offline effect fragments in the ordinary prepared-resource namespace.
-//!
-//! Definition products skip code generation on cache hits. GXP compilation has
-//! a second content key over complete typed Cg and the actual SDK tools, so changing
-//! a parameter name or default can reuse the same compiled code. Runtime hosts
-//! consume the resulting envelopes without loading a compiler or the typed IR.
-use crate::resource_conversion::{Prepared, Report};
+//! Compile typed effect resources into the owning preview or export workspace.
+use reel_player::assets::SelectedFiles;
 use reel_engine::aside::source::{EffectDefinition, EffectProducts};
 use reel_package::archive::{ArchiveKind, ArchiveWriter};
-use reel_package::resource_target::ResourceDirectory;
 pub use reel_render::effect::MAX_SHADER_BYTES;
 use reel_render::effect::gxp_compiler::{Compiler, Stage};
 use reel_render::effect::{ShaderTarget, prepare_shader};
-use reel_ui::resources::{EffectShaderDescriptor, EffectShaderFormat};
+use reel_ui::resources::EffectShaderFormat;
 use std::{
-    collections::BTreeMap,
     fs::{self, File},
-    io::{self, Read},
-    path::{Path, PathBuf},
+    io,
+    path::Path,
 };
 
 /// Targets emitted for the host renderer or for an offline Vita distribution.
@@ -35,110 +28,51 @@ impl Target {
             Self::Desktop
         }
     }
-    fn formats(self) -> &'static [EffectShaderFormat] {
-        match self {
-            Self::Desktop => &[EffectShaderFormat::Wgsl],
-            Self::Vita => &[EffectShaderFormat::Gxp],
-        }
-    }
-    fn name(self) -> &'static str {
-        match self {
-            Self::Desktop => "desktop",
-            Self::Vita => "vita",
-        }
-    }
 }
 
-/// Prepare immutable, typed shader resources with one compiler invocation at a
-/// time. No directory is created for a project without effect definitions.
-pub fn prepare(project: &Path, products: &EffectProducts, target: Target) -> io::Result<Prepared> {
-    let input = project.join("src/main.aside");
-    let mut prepared = Prepared {
-        files: BTreeMap::new(),
-        report: Report::default(),
-        index: None,
-    };
+/// Compile the shaders consumed on this target. The files are released with
+/// the preview worker or immediately after the export has copied them.
+pub fn prepare(
+    project: &Path,
+    products: &EffectProducts,
+    target: Target,
+) -> io::Result<SelectedFiles> {
+    let mut prepared = SelectedFiles::default();
     if products.is_empty() {
         return Ok(prepared);
     }
-    let compiler_diagnostic = |error| {
-        diagnostic(
-            products,
-            products.definitions().next().unwrap(),
-            EffectShaderFormat::Gxp,
-            &input,
-            error,
-        )
+    let input = project.join("src/main.aside");
+    let format = match target {
+        Target::Desktop => EffectShaderFormat::Wgsl,
+        Target::Vita => EffectShaderFormat::Gxp,
     };
     let compiler = (target == Target::Vita)
         .then(Compiler::new)
         .transpose()
-        .map_err(compiler_diagnostic)?;
-    let mut compiler_identity = blake3::Hasher::new();
-    if let Some(compiler) = &compiler {
-        compiler
-            .fingerprint(|field| {
-                compiler_identity.update(field);
-            })
-            .map_err(compiler_diagnostic)?;
-    }
-    let compiler_identity = compiler_identity.finalize();
-    let cache = project.join("build/resources/objects");
-    fs::create_dir_all(&cache)?;
+        .map_err(|error| {
+            diagnostic(
+                products,
+                products.definitions().next().unwrap(),
+                format,
+                &input,
+                error,
+            )
+        })?;
     for definition in products.definitions() {
-        for &format in target.formats() {
-            let key = identity(&[
-                b"effect-product-v1",
-                env!("REEL_CONVERTER_EFFECT").as_bytes(),
-                &definition.id,
-                format.suffix().as_bytes(),
-                compiler_identity.as_bytes(),
-            ]);
-            let path = cache.join(format!("effect-{key}.reel-effect"));
-            let size = (|| -> io::Result<usize> {
-                Ok(
-                    if let Some(bytes) = cached(&path, &mut [])?
-                        && valid_product(&bytes, definition, format)
-                    {
-                        prepared.report.reused += 1;
-                        bytes.len()
-                    } else {
-                        let mut compile_gxp = |source: &str| {
-                            gxp(
-                                &cache,
-                                source,
-                                compiler.as_ref().unwrap(),
-                                compiler_identity.as_bytes(),
-                            )
-                        };
-                        let target = match format {
-                            EffectShaderFormat::Wgsl => ShaderTarget::Wgsl,
-                            EffectShaderFormat::Gxp => ShaderTarget::Gxp(&mut compile_gxp),
-                        };
-                        let shader = prepare_shader(definition.id, &definition.program, target)?;
-                        prepared.report.source_bytes += shader.source_bytes;
-                        let bytes = shader.bytes;
-                        publish(&path, &[&bytes])?;
-                        prepared.report.converted += 1;
-                        bytes.len()
-                    },
-                )
-            })()
+        let mut compile =
+            |source: &str| compiler.as_ref().unwrap().compile(Stage::Fragment, source);
+        let shader = if compiler.is_some() {
+            ShaderTarget::Gxp(&mut compile)
+        } else {
+            ShaderTarget::Wgsl
+        };
+        let shader = prepare_shader(definition.id, &definition.program, shader)
             .map_err(|error| diagnostic(products, definition, format, &input, error))?;
-            prepared.report.output_bytes += size as u64;
-            prepared
-                .files
-                .insert(format.asset_path(definition.id), path);
-        }
+        let name = format.asset_path(definition.id);
+        let path = crate::resource_conversion::temporary(&mut prepared, "reel-effect")?;
+        fs::write(&path, shader.bytes)?;
+        prepared.files.insert(name, path);
     }
-    let directory = project.join("build/resources/effects");
-    fs::create_dir_all(&directory)?;
-    let index = directory.join(format!("{}.json", target.name()));
-    publish(
-        &index,
-        &[&serde_json::to_vec(&prepared.files).map_err(io::Error::other)?],
-    )?;
-    prepared.index = Some(index);
     Ok(prepared)
 }
 
@@ -165,111 +99,10 @@ fn diagnostic(
     )
 }
 
-fn valid_product(bytes: &[u8], definition: &EffectDefinition, format: EffectShaderFormat) -> bool {
-    EffectShaderDescriptor::decode_payload(bytes, MAX_SHADER_BYTES).is_ok_and(
-        |(descriptor, raw)| {
-            descriptor.definition == definition.id
-                && descriptor.format == format
-                && descriptor.matches_program_layout(&definition.program)
-                && descriptor.matches_bytes(&bytes[raw])
-        },
-    )
-}
-
-fn gxp(
-    cache: &Path,
-    source: &str,
-    compiler: &Compiler,
-    compiler_identity: &[u8; 32],
-) -> io::Result<Vec<u8>> {
-    let key = identity(&[
-        b"effect-gxp-fragment-v1",
-        compiler_identity,
-        source.as_bytes(),
-    ]);
-    let path = cache.join(format!("effect-code-{key}.gxp"));
-    // The cached binary carries a digest, so an interrupted or damaged cache is
-    // rebuilt before it can enter a new typed shader envelope.
-    let mut digest = [0; 32];
-    if let Some(binary) = cached(&path, &mut digest)?
-        && !binary.is_empty()
-        && blake3::hash(&binary).as_bytes() == &digest
-    {
-        return Ok(binary);
-    }
-    let binary = compiler.compile(Stage::Fragment, source)?;
-    if binary.len() > MAX_SHADER_BYTES - 32 {
-        return Err(io::Error::other("effect GXP binary exceeds its byte limit"));
-    }
-    publish(&path, &[blake3::hash(&binary).as_bytes(), &binary])?;
-    Ok(binary)
-}
-
-fn cached(path: &Path, header: &mut [u8]) -> io::Result<Option<Vec<u8>>> {
-    let mut file = match File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    if file.metadata()?.len() > MAX_SHADER_BYTES as u64 {
-        return Ok(None);
-    }
-    if let Err(error) = file.read_exact(header) {
-        return match error.kind() {
-            io::ErrorKind::UnexpectedEof => Ok(None),
-            _ => Err(error),
-        };
-    }
-    let limit = MAX_SHADER_BYTES - header.len();
-    let mut payload = Vec::new();
-    file.take(limit as u64 + 1).read_to_end(&mut payload)?;
-    Ok((payload.len() <= limit).then_some(payload))
-}
-fn identity(fields: &[&[u8]]) -> String {
-    let mut hash = blake3::Hasher::new();
-    for field in fields {
-        hash.update(&(field.len() as u64).to_le_bytes());
-        hash.update(field);
-    }
-    hash.finalize().to_hex().to_string()
-}
-fn publish(path: &Path, parts: &[&[u8]]) -> io::Result<()> {
-    let result = reel_storage::publish(path, true, |file| {
-        for part in parts {
-            file.write_all(part)?;
-        }
-        Ok(())
-    })?;
-    if let Some(warning) = result.cleanup_warning {
-        eprintln!("{warning}");
-    }
-    Ok(())
-}
-
-/// Combine generated shaders with a selected resource view, rejecting author
-/// files that occupy the same reserved logical names.
-pub fn merge(
-    files: &mut BTreeMap<String, PathBuf>,
-    prepared: Prepared,
-    loose: Option<&ResourceDirectory>,
-) -> io::Result<()> {
-    for (name, path) in prepared.files {
-        if files.contains_key(&name)
-            || matches!(loose, Some(directory) if directory.find_file(&name)?.is_some())
-        {
-            return Err(io::Error::other(format!(
-                "resource conflicts with generated effect shader: {name}"
-            )));
-        }
-        files.insert(name, path);
-    }
-    Ok(())
-}
-
 /// Publish shaders next to a portable ASB using the existing seekable resource
 /// archive. Earlier ASBs retain their immutable archives across later builds.
 pub fn archive(
-    prepared: &Prepared,
+    prepared: &SelectedFiles,
     output: &Path,
 ) -> io::Result<Option<crate::distribution::PublishedArchive>> {
     if prepared.files.is_empty() {
@@ -295,20 +128,6 @@ pub fn archive(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn cached_shader_separates_digest_and_payload_and_rejects_short_headers() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("effect.gxp");
-        let binary = b"compiled fragment";
-        let digest = blake3::hash(binary);
-        publish(&path, &[digest.as_bytes(), binary]).unwrap();
-        let mut header = [0; 32];
-        assert_eq!(cached(&path, &mut header).unwrap().unwrap(), binary);
-        assert_eq!(&header, digest.as_bytes());
-        fs::write(&path, &header[..31]).unwrap();
-        assert!(cached(&path, &mut header).unwrap().is_none());
-    }
 
     #[test]
     fn effect_diagnostics_preserve_origin_and_original_compiler_error() {

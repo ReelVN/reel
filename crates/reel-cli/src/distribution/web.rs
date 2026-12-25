@@ -14,40 +14,73 @@ use std::{
     path::Path,
 };
 
-// Audio always ships as Ogg Opus, independent of its logical source name.
+pub(super) fn previous_media(path: &Path) -> Option<WebManifest> {
+    let file = fs::File::open(path.join(WEB_MANIFEST)).ok()?;
+    serde_json::from_reader(file.take(WEB_MANIFEST_BYTES as u64)).ok()
+}
+
 pub(super) fn stage_media(
+    volumes: &super::Volumes<'_>,
     index: &mut WebManifest,
-    staging: &Path,
+    previous: Option<&WebManifest>,
     name: &str,
-    path: &Path,
-) -> io::Result<Option<u64>> {
-    let extension = [path, Path::new(name)]
-        .into_iter()
-        .filter_map(|file| file.extension()?.to_str())
-        .map(str::to_ascii_lowercase)
-        .find(|extension| web_media_type(extension).is_some());
-    let Some(extension) = extension else {
+    asset: &super::Resource,
+) -> io::Result<Option<(u64, bool)>> {
+    let ext = asset
+        .extension()
+        .or_else(|| Path::new(name).extension()?.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if web_media_type(&ext).is_none() {
         return Ok(None);
-    };
+    }
     validate_path(name)?;
-    let hash = crate::input::hash_file(path)?.to_hex().to_string();
-    let extension = if extension == "opus" {
-        "ogg"
+    let input = blake3::hash(&asset.fingerprint(volumes.target)?)
+        .to_hex()
+        .to_string();
+    let media = volumes.staging.join("media");
+    fs::create_dir_all(&media)?;
+    if let Some(old) = previous.and_then(|web| web.media.get(name))
+        && old.input == input
+        && blake3::Hash::from_hex(&old.hash).is_ok()
+        && old.file == format!("media/{}.{ext}", old.hash)
+        && volumes.previous.join(&old.file).is_file()
+    {
+        let output = volumes.staging.join(&old.file);
+        let added = if output.exists() {
+            0
+        } else {
+            copy(&volumes.previous.join(&old.file), &output)?
+        };
+        index.media.insert(name.into(), old.clone());
+        return Ok(Some((added, true)));
+    }
+    let mut staging = tempfile::NamedTempFile::new_in(&media)?;
+    asset.write(name, volumes.target, staging.as_file_mut())?;
+    let hash = crate::input::hash_file(staging.path())?
+        .to_hex()
+        .to_string();
+    let file = format!("media/{hash}.{ext}");
+    let destination = volumes.staging.join(&file);
+    let length = staging.as_file().metadata()?.len();
+    let added = if destination.exists() {
+        0
     } else {
-        &extension
+        staging
+            .persist_noclobber(destination)
+            .map_err(|e| e.error)?;
+        length
     };
-    let file = format!("media/{hash}.{extension}");
-    let destination = staging.join(&file);
-    let (length, added) = if destination.try_exists()? {
-        (destination.metadata()?.len(), 0)
-    } else {
-        let length = copy(path, &destination)?;
-        (length, length)
-    };
-    index
-        .media
-        .insert(name.into(), WebAsset { file, length, hash });
-    Ok(Some(added))
+    index.media.insert(
+        name.into(),
+        WebAsset {
+            file,
+            length,
+            hash,
+            input,
+        },
+    );
+    Ok(Some((added, false)))
 }
 
 pub(super) fn write_index(index: WebManifest, staging: &Path) -> io::Result<u64> {

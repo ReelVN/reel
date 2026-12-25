@@ -22,7 +22,7 @@ pub(crate) fn voice(name: &str) -> bool {
 
 pub(crate) fn prepare(
     source: &Path,
-    output: &Path,
+    output: impl io::Write,
     bitrate: Option<u32>,
     voice: bool,
     memory_bytes: u64,
@@ -30,7 +30,7 @@ pub(crate) fn prepare(
     let pool = BudgetPool::new(memory_bytes);
     reel_media::encode::opus(
         File::open(source)?,
-        File::create(output)?,
+        output,
         bitrate,
         voice,
         pool.clone(),
@@ -80,12 +80,12 @@ fn authoring_formats_share_one_opus_timeline() {
         )
         .unwrap();
         let path = temp.path().join("voice.opus");
-        let peak = prepare(&source, &path, None, true, 4 << 20)
+        let peak = prepare(&source, File::create(&path).unwrap(), None, true, 4 << 20)
             .unwrap_or_else(|e| panic!("{extension}: {e}"));
         let bytes = std::fs::read(&path).unwrap();
         let tag = |key: &str| bytes.windows(key.len()).any(|s| s == key.as_bytes());
         assert!(bytes.starts_with(b"OggS") && tag("BITRATE=64000"));
-        if matches!(extension, "flac" | "ogg") {
+        if matches!(extension, "flac" | "ogg" | "mp3") {
             assert!(tag("LOOPSTART=4800") && tag("LOOPEND=14400"), "{extension}");
         }
         let mut decoder = SoftwareAudioDecoderFactory
@@ -131,13 +131,27 @@ fn authoring_formats_share_one_opus_timeline() {
         }
         let copied = temp.path().join("copy.ogg");
         for requested in [None, Some(64_000)] {
-            prepare(&path, &copied, requested, false, 4 << 20).unwrap();
+            prepare(
+                &path,
+                File::create(&copied).unwrap(),
+                requested,
+                false,
+                4 << 20,
+            )
+            .unwrap();
             assert!(
                 std::fs::read(&copied).unwrap() == bytes,
                 "unexpected re-encode for {requested:?}"
             );
         }
-        prepare(&path, &copied, Some(96_000), false, 4 << 20).unwrap();
+        prepare(
+            &path,
+            File::create(&copied).unwrap(),
+            Some(96_000),
+            false,
+            4 << 20,
+        )
+        .unwrap();
         assert!(
             std::fs::read(&copied)
                 .unwrap()

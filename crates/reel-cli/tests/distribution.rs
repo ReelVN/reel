@@ -3,7 +3,6 @@ use reel_cli::{
     BuildProfile, build_export,
     distribution::{self, ExportOptions, Mount},
     project,
-    resource_conversion::{MEMORY_BYTES, prepare_project_with_limit},
 };
 use reel_engine::{
     Epoch, InteractionView, Reading, SessionId,
@@ -63,26 +62,18 @@ fn resource_target_selection_matches_live_reads_and_relocated_exports_in_both_pr
         fs::write(path, content).unwrap();
     }
     let vita = ResourceTarget::parse("vita").unwrap();
-    let selected = prepare_project_with_limit(&source, &vita, MEMORY_BYTES)
-        .unwrap()
-        .files;
     let expected = BTreeMap::from([
         ("bg/room.bin", b"vita room".as_slice()),
         ("common.bin", b"common only".as_slice()),
         ("nested/@labels/value.bin", b"nested directory".as_slice()),
         ("only.bin", b"vita only".as_slice()),
     ]);
-    assert_eq!(
-        selected.keys().map(String::as_str).collect::<Vec<_>>(),
-        expected.keys().copied().collect::<Vec<_>>()
-    );
     let live = Assets::directory(
         AssetOptions::default(),
         vita.clone().directory(resources.clone()),
     );
     for (key, bytes) in &expected {
         assert_eq!(asset_bytes(&live, key).unwrap(), *bytes);
-        assert_eq!(fs::read(&selected[*key]).unwrap(), *bytes);
     }
     assert!(asset_bytes(&live, "excluded.bin").is_err());
     assert!(asset_bytes(&live, "@other/excluded.bin").is_err());
@@ -127,16 +118,7 @@ fn resource_target_selection_matches_live_reads_and_relocated_exports_in_both_pr
     for (profile, relocated) in outputs {
         let mut loaded =
             reel_player::distribution::load(&relocated.join("game.asb"), None).unwrap();
-        if profile == BuildProfile::Debug {
-            let exported =
-                prepare_project_with_limit(&relocated, &ResourceTarget::default(), MEMORY_BYTES)
-                    .unwrap()
-                    .files;
-            assert_eq!(
-                exported.keys().collect::<Vec<_>>(),
-                selected.keys().collect::<Vec<_>>()
-            );
-        } else {
+        if profile == BuildProfile::Release {
             let mut names = Vec::new();
             for index in loaded.indexes() {
                 if index.kind() == ArchiveKind::Resources {
@@ -144,15 +126,18 @@ fn resource_target_selection_matches_live_reads_and_relocated_exports_in_both_pr
                 }
             }
             assert_eq!(
-                names.iter().collect::<Vec<_>>(),
-                selected.keys().collect::<Vec<_>>()
+                names.iter().map(String::as_str).collect::<Vec<_>>(),
+                expected.keys().copied().collect::<Vec<_>>()
             );
         }
         let prepared = (profile == BuildProfile::Release).then(|| {
             let marker = relocated.join("loose.bin");
             fs::write(&marker, b"prepared only").unwrap();
             loaded.loose = Some(relocated.clone());
-            BTreeMap::from([("mapped.bin".into(), marker)])
+            reel_player::assets::SelectedFiles {
+                files: BTreeMap::from([("mapped.bin".into(), marker)]),
+                ..Default::default()
+            }
         });
         let game = loaded.into_file_story(vita.clone(), prepared).unwrap();
         let assets = game.files.open().unwrap();
@@ -777,23 +762,44 @@ fn release_separates_media_and_keeps_mp4_seekable() {
     )
     .unwrap();
 
-    let exported = std::process::Command::new(env!("CARGO_BIN_EXE_reel"))
-        .current_dir(root)
-        .args([
-            "export",
-            "--release",
-            "--resource-target",
-            "windows",
-            "--data-only",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        exported.status.success(),
-        "{}",
-        String::from_utf8_lossy(&exported.stderr)
-    );
+    let export = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_reel"))
+            .current_dir(root)
+            .args([
+                "export",
+                "--release",
+                "--resource-target",
+                "windows",
+                "--data-only",
+                "--format=json",
+            ])
+            .output()
+            .unwrap()
+    };
     let output = root.join("dist/windows/release");
+    let first = export();
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let audio = fs::read(output.join("audio.rpk")).unwrap();
+    fs::write(root.join("resources/bg.png"), b"bad image").unwrap();
+    assert!(!export().status.success());
+    assert_eq!(fs::read(output.join("audio.rpk")).unwrap(), audio);
+    image::RgbaImage::new(64, 64)
+        .save(root.join("resources/bg.png"))
+        .unwrap();
+    let second = export();
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&second.stdout).unwrap();
+    assert_eq!(result["reused"], 3);
+    assert_eq!(fs::read(output.join("audio.rpk")).unwrap(), audio);
+    assert!(!root.join("build/resources").exists());
     let manifest = reel_player::distribution::read_manifest(&output.join("game.asb")).unwrap();
     assert_eq!(manifest.game_id, "com.example.reel");
     assert_eq!(

@@ -1,8 +1,13 @@
 use super::*;
 use reel_core::texture::ImageLayout;
 
-fn prepare_project(root: &Path, target: &ResourceTarget) -> io::Result<Prepared> {
-    prepare_project_with_limit(root, target, MEMORY_BYTES)
+fn prepare_project(root: &Path, target: &ResourceTarget) -> io::Result<SelectedFiles> {
+    prepare_preview(
+        root,
+        &root.join("resources"),
+        target,
+        SelectedFiles::default(),
+    )
 }
 
 #[test]
@@ -73,7 +78,7 @@ size = [1920, 1080]
 
 #[test]
 fn webp_trims_after_scaling_and_mask_keeps_its_canvas() {
-    let (dir, tool, target) = fixture();
+    let (dir, target) = fixture();
     let root = dir.path();
     let edge = image::RgbaImage::from_raw(2, 1, vec![255, 0, 0, 255, 0, 255, 0, 0]).unwrap();
     edge.save(root.join("resources/images/edge.png")).unwrap();
@@ -104,7 +109,7 @@ max_size=[6,5]
 "#,
     )
     .unwrap();
-    let prepared = prepare(root, &tool, &target, MEMORY_BYTES).unwrap();
+    let prepared = prepare_project(root, &target).unwrap();
     let read = |name: &str| {
         let bytes = fs::read(&prepared.files[name]).unwrap();
         let pixels = image::load_from_memory_with_format(
@@ -150,7 +155,7 @@ max_size=[6,5]
     );
 }
 
-fn fixture() -> (tempfile::TempDir, PathBuf, ResourceTarget) {
+fn fixture() -> (tempfile::TempDir, ResourceTarget) {
     let directory = tempfile::Builder::new()
         .prefix("reel-resource-conversion-")
         .tempdir()
@@ -185,53 +190,7 @@ scale = 0.5
 "#,
     )
     .unwrap();
-    let tool = root.join("tool");
-    fs::write(&tool, "converter one").unwrap();
-    (directory, tool, ResourceTarget::parse("vita").unwrap())
-}
-
-fn prepare(root: &Path, tool: &Path, target: &ResourceTarget, memory: u64) -> io::Result<Prepared> {
-    let identity = hash_file(tool)?.to_hex();
-    prepare_with_identity(
-        root,
-        target,
-        directory_files(target, &root.join("resources"))?,
-        memory,
-        |_| identity.as_str(),
-    )
-}
-
-#[test]
-fn failed_conversion_keeps_the_complete_previous_index_and_cleans_staging() {
-    let (directory, tool, target) = fixture();
-    let root = directory.path();
-    let first = prepare(root, &tool, &target, MEMORY_BYTES).unwrap();
-    let index = first.index.unwrap();
-    let previous = fs::read(&index).unwrap();
-    fs::write(root.join("resources/@vita/images/room.png"), b"invalid png").unwrap();
-    assert!(prepare(root, &tool, &target, MEMORY_BYTES).is_err());
-    assert_eq!(fs::read(&index).unwrap(), previous);
-    assert!(
-        fs::read_dir(root.join("build/resources/objects"))
-            .unwrap()
-            .all(|entry| !entry
-                .unwrap()
-                .file_name()
-                .as_encoded_bytes()
-                .starts_with(b".prepare-"))
-    );
-    image::RgbaImage::from_pixel(12, 6, image::Rgba([20, 30, 40, 255]))
-        .save(root.join("resources/@vita/images/room.png"))
-        .unwrap();
-    let error = prepare(root, &tool, &target, 1024)
-        .err()
-        .unwrap()
-        .to_string();
-    assert!(
-        error.contains("workspace") && error.contains("1024"),
-        "{error}"
-    );
-    assert_eq!(fs::read(&index).unwrap(), previous);
+    (directory, ResourceTarget::parse("vita").unwrap())
 }
 
 #[test]
@@ -239,7 +198,7 @@ fn exact_preview_uses_prepared_files_before_loose_target_resources() {
     use reel_player::{assets::AssetKind, distribution::FileSource};
     use std::time::{Duration, Instant};
 
-    let (directory, _, _) = fixture();
+    let (directory, _) = fixture();
     let root = directory.path();
     let resources = root.join("resources");
     fs::create_dir_all(resources.join("@windows/images")).unwrap();
@@ -274,7 +233,7 @@ convert = "copy"
     else {
         panic!("expected a source preview");
     };
-    assert_eq!(files["images/room.png"].extension().unwrap(), "webp");
+    assert_eq!(files.files["images/room.png"].extension().unwrap(), "webp");
     let assets = preview.open().unwrap();
     let read = |path| {
         let request = assets.request(path, AssetKind::Bytes).unwrap();
@@ -324,7 +283,7 @@ fn prepared_logical_paths_reach_the_player_and_both_export_profiles() {
         }
     }
 
-    let (directory, tool, target) = fixture();
+    let (directory, target) = fixture();
     let root = directory.path();
     fs::create_dir_all(root.join("src")).unwrap();
     fs::write(root.join("src/main.aside"), "fn main() { 1 }").unwrap();
@@ -336,8 +295,7 @@ fn prepared_logical_paths_reach_the_player_and_both_export_profiles() {
     let mut config = fs::read_to_string(root.join("resources.toml")).unwrap();
     config.push_str("\n[[targets.vita]]\nmatch = '*.wav'\nconvert = 'opus'\nbitrate = 64000\n");
     fs::write(root.join("resources.toml"), config).unwrap();
-    let prepared = prepare(root, &tool, &target, MEMORY_BYTES).unwrap();
-    assert_eq!(prepared.report.converted, 3);
+    let prepared = prepare_project(root, &target).unwrap();
     let expected_image = fs::read(&prepared.files["images/room.png"]).unwrap();
     let expected_audio = fs::read(&prepared.files["chime.wav"]).unwrap();
     assert!(expected_audio.starts_with(b"OggS"));
@@ -377,8 +335,7 @@ fn prepared_logical_paths_reach_the_player_and_both_export_profiles() {
             runtime: None,
         };
         let (output, _) = crate::distribution::export(&project, &artifact, &options).unwrap();
-        let distribution = reel_player::distribution::load(&output.join("game.asb"), None).unwrap();
-        let game = distribution.into_file_story(target.clone(), None).unwrap();
+        let game = crate::playback::load(&output.join("game.asb"), None, target.clone()).unwrap();
         let assets = game.files.open().unwrap();
         assert_eq!(bytes(&assets, "images/room.png"), expected_image);
         assert_eq!(bytes(&assets, "chime.wav"), expected_audio);

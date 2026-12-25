@@ -268,7 +268,6 @@ fn cleaning_build_products_keeps_distribution_source_and_saves() {
     write(root, "src/main.aside", source);
     write(root, "resources/image.bin", "resource");
     write(root, "saves/progress", "saved progress");
-    write(root, "build/resources/objects/data", "cached resource");
     success(command(root, &["build", "--release", "--format", "json"]));
     success(command(
         root,
@@ -283,8 +282,6 @@ fn cleaning_build_products_keeps_distribution_source_and_saves() {
         ],
     ));
     let exported = root.join("dist/vita/release/game.asb");
-    assert!(command(root, &["clean", "--resources"]).status.success());
-    assert!(!root.join("build/resources").exists());
     assert!(root.join("build/release/game.asb").is_file());
     let cleaned = command(root, &["clean"]);
     assert!(cleaned.status.success());

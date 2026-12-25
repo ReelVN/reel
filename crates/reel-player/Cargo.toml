@@ -51,6 +51,9 @@ toml = { version = "=1.2.3", default-features = false, features = ["std", "serde
 gilrs = { version = "=0.11.2", optional = true }
 arboard = { version = "=3.7.0", default-features = false, features = ["wayland-data-control"], optional = true }
 
+[target.'cfg(not(target_os = "vita"))'.dependencies]
+tempfile = "=3.27.0"
+
 [target.'cfg(not(any(target_os = "vita", target_arch = "wasm32")))'.dependencies]
 reel-media = { path = "../reel-media", default-features = false, features = ["opus"] }
 
@@ -69,7 +72,6 @@ reel-media = { path = "../reel-media", default-features = false, features = ["te
 reel-render = { path = "../reel-render", features = ["wgpu", "test-support"] }
 wgpu = "=31.0.1"
 pollster = "=1.0.3"
-tempfile = "=3.27.0"
 
 [build-dependencies]
 cc = "=1.14.0"

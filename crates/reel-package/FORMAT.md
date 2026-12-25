@@ -45,6 +45,7 @@ The engine validates mask keys and the typed `EffectProgram` before runtime admi
 RPK (kind `1`) and RTP (kind `2`) share the seekable `REELPAK\0` format:
 - The 160-byte header contains `magic:[u8;8]`, `version:u32` (2), `kind:u32`, `index_offset:u64`, `entry_count:u64` and the same 128-byte game ID field as ASB. Patches are ordinary RPKs with a matching game ID.
 - The main index ends at EOF. Each record contains `path_len:u32`, `offset:u64` (file-relative), `logical_length:u64`, `blake3:[u8;32]`, `stored_length:u64`, `directory_offset:u64`, `storage:u32`, and a UTF-8 path. Writers sort records by path. Readers also accept unsorted records and reject duplicate paths.
+- Release RPK payloads have a 64-byte authoring prefix immediately before each entry offset, containing the source BLAKE3 and recipe BLAKE3. The prefix is outside the logical entry. Players skip it. The exporter uses the path and both digests to copy the previous encoded range. Browser media carry the combined input digest in the Web manifest.
 
 Storage modes:
 - `0` (raw): contiguous bytes (`stored_length == logical_length`, `directory_offset == 0`).

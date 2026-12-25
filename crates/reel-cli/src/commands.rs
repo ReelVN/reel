@@ -42,19 +42,10 @@ pub enum Command {
         #[arg(long, default_value_t = 8080)]
         port: u16,
     },
-    /// Prepare this project's selected resource conversion rules.
-    PrepareResources(PrepareResources),
-    /// Remove local build products and caches, keeping packages in dist/.
-    Clean(Clean),
+    /// Remove local build products, keeping packages in dist/.
+    Clean,
     /// Format one Aside file or every file in the current project's src directory.
     Fmt(Fmt),
-}
-
-#[derive(Args)]
-pub struct Clean {
-    /// Remove only the resource conversion cache; keep compiled and exported games.
-    #[arg(long)]
-    pub resources: bool,
 }
 
 #[derive(Args)]
@@ -234,23 +225,6 @@ pub struct Run {
     pub release: bool,
     #[command(flatten)]
     pub playback: Playback,
-}
-
-#[derive(Args)]
-/// Project resource preparation and reporting options.
-pub struct PrepareResources {
-    /// Select the resource overlay and matching resources.toml target rules.
-    #[arg(long, short = 't', visible_alias = "target", value_name = "NAME", default_value = std::env::consts::OS, value_parser = resource_target)]
-    pub resource_target: ResourceTarget,
-    /// Show the selected source and first matching rule for one logical path.
-    #[arg(long, value_name = "PATH")]
-    pub explain: Option<String>,
-    /// Maximum image/audio conversion workspace; cached outputs need no decode.
-    #[arg(long, value_name = "BYTES", default_value_t = std::num::NonZeroU64::new(reel_cli::resource_conversion::MEMORY_BYTES).unwrap())]
-    pub memory_bytes: std::num::NonZeroU64,
-    /// Render progress and results for a terminal or JSON consumer.
-    #[arg(long, value_enum, default_value = "human")]
-    pub format: Format,
 }
 
 /// Invalid commands still honor machine-readable diagnostics. This only selects

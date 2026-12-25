@@ -38,16 +38,10 @@ const OUTLINE_TAGS: [Tag; 4] = [
 /// The workspace limit is an estimate, checked before the font is read.
 pub fn prepare(
     source: &Path,
-    output: &Path,
+    mut output: impl io::Write,
     characters: &BTreeSet<u32>,
     memory_bytes: u64,
 ) -> io::Result<u64> {
-    if output.exists() {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            format!("font output already exists: {}", output.display()),
-        ));
-    }
     if characters
         .iter()
         .any(|&value| char::from_u32(value).is_none())
@@ -71,19 +65,7 @@ pub fn prepare(
 
     let data = fs::read(source)?;
     let output_bytes = subset(&data, &characters.iter().copied().collect())?;
-    let parent = output
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let filename = output
-        .file_name()
-        .ok_or_else(|| invalid("font output filename is missing"))?;
-    let published = reel_storage::publish(&parent.join(filename), false, |file| {
-        file.write_all(output_bytes.as_deref().unwrap_or(&data))
-    })?;
-    if let Some(warning) = published.cleanup_warning {
-        eprintln!("{warning}");
-    }
+    output.write_all(output_bytes.as_deref().unwrap_or(&data))?;
     Ok(workspace)
 }
 
@@ -480,10 +462,9 @@ mod tests {
         let collection = pack_collection(&fonts).unwrap();
         let directory = tempfile::tempdir().unwrap();
         let source = directory.path().join("collection.ttc");
-        let output = directory.path().join("subset.ttc");
+        let mut bytes = Vec::new();
         fs::write(&source, &collection).unwrap();
-        prepare(&source, &output, &BTreeSet::from([65]), 128 << 20).unwrap();
-        let bytes = fs::read(&output).unwrap();
+        prepare(&source, &mut bytes, &BTreeSet::from([65]), 128 << 20).unwrap();
         let FileRef::Collection(collection) = FileRef::new(&bytes).unwrap() else {
             panic!("subset should preserve the collection");
         };
@@ -494,12 +475,6 @@ mod tests {
             assert_eq!(style(before).unwrap(), style(&face).unwrap());
             assert_eq!(table_bytes(before, NAME), table_bytes(&face, NAME));
         }
-        assert_eq!(
-            prepare(&source, &output, &BTreeSet::from([65]), 128 << 20)
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::AlreadyExists
-        );
     }
 
     #[test]

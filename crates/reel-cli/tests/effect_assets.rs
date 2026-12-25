@@ -66,7 +66,7 @@ fn descriptors(
 }
 
 #[test]
-fn desktop_cache_reuses_code_across_defaults_and_rebuilds_damaged_products() {
+fn preview_uses_desktop_products_with_stable_code_identity() {
     let temporary = project(SOURCE);
     let root = temporary.path();
     let first = checked(root);
@@ -75,19 +75,7 @@ fn desktop_cache_reuses_code_across_defaults_and_rebuilds_damaged_products() {
         "checking source performs no shader IO"
     );
     let prepared = prepare_effects::prepare(root, &first.effects, Target::Desktop).unwrap();
-    assert_eq!(prepared.report.converted, 2);
     let original = descriptors(&prepared.files);
-    let unchanged = prepare_effects::prepare(root, &first.effects, Target::Desktop).unwrap();
-    assert_eq!(
-        (unchanged.report.converted, unchanged.report.reused),
-        (0, 2)
-    );
-    assert_eq!(unchanged.files, prepared.files);
-    let corrupt = prepared.files.values().next().unwrap();
-    fs::write(corrupt, b"interrupted cache payload").unwrap();
-    let repaired = prepare_effects::prepare(root, &first.effects, Target::Desktop).unwrap();
-    assert_eq!((repaired.report.converted, repaired.report.reused), (1, 1));
-    assert_eq!(descriptors(&repaired.files), original);
     fs::write(
         root.join("src/main.aside"),
         SOURCE
@@ -99,7 +87,6 @@ fn desktop_cache_reuses_code_across_defaults_and_rebuilds_damaged_products() {
     .unwrap();
     let changed = checked(root);
     let rebuilt = prepare_effects::prepare(root, &changed.effects, Target::Desktop).unwrap();
-    assert_eq!((rebuilt.report.converted, rebuilt.report.reused), (1, 1));
     let keys = |items: &BTreeMap<String, EffectShaderDescriptor>| {
         let mut keys = items.values().map(|d| d.shader_key).collect::<Vec<_>>();
         keys.sort();
@@ -123,6 +110,7 @@ fn desktop_cache_reuses_code_across_defaults_and_rebuilds_damaged_products() {
     else {
         panic!("expected a source preview");
     };
+    let files = &files.files;
     assert!(!files.contains_key("marker"));
     assert_eq!(
         files
@@ -177,7 +165,7 @@ fn archive_products(archive: &Path) -> Vec<EffectShaderDescriptor> {
 
 #[test]
 #[cfg(feature = "vita-shader-tests")]
-fn export_prepares_destination_formats_and_reuses_gxp_binary_for_new_defaults() {
+fn export_prepares_destination_shaders() {
     let temporary = project(SOURCE);
     let root = temporary.path();
     let loaded = project::load(root).unwrap_or_else(|error| panic!("{:?}", error.failure));
@@ -208,32 +196,10 @@ fn export_prepares_destination_formats_and_reuses_gxp_binary_for_new_defaults() 
             .iter()
             .all(|d| d.format == EffectShaderFormat::Gxp)
     );
-    let code_files = || {
-        fs::read_dir(root.join("build/resources/objects"))
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| path.extension().is_some_and(|extension| extension == "gxp"))
-            .map(|path| {
-                let modified = fs::metadata(&path).unwrap().modified().unwrap();
-                (path, modified)
-            })
-            .collect::<BTreeMap<_, _>>()
-    };
-    let before = code_files();
-    assert!(before.len() >= descriptors.len());
-    fs::write(root.join("src/main.aside"), SOURCE.replace("0.25", "0.75")).unwrap();
-    let changed = self::checked(root);
-    let prepared = prepare_effects::prepare(root, &changed.effects, Target::Vita).unwrap();
-    assert_eq!((prepared.report.converted, prepared.report.reused), (1, 1));
-    assert_eq!(
-        code_files(),
-        before,
-        "default-only changes reuse the GXP binary without rewriting it"
-    );
 }
 
 #[test]
-fn existing_mask_dag_uses_exported_effect_products_and_reuses_code_after_asb_loading() {
+fn mask_dag_and_compiled_effect_layout_survive_asb_loading() {
     let source = r#"
 fn main() {
     let gray = mask.gray("mask.png", x: mask.param("x"), repeat: "x");
@@ -288,10 +254,6 @@ fn main() {
     )));
     let story = reel_player::distribution::story_from_package(package).unwrap();
     assert_eq!(story.effects.mask_definition(mask).unwrap().id, definition);
-    let reused =
-        prepare_effects::prepare(temporary.path(), &story.effects, Target::Desktop).unwrap();
-    assert_eq!(reused.report.converted, 0);
-    assert_eq!(reused.report.reused as usize, prepared.files.len());
     fs::write(
         temporary.path().join("src/main.aside"),
         source.replace("mask.png", "other.png"),

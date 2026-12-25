@@ -77,6 +77,8 @@ pub struct WebAsset {
     pub length: u64,
     /// Lowercase hexadecimal BLAKE3 digest of the entry bytes.
     pub hash: String,
+    /// Combined source and recipe digest for incremental Web export.
+    pub input: String,
 }
 
 /// MIME type for a browser media filename with a lowercase extension.

@@ -34,15 +34,6 @@ fn main() -> io::Result<()> {
         "crates/reel-cli/src/resource_conversion/webp.rs",
         "crates/reel-core/src/texture.rs",
     ];
-    let effects = [
-        "crates/reel-cli/src/prepare_effects.rs",
-        "crates/reel-render/src/common/effect.rs",
-        "crates/reel-render/src/common/effect",
-        "crates/reel-render/src/gxm/shaders/effect_vertex.cg",
-        "crates/reel-render/src/gxm/shaders/effect_padded_vertex.cg",
-        "crates/reel-ui/src/resources/effect.rs",
-        "crates/reel-ui/src/stage/effect.rs",
-    ];
     let mut watched = BTreeSet::new();
     let lock_path = root.join("Cargo.lock");
     let lock = fs::read_to_string(&lock_path)?;
@@ -92,26 +83,6 @@ fn main() -> io::Result<()> {
             hash.finalize().to_hex()
         );
     }
-    // SDK compiler contents and flags are fingerprinted by prepare_effects at
-    // export time, so replacing tools also invalidates an already-built CLI.
-    let mut hash = blake3::Hasher::new();
-    field(&mut hash, b"Reel effect compiler v1");
-    let mut effect_files = BTreeSet::new();
-    for source in effects {
-        collect(&root.join(source), &mut effect_files, &mut watched)?;
-    }
-    for path in effect_files {
-        let relative = path.strip_prefix(&root).map_err(io::Error::other)?;
-        field(
-            &mut hash,
-            relative.to_string_lossy().replace('\\', "/").as_bytes(),
-        );
-        field(&mut hash, &fs::read(path)?);
-    }
-    println!(
-        "cargo:rustc-env=REEL_CONVERTER_EFFECT={}",
-        hash.finalize().to_hex()
-    );
     // Directory watches also detect newly added media implementation files.
     for path in watched {
         println!("cargo:rerun-if-changed={}", path.display());

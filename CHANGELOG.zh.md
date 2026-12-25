@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- 重导直接复用上一版发行包的未变条目，源码预览关闭后释放临时文件。删除 `prepare-resources` 和 `clean --resources`，`reel clean` 仍清理 `build/`。
+
 - 原生播放器按文件名 ASCII 升序挂载游戏目录和 `patches/` 下的 `patch*.rpk`。替换资源导出时使用原游戏的 `game_id`，标识不匹配会中止加载。请重新导出 REELPAK 2 与 Web 清单第 4 版。
 
 - 发行资源按类别写入 `image.rpk`、`audio.rpk`、`video.rpk` 和 `data.rpk`，仅在超过平台硬上限时分卷。可在 `distribution.toml` 设置 `game_id`，保持工程迁移前后的标识一致。删除 `--pack-bytes`。

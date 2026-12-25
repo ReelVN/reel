@@ -1,6 +1,7 @@
 //! Apply resource selection once, then choose an explicit conversion or the
 //! default for the logical path. Export and preview use the same recipes.
 pub(crate) mod webp;
+use reel_player::assets::SelectedFiles;
 use crate::{input::hash_file, resource_files};
 use globset::{GlobBuilder, GlobMatcher};
 use reel_package::resource_target::ResourceTarget;
@@ -16,34 +17,6 @@ use std::{
 /// Image conversion reserves its complete pixel/workspace estimate before decode;
 /// audio uses its streaming decoder and encoder's shared budget pool.
 pub const MEMORY_BYTES: u64 = 512 << 20;
-
-/// Aggregate work for a preparation invocation; byte counts cover selected files.
-#[derive(Default, Debug, Serialize)]
-pub struct Report {
-    /// Resources converted during this invocation.
-    pub converted: usize,
-    /// Previously prepared resources reused by content identity.
-    pub reused: usize,
-    /// Resources whose selected source is consumed directly.
-    pub unchanged: usize,
-    /// Selected original payload length, before conversion.
-    pub source_bytes: u64,
-    /// Selected prepared or unchanged payload length.
-    pub output_bytes: u64,
-    /// Peak image reservation, audio budget use or video workspace estimate.
-    /// External media codec allocations and thread stacks are not metered here.
-    pub workspace_bytes: u64,
-}
-
-/// A complete selected resource view for development reads or packaging.
-pub struct Prepared {
-    /// Logical author paths mapped to immutable prepared files or selected sources.
-    pub files: BTreeMap<String, PathBuf>,
-    /// Actual work performed by this invocation.
-    pub report: Report,
-    /// Index published by explicit preparation or export for a configured target.
-    pub index: Option<PathBuf>,
-}
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -102,7 +75,7 @@ enum RuleInput {
     },
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 #[serde(tag = "convert", rename_all = "lowercase")]
 enum Recipe {
     Copy,
@@ -356,176 +329,31 @@ fn rules(root: &Path, target: &ResourceTarget) -> io::Result<Vec<Rule>> {
     Ok(selected)
 }
 
-/// The first matching entry in the selected targets' resource rules.
-#[derive(Serialize)]
-pub struct RuleMatch {
-    /// Name of the target table containing the rule.
-    pub target: String,
-    /// One-based position within that target table.
-    pub position: usize,
-    /// Logical-path glob as written in `resources.toml`.
-    pub pattern: String,
-}
-
-/// Resolve one resource and report its first matching rule without preparing it.
-pub fn explain(
-    root: &Path,
-    target: &ResourceTarget,
-    logical: &str,
-) -> io::Result<(PathBuf, Option<RuleMatch>)> {
-    let resources = target.clone().directory(root.join("resources"));
-    let source = resources.find_file(logical)?.ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("resource not found: {logical}"),
-        )
-    })?;
-    // Match globs before recipe preparation, which can read source text for fonts.
-    for (name, position, input) in configuration(root)?.rules(target) {
-        let matcher = input
-            .matcher()
-            .map_err(|error| rule_error(root, name, position, error))?;
-        if matcher.is_match(logical) {
-            return Ok((
-                source,
-                Some(RuleMatch {
-                    target: name.to_owned(),
-                    position,
-                    pattern: input.pattern().to_owned(),
-                }),
-            ));
-        }
+pub(crate) fn temporary(files: &mut SelectedFiles, ext: &str) -> io::Result<PathBuf> {
+    if files.temporary.is_none() {
+        files.temporary = Some(tempfile::tempdir()?);
     }
-    Ok((source, None))
+    Ok(files
+        .temporary
+        .as_ref()
+        .unwrap()
+        .path()
+        .join(format!("{}.{ext}", files.files.len())))
 }
 
-/// Convert project artwork for the same runtime reader used by packaged games.
-pub(crate) fn prepare_preview(
-    root: &Path,
-    resources: &Path,
-    target: &ResourceTarget,
-) -> io::Result<Prepared> {
-    prepare_with_rules(
-        root,
-        target,
-        directory_files(target, resources)?,
-        MEMORY_BYTES,
-        rules(root, target)?,
-        converter_identity,
-    )
+pub(crate) struct Resource {
+    pub source: PathBuf,
+    recipe: Recipe,
 }
 
-/// Prepare the project with an explicit workspace limit in bytes.
-/// Existing immutable cache objects are reused regardless of this invocation's
-/// limit because reusing a file performs no image or audio conversion.
-pub fn prepare_project_with_limit(
-    root: &Path,
-    target: &ResourceTarget,
-    memory_bytes: u64,
-) -> io::Result<Prepared> {
-    let selected = directory_files(target, &root.join("resources"))?;
-    prepare_with_identity(root, target, selected, memory_bytes, converter_identity)
-}
-
-fn directory_files(target: &ResourceTarget, root: &Path) -> io::Result<BTreeMap<String, PathBuf>> {
-    if root.is_dir() {
-        // The resource walk admits regular files and directories. Resolve the
-        // project root once so every selected file already has an absolute path.
-        resource_files::selected(&root.canonicalize()?, target)
-    } else {
-        Ok(BTreeMap::new())
-    }
-}
-
-pub(crate) fn has_mp4_extension(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("mp4"))
-}
-
-/// Recognize the normal MP4 header while leaving the input at its start.
-pub(crate) fn has_mp4_header(input: &mut (impl Read + Seek)) -> io::Result<bool> {
-    let mut header = [0; 8];
-    let mp4 = match input.read_exact(&mut header) {
-        Ok(()) => {
-            &header[4..] == b"ftyp" && u32::from_be_bytes(header[..4].try_into().unwrap()) >= 16
-        }
-        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => false,
-        Err(error) => return Err(error),
-    };
-    input.rewind()?;
-    Ok(mp4)
-}
-
-/// Prepare an already selected logical resource map, including explicit mounts.
-/// Mount selection and duplicate-name validation remain the caller's responsibility.
-pub fn prepare_selected(
-    root: &Path,
-    target: &ResourceTarget,
-    mut selected: BTreeMap<String, PathBuf>,
-) -> io::Result<Prepared> {
-    for path in selected.values_mut() {
-        *path = path.canonicalize()?;
-    }
-    prepare_with_identity(root, target, selected, MEMORY_BYTES, converter_identity)
-}
-
-fn converter_identity(recipe: &Recipe) -> &'static str {
-    use crate::conversion_identity as identity;
-    match recipe {
-        Recipe::Copy => unreachable!(),
-        Recipe::Webp { .. } => identity::for_kind("webp"),
-        Recipe::Opus { .. } => identity::for_kind("opus"),
-        Recipe::Video { .. } => identity::for_kind("video"),
-        Recipe::Font { .. } => identity::for_kind("font"),
-    }
-}
-
-fn prepare_with_identity<'a>(
+pub(crate) fn select(
     root: &Path,
     target: &ResourceTarget,
     selected: BTreeMap<String, PathBuf>,
-    memory_bytes: u64,
-    identity: impl Fn(&Recipe) -> &'a str,
-) -> io::Result<Prepared> {
+) -> io::Result<BTreeMap<String, Resource>> {
     let rules = rules(root, target)?;
-    let publish_index = !rules.is_empty();
-    let mut prepared = prepare_with_rules(root, target, selected, memory_bytes, rules, identity)?;
-    if publish_index {
-        let directory = root
-            .canonicalize()?
-            .join("build/resources")
-            .join(target.as_str());
-        fs::create_dir_all(&directory)?;
-        let index = directory.join("index.json");
-        let published = reel_storage::publish(&index, true, |file| {
-            serde_json::to_writer(file, &prepared.files).map_err(io::Error::other)
-        })?;
-        if let Some(warning) = published.cleanup_warning {
-            eprintln!("{warning}");
-        }
-        prepared.index = Some(index);
-    }
-    Ok(prepared)
-}
-
-fn prepare_with_rules<'a>(
-    root: &Path,
-    target: &ResourceTarget,
-    selected: BTreeMap<String, PathBuf>,
-    memory_bytes: u64,
-    rules: Vec<Rule>,
-    identity: impl Fn(&Recipe) -> &'a str,
-) -> io::Result<Prepared> {
-    let root = root.canonicalize()?;
-    let mut prepared = Prepared {
-        files: BTreeMap::new(),
-        report: Report::default(),
-        index: None,
-    };
-    let mut video_tools = None;
+    let mut resources = BTreeMap::new();
     for (name, source) in selected {
-        let source_bytes = fs::metadata(&source)?.len();
-        prepared.report.source_bytes += source_bytes;
         let recipe = rules
             .iter()
             .find(|rule| rule.matcher.is_match(&name))
@@ -547,10 +375,69 @@ fn prepare_with_rules<'a>(
             Some(recipe) => recipe,
             None => &Recipe::Copy,
         };
+        resources.insert(
+            name,
+            Resource {
+                source,
+                recipe: recipe.clone(),
+            },
+        );
+    }
+    Ok(resources)
+}
+
+impl Resource {
+    pub fn copy(source: PathBuf) -> Self {
+        Self {
+            source,
+            recipe: Recipe::Copy,
+        }
+    }
+
+    pub fn extension(&self) -> Option<&'static str> {
+        match self.recipe {
+            Recipe::Copy => None,
+            Recipe::Webp { .. } => Some("webp"),
+            Recipe::Opus { .. } => Some("ogg"),
+            Recipe::Video { .. } => Some("mp4"),
+            Recipe::Font { .. } => Some("ttf"),
+        }
+    }
+
+    pub fn kind(&self) -> &'static str {
+        match self.recipe {
+            Recipe::Webp { .. } => "image",
+            Recipe::Opus { .. } => "audio",
+            Recipe::Video { .. } => "video",
+            Recipe::Copy if has_mp4_extension(&self.source) => "video",
+            _ => "data",
+        }
+    }
+
+    pub fn fingerprint(&self, target: &ResourceTarget) -> io::Result<[u8; 64]> {
+        let recipe = &self.recipe;
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"Reel release recipe 3\0");
+        hash.update(target.as_str().as_bytes());
+        hash.update(converter_identity(recipe).as_bytes());
+        hash.update(&serde_json::to_vec(recipe).map_err(io::Error::other)?);
+        if matches!(recipe, Recipe::Video { .. }) {
+            hash.update(crate::prepare_video::external_tools_identity()?.as_bytes());
+        }
+        let mut key = [0; 64];
+        key[..32].copy_from_slice(hash_file(&self.source)?.as_bytes());
+        key[32..].copy_from_slice(hash.finalize().as_bytes());
+        Ok(key)
+    }
+
+    pub fn validate_copy(&self, name: &str, target: &ResourceTarget) -> io::Result<()> {
+        let source = &self.source;
+        let recipe = &self.recipe;
         // Browser decoders determine support for unconverted media on the Web.
         if target.as_str() != "web" && matches!(recipe, Recipe::Copy) && has_mp4_extension(&source)
         {
-            let mut file = io::BufReader::new(File::open(&source)?);
+            let mut file = io::BufReader::new(File::open(source)?);
+            let source_bytes = file.get_ref().metadata()?.len();
             let validation = if target.as_str() != "vita" {
                 reel_media::video::validate_desktop_mp4(file, source_bytes)
             } else if has_mp4_header(&mut file)? {
@@ -565,119 +452,111 @@ fn prepare_with_rules<'a>(
                 ))
             })?;
         }
-        if matches!(recipe, Recipe::Copy) {
-            prepared.report.unchanged += 1;
-            prepared.insert(name, source, source_bytes)?;
-            continue;
-        }
-        let mut hash = blake3::Hasher::new();
-        hash.update(b"Reel resource conversion v2\0");
-        hash.update(target.as_str().as_bytes());
-        hash.update(identity(recipe).as_bytes());
-        hash.update(hash_file(&source)?.as_bytes());
-        let objects = root.join("build/resources/objects");
-        hash.update(&serde_json::to_vec(recipe).map_err(io::Error::other)?);
-        if matches!(recipe, Recipe::Video { .. }) {
-            if video_tools.is_none() {
-                video_tools = Some(crate::prepare_video::external_tools_identity()?);
+        Ok(())
+    }
+
+    pub fn write(
+        &self,
+        name: &str,
+        target: &ResourceTarget,
+        output: &mut dyn io::Write,
+    ) -> io::Result<()> {
+        let source = &self.source;
+        let memory_bytes = MEMORY_BYTES;
+        let vita = target.as_str() == "vita";
+        match &self.recipe {
+            Recipe::Webp {
+                scale,
+                max_size,
+                trim,
+            } => webp::prepare(source, output, memory_bytes, *scale, *max_size, *trim, vita),
+            Recipe::Font { characters } => {
+                crate::prepare_font::prepare(source, output, characters, memory_bytes)
             }
-            hash.update(video_tools.as_ref().unwrap().as_bytes());
-        }
-        let key = hash.finalize().to_hex().to_string();
-        let object = objects.join(&key);
-        let output_name = match recipe {
-            Recipe::Webp { .. } => "resource.webp",
-            Recipe::Opus { .. } => "resource.opus",
-            Recipe::Video { .. } => "resource.mp4",
-            Recipe::Font { .. } => "resource.ttf",
-            Recipe::Copy => unreachable!(),
-        };
-        let output = object.join(output_name);
-        let conversion_error = |error: io::Error| {
-            io::Error::other(format!("resource {name:?} ({}): {error}", source.display()))
-        };
-        if let Ok(metadata) = fs::metadata(&output)
-            && metadata.is_file()
-        {
-            prepared.report.reused += 1;
-        } else {
-            fs::create_dir_all(&objects)?;
-            let staging = tempfile::Builder::new()
-                .prefix(".prepare-")
-                .tempdir_in(&objects)?;
-            let staged_output = staging.path().join(output_name);
-            let workspace = convert(
-                &source,
-                &staged_output,
-                recipe,
+            Recipe::Video {
+                size,
+                bitrate,
+                alpha_layout,
+            } => crate::prepare_video::prepare(
+                source,
+                output,
+                crate::prepare_video::Options {
+                    size: *size,
+                    bitrate: *bitrate,
+                    alpha_layout: *alpha_layout,
+                },
                 memory_bytes,
-                target.as_str() == "vita",
-            )
-            .map_err(conversion_error)?;
-            prepared.report.workspace_bytes = prepared.report.workspace_bytes.max(workspace);
-            match fs::rename(staging.path(), &object) {
-                Ok(()) => {}
-                Err(_) if output.is_file() => {}
-                Err(error) => return Err(error),
+            ),
+            Recipe::Opus { bitrate, voice } => {
+                crate::prepare_audio::prepare(source, output, *bitrate, *voice, memory_bytes)
             }
-            prepared.report.converted += 1;
+            Recipe::Copy => {
+                self.validate_copy(name, target)?;
+                io::copy(&mut File::open(source)?, output)
+            }
         }
-        prepared.insert(name, output.clone(), fs::metadata(&output)?.len())?;
+        .map(|_| ())
+        .map_err(|e| io::Error::other(format!("resource {name:?} ({}): {e}", source.display())))
+    }
+}
+
+pub(crate) fn prepare_preview(
+    root: &Path,
+    resources: &Path,
+    target: &ResourceTarget,
+    mut prepared: SelectedFiles,
+) -> io::Result<SelectedFiles> {
+    let files = if resources.is_dir() {
+        resource_files::selected(&resources.canonicalize()?, target)?
+    } else {
+        BTreeMap::new()
+    };
+    for (name, resource) in select(root, target, files)? {
+        if prepared.files.contains_key(&name) {
+            return Err(invalid(format!(
+                "resource conflicts with generated effect shader: {name}"
+            )));
+        }
+        let path = if let Some(ext) = resource.extension() {
+            let path = temporary(&mut prepared, ext)?;
+            resource.write(&name, target, &mut File::create_new(&path)?)?;
+            path
+        } else {
+            resource.validate_copy(&name, target)?;
+            resource.source
+        };
+        prepared.files.insert(name, path);
     }
     Ok(prepared)
 }
 
-impl Prepared {
-    fn insert(&mut self, name: String, path: PathBuf, bytes: u64) -> io::Result<()> {
-        use std::collections::btree_map::Entry;
-        match self.files.entry(name) {
-            Entry::Occupied(entry) => Err(invalid(format!(
-                "generated resource conflicts with {:?}",
-                entry.key()
-            ))),
-            Entry::Vacant(entry) => {
-                self.report.output_bytes += bytes;
-                entry.insert(path);
-                Ok(())
-            }
-        }
-    }
+pub(crate) fn has_mp4_extension(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("mp4"))
 }
 
-fn convert(
-    source: &Path,
-    output: &Path,
-    recipe: &Recipe,
-    memory_bytes: u64,
-    vita: bool,
-) -> io::Result<u64> {
+/// Recognize the normal MP4 header while leaving the input at its start.
+pub(crate) fn has_mp4_header(input: &mut (impl Read + Seek)) -> io::Result<bool> {
+    let mut header = [0; 8];
+    let mp4 = match input.read_exact(&mut header) {
+        Ok(()) => {
+            &header[4..] == b"ftyp" && u32::from_be_bytes(header[..4].try_into().unwrap()) >= 16
+        }
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => false,
+        Err(error) => return Err(error),
+    };
+    input.rewind()?;
+    Ok(mp4)
+}
+
+fn converter_identity(recipe: &Recipe) -> &'static str {
+    use crate::conversion_identity as identity;
     match recipe {
-        Recipe::Webp {
-            scale,
-            max_size,
-            trim,
-        } => webp::prepare(source, output, memory_bytes, *scale, *max_size, *trim, vita),
-        Recipe::Font { characters } => {
-            crate::prepare_font::prepare(source, output, characters, memory_bytes)
-        }
-        Recipe::Video {
-            size,
-            bitrate,
-            alpha_layout,
-        } => crate::prepare_video::prepare(
-            source,
-            output,
-            crate::prepare_video::Options {
-                size: *size,
-                bitrate: *bitrate,
-                alpha_layout: *alpha_layout,
-            },
-            memory_bytes,
-        ),
-        Recipe::Opus { bitrate, voice } => {
-            crate::prepare_audio::prepare(source, output, *bitrate, *voice, memory_bytes)
-        }
-        Recipe::Copy => unreachable!(),
+        Recipe::Copy => "copy",
+        Recipe::Webp { .. } => identity::for_kind("webp"),
+        Recipe::Opus { .. } => identity::for_kind("opus"),
+        Recipe::Video { .. } => identity::for_kind("video"),
+        Recipe::Font { .. } => identity::for_kind("font"),
     }
 }
 

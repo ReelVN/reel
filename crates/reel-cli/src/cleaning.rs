@@ -6,13 +6,9 @@ use std::{
     path::Path,
 };
 
-pub(super) fn run(resources: bool) -> io::Result<()> {
+pub(super) fn run() -> io::Result<()> {
     let project = reel_cli::project::locate(Path::new("."))?;
-    let output = project.root.join(if resources {
-        "build/resources"
-    } else {
-        "build"
-    });
+    let output = project.root.join("build");
     if !output.try_exists()? {
         return writeln!(
             io::stdout().lock(),

@@ -7,7 +7,7 @@
 use crate::prepare_media::{Tools as MediaTools, command, run, run_to_file};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{File, OpenOptions},
+    fs::File,
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::OnceLock,
@@ -35,12 +35,12 @@ pub struct Options {
 }
 
 /// Identify the resolved executables, their contents, linked library versions,
-/// build configuration and selected H.264 encoder for resource-cache identity.
+/// build configuration and selected H.264 encoder for the video recipe digest.
 pub fn external_tools_identity() -> io::Result<String> {
     Ok(Tools::discover()?.identity.clone())
 }
 
-/// Convert one video to MP4 and atomically publish a previously absent output.
+/// Convert one video and stream the validated, seekable MP4 to the export.
 ///
 /// Dimensions fit `size` while preserving aspect ratio to integer alignment:
 /// both axes are even, and packed color/coverage frames have a height divisible
@@ -54,16 +54,10 @@ pub fn external_tools_identity() -> io::Result<String> {
 /// or measured quantity. Missing tools or H.264/AAC encoders produce an error.
 pub fn prepare(
     source: &Path,
-    output: &Path,
+    mut output: impl io::Write,
     options: Options,
     memory_bytes: u64,
 ) -> io::Result<u64> {
-    if output.exists() {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            format!("video output already exists: {}", output.display()),
-        ));
-    }
     if options.size.contains(&0) || !(16_000..=100_000_000).contains(&options.bitrate) {
         return Err(invalid(
             "video size must be positive and bitrate must be 16000..100000000",
@@ -79,14 +73,10 @@ pub fn prepare(
         )));
     }
     original.read_timeline(tools, source, memory_bytes)?;
-    let parent = output
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
     let temporary = tempfile::Builder::new()
         .prefix(".reel-video-")
         .suffix(".mp4")
-        .tempfile_in(parent)?
+        .tempfile()?
         .into_temp_path();
     let mut command = command(&tools.ffmpeg);
     command.args(["-v", "error", "-nostdin", "-y", "-max_alloc"]);
@@ -171,13 +161,7 @@ pub fn prepare(
     run(&mut command, "FFmpeg video conversion")?;
     let converted = probe(tools, &temporary, true, memory_bytes)?;
     validate(&original, &converted, dimensions)?;
-    OpenOptions::new()
-        .write(true)
-        .open(&temporary)?
-        .sync_all()?;
-    temporary
-        .persist_noclobber(output)
-        .map_err(|error| error.error)?;
+    io::copy(&mut File::open(&temporary)?, &mut output)?;
     Ok(workspace)
 }
 
@@ -636,18 +620,14 @@ mod tests {
                 bitrate: 400_000,
                 alpha_layout,
             };
-            assert!(prepare(&source, &output, options, 1 << 20).is_err());
-            assert!(!output.exists());
-            assert!(prepare(&source, &output, options, 128 << 20).unwrap() < 128 << 20);
+            assert!(prepare(&source, io::sink(), options, 1 << 20).is_err());
+            assert!(
+                prepare(&source, File::create(&output).unwrap(), options, 128 << 20).unwrap()
+                    < 128 << 20
+            );
             assert_eq!(
                 probe(tools, &output, true, 128 << 20).unwrap().size,
                 expected
-            );
-            assert_eq!(
-                prepare(&source, &output, options, 128 << 20)
-                    .unwrap_err()
-                    .kind(),
-                io::ErrorKind::AlreadyExists
             );
         }
     }

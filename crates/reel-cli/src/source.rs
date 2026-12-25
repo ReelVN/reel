@@ -406,16 +406,17 @@ fn export_report(
     if json_format {
         report_json(
             &json!({"status":"exported", "profile":artifact.profile.name(), "output":output,
-            "resources":result.files,"payload_bytes":result.bytes,
+            "resources":result.files,"reused":result.reused,"payload_bytes":result.bytes,
             "text_pool_bytes":artifact.text_pool.as_ref().map_or(0, Vec::len)}),
         )?;
     } else {
         writeln!(
             io::stdout().lock(),
-            "Exported {} ({}, {} resources, {} payload bytes)",
+            "Exported {} ({}, {} resources, {} reused, {} payload bytes)",
             output_label(output),
             artifact.profile.name(),
             result.files,
+            result.reused,
             result.bytes
         )?;
         match result.kind {

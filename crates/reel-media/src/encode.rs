@@ -71,7 +71,18 @@ pub fn opus(
             .iter()
             .chain(revision.per_track.iter().flat_map(|t| &t.metadata.tags));
         for tag in tags {
-            let key = tag.raw.key.to_ascii_uppercase();
+            let key = if tag.raw.key == "TXXX" {
+                tag.raw
+                    .sub_fields
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .find(|f| f.field == "DESCRIPTION")
+                    .map(|f| f.value.to_string().to_ascii_uppercase())
+                    .unwrap_or_default()
+            } else {
+                tag.raw.key.to_ascii_uppercase()
+            };
             let value = || tag.raw.value.to_string().trim().parse::<u64>().ok();
             match key.as_str() {
                 "LOOPSTART" | "LOOP_START" => loops[0] = value(),

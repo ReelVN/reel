@@ -17,7 +17,7 @@ fn project_root(path: &Path) -> io::Result<Option<PathBuf>> {
     Ok(crate::project::find(root)?.map(|project| project.root))
 }
 
-/// Prepare a compiled source session, including cached desktop effect shaders.
+/// Prepare a compiled source session with temporary desktop effect shaders.
 /// The material preview target remains independent of the executing backend.
 pub fn prepare_story_assets(
     project_root: &Path,
@@ -26,22 +26,17 @@ pub fn prepare_story_assets(
     effects: &reel_engine::aside::source::EffectProducts,
 ) -> io::Result<FileAssets> {
     let root = explicit.unwrap_or_else(|| project_root.join("resources"));
-    let mut files = crate::resource_conversion::prepare_preview(project_root, &root, target)?.files;
+    let effects = crate::prepare_effects::prepare(
+        project_root,
+        effects,
+        crate::prepare_effects::Target::Desktop,
+    )?;
+    let mut files =
+        crate::resource_conversion::prepare_preview(project_root, &root, target, effects)?;
     if let Ok(source) = root.canonicalize() {
-        files.retain(|_, file| !file.starts_with(&source));
+        files.files.retain(|_, file| !file.starts_with(&source));
     }
     let directory = target.clone().directory(root);
-    if !effects.is_empty() {
-        crate::prepare_effects::merge(
-            &mut files,
-            crate::prepare_effects::prepare(
-                project_root,
-                effects,
-                crate::prepare_effects::Target::Desktop,
-            )?,
-            Some(&directory),
-        )?;
-    }
     Ok(FileAssets {
         options: AssetOptions::default(),
         source: FileSource::Directory {
@@ -75,17 +70,26 @@ pub fn load(
     let project_resources = project.as_ref().map(|root| root.join("resources"));
     let mut loaded = reel_player::distribution::load(path, project_resources.as_deref())
         .map_err(|error| error.to_string())?;
+    let editable = assets.is_some()
+        || !matches!(
+            loaded.package.distribution().and_then(|d| d.loose.as_ref()),
+            Some(reel_package::distribution::LooseResources::Directory(_))
+        );
     loaded.loose = assets.or(loaded.loose);
-    let resource_files = if let Some(resources) = &loaded.loose {
+    let resource_files = if let Some(resources) = loaded.loose.as_ref().filter(|_| editable) {
         let root = project.as_deref().unwrap_or_else(|| {
             path.parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or(Path::new("."))
         });
-        let selection =
-            crate::resource_conversion::prepare_preview(root, resources, &resource_target)
-                .map_err(|e| e.to_string())?;
-        (selection.report.converted + selection.report.reused > 0).then_some(selection.files)
+        let selection = crate::resource_conversion::prepare_preview(
+            root,
+            resources,
+            &resource_target,
+            Default::default(),
+        )
+        .map_err(|e| e.to_string())?;
+        selection.temporary.is_some().then_some(selection)
     } else {
         None
     };

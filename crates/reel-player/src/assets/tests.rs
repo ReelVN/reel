@@ -141,7 +141,7 @@ fn image_service(options: AssetOptions, threads: usize) -> Assets {
     Assets::open(options, threads, |limits, wake, _, _| {
         Ok::<_, std::convert::Infallible>(Box::new(DirectoryIo::new(
             directory,
-            BTreeMap::new(),
+            Default::default(),
             limits,
             wake,
         )))

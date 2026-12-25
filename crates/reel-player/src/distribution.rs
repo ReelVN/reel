@@ -1,7 +1,7 @@
 //! Runtime ASB loading and relocatable resource resolution, shared by platform hosts.
 //! Author project discovery and source compilation belong to the CLI.
 use crate::{
-    assets::{ArchiveOverlay, Archives, AssetOptions, Assets, file::File},
+    assets::{ArchiveOverlay, Archives, AssetOptions, Assets, SelectedFiles, file::File},
     player::PlayerOptions,
 };
 use aside_vm::bytecode::{self as bc, TextPool};
@@ -119,7 +119,7 @@ pub enum FileSource {
         /// Source directory with its selected target variant.
         directory: ResourceDirectory,
         /// Logical paths supplied by the authoring tools. May be empty.
-        prepared: BTreeMap<String, PathBuf>,
+        prepared: SelectedFiles,
     },
     /// An optional directory or file selection first, then the packaged entries.
     Archives {
@@ -170,7 +170,7 @@ impl LoadedDistribution {
     pub fn into_file_story(
         self,
         target: ResourceTarget,
-        prepared: Option<BTreeMap<String, PathBuf>>,
+        prepared: Option<SelectedFiles>,
     ) -> Result<FileStory, reel_package::Error> {
         let overlay = match (prepared, self.loose) {
             (Some(files), _) => ArchiveOverlay::Prepared(files),

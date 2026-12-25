@@ -16,7 +16,7 @@ pub use stream::{AssetStream, StreamControl};
 pub(crate) mod tests;
 
 use hashbrown::HashMap;
-pub use io::{ArchiveOverlay, Archives, DirectoryIo, PackIo};
+pub use io::{ArchiveOverlay, Archives, DirectoryIo, PackIo, SelectedFiles};
 use reel_core::{
     budget::{BudgetPool, Domain, OwnedBytes, QueueLimits},
     identity::{AssetKey, AssetSource, IoId, ResourceVersion, Scope, WorkId},
@@ -262,12 +262,12 @@ impl Assets {
     /// Open fixed loose resources for this run. File identities use source paths;
     /// preparation reads only requested data. Restart after changing assets.
     pub fn directory(options: AssetOptions, directory: ResourceDirectory) -> Self {
-        Self::directory_with_prepared(options, directory, BTreeMap::new())
+        Self::directory_with_prepared(options, directory, SelectedFiles::default())
     }
     pub(crate) fn directory_with_prepared(
         options: AssetOptions,
         directory: ResourceDirectory,
-        files: BTreeMap<String, PathBuf>,
+        files: SelectedFiles,
     ) -> Self {
         Self::with_io(options, |limits, wake, _, _| {
             Ok::<_, std::convert::Infallible>(Box::new(DirectoryIo::new(
@@ -279,7 +279,14 @@ impl Assets {
     /// Mount only the selected physical files, without a fallback directory.
     pub fn selected(options: AssetOptions, files: BTreeMap<String, PathBuf>) -> Self {
         Self::with_io(options, |limits, wake, _, _| {
-            Ok::<_, std::convert::Infallible>(Box::new(DirectoryIo::selected(files, limits, wake)))
+            Ok::<_, std::convert::Infallible>(Box::new(DirectoryIo::selected(
+                SelectedFiles {
+                    files,
+                    ..Default::default()
+                },
+                limits,
+                wake,
+            )))
         })
         .unwrap()
     }

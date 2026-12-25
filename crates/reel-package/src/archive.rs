@@ -69,6 +69,14 @@ pub struct Entry<'a> {
 }
 
 impl Entry<'_> {
+    /// Bytes to copy when relocating the stored representation without decoding.
+    pub fn encoded_bytes(&self) -> u64 {
+        self.stored_length
+            + match self.storage {
+                EntryStorage::Raw => 0,
+                EntryStorage::Blocks { .. } => blocks::directory_bytes(self.length).unwrap(),
+            }
+    }
     /// Serialize the fixed part of a record. The UTF-8 path follows immediately.
     fn index_record(&self) -> [u8; 72] {
         let mut record = [0; 72];
@@ -513,24 +521,106 @@ impl<W: Write + Seek> ArchiveWriter<W> {
             )
             .ok_or_else(|| invalid("archive exceeds format width"))
     }
-    /// Streams an unknown-length input as independent 64 KiB LZ4 blocks, retaining
-    /// individual blocks raw when compression does not shrink them. Entries with
-    /// no compressed blocks use contiguous raw storage and omit the directory.
-    /// The returned view borrows the writer's existing path key.
+    /// Store the two export digests before the next payload. Players only
+    /// address the payload itself and keep no per-entry conversion keys.
+    pub fn fingerprint(&mut self, key: &[u8; 64]) -> io::Result<()> {
+        self.payload_end = None;
+        self.output.write_all(key)
+    }
+
+    /// Transfer one encoded payload and its relative block directory verbatim.
+    pub fn copy_stored(
+        &mut self,
+        entry: Entry<'_>,
+        input: &mut (impl Read + Seek),
+    ) -> io::Result<()> {
+        self.append(entry.path, |out, offset, _| {
+            input.seek(SeekFrom::Start(entry.offset))?;
+            let bytes = entry.encoded_bytes();
+            if io::copy(&mut input.take(bytes), out)? != bytes {
+                return Err(invalid("truncated stored entry"));
+            }
+            let directory_offset = match entry.storage {
+                EntryStorage::Raw => 0,
+                EntryStorage::Blocks { .. } => offset + entry.stored_length,
+            };
+            Ok((
+                EntryData {
+                    offset,
+                    directory_offset,
+                    length: entry.length,
+                    version: entry.version,
+                },
+                offset + bytes,
+            ))
+        })
+        .map(drop)
+    }
+
+    /// Stream compressible input, keeping incompressible blocks raw.
     pub fn add(&mut self, path: &str, input: &mut impl Read) -> io::Result<Entry<'_>> {
-        self.add_impl(path, input, true)
+        self.append(path, |out, offset, scratch| {
+            let mut hash = blake3::Hasher::new();
+            let (length, storage, end) =
+                blocks::write(input, out, &mut hash, offset, true, scratch)?;
+            let directory_offset = match storage {
+                EntryStorage::Raw => 0,
+                EntryStorage::Blocks { directory_offset } => directory_offset,
+            };
+            Ok((
+                EntryData {
+                    offset,
+                    directory_offset,
+                    length,
+                    version: *hash.finalize().as_bytes(),
+                },
+                end,
+            ))
+        })
     }
-    /// Streams an entry verbatim, bypassing compression for content whose storage
-    /// encoding is already compressed. The logical content digest is unchanged.
-    /// The returned view borrows the writer's existing path key.
+
+    /// Write a contiguous payload without compression.
     pub fn add_raw(&mut self, path: &str, input: &mut impl Read) -> io::Result<Entry<'_>> {
-        self.add_impl(path, input, false)
+        self.stream(path, |out| io::copy(input, out).map(drop))
     }
-    fn add_impl(
+
+    /// Feed an encoder directly into the archive while hashing its output.
+    pub fn stream(
         &mut self,
         path: &str,
-        input: &mut impl Read,
-        compress: bool,
+        write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+    ) -> io::Result<Entry<'_>> {
+        self.append(path, |out, offset, _| {
+            struct Payload<'a>(&'a mut dyn Write, blake3::Hasher);
+            impl Write for Payload<'_> {
+                fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                    let n = self.0.write(bytes)?;
+                    self.1.update(&bytes[..n]);
+                    Ok(n)
+                }
+                fn flush(&mut self) -> io::Result<()> {
+                    self.0.flush()
+                }
+            }
+            let mut payload = Payload(out, blake3::Hasher::new());
+            write(&mut payload)?;
+            let length = payload.1.count();
+            Ok((
+                EntryData {
+                    offset,
+                    directory_offset: 0,
+                    length,
+                    version: *payload.1.finalize().as_bytes(),
+                },
+                offset + length,
+            ))
+        })
+    }
+
+    fn append(
+        &mut self,
+        path: &str,
+        write: impl FnOnce(&mut W, u64, &mut blocks::WriteScratch) -> io::Result<(EntryData, u64)>,
     ) -> io::Result<Entry<'_>> {
         validate_path(path)?;
         u32::try_from(path.len()).map_err(|_| invalid("archive path exceeds format width"))?;
@@ -538,27 +628,9 @@ impl<W: Write + Seek> ArchiveWriter<W> {
             return Err(invalid(format!("duplicate archive path: {path}")));
         }
         let offset = self.write_offset()?;
-        // A failed write can advance the stream without completing this entry.
         self.payload_end = None;
-        let mut hash = blake3::Hasher::new();
-        let (length, storage, end) = blocks::write(
-            input,
-            &mut self.output,
-            &mut hash,
-            offset,
-            compress,
-            &mut self.scratch,
-        )?;
+        let (entry, end) = write(&mut self.output, offset, &mut self.scratch)?;
         self.payload_end = Some(end);
-        let entry = EntryData {
-            offset,
-            length,
-            version: *hash.finalize().as_bytes(),
-            directory_offset: match storage {
-                EntryStorage::Raw => 0,
-                EntryStorage::Blocks { directory_offset } => directory_offset,
-            },
-        };
         self.index_bytes += ENTRY_FIXED_LEN + path.len() as u64;
         self.entries.insert(path.into(), entry);
         let (path, entry) = self.entries.get_key_value(path).unwrap();

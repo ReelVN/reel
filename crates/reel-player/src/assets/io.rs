@@ -107,6 +107,16 @@ impl Reading {
         Ok(end == length)
     }
 }
+/// A resource selection and the temporary products that live until its worker retires.
+#[derive(Debug, Default)]
+pub struct SelectedFiles {
+    /// Logical names mapped to physical files.
+    pub files: BTreeMap<String, PathBuf>,
+    /// A source preview owns its temporary conversions. Packaged games have none.
+    #[cfg(not(target_os = "vita"))]
+    pub temporary: Option<tempfile::TempDir>,
+}
+
 /// Loose or individually selected files, with a bounded cache of open descriptors.
 pub struct DirectoryIo(FileIo);
 /// Indexed archives, mounted in declaration order (last matching entry wins).
@@ -124,7 +134,7 @@ impl DirectoryIo {
     /// Prepared files take precedence over the target-specific directory and its base.
     pub fn new(
         directory: ResourceDirectory,
-        prepared: BTreeMap<String, PathBuf>,
+        prepared: SelectedFiles,
         limits: QueueLimits,
         wake: WakeSignal,
     ) -> Self {
@@ -133,11 +143,7 @@ impl DirectoryIo {
     }
     /// Reads logical resources from selected physical files, retaining ordinary
     /// range IO, content identity and bounded descriptor caching.
-    pub fn selected(
-        files: BTreeMap<String, PathBuf>,
-        limits: QueueLimits,
-        wake: WakeSignal,
-    ) -> Self {
+    pub fn selected(files: SelectedFiles, limits: QueueLimits, wake: WakeSignal) -> Self {
         Self(FileIo::new(
             Files::Directory(directory::Files::selected(
                 files,
@@ -156,7 +162,7 @@ pub enum ArchiveOverlay {
     /// Search the selected directory and its target overlays first.
     Loose(ResourceDirectory),
     /// Search only these prepared files before the archives.
-    Prepared(BTreeMap<String, PathBuf>),
+    Prepared(SelectedFiles),
 }
 
 impl PackIo {
@@ -175,9 +181,11 @@ impl PackIo {
         let capacity = limits.max_requests as usize;
         let overlay = match overlay {
             ArchiveOverlay::None => None,
-            ArchiveOverlay::Loose(directory) => {
-                Some(directory::Files::new(directory, BTreeMap::new(), capacity))
-            }
+            ArchiveOverlay::Loose(directory) => Some(directory::Files::new(
+                directory,
+                SelectedFiles::default(),
+                capacity,
+            )),
             ArchiveOverlay::Prepared(files) => Some(directory::Files::selected(files, capacity)),
         };
         let files = pack::Files::open(archives, overlay, temporary, metadata)?;

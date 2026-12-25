@@ -238,7 +238,7 @@ fn stage_assets(
     }
     let assets = root.join("assets/reel");
     fs::create_dir(root.join("assets"))?;
-    if !delivery.external(base, bytes)? {
+    if !delivery.external(base, bytes)? || resources.is_empty() {
         fs::rename(data, assets)?;
         return Ok(None);
     }
@@ -536,6 +536,29 @@ title = '?Time & "Rain" <雪>'"#,
                 .external(APK_PAYLOAD_BYTES + 1, 0)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn no_external_picker_without_resource_volumes() {
+        let work = tempfile::tempdir().unwrap();
+        let data = work.path().join("game");
+        fs::create_dir(&data).unwrap();
+        for name in ["game.asb", "game.rtp"] {
+            fs::write(data.join(name), b"file").unwrap();
+        }
+        assert_eq!(
+            stage_assets(
+                Delivery::External,
+                &data,
+                work.path(),
+                work.path(),
+                &[],
+                &[]
+            )
+            .unwrap(),
+            None
+        );
+        assert!(work.path().join("assets/reel/game.asb").exists());
     }
 
     #[test]

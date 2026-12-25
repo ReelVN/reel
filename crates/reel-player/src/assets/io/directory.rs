@@ -7,12 +7,7 @@ use reel_core::{
     profile::{Phase, Scope},
 };
 use reel_package::resource_target::ResourceDirectory;
-use std::{
-    borrow::Cow,
-    collections::BTreeMap,
-    num::NonZeroUsize,
-    path::{Path, PathBuf},
-};
+use std::{borrow::Cow, num::NonZeroUsize, path::Path};
 
 pub(super) struct OpenFile {
     pub file: File,
@@ -21,15 +16,15 @@ pub(super) struct OpenFile {
 }
 
 pub(super) struct Files {
-    source: Source,
     open: lru::LruCache<String, OpenFile>,
+    source: Source,
 }
 enum Source {
     Directory {
         directory: ResourceDirectory,
-        prepared: BTreeMap<String, PathBuf>,
+        prepared: super::SelectedFiles,
     },
-    Selected(BTreeMap<String, PathBuf>),
+    Selected(super::SelectedFiles),
 }
 impl Source {
     fn resolve(&self, logical: &str) -> Result<Cow<'_, Path>, IoError> {
@@ -37,11 +32,12 @@ impl Source {
             Self::Directory {
                 directory,
                 prepared,
-            } => match prepared.get(logical) {
+            } => match prepared.files.get(logical) {
                 Some(path) => Ok(Cow::Borrowed(path)),
                 None => directory.resolve(logical).map(Cow::Owned).map_err(io_error),
             },
             Self::Selected(files) => files
+                .files
                 .get(logical)
                 .map(|path| Cow::Borrowed(path.as_path()))
                 .ok_or_else(|| IoError {
@@ -54,7 +50,7 @@ impl Source {
 impl Files {
     pub(super) fn new(
         directory: ResourceDirectory,
-        prepared: BTreeMap<String, PathBuf>,
+        prepared: super::SelectedFiles,
         capacity: usize,
     ) -> Self {
         Self::from_source(
@@ -65,7 +61,7 @@ impl Files {
             capacity,
         )
     }
-    pub(super) fn selected(files: BTreeMap<String, PathBuf>, capacity: usize) -> Self {
+    pub(super) fn selected(files: super::SelectedFiles, capacity: usize) -> Self {
         Self::from_source(Source::Selected(files), capacity)
     }
     fn from_source(source: Source, capacity: usize) -> Self {
@@ -133,7 +129,7 @@ mod tests {
             .unwrap();
         let mount = |name| {
             let target = ResourceTarget::parse(name).unwrap();
-            Files::new(target.directory(root.to_owned()), BTreeMap::new(), 1)
+            Files::new(target.directory(root.to_owned()), Default::default(), 1)
         };
         let mut files = mount("vita");
         let source = |key: &str| AssetSource {

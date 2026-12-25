@@ -3,7 +3,6 @@ use super::invalid;
 use image::{DynamicImage, ImageDecoder, ImageReader, RgbaImage, codecs::webp::WebPEncoder, imageops};
 use reel_core::texture::ImageLayout;
 use std::{
-    fs::File,
     io::{self, BufWriter, Write},
     path::Path,
 };
@@ -20,7 +19,7 @@ pub(crate) fn matches(path: &Path) -> bool {
 
 pub(super) fn prepare(
     source: &Path,
-    output: &Path,
+    output: &mut dyn Write,
     memory_bytes: u64,
     mut scale: f64,
     max_size: Option<[u32; 2]>,
@@ -81,7 +80,7 @@ pub(super) fn prepare(
             pixels = imageops::crop_imm(&pixels, x, y, w, h).to_image();
         }
     }
-    let mut out = BufWriter::new(File::create(output)?);
+    let mut out = BufWriter::new(Count(output, 0));
     out.write_all(
         &layout
             .prefix()
@@ -97,7 +96,7 @@ pub(super) fn prepare(
         .map_err(invalid)?;
     out.flush()?;
     if vita {
-        let bytes = out.get_ref().metadata()?.len();
+        let bytes = out.get_ref().1;
         let temporary = reel_player::assets::webp_workspace(layout.storage_size, bytes);
         if temporary > reel_player::assets::VITA_DECODE_BYTES {
             return Err(invalid(format!(
@@ -106,6 +105,18 @@ pub(super) fn prepare(
         }
     }
     Ok(workspace as u64)
+}
+
+struct Count<'a>(&'a mut dyn Write, u64);
+impl Write for Count<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let n = self.0.write(bytes)?;
+        self.1 += n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
 }
 
 // Filter premultiplied linear light so RGB hidden under transparency cannot bleed.
