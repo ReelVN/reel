@@ -366,11 +366,7 @@ impl GroupEffects for Context<'_> {
             mesh.indexed_triangles(geometry.vertices(), geometry.indices().iter().copied())?;
             index_count = geometry.indices().len() as u32;
             let batch = crate::common::draw_batch::Batch::new(mesh, ())?;
-            let storage = self
-                .geometry_cache
-                .upload_batch(self.gpu, &batch, &mut self.encoder)?;
-            self.geometry.push(storage);
-            Some(&self.geometry.last().unwrap().storage)
+            Some(self.uniforms.mesh(&batch)?)
         } else {
             None
         };
@@ -388,8 +384,7 @@ impl GroupEffects for Context<'_> {
         uniform.bind(&mut pass, &bindings);
         scissor.apply(&mut pass);
         if let Some(mesh) = mesh {
-            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint16);
+            mesh.bind(&mut pass);
             pass.draw_indexed(0..index_count, 0, 0..1);
         } else {
             pass.draw(0..3, 0..1);

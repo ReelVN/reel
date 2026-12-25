@@ -41,7 +41,6 @@ pub struct Prepared {
     feedback_pending: Vec<crate::common::feedback::Pending<super::targets::Target>>,
     effect_pins: Vec<super::targets::Target>,
     uniforms: super::uniform::Pages,
-    geometry: Vec<super::geometry::Storage>,
     generation: super::DeviceGeneration,
     owner: Arc<()>,
 }
@@ -67,7 +66,6 @@ pub(super) struct Inflight {
     _effect_pins: Vec<super::targets::Target>,
     uniforms: super::uniform::Pages,
     _owner: Arc<()>,
-    geometry: Vec<super::geometry::Storage>,
 }
 impl Inflight {
     // Check all remaps before publishing any completions. A finished flight may
@@ -78,11 +76,7 @@ impl Inflight {
             .as_ref()
             .is_some_and(|done| done.load(Ordering::Acquire))
         {
-            let mut mapped = true;
-            for slot in &self.geometry {
-                mapped &= slot.storage.ready()?;
-            }
-            if mapped {
+            if self.uniforms.mapped()? {
                 self.pending_fence = None;
             }
         }
@@ -231,7 +225,7 @@ impl Renderer {
             cached_images,
             retired_images,
             retired_image_readers,
-            cached_geometry: self.geometry.bytes(),
+            cached_geometry: self.geometry.bytes() + self.uniforms.bytes(),
             shared: Some(self.budgets.usage()),
         }
     }
@@ -294,8 +288,6 @@ impl Renderer {
                 if limit == 0 || pending.flight.pending_fence.is_some() {
                     return true;
                 }
-                self.geometry.recycle(&mut pending.flight.geometry);
-                self.uniforms.recycle(&mut pending.flight.uniforms);
                 resources_available = true;
                 limit -= 1;
                 false
@@ -320,8 +312,6 @@ impl Renderer {
                 resources_available = true;
             }
             self.images.discard_uploaded_pixels(&submission.images);
-            self.geometry.recycle(&mut submission.geometry);
-            self.uniforms.recycle(&mut submission.uniforms);
             limit -= 1;
             false
         });
@@ -807,7 +797,6 @@ impl Renderer {
                 paint_batch: None,
                 instance_batch: None,
                 geometry_cache,
-                geometry: Vec::new(),
             };
             let transform = Affine::scale_non_uniform(
                 f64::from(size[0]) / frame.info().logical_size[0],
@@ -889,12 +878,11 @@ impl Renderer {
                 feedback_pending: ctx.feedback_pending,
                 effect_pins,
                 uniforms: ctx.uniforms.pages,
-                geometry: ctx.geometry,
                 generation: self.gpu.generation,
                 owner,
             };
             if let Some(token) = retained {
-                let flight = self.submit_flight(prepared, false);
+                let flight = self.submit_flight(prepared, false)?;
                 target_cache.publish(size, quality, &flight.targets);
                 if let Some(coverage) = self.gpu.coverage_quality(quality) {
                     coverage_target_cache.publish(size, coverage, &flight.targets);
@@ -924,16 +912,13 @@ impl Renderer {
         Ok(())
     }
     // Encoded work stays alive until the fence, even if presentation fails.
-    fn submit_flight(&self, mut prepared: Prepared, live: bool) -> Inflight {
-        for page in &prepared.uniforms {
-            page.upload(&self.gpu);
-        }
+    fn submit_flight(&self, mut prepared: Prepared, live: bool) -> Result<Inflight, GpuError> {
         if live {
             for frame in &mut prepared.frames {
                 frame.retain_feedback();
             }
         }
-        self.gpu.submit(prepared.encoder);
+        prepared.uniforms.submit(&self.gpu, prepared.encoder)?;
         self.effect_results.submitted();
         for pending in prepared.effect_pending {
             self.effect_results.publish(pending);
@@ -944,7 +929,7 @@ impl Renderer {
         self.gpu
             .queue
             .on_submitted_work_done(move || signal.store(true, Ordering::Release));
-        Inflight {
+        Ok(Inflight {
             present_id: None,
             _capture: prepared.capture,
             pending_fence: Some(pending_fence),
@@ -958,8 +943,7 @@ impl Renderer {
             _effect_pins: prepared.effect_pins,
             uniforms: prepared.uniforms,
             _owner: prepared.owner,
-            geometry: prepared.geometry,
-        }
+        })
     }
 
     pub fn submit(&mut self, prepared: Prepared) -> Result<u64, GpuError> {
@@ -981,7 +965,7 @@ impl Renderer {
             (prepared.cache_targets, prepared.size, prepared.quality);
         let surface = prepared.frames[0].surface_epoch();
         let feedback = std::mem::take(&mut prepared.feedback_pending);
-        let flight = self.submit_flight(prepared, cache_targets);
+        let flight = self.submit_flight(prepared, cache_targets)?;
         self.inflight.push(flight);
         self.gpu.check()?;
         self.images.submitted();

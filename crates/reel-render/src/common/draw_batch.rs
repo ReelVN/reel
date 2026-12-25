@@ -1,65 +1,43 @@
-//! Ordered immutable geometry segments retain the existing adjacent batching.
-use super::{
-    GpuError,
-    mesh::{Mesh, RectClip},
-    recording_cache::Reference,
-};
-#[cfg(test)]
-use std::ops::Deref;
+//! Draw order and index width are shared by the native and WebGPU uploads.
+use super::{GpuError, mesh::Mesh, recording_cache::Reference};
+use smallvec::SmallVec;
 use std::ops::Range;
 pub(crate) const MAX_BYTES: usize = 256 * 1024;
 
-mod packing;
-#[cfg(feature = "gxm")]
-pub(crate) use packing::Packed;
-pub(crate) use packing::View;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Format {
+    U16,
+    U32,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Capacity {
+    pub vertices: u64,
+    pub indices: u64,
+    pub index_format: Format,
+}
+impl Capacity {
+    pub fn bytes(self) -> u64 {
+        self.vertices + self.indices
+    }
+}
 
 pub(crate) struct Entry<T> {
     pub range: Range<u32>,
     pub state: T,
 }
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct SegmentKey {
-    pub identity: Option<u64>,
-    pub clip: Option<RectClip>,
-    pub vertices: usize,
-    pub indices: usize,
-}
-pub(crate) struct Segment {
-    pub mesh: Reference,
-    pub key: SegmentKey,
-}
 pub(crate) struct Batch<T> {
-    pub entries: Vec<Entry<T>>,
-    pub segments: Vec<Segment>,
+    pub entries: SmallVec<[Entry<T>; 2]>,
+    segments: SmallVec<[Reference; 4]>,
     vertices: usize,
     indices: usize,
     bytes: usize,
-}
-// This temporary upload view stays on the stack; boxing adds an allocation to
-// every cold batch and does not reduce any retained collection.
-#[allow(clippy::large_enum_variant)]
-#[cfg(test)]
-pub(crate) enum Materialized<'a> {
-    Borrowed(&'a Mesh),
-    Owned(Mesh),
-}
-#[cfg(test)]
-impl Deref for Materialized<'_> {
-    type Target = Mesh;
-    fn deref(&self) -> &Mesh {
-        match self {
-            Self::Borrowed(mesh) => mesh,
-            Self::Owned(mesh) => mesh,
-        }
-    }
 }
 impl<T> Batch<T> {
     pub fn new(mesh: impl Into<Reference>, state: T) -> Result<Self, GpuError> {
         let mesh = mesh.into();
         let mut batch = Self {
-            entries: Vec::new(),
-            segments: Vec::new(),
+            entries: SmallVec::new(),
+            segments: SmallVec::new(),
             vertices: 0,
             indices: 0,
             bytes: 0,
@@ -85,14 +63,8 @@ impl<T> Batch<T> {
             .checked_add(mesh.vertices.len())
             .filter(|&n| n <= u32::MAX as usize)
             .ok_or(GpuError::InvalidSize)?;
-        let key = SegmentKey {
-            identity: mesh.identity,
-            clip: mesh.clip_identity,
-            vertices: mesh.vertices.len(),
-            indices: mesh.indices.len(),
-        };
         self.bytes += mesh.bytes();
-        self.segments.push(Segment { mesh, key });
+        self.segments.push(mesh);
         let range = self.indices as u32..end as u32;
         self.vertices = vertices;
         self.indices = end;
@@ -103,7 +75,6 @@ impl<T> Batch<T> {
         T: PartialEq,
     {
         let merge = self.entries.last().is_some_and(|last| last.state == state);
-        if !merge {}
         let range = self.append(mesh.into())?;
         if merge {
             self.entries.last_mut().unwrap().range.end = range.end;
@@ -112,278 +83,90 @@ impl<T> Batch<T> {
         }
         Ok(())
     }
-    #[cfg(test)]
-    pub fn materialize(&self) -> Result<Materialized<'_>, GpuError> {
-        self.materialize_range(0..self.segments.len())
-    }
-    #[cfg(test)]
-    pub fn materialize_range(&self, range: Range<usize>) -> Result<Materialized<'_>, GpuError> {
-        if range.len() == 1 {
-            return Ok(Materialized::Borrowed(&self.segments[range.start].mesh));
+
+    /// Write contiguous vertices and rebased indices into the frame upload.
+    pub fn pack(&self, bytes: &mut [u8]) {
+        let size = self.capacity();
+        let (mut vertices, indices) = bytes.split_at_mut(size.vertices as usize);
+        let mut base = 0;
+        let mut offset = 0;
+        for mesh in &self.segments {
+            let data = bytemuck::cast_slice(&mesh.vertices);
+            let (output, rest) = vertices.split_at_mut(data.len());
+            output.copy_from_slice(data);
+            vertices = rest;
+            for index in mesh.indices.iter().map(|index| base + *index) {
+                match size.index_format {
+                    Format::U16 => {
+                        indices[offset..offset + 2].copy_from_slice(&(index as u16).to_le_bytes());
+                        offset += 2;
+                    }
+                    Format::U32 => {
+                        indices[offset..offset + 4].copy_from_slice(&index.to_le_bytes());
+                        offset += 4;
+                    }
+                }
+            }
+            base += mesh.vertices.len() as u32;
         }
-        let mut mesh = Mesh::new();
-        for segment in &self.segments[range] {
-            mesh.append(&segment.mesh)?;
-        }
-        Ok(Materialized::Owned(mesh))
+        indices[offset..].fill(0);
     }
-    pub fn view(&self, range: UploadRange) -> View<'_> {
-        View::new(
-            &self.segments[range.segments],
-            range.vertices.start,
-            self.capacity().index_format,
-        )
-    }
-    #[cfg(any(feature = "gxm", test))]
-    pub fn full_view(&self) -> View<'_> {
-        View::new(&self.segments, 0, self.capacity().index_format)
-    }
-    pub fn capacity(&self) -> super::geometry::Capacity {
+
+    pub fn capacity(&self) -> Capacity {
         let narrow = self.vertices <= usize::from(u16::MAX) + 1;
-        super::geometry::Capacity {
+        Capacity {
             vertices: (self.vertices * size_of::<super::mesh::Vertex>()) as u64,
             indices: if narrow {
                 (self.indices.div_ceil(2) * 4) as u64
             } else {
                 (self.indices * 4) as u64
             },
-            index_format: if narrow {
-                super::indices::Format::U16
-            } else {
-                super::indices::Format::U32
-            },
+            index_format: if narrow { Format::U16 } else { Format::U32 },
         }
     }
 }
 
-/// Completed native buffers retain only segment identities and extents. The
-/// identities refer to immutable CPU meshes, so no source or atlas owner escapes.
-pub(crate) struct Layout {
-    keys: Vec<SegmentKey>,
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct UploadRange {
-    pub segments: Range<usize>,
-    pub vertices: Range<usize>,
-    pub indices: Range<usize>,
-}
-impl<T> Batch<T> {
-    /// Adjacent dirty segments become one transfer range. A missing or
-    /// incompatible layout makes the whole batch a single dirty range.
-    pub fn upload_ranges<'a>(
-        &'a self,
-        previous: Option<&'a Layout>,
-    ) -> impl Iterator<Item = UploadRange> + Clone + 'a {
-        let previous = previous.filter(|layout| layout.compatible(self));
-        let unchanged = move |index: usize| {
-            previous.is_some_and(|layout| layout.matches(index, self.segments[index].key))
-        };
-        let (mut next, mut vertex, mut index) = (0, 0, 0);
-        std::iter::from_fn(move || {
-            while next < self.segments.len() {
-                let segment = &self.segments[next];
-                if unchanged(next) {
-                    vertex += segment.key.vertices;
-                    index += segment.key.indices;
-                    next += 1;
-                    continue;
-                }
-                let (start, first_vertex, first_index) = (next, vertex, index);
-                while next < self.segments.len() && !unchanged(next) {
-                    vertex += self.segments[next].key.vertices;
-                    index += self.segments[next].key.indices;
-                    next += 1;
-                }
-                return Some(UploadRange {
-                    segments: start..next,
-                    vertices: first_vertex..vertex,
-                    indices: first_index..index,
-                });
-            }
-            None
-        })
-    }
-}
-
-impl Layout {
-    pub fn bytes(&self) -> u64 {
-        (self.keys.capacity() * size_of::<SegmentKey>()) as u64
-    }
-    pub fn compatible<T>(&self, batch: &Batch<T>) -> bool {
-        self.keys.len() == batch.segments.len()
-            && self.keys.iter().zip(&batch.segments).all(|(old, next)| {
-                old.vertices == next.key.vertices && old.indices == next.key.indices
-            })
-    }
-    pub fn matches(&self, index: usize, key: SegmentKey) -> bool {
-        key.identity.is_some() && self.keys.get(index) == Some(&key)
-    }
-    pub fn score<T>(&self, batch: &Batch<T>) -> usize {
-        if !self.compatible(batch) {
-            return 0;
-        }
-        batch
-            .segments
-            .iter()
-            .enumerate()
-            .filter(|(i, s)| self.matches(*i, s.key))
-            .map(|(_, s)| s.mesh.bytes())
-            .sum()
-    }
-    pub fn record<T>(layout: &mut Option<Self>, batch: &Batch<T>) {
-        let keys = &mut layout.get_or_insert_with(|| Self { keys: Vec::new() }).keys;
-        keys.clear();
-        keys.extend(batch.segments.iter().map(|segment| segment.key));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
+#[test]
+fn packing_rebases_adjacent_meshes_at_the_u16_boundary() {
     use reel_ui::kurbo::Rect;
-
-    #[test]
-    fn large_mesh_keeps_u32_indices_and_is_a_flush_boundary() {
-        let mut mesh = Mesh::new();
-        for _ in 0..16_385 {
-            mesh.quad(Rect::new(0., 0., 1., 1.), Rect::ZERO).unwrap();
-        }
-        let vertex_storage = mesh.vertices.as_ptr();
-        let index_storage = mesh.indices.as_ptr();
-        let batch = Batch::new(mesh, ()).unwrap();
-        assert_eq!(
-            batch.materialize().unwrap().vertices.as_ptr(),
-            vertex_storage
-        );
-        assert_eq!(batch.materialize().unwrap().indices.as_ptr(), index_storage);
-        assert!(batch.full(&Mesh::new()));
-        assert!(
-            batch
-                .materialize()
-                .unwrap()
-                .indices
-                .iter()
-                .copied()
-                .max()
-                .unwrap()
-                > u32::from(u16::MAX)
-        );
-    }
-
-    #[test]
-    fn changed_ranges_coalesce_without_changing_adjacent_draw_batches() {
-        let make = |ids: [u64; 5]| {
-            let mut batch = None;
-            for id in ids {
-                let mut mesh = Mesh::new();
-                mesh.quad(Rect::new(0., 0., 1., 1.), Rect::ZERO).unwrap();
-                mesh.indices.truncate(3);
-                mesh.identity = Some(id);
-                if let Some(batch) = &mut batch {
-                    Batch::push(batch, mesh, 1).unwrap();
-                } else {
-                    batch = Some(Batch::new(mesh, 1).unwrap());
-                }
-            }
-            batch.unwrap()
-        };
-        let initial = make([1, 2, 3, 4, 5]);
-        let mut layout = None;
-        Layout::record(&mut layout, &initial);
-        let layout = layout.unwrap();
-        assert_eq!(initial.upload_ranges(Some(&layout)).count(), 0);
-        let changed = make([1, 6, 7, 4, 8]);
-        assert_eq!(changed.entries.len(), 1);
-        assert_eq!(changed.entries[0].range, 0..15);
-        assert!(layout.compatible(&changed));
-        assert_eq!(
-            changed.upload_ranges(Some(&layout)).collect::<Vec<_>>(),
-            vec![
-                UploadRange {
-                    segments: 1..3,
-                    vertices: 4..12,
-                    indices: 3..9
-                },
-                UploadRange {
-                    segments: 4..5,
-                    vertices: 16..20,
-                    indices: 12..15
-                },
-            ]
-        );
-        let middle = changed.materialize_range(1..3).unwrap();
-        assert_eq!(middle.indices, [0, 1, 2, 4, 5, 6]);
-        let packed = changed
-            .view(changed.upload_ranges(Some(&layout)).next().unwrap())
-            .pack();
-        assert_eq!(
-            bytemuck::cast_slice::<u32, u16>(&packed.indices),
-            [4, 5, 6, 8, 9, 10]
-        );
-        assert_eq!(packed.format, super::super::indices::Format::U16);
-        let mut unknown = make([1, 2, 3, 4, 5]);
-        for segment in &mut unknown.segments {
-            segment.key.identity = None;
-        }
-        assert_eq!(
-            layout.score(&unknown),
-            0,
-            "a full upload is selected without retained segments"
-        );
-    }
-
-    #[test]
-    fn packed_upload_preserves_vertices_indices_and_alignment() {
-        use crate::common::{
-            indices::{Format, Upload},
-            mesh::Vertex,
-        };
-        for count in [1, 2, 65_536, 65_537] {
-            let mut mesh = Mesh::new();
-            mesh.vertices.resize(
-                count,
-                Vertex {
-                    position: [0.5, -0.5],
-                    uv: [0.2, 0.7],
-                    color: [0.1, 0.2, 0.3, 0.4],
-                    source_window: [0.2, 0.3, 0.6, 0.7],
-                },
+    for n in [65_536, 65_537] {
+        let mut first = Mesh::new();
+        first.quad(Rect::new(1., 1., 3., 3.), Rect::ZERO).unwrap();
+        first.vertices.resize(n - 4, first.vertices[0]);
+        first.indices = vec![0, 1, (n - 5) as u32];
+        let mut second = Mesh::new();
+        second.quad(Rect::new(4., 5., 6., 7.), Rect::ZERO).unwrap();
+        let last = second
+            .indices
+            .iter()
+            .map(|&i| i + (n - 4) as u32)
+            .collect::<Vec<_>>();
+        let mut batch = Batch::new(first, 1).unwrap();
+        assert!(batch.full(&second));
+        batch.push(second, 2).unwrap();
+        let capacity = batch.capacity();
+        let mut bytes = vec![255; capacity.bytes() as usize];
+        batch.pack(&mut bytes);
+        let packed = &bytes[capacity.vertices as usize..];
+        let mut expected = vec![0, 1, (n - 5) as u32];
+        expected.extend(last);
+        if n == 65_536 {
+            assert_eq!(capacity.index_format, Format::U16);
+            expected.push(0);
+            assert!(
+                packed
+                    .chunks_exact(2)
+                    .map(|b| u16::from_le_bytes(b.try_into().unwrap()) as u32)
+                    .eq(expected)
             );
-            mesh.indices.extend([count as u32 - 1, 0, count as u32 - 1]);
-            let mut batch = Batch::new(mesh, ()).unwrap();
-            for merged in [false, true] {
-                if merged {
-                    let mut mesh = Mesh::new();
-                    mesh.quad(Rect::new(3., 4., 5., 6.), Rect::ZERO).unwrap();
-                    batch.push(mesh, ()).unwrap();
-                }
-                let old = batch.materialize().unwrap();
-                let indices = Upload::new(&old, |_| Ok(())).unwrap();
-                let view = batch.full_view();
-                let packed = view.pack();
-                assert_eq!(
-                    bytemuck::cast_slice::<_, u8>(&packed.vertices),
-                    bytemuck::cast_slice::<_, u8>(&old.vertices)
-                );
-                assert_eq!(
-                    bytemuck::cast_slice::<_, u8>(&packed.indices),
-                    indices.bytes()
-                );
-                if !merged {
-                    assert_eq!(
-                        packed.vertices.as_ptr(),
-                        batch.segments[0].mesh.vertices.as_ptr()
-                    );
-                }
-                assert_eq!(
-                    packed.format,
-                    if old.vertices.len() > 65_536 {
-                        Format::U32
-                    } else {
-                        Format::U16
-                    }
-                );
-            }
+        } else {
+            assert_eq!(capacity.index_format, Format::U32);
+            assert!(
+                packed
+                    .chunks_exact(4)
+                    .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+                    .eq(expected)
+            );
         }
     }
 }

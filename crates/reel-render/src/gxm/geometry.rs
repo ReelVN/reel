@@ -1,13 +1,16 @@
 use super::{GpuError, native};
-use crate::common::geometry::{Allocation, Capacity, Pool};
-
+use crate::common::draw_batch::{Capacity, Format};
+use std::collections::VecDeque;
 pub(super) struct Buffers {
     pub vertices: native::VertexBuffer,
     pub indices: native::IndexBuffer,
     pub instances: Option<Box<native::VertexBuffer>>,
-    pub layout: Option<crate::common::draw_batch::Layout>,
 }
-pub(super) type Storage = Box<Allocation<Buffers>>;
+pub(super) struct Allocation {
+    capacity: Capacity,
+    pub storage: Buffers,
+}
+pub(super) type Storage = Box<Allocation>;
 #[path = "geometry_instances.rs"]
 mod instances;
 pub(super) use instances::{instance_attributes, upload as upload_instances, vertex_attributes};
@@ -18,76 +21,37 @@ type GlyphGeometry = crate::common::recording_cache::Cache<
         std::rc::Rc<super::draw::Glyph>,
     >,
 >;
-impl Buffers {
-    pub fn upload_segments<T>(
-        &mut self,
-        gpu: &super::ownership::Device,
-        capacity: Capacity,
-        batch: &crate::common::draw_batch::Batch<T>,
-    ) -> Result<bool, GpuError> {
-        let Some(layout) = self
-            .layout
-            .as_ref()
-            .filter(|layout| layout.score(batch) != 0)
-        else {
-            return Ok(false);
-        };
-        let narrow = capacity.index_format == crate::common::indices::Format::U16;
-        for range in batch.upload_ranges(Some(layout)) {
-            let packed = batch.view(range.clone()).pack();
-            gpu.update_vertex_range(
-                &mut self.vertices,
-                range.vertices.start,
-                bytemuck::cast_slice(&packed.vertices),
-            )?;
-            reel_core::profile::geometry_upload(
-                std::mem::size_of_val(packed.vertices.as_ref()) as u64
-            );
-            if narrow {
-                let values =
-                    &bytemuck::cast_slice::<u32, u16>(&packed.indices)[..range.indices.len()];
-                gpu.update_index_range_u16(&mut self.indices, range.indices.start, values)?;
-                reel_core::profile::geometry_upload(std::mem::size_of_val(values) as u64);
-            } else {
-                gpu.update_index_range(&mut self.indices, range.indices.start, &packed.indices)?;
-                reel_core::profile::geometry_upload(
-                    std::mem::size_of_val(packed.indices.as_slice()) as u64,
-                );
-            }
-        }
-        Ok(true)
-    }
-}
+
 #[derive(Default)]
 pub(super) struct Cache {
-    pool: Pool<Buffers>,
+    completed: VecDeque<Storage>,
+    scratch: Vec<u32>,
     pub shapes: crate::common::recording_cache::Shapes,
     pub glyphs: GlyphGeometry,
 }
 impl Cache {
-    pub fn take_batch<T>(
-        &mut self,
-        batch: &crate::common::draw_batch::Batch<T>,
-    ) -> Option<Storage> {
-        self.pool.take_eligible(
-            batch.capacity(),
-            |storage| storage.instances.is_none(),
-            |storage| {
-                storage
-                    .layout
-                    .as_ref()
-                    .map_or(0, |layout| layout.score(batch))
-            },
-        )
+    fn take(&mut self, capacity: Capacity, instanced: bool) -> Option<Storage> {
+        let i = self.completed.iter().position(|item| {
+            item.storage.instances.is_some() == instanced
+                && item.capacity.index_format == capacity.index_format
+                && item.capacity.vertices >= capacity.vertices
+                && item.capacity.indices >= capacity.indices
+        })?;
+        self.completed.remove(i)
     }
+    // Only the fence owner returns these native buffers.
     pub fn put(&mut self, storage: Storage) {
-        self.pool.put(storage);
+        if self.completed.len() == 64 {
+            self.completed.pop_front();
+        }
+        self.completed.push_back(storage);
     }
     pub fn bytes(&self) -> u64 {
-        self.pool.bytes()
-            + self.pool.additional_bytes(|storage| {
-                storage.layout.as_ref().map_or(0, |layout| layout.bytes())
-            })
+        self.completed
+            .iter()
+            .map(|s| s.capacity.bytes())
+            .sum::<u64>()
+            + (self.scratch.capacity() * 4) as u64
             + self.shapes.bytes()
             + self.glyphs.bytes()
     }
@@ -96,7 +60,8 @@ impl Cache {
         self.glyphs.begin_replay();
     }
     pub fn clear(&mut self) {
-        self.pool.clear();
+        self.completed.clear();
+        self.scratch = Vec::new();
         self.shapes.clear();
         self.glyphs.clear();
     }
@@ -107,65 +72,34 @@ pub(super) fn upload_batch<T>(
     batch: &crate::common::draw_batch::Batch<T>,
 ) -> Result<Storage, GpuError> {
     let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::GeometryUpload);
-    let mut storage = if let Some(mut storage) = cache.take_batch(batch) {
-        if !storage
-            .storage
-            .upload_segments(gpu, storage.capacity, batch)?
-        {
-            let packed = batch.full_view().pack();
-            gpu.update_vertices(
-                &mut storage.storage.vertices,
-                bytemuck::cast_slice(&packed.vertices),
-            )?;
-            reel_core::profile::geometry_upload(
-                std::mem::size_of_val(packed.vertices.as_ref()) as u64
-            );
-            match packed.format {
-                crate::common::indices::Format::U16 => gpu.update_indices_u16(
-                    &mut storage.storage.indices,
-                    bytemuck::cast_slice(&packed.indices),
-                )?,
-                crate::common::indices::Format::U32 => {
-                    gpu.update_indices(&mut storage.storage.indices, &packed.indices)?
-                }
+    let capacity = batch.capacity();
+    let reuse = cache.take(capacity, false);
+    cache.scratch.resize(capacity.bytes() as usize / 4, 0);
+    batch.pack(bytemuck::cast_slice_mut(&mut cache.scratch));
+    let (vertices, indices) = cache.scratch.split_at(capacity.vertices as usize / 4);
+    let vertices = bytemuck::cast_slice::<u32, f32>(vertices);
+    reel_core::profile::geometry_upload(capacity.bytes());
+    if let Some(mut slot) = reuse {
+        gpu.update_vertices(&mut slot.storage.vertices, vertices)?;
+        match capacity.index_format {
+            Format::U16 => {
+                gpu.update_indices_u16(&mut slot.storage.indices, bytemuck::cast_slice(indices))?
             }
-            reel_core::profile::geometry_upload(
-                std::mem::size_of_val(packed.indices.as_slice()) as u64
-            );
+            Format::U32 => gpu.update_indices(&mut slot.storage.indices, indices)?,
         }
-        storage
-    } else {
-        let packed = batch.full_view().pack();
-        create(gpu, batch.capacity(), &packed)?
+        return Ok(slot);
+    }
+    let vertices = gpu.vertex_buffer(vertices, 12, &super::programs::attributes())?;
+    let indices = match capacity.index_format {
+        Format::U16 => gpu.index_buffer_u16(bytemuck::cast_slice(indices))?,
+        Format::U32 => gpu.index_buffer(indices)?,
     };
-    crate::common::draw_batch::Layout::record(&mut storage.storage.layout, batch);
-    Ok(storage)
-}
-fn create(
-    gpu: &super::ownership::Device,
-    requested: Capacity,
-    packed: &crate::common::draw_batch::Packed<'_>,
-) -> Result<Storage, GpuError> {
-    let vertices = gpu.vertex_buffer(
-        bytemuck::cast_slice(&packed.vertices),
-        12,
-        &super::programs::attributes(),
-    )?;
-    reel_core::profile::geometry_upload(requested.vertices);
-    let indices = match packed.format {
-        crate::common::indices::Format::U16 => {
-            gpu.index_buffer_u16(bytemuck::cast_slice(&packed.indices))?
-        }
-        crate::common::indices::Format::U32 => gpu.index_buffer(&packed.indices)?,
-    };
-    reel_core::profile::geometry_upload(requested.indices);
     Ok(Box::new(Allocation {
-        capacity: requested,
+        capacity,
         storage: Buffers {
             vertices,
             indices,
             instances: None,
-            layout: None,
         },
     }))
 }

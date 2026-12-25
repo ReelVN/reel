@@ -8,10 +8,7 @@ use reel_ui::{
     peniko::Fill,
 };
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct ShapeDependency {
@@ -66,7 +63,7 @@ impl<P: Clone, G: Clone> Glyphs<P, G> {
         let Some(value) = capture else {
             return mesh.into();
         };
-        let shared = share(mesh);
+        let shared = Arc::new(mesh);
         value.segments.push((shared.clone(), page.clone()));
         shared.into()
     }
@@ -264,11 +261,6 @@ impl<D: PartialEq + Clone, T: StorageSize> Cache<D, T> {
             .sum()
     }
 }
-fn share(mut mesh: mesh::Mesh) -> Arc<mesh::Mesh> {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    mesh.identity = Some(NEXT.fetch_add(1, Ordering::Relaxed));
-    Arc::new(mesh)
-}
 impl StorageSize for Arc<mesh::Mesh> {
     fn bytes(&self) -> u64 {
         self.as_ref().bytes() as u64
@@ -418,7 +410,7 @@ impl Shapes {
             origin.at,
         )?;
         if cache_projection {
-            let cached = share(mesh);
+            let cached = Arc::new(mesh);
             self.projected
                 .insert(frame, origin, dependency, cached.clone());
             return Ok(cached.into());

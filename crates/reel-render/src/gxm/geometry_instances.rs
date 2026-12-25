@@ -25,13 +25,9 @@ pub(in crate::gxm) fn upload(
     let requested = Capacity {
         vertices: (size_of::<Template>() + size_of_val(batch.instances.as_slice())) as u64,
         indices: size_of_val(&INDICES) as u64,
-        index_format: crate::common::indices::Format::U16,
+        index_format: Format::U16,
     };
-    if let Some(mut storage) =
-        cache
-            .pool
-            .take_eligible(requested, |storage| storage.instances.is_some(), |_| 0)
-    {
+    if let Some(mut storage) = cache.take(requested, true) {
         gpu.update_vertices(
             &mut storage.storage.vertices,
             bytemuck::cast_slice(&batch.template.vertices),
@@ -61,7 +57,6 @@ pub(in crate::gxm) fn upload(
             vertices,
             indices,
             instances: Some(instances),
-            layout: None,
         },
     }))
 }

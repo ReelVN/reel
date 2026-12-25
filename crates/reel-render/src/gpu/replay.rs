@@ -62,7 +62,6 @@ pub(super) struct Context<'a> {
     pub(super) instance_batch: Option<super::draw::InstanceBatch>,
     pub(super) paint_batch: Option<super::draw::PaintBatch>,
     pub(super) geometry_cache: &'a super::geometry::Cache,
-    pub(super) geometry: Vec<super::geometry::Storage>,
 }
 type DeferredComposite<'a> = replay::DeferredComposite<'a, Target>;
 type Stream<'a> = replay::Stream<'a, Target>;

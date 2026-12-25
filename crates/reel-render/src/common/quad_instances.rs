@@ -114,8 +114,7 @@ impl<'a> Input<'a> {
                 record: "sprite image sampling",
             });
         }
-        if batch.composite.blend != Default::default()
-        {
+        if batch.composite.blend != Default::default() {
             return Ok(None);
         }
         let local = mesh::quad_local(batch.bounds);
@@ -153,7 +152,7 @@ impl<'a> Input<'a> {
 }
 pub(crate) struct Batch {
     pub template: Template,
-    pub instances: Vec<Instance>,
+    pub instances: smallvec::SmallVec<[Instance; 8]>,
     pub bounded_color: BoundedColor,
     pub opaque: bool,
 }
@@ -161,7 +160,7 @@ impl Batch {
     pub fn new(input: &Input<'_>) -> Result<Self, GpuError> {
         let mut batch = Self {
             template: input.template,
-            instances: Vec::new(),
+            instances: Default::default(),
             bounded_color: BoundedColor::UNKNOWN,
             opaque: true,
         };
@@ -296,7 +295,7 @@ impl Batch {
         self.opaque &= other.opaque;
         self.instances.extend_from_slice(&other.instances);
     }
-    /// Expand instance storage in place for adjacent ordinary draws.
+    /// Expand instances for adjacent ordinary draws.
     pub fn into_mesh(self) -> Result<Mesh, GpuError> {
         let count = self.instances.len();
         let vertices_len = count
@@ -304,17 +303,15 @@ impl Batch {
             .filter(|&n| n <= u32::MAX as usize)
             .ok_or(GpuError::InvalidSize)?;
         let indices_len = count.checked_mul(6).ok_or(GpuError::InvalidSize)?;
-        let mut vertices: Vec<Vertex> = bytemuck::allocation::cast_vec(self.instances);
-        vertices.resize(vertices_len, bytemuck::Zeroable::zeroed());
-        for index in (0..count).rev() {
-            let instance: Instance = bytemuck::cast(vertices[index]);
-            for corner in 0..4 {
-                vertices[index * 4 + corner] = Vertex {
+        let mut vertices = Vec::with_capacity(vertices_len);
+        for instance in self.instances {
+            for (corner, vertex) in self.template.vertices.iter().enumerate() {
+                vertices.push(Vertex {
                     position: instance.position(corner),
-                    uv: self.template.vertices[corner].uv,
+                    uv: vertex.uv,
                     color: instance.color,
-                    source_window: self.template.vertices[corner].window,
-                };
+                    source_window: vertex.window,
+                });
             }
         }
         let mut indices = Vec::with_capacity(indices_len);

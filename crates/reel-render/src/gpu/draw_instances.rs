@@ -151,11 +151,7 @@ impl Context<'_> {
             pending.state.opaque,
         )?;
         let (group, block) = pending.state.brush(&mut self.uniforms, &self.pipelines)?;
-        let storage =
-            self.geometry_cache
-                .upload_instances(self.gpu, &pending.geometry, &mut self.encoder)?;
-        self.geometry.push(storage);
-        let storage = &self.geometry.last().unwrap().storage;
+        let storage = self.uniforms.instances(&pending.geometry)?;
         let mut pass = self.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("reel ordered sprite instances"),
             color_attachments: &[Some(
@@ -179,9 +175,7 @@ impl Context<'_> {
         pass.set_pipeline(&pipeline);
         pending.state.scissor.apply(&mut pass);
         block.bind(&mut pass, &group);
-        pass.set_vertex_buffer(0, storage.vertices.slice(..));
-        pass.set_vertex_buffer(1, storage.instances.as_ref().unwrap().slice(..));
-        pass.set_index_buffer(storage.indices.slice(..), wgpu::IndexFormat::Uint16);
+        storage.bind(&mut pass);
         for start in (0..pending.geometry.instances.len()).step_by(quad_instances::MAX_INSTANCES) {
             let end = (start + quad_instances::MAX_INSTANCES).min(pending.geometry.instances.len());
             let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Draw);

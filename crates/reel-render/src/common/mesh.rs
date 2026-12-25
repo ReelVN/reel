@@ -97,7 +97,7 @@ impl ImageSampling {
     pub(crate) fn for_image(
         rect: Option<Rect>,
         layout: reel_core::texture::ImageLayout,
-        repeat: [bool;2],
+        repeat: [bool; 2],
     ) -> Self {
         let origin = layout.uv_origin();
         let Some(rect) = rect else {
@@ -149,8 +149,6 @@ pub struct Mesh {
     pub(crate) bounded_color: super::precision::BoundedColor,
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
-    pub(crate) identity: Option<u64>,
-    pub(crate) clip_identity: Option<RectClip>,
 }
 impl Mesh {
     pub(crate) fn from_geometry(
@@ -170,9 +168,8 @@ impl Mesh {
         &self,
         appearance: Option<&[[f32; 4]; 10]>,
     ) -> Option<DirectPaint> {
-        (self.direct_paint(PaintSource::Texture, [false; 2], appearance)
-            == Some(DirectPaint::Rgba))
-        .then_some(DirectPaint::Coverage)
+        (self.direct_paint(PaintSource::Texture, [false; 2], appearance) == Some(DirectPaint::Rgba))
+            .then_some(DirectPaint::Coverage)
     }
     /// Prove opacity after clipping and before batching. Vertex alpha includes
     /// authored opacity and analytic edge coverage; multisample coverage stays
@@ -199,27 +196,6 @@ impl Mesh {
             self.vertices.iter().map(|vertex| vertex.source_window),
         )
     }
-    /// Append already transformed geometry without changing primitive order.
-    #[cfg(test)]
-    pub(crate) fn append(&mut self, mesh: &Self) -> Result<std::ops::Range<u32>, GpuError> {
-        let vertex_start = self.vertex_base(mesh.vertices.len())?;
-        let start = u32::try_from(self.indices.len()).map_err(|_| GpuError::InvalidSize)?;
-        let end = self
-            .indices
-            .len()
-            .checked_add(mesh.indices.len())
-            .filter(|&n| n <= i32::MAX as usize)
-            .ok_or(GpuError::InvalidSize)? as u32;
-        self.bounded_color = if vertex_start == 0 {
-            mesh.bounded_color
-        } else {
-            self.bounded_color.intersect(mesh.bounded_color)
-        };
-        self.vertices.extend_from_slice(&mesh.vertices);
-        self.indices
-            .extend(mesh.indices.iter().map(|&index| vertex_start + index));
-        Ok(start..end)
-    }
     pub(crate) fn bytes(&self) -> usize {
         self.vertices.len() * size_of::<Vertex>() + self.indices.len() * size_of::<u32>()
     }
@@ -231,8 +207,6 @@ impl Mesh {
         }
         let mut output = Self::new();
         output.bounded_color = self.bounded_color;
-        output.identity = self.identity;
-        output.clip_identity = Some(clip);
         for triangle in self.indices.as_chunks::<3>().0 {
             let first = self.vertices[triangle[0] as usize];
             let mut polygon = [first; 8];
@@ -321,8 +295,6 @@ impl Mesh {
             bounded_color: super::precision::BoundedColor::UNKNOWN,
             vertices: Vec::new(),
             indices: Vec::new(),
-            identity: None,
-            clip_identity: None,
         }
     }
     /// Build an unpainted local mesh from an existing fill tessellation.
@@ -752,7 +724,11 @@ pub(crate) fn direct_paint(
     }) {
         return None;
     }
-    Some(if regional { DirectPaint::RegionalRgba } else { DirectPaint::Rgba })
+    Some(if regional {
+        DirectPaint::RegionalRgba
+    } else {
+        DirectPaint::Rgba
+    })
 }
 pub(crate) fn quad_local(rect: Rect) -> [[f32; 2]; 4] {
     [

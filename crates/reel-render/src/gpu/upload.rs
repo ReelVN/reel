@@ -1,4 +1,4 @@
-//! Reusable mapped texture uploads; a submitted buffer returns only after both
+//! Reusable mapped uploads; a submitted buffer returns only after both
 //! its GPU fence and map-on-submit callback have completed.
 use super::{Gpu, GpuError};
 use std::ops::Range;
@@ -221,9 +221,9 @@ impl Cache {
 }
 
 impl Buffer {
-    fn allocate(gpu: &Gpu, bytes: u64) -> Result<Self, GpuError> {
+    pub(super) fn allocate(gpu: &Gpu, bytes: u64) -> Result<Self, GpuError> {
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("reusable image upload"),
+            label: Some("Reel upload page"),
             size: bytes,
             usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::MAP_WRITE,
             mapped_at_creation: true,

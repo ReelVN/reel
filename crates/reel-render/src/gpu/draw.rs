@@ -856,17 +856,7 @@ impl Context<'_> {
                 .entries
                 .chunk_by(|a, b| a.state.same_material(&b.state))
         };
-        let index_format = match batch.geometry.capacity().index_format {
-            crate::common::indices::Format::U16 => wgpu::IndexFormat::Uint16,
-            crate::common::indices::Format::U32 => wgpu::IndexFormat::Uint32,
-        };
-        let storage =
-            self.geometry_cache
-                .upload_batch(self.gpu, &batch.geometry, &mut self.encoder)?;
-        self.geometry.push(storage);
-        let storage = &self.geometry.last().expect("retained geometry").storage;
-        let vertices = &storage.vertices;
-        let indices = &storage.indices;
+        let storage = self.uniforms.mesh(&batch.geometry)?;
         let coverage_target = matches!(
             batch.target.texture.format(),
             wgpu::TextureFormat::R8Unorm | wgpu::TextureFormat::R16Float
@@ -896,8 +886,7 @@ impl Context<'_> {
             0.,
             1.,
         );
-        pass.set_vertex_buffer(0, vertices.slice(..));
-        pass.set_index_buffer(indices.slice(..), index_format);
+        storage.bind(&mut pass);
         let mut previous_pipeline = None;
         let mut previous_scissor = None;
         for run in materials() {

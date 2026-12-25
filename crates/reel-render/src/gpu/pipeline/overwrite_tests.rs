@@ -143,10 +143,7 @@ fn replacement_overwrites_old_pixels_and_preserves_partial_initialization() {
                         depth_or_array_layers: 1,
                     },
                 );
-                for page in &uniforms.pages {
-                    page.upload(&gpu);
-                }
-                gpu.queue.submit([encoder.finish()]);
+                uniforms.pages.submit(&gpu, encoder).unwrap();
                 let (sender, receiver) = std::sync::mpsc::sync_channel(1);
                 buffer
                     .slice(..)
