@@ -1,4 +1,4 @@
-use super::queue::{Queue, QueueUsage};
+use super::queue::{Queue, QueueUsage, Step};
 use crate::{
     budget::{OwnedBytes, QueueLimits},
     identity::{AssetSource, IoId, ResourceVersion},
@@ -42,7 +42,7 @@ impl MemoryAssetIo {
                 read_queue,
             },
             assets: BTreeMap::new(),
-            reads: Queue::new(read_queue),
+            reads: Queue::new(read_queue, 0),
             ids,
             wake,
         }
@@ -84,19 +84,14 @@ impl MemoryAssetIo {
         owns: impl Fn(IoId) -> bool,
     ) {
         self.wake.acknowledge();
-        for _ in 0..limit {
-            let Some(event) = self.reads.take_finished(|event| owns(event.id)) else {
-                break;
-            };
-            out.push(event);
-        }
+        out.extend((0..limit).map_while(|_| self.reads.take_finished(|event| owns(event.id))));
     }
 
     pub fn complete_next_read(&mut self) -> bool {
-        let Some(entry) = self.reads.pop() else {
+        let Some((id, request)) = self.reads.pop(None) else {
             return false;
         };
-        let (scope, result) = match entry.request {
+        let (scope, result) = match request {
             ReadOp::Describe(r) => {
                 let result = self.find(&r.resource).map(|(version, a)| {
                     IoPayload::Described(AssetInfo {
@@ -126,13 +121,13 @@ impl MemoryAssetIo {
                 (r.scope, terminal(result))
             }
         };
-        self.reads.finish(
-            IoEvent {
-                id: IoId(entry.slot.id()),
+        self.reads.settle(
+            id,
+            Some(Step::Complete(IoEvent {
+                id: IoId(id),
                 scope,
                 result,
-            },
-            entry.slot,
+            })),
         );
         self.wake.wake();
         true
@@ -174,25 +169,11 @@ impl AssetIo for MemoryAssetIo {
             Ok(n) => n,
             Err(reason) => return Err(Rejected { request, reason }),
         };
-        let accepted = self.ids.accept(ReadOp::Describe(request), |id, r| {
-            let ReadOp::Describe(ref request) = r else {
-                unreachable!()
-            };
-            let priority = request.priority;
-            self.reads.accept(id.0, r, bytes, priority)
-        });
-        match accepted {
-            Ok(id) => Ok(id),
-            Err(e) => {
-                let ReadOp::Describe(request) = e.request else {
-                    unreachable!()
-                };
-                Err(Rejected {
-                    request,
-                    reason: e.reason,
-                })
-            }
-        }
+        let priority = request.priority;
+        self.ids.accept(request, |id, request| {
+            self.reads
+                .accept(id.0, request, bytes, priority, None, ReadOp::Describe)
+        })
     }
     fn read(&mut self, request: ReadRequest) -> Result<IoId, Rejected<ReadRequest>> {
         if request.offset.checked_add(u64::from(request.len)).is_none() {
@@ -205,44 +186,31 @@ impl AssetIo for MemoryAssetIo {
             Ok(n) => n,
             Err(reason) => return Err(Rejected { request, reason }),
         };
-        let accepted = self.ids.accept(ReadOp::Read(request), |id, r| {
-            let ReadOp::Read(ref request) = r else {
-                unreachable!()
-            };
-            let priority = request.priority;
-            self.reads.accept(id.0, r, bytes, priority)
-        });
-        match accepted {
-            Ok(id) => Ok(id),
-            Err(e) => {
-                let ReadOp::Read(request) = e.request else {
-                    unreachable!()
-                };
-                Err(Rejected {
-                    request,
-                    reason: e.reason,
-                })
-            }
-        }
+        let priority = request.priority;
+        let deadline = request.deadline.clone();
+        self.ids.accept(request, |id, request| {
+            self.reads
+                .accept(id.0, request, bytes, priority, deadline, ReadOp::Read)
+        })
     }
     fn cancel(&mut self, id: IoId) {
-        if let Some(entry) = self.reads.take(id.0) {
-            let scope = match entry.request {
+        if let Some((_, request)) = self.reads.pop(Some(id.0)) {
+            let scope = match request {
                 ReadOp::Describe(r) => r.scope,
                 ReadOp::Read(r) => r.scope,
             };
-            self.reads.finish(
-                IoEvent {
+            self.reads.settle(
+                id.0,
+                Some(Step::Complete(IoEvent {
                     id,
                     scope,
                     result: Terminal::Cancelled,
-                },
-                entry.slot,
+                })),
             );
             self.wake.wake();
         }
     }
     fn poll(&mut self, out: &mut Vec<IoEvent>, limit: usize) {
-        self.reads.drain(out, limit);
+        out.extend((0..limit).map_while(|_| self.reads.take_finished(|_| true)));
     }
 }

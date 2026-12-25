@@ -9,7 +9,7 @@ use reel_core::{
         AssetInfo, AssetIo, DescribeRequest, IoCaps, IoError, IoErrorCode, IoEvent, IoPayload,
         ReadRequest, ReadResult,
     },
-    queue::{Entry, Queue},
+    queue::{Queue, Step},
     request_ids::RequestIds,
     result::{Rejected, Terminal},
     wake::WakeSignal,
@@ -345,7 +345,7 @@ impl Resources {
                 limits,
                 wake,
                 ids: RequestIds::default(),
-                queue: Queue::with_realtime_reserve(limits, 2),
+                queue: Queue::new(limits, 2),
                 active: Vec::with_capacity(MAX_IN_FLIGHT),
                 metadata: metadata.clone(),
                 temporary: temporary.clone(),
@@ -512,14 +512,14 @@ struct Mailbox {
 }
 
 struct Flight {
-    entry: Entry<Job>,
+    entry: (u64, Job),
     controller: AbortController,
     mailbox: Rc<Mailbox>,
 }
 
 impl Flight {
     fn start(
-        entry: Entry<Job>,
+        entry: (u64, Job),
         controller: AbortController,
         promise: Promise,
         wake: WakeSignal,
@@ -547,7 +547,7 @@ impl Flight {
         }
     }
 
-    fn cancel(self) -> Entry<Job> {
+    fn cancel(self) -> (u64, Job) {
         drop(self.mailbox);
         self.controller.abort();
         self.entry
@@ -578,39 +578,34 @@ impl Drop for RemoteIo {
 }
 
 impl RemoteIo {
-    fn finish(
-        &mut self,
-        slot: reel_core::queue::CompletionSlot,
-        scope: Scope,
-        result: Terminal<IoPayload, IoError>,
-    ) {
-        self.queue.finish(
-            IoEvent {
-                id: IoId(slot.id()),
+    fn finish(&mut self, id: u64, scope: Scope, result: Terminal<IoPayload, IoError>) {
+        self.queue.settle(
+            id,
+            Some(Step::Complete(IoEvent {
+                id: IoId(id),
                 scope,
                 result,
-            },
-            slot,
+            })),
         );
     }
 
-    fn cancel_entry(&mut self, entry: Entry<Job>) {
-        let scope = match entry.request {
+    fn cancel_entry(&mut self, (id, job): (u64, Job)) {
+        let scope = match job {
             Job::Describe(request) => request.scope,
             Job::Read(read) => read.request.scope,
         };
-        self.finish(entry.slot, scope, Terminal::Cancelled);
+        self.finish(id, scope, Terminal::Cancelled);
         self.wake.wake();
     }
 
-    fn advance(&mut self, mut entry: Entry<Job>, response: Option<Reply>) {
-        let mut read = match entry.request {
+    fn advance(&mut self, (id, job): (u64, Job), response: Option<Reply>) {
+        let mut read = match job {
             Job::Describe(request) => {
                 let result = match self.resources.resolve(&request.resource) {
                     Ok(asset) => Terminal::Completed(IoPayload::Described(asset.info())),
                     Err(error) => Terminal::Failed(error),
                 };
-                self.finish(entry.slot, request.scope, result);
+                self.finish(id, request.scope, result);
                 return;
             }
             Job::Read(read) => read,
@@ -620,14 +615,16 @@ impl RemoteIo {
             .and_then(|incoming| read.step(&self.resources, incoming));
         let result = match next {
             Ok(Next::Download(controller, promise)) => {
-                entry.request = Job::Read(read);
-                self.active
-                    .push(Flight::start(entry, controller, promise, self.wake.clone()));
+                self.active.push(Flight::start(
+                    (id, Job::Read(read)),
+                    controller,
+                    promise,
+                    self.wake.clone(),
+                ));
                 return;
             }
             Ok(Next::More) => {
-                entry.request = Job::Read(read);
-                self.queue.requeue(entry);
+                self.queue.settle(id, Some(Step::Continue(Job::Read(read))));
                 return;
             }
             Ok(Next::Done(version, eof)) => Terminal::Completed(IoPayload::Read(ReadResult {
@@ -637,7 +634,7 @@ impl RemoteIo {
             })),
             Err(error) => Terminal::Failed(error),
         };
-        self.finish(entry.slot, read.request.scope, result);
+        self.finish(id, read.request.scope, result);
     }
 }
 
@@ -665,16 +662,7 @@ impl AssetIo for RemoteIo {
         let priority = request.priority;
         let id = self.ids.accept(request, |id, request| {
             self.queue
-                .accept(id.0, Job::Describe(request), bytes, priority)
-                .map_err(|error| {
-                    let Job::Describe(request) = error.request else {
-                        unreachable!()
-                    };
-                    Rejected {
-                        request,
-                        reason: error.reason,
-                    }
-                })
+                .accept(id.0, request, bytes, priority, None, Job::Describe)
         })?;
         self.wake.wake();
         Ok(id)
@@ -686,22 +674,15 @@ impl AssetIo for RemoteIo {
             Err(reason) => return Err(Rejected { request, reason }),
         };
         let priority = request.priority;
+        let deadline = request.deadline.clone();
         let id = self.ids.accept(request, |id, request| {
-            let read = Reading {
-                request,
-                plan: None,
-                hash: blake3::Hasher::new(),
-            };
             self.queue
-                .accept(id.0, Job::Read(Box::new(read)), bytes, priority)
-                .map_err(|error| {
-                    let Job::Read(read) = error.request else {
-                        unreachable!()
-                    };
-                    Rejected {
-                        request: read.request,
-                        reason: error.reason,
-                    }
+                .accept(id.0, request, bytes, priority, deadline, |request| {
+                    Job::Read(Box::new(Reading {
+                        request,
+                        plan: None,
+                        hash: blake3::Hasher::new(),
+                    }))
                 })
         })?;
         self.wake.wake();
@@ -709,13 +690,9 @@ impl AssetIo for RemoteIo {
     }
 
     fn cancel(&mut self, id: IoId) {
-        if let Some(entry) = self.queue.take(id.0) {
+        if let Some(entry) = self.queue.pop(Some(id.0)) {
             self.cancel_entry(entry);
-        } else if let Some(index) = self
-            .active
-            .iter()
-            .position(|flight| flight.entry.slot.id() == id.0)
-        {
+        } else if let Some(index) = self.active.iter().position(|flight| flight.entry.0 == id.0) {
             let flight = self.active.swap_remove(index);
             self.cancel_entry(flight.cancel());
         }
@@ -735,12 +712,12 @@ impl AssetIo for RemoteIo {
             if self.active.len() >= MAX_IN_FLIGHT {
                 break;
             }
-            let Some(entry) = self.queue.pop() else {
+            let Some(entry) = self.queue.pop(None) else {
                 break;
             };
             self.advance(entry, None);
         }
-        self.queue.drain(out, limit);
+        out.extend((0..limit).map_while(|_| self.queue.take_finished(|_| true)));
         let usage = self.queue.usage();
         if usage.completed > 0 || (usage.pending > 0 && self.active.len() < MAX_IN_FLIGHT) {
             self.wake.wake();

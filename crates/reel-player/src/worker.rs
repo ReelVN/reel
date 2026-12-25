@@ -1,10 +1,10 @@
 //! Bounded work shared by the player services. Native threads and the browser
-//! pump dispatch the same steps and settle the same completion slots.
+//! pump share the same work queue, terminal delivery and cancellation.
 use reel_core::{
     budget::QueueLimits,
     identity::Priority,
     io::ReadDeadline,
-    queue::{Entry, Queue},
+    queue::Queue,
     result::{RejectCode, RejectReason, Rejected},
     wake::WakeSignal,
 };
@@ -22,12 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// A continuation retains its queue slot, cancellation flag and request ID.
-/// Handlers must settle cancelled work at their next bounded step.
-pub(crate) enum Step<R, E> {
-    Continue(R),
-    Complete(E),
-}
+pub(crate) use reel_core::queue::Step;
 
 type Handler<R, E> = dyn Fn(R, &AtomicBool, bool) -> Step<R, E> + Send + Sync;
 
@@ -104,11 +99,19 @@ struct Lane<R, E> {
 impl<R, E> Lane<R, E> {
     /// Dispatch without the lane lock. A cancellation can race the handler
     /// and must still take effect before publishing the terminal.
-    fn execute(&self, mut entry: Entry<Task<R>>, run: impl FnOnce(R, &AtomicBool) -> Step<R, E>) {
-        let mut event = match run(entry.request.payload, &entry.request.control.cancelled) {
+    fn execute(
+        &self,
+        (id, mut task): (u64, Task<R>),
+        run: impl FnOnce(R, &AtomicBool) -> Step<R, E>,
+    ) {
+        let mut event = match run(task.payload, &task.control.cancelled) {
             Step::Continue(payload) => {
-                entry.request.payload = payload;
-                self.state.lock().unwrap().queue.requeue(entry);
+                task.payload = payload;
+                self.state
+                    .lock()
+                    .unwrap()
+                    .queue
+                    .settle(id, Some(Step::Continue(task)));
                 return;
             }
             Step::Complete(event) => event,
@@ -121,7 +124,7 @@ impl<R, E> Lane<R, E> {
             .lock()
             .unwrap()
             .active
-            .remove(&entry.slot.id())
+            .remove(&id)
             .expect("dispatched request owns a live ID");
         if control.cancelled.load(Ordering::Acquire) {
             (self.cancel_event)(&mut event);
@@ -130,14 +133,16 @@ impl<R, E> Lane<R, E> {
         let mut state = self.state.lock().unwrap();
         let client = control.client;
         if let Some(recipient) = state.clients.get(&client).cloned() {
-            state.queue.finish(Event { client, event }, entry.slot);
+            state
+                .queue
+                .settle(id, Some(Step::Complete(Event { client, event })));
             drop(state);
             // A browser poll drains its own completions in the same turn.
             if cfg!(not(target_arch = "wasm32")) {
                 recipient.wake.wake();
             }
         } else {
-            state.queue.discard(entry.slot);
+            state.queue.settle(id, None);
             let clients = state.clients.clone();
             drop(state);
             drop(event);
@@ -150,21 +155,13 @@ impl<R, E> Lane<R, E> {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl<R: Send + 'static, E: Send + 'static> Lane<R, E> {
-    fn ensure_worker(
-        self: &Arc<Self>,
-        state: &mut State<R, E>,
-        bytes: u64,
-        priority: Priority,
-    ) -> Result<(), RejectReason> {
+    fn ensure_worker(self: &Arc<Self>, state: &mut State<R, E>) -> Result<(), RejectReason> {
         if state.workers > state.active.len() {
             return Ok(());
         }
         let Some(handler) = state.handler.clone() else {
             return Ok(());
         };
-        // Do not start a thread for a request the queue cannot admit. The
-        // lane remains locked until the request receives its slot or fails.
-        state.queue.check_capacity(bytes, priority)?;
         let lane = self.clone();
         let worker = std::thread::Builder::new()
             .name("reel-resource".into())
@@ -194,13 +191,8 @@ impl<R: Send + 'static, E: Send + 'static> Lane<R, E> {
             let (entry, deadline) = {
                 let mut state = self.state.lock().unwrap();
                 loop {
-                    if let Some(entry) = state.queue.pop() {
-                        let deadline = entry
-                            .deadline()
-                            .into_iter()
-                            .chain(state.queue.earliest_deadline())
-                            .min();
-                        break (entry, deadline);
+                    if let Some(entry) = state.queue.pop(None) {
+                        break (entry, state.queue.earliest_deadline());
                     }
                     if state.closed() {
                         let clients = state.clients.clone();
@@ -259,7 +251,7 @@ impl<R: Send + 'static, E: Send + 'static> Worker<R, E> {
     ) -> Self {
         let owner = Arc::new(Client::new(wake));
         let state = State {
-            queue: Queue::with_realtime_reserve(limits, realtime_slots),
+            queue: Queue::new(limits, realtime_slots),
             active: BTreeMap::new(),
             clients: Arc::new(BTreeMap::from([(ClientId::Owner, owner)])),
             #[cfg(not(target_arch = "wasm32"))]
@@ -356,28 +348,24 @@ impl<R: Send + 'static, E: Send + 'static> Worker<R, E> {
                 reason: closed(),
             });
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Err(reason) = self.lane.ensure_worker(&mut state, bytes, priority) {
-            return Err(state.reject(self.client, request, reason));
-        }
         let control = Arc::new(Control {
             client: self.client,
             cancelled: AtomicBool::new(false),
         });
-        let task = Task {
-            payload: request,
-            control: control.clone(),
-        };
-        let deadline = if cfg!(target_arch = "wasm32") {
-            None
-        } else {
-            deadline
-        };
         if let Err(error) = state
             .queue
-            .accept_before(id, task, bytes, priority, deadline)
+            .accept(id, request, bytes, priority, deadline, |payload| Task {
+                payload,
+                control: control.clone(),
+            })
         {
-            return Err(state.reject(self.client, error.request.payload, error.reason));
+            return Err(state.reject(self.client, error.request, error.reason));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Err(reason) = self.lane.ensure_worker(&mut state) {
+            let (_, task) = state.queue.pop(Some(id)).unwrap();
+            state.queue.settle(id, None);
+            return Err(state.reject(self.client, task.payload, reason));
         }
         state.active.insert(id, control);
         #[cfg(target_arch = "wasm32")]
@@ -402,7 +390,7 @@ impl<R: Send + 'static, E: Send + 'static> Worker<R, E> {
         let handler = state.handler.as_ref().expect("live browser owner").clone();
         let mut units = 0;
         while units < limit {
-            let Some(entry) = state.queue.pop() else {
+            let Some(entry) = state.queue.pop(None) else {
                 break;
             };
             drop(state);

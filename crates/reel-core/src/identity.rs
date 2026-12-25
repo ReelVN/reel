@@ -84,7 +84,6 @@ pub enum Priority {
     Normal,
     /// Work required for presentation.
     Visible,
-    /// Time-sensitive streaming IO; adapters may reserve bounded admission and
-    /// alternate short urgent bursts with ordinary work.
+    /// Time-sensitive streaming I/O with priority over visible work.
     Realtime,
 }

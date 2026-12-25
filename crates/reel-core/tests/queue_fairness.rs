@@ -1,161 +1,89 @@
-use reel_core::{budget::QueueLimits, identity::Priority, queue::Queue, result::RejectCode};
+use reel_core::{
+    budget::QueueLimits,
+    identity::Priority::{Normal, Realtime, Visible},
+    io::ReadDeadline,
+    queue::{Queue, Step},
+    result::RejectCode,
+};
+use std::time::{Duration, Instant};
 
 #[test]
-fn realtime_slots_include_active_and_undrained_owners_and_bursts_are_bounded() {
-    let limits = QueueLimits {
-        max_requests: 4,
-        max_bytes: 1024,
-    };
-    let mut queue = Queue::<u64, u64>::with_realtime_reserve(limits, 2);
-    for id in 1..=2 {
-        queue.accept(id, id, 1, Priority::Visible).unwrap();
-    }
-    let full = queue.check_capacity(1, Priority::Visible).unwrap_err();
-    assert_eq!(full.code, RejectCode::Busy);
-    assert_eq!(
-        queue.accept(3, 3, 1, Priority::Visible).unwrap_err().reason,
-        full
-    );
-    queue.check_capacity(1, Priority::Realtime).unwrap();
-    for id in 3..=4 {
-        queue.accept(id, id, 1, Priority::Realtime).unwrap();
-    }
-    let mut order = Vec::new();
-    for _ in 0..10 {
-        let entry = queue.pop().unwrap();
-        order.push(entry.slot.id());
-        queue.requeue(entry);
-    }
-    assert_eq!(order, [3, 4, 3, 4, 1, 3, 4, 3, 4, 2]);
-    while let Some(entry) = queue.pop() {
-        queue.finish(entry.request, entry.slot);
-    }
-    assert_eq!(queue.usage().requests, 4);
-    assert!(queue.accept(5, 5, 1, Priority::Realtime).is_err());
-    let mut events = Vec::new();
-    queue.drain(&mut events, 4);
-    assert_eq!(queue.usage().bytes, 0);
-    assert_eq!(events.len(), 4);
-    // Existing normal and realtime owners can coexist up to the total ceiling.
-    queue.accept(6, 6, 1, Priority::Realtime).unwrap();
-    queue.accept(7, 7, 1, Priority::Realtime).unwrap();
-    queue.accept(8, 8, 1, Priority::Normal).unwrap();
-    queue.accept(9, 9, 1, Priority::Normal).unwrap();
-    assert_eq!(queue.usage().requests, 4);
-}
-
-#[test]
-fn ordinary_queue_defaults_and_zero_or_single_slot_limits_keep_their_contract() {
-    let mut queue = Queue::<u8, u8>::new(QueueLimits {
-        max_requests: 3,
-        max_bytes: 3,
-    });
-    for (id, priority) in [
-        (1, Priority::Normal),
-        (2, Priority::Visible),
-        (3, Priority::Realtime),
-    ] {
-        queue.accept(u64::from(id), id, 1, priority).unwrap();
-    }
-    assert_eq!(
-        (0..3)
-            .map(|_| queue.pop().unwrap().request)
-            .collect::<Vec<_>>(),
-        [3, 2, 1]
-    );
-    for slots in [0, 1] {
-        let mut queue = Queue::<u8, u8>::with_realtime_reserve(
-            QueueLimits {
-                max_requests: slots,
-                max_bytes: 16,
-            },
-            2,
-        );
-        assert_eq!(queue.accept(1, 1, 1, Priority::Normal).is_ok(), slots == 1);
-        let blocked = queue.accept(2, 2, 1, Priority::Realtime).unwrap_err();
-        let oversized = queue.accept(3, 3, 17, Priority::Normal).unwrap_err();
-        if slots == 0 {
-            assert_eq!(blocked.reason.code, RejectCode::Unsupported);
-            assert_eq!(oversized.reason.code, RejectCode::Unsupported);
-        } else {
-            assert_eq!(blocked.reason.code, RejectCode::Busy);
-            assert_eq!(oversized.reason.code, RejectCode::InvalidRequest);
-        }
-    }
-}
-
-#[test]
-fn soft_deadlines_refresh_after_pause_and_reduce_trace_misses_without_changing_priority() {
-    use reel_core::io::ReadDeadline;
-    use std::time::{Duration, Instant};
-    let now = Instant::now();
-    // One millisecond per dispatch; FIFO makes the two short-buffer readers late.
-    let mut fifo_misses = 0;
-    let mut edf = Queue::<u64, u64>::with_realtime_reserve(
+fn continuations_and_unclaimed_results_keep_capacity_until_delivery_or_close() {
+    let mut queue = Queue::new(
         QueueLimits {
-            max_requests: 5,
-            max_bytes: 5,
+            max_requests: 4,
+            max_bytes: 10,
         },
         1,
     );
-    for (id, due) in [(0, 9), (1, 8), (2, 1), (3, 2)] {
-        fifo_misses += u64::from(id > due);
-        edf.accept_before(
-            id,
-            id,
-            1,
-            Priority::Realtime,
-            Some(ReadDeadline::at(now + Duration::from_millis(due))),
-        )
-        .unwrap();
+    for id in 1..=3 {
+        queue
+            .accept(id, id, 2, Visible, None, std::convert::identity)
+            .unwrap();
     }
-    let mut order = Vec::new();
-    for elapsed in 0..4 {
-        let entry = edf.pop_at(now + Duration::from_millis(elapsed)).unwrap();
-        order.push(entry.request);
-        edf.finish(entry.request, entry.slot);
-    }
-    assert_eq!(order, [2, 3, 1, 0]);
-    assert_eq!(edf.usage().deadline_misses, 0);
-    assert_eq!(fifo_misses, 2);
-    println!(
-        "four-request 1ms service trace: FIFO misses={fifo_misses}, EDF misses={}",
-        edf.usage().deadline_misses
-    );
-
-    let hint = ReadDeadline::at(now - Duration::from_secs(1));
-    let mut queue = Queue::<u8, u8>::new(QueueLimits {
-        max_requests: 2,
-        max_bytes: 2,
-    });
-    queue
-        .accept_before(1, 1, 1, Priority::Realtime, Some(hint.clone()))
-        .unwrap();
-    queue
-        .accept_before(
-            2,
-            2,
-            1,
-            Priority::Realtime,
-            Some(ReadDeadline::at(now + Duration::from_secs(2))),
-        )
-        .unwrap();
-    hint.pause(true);
-    hint.buffered(Duration::ZERO);
-    assert!(
-        hint.get().is_none(),
-        "worker cannot republish while suspended"
-    );
-    let entry = queue.pop_at(now).unwrap();
-    assert_eq!(entry.request, 2);
-    queue.requeue(entry);
-    hint.pause(false);
-    hint.buffered(Duration::ZERO);
+    let (id, first) = queue.pop(None).unwrap();
+    assert_eq!(id, 1);
     assert_eq!(
-        queue.pop_at(now).unwrap().request,
-        1,
-        "pending reader sees refreshed deadline"
+        queue
+            .accept(4, 4, 1, Normal, None, std::convert::identity)
+            .unwrap_err()
+            .reason
+            .code,
+        RejectCode::Busy
     );
+    queue
+        .accept(4, 4, 4, Realtime, None, std::convert::identity)
+        .unwrap();
+    queue.settle(id, Some(Step::Continue(first)));
+    let (urgent, _) = queue.pop(None).unwrap();
+    assert_eq!(urgent, 4);
+    queue.settle(urgent, Some(Step::Complete(4)));
+    assert_eq!(queue.usage().bytes, 10);
+    assert!(
+        queue
+            .accept(5, 5, 1, Realtime, None, std::convert::identity)
+            .is_err()
+    );
+    let (second, _) = queue.pop(None).unwrap();
+    assert_eq!(second, 2);
+    queue.settle(second, Some(Step::Complete(2)));
+    assert_eq!(queue.take_finished(|e| *e == 2), Some(2));
+    assert_eq!(queue.take_finished(|_| true), Some(4));
+    let (cancelled, _) = queue.pop(Some(1)).unwrap();
+    queue.settle(cancelled, None);
+    assert_eq!(queue.usage().bytes, 2);
+    assert_eq!(queue.pop(None), Some((3, 3)));
+}
+
+#[test]
+fn streaming_deadlines_refresh_after_pause_and_keep_equal_requests_fifo() {
+    let now = Instant::now();
+    let first = ReadDeadline::at(now);
+    let next = ReadDeadline::at(now + Duration::from_secs(5));
+    let mut queue = Queue::<_, ()>::new(
+        QueueLimits {
+            max_requests: 4,
+            max_bytes: 4,
+        },
+        1,
+    );
+    for (id, due) in [
+        (1, None),
+        (2, Some(first.clone())),
+        (3, Some(next.clone())),
+        (4, Some(next)),
+    ] {
+        queue
+            .accept(id, id, 1, Realtime, due, std::convert::identity)
+            .unwrap();
+    }
+    first.pause(true);
+    assert_eq!(queue.pop(None), Some((3, 3)));
+    first.pause(false);
+    first.buffered(Duration::ZERO);
+    assert_eq!(queue.pop(None), Some((2, 2)));
+    assert_eq!(queue.pop(None), Some((4, 4)));
+    assert_eq!(queue.pop(None), Some((1, 1)));
 }
 
 #[test]
