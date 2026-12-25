@@ -2,8 +2,6 @@
 use super::{GpuError, NAMES, Shader, create_program_with_vertex, native};
 use std::cell::OnceCell;
 
-use crate::common::mesh::DirectPaint;
-
 macro_rules! paint_kinds {
     ($($kind:ident => $name:literal),* $(,)?) => {
         #[derive(Clone, Copy, Debug)]
@@ -25,13 +23,6 @@ macro_rules! paint_kinds {
     }
 }
 paint_kinds! {
-    Direct=>"paint_direct",
-    Regional=>"paint_regional",
-    Solid=>"paint_solid",
-    DirectCoverage=>"paint_direct_coverage",
-    DirectBounded=>"paint_direct_bounded",
-    RegionalBounded=>"paint_regional_bounded",
-    SolidBounded=>"paint_solid_bounded",
     Rgba=>"paint_rgba",
     Coverage=>"paint_coverage",
     Gradient=>"paint_gradient",
@@ -40,20 +31,6 @@ paint_kinds! {
     Packed=>"paint_packed",
     Video=>"paint_video",
     VideoAppearance=>"paint_video_appearance",
-    VideoDirectNv12=>"paint_video_direct_nv12",
-}
-impl Kind {
-    pub(crate) fn direct(kind: DirectPaint, bounded: bool) -> Self {
-        match (kind, bounded) {
-            (DirectPaint::Rgba, false) => Self::Direct,
-            (DirectPaint::Rgba, true) => Self::DirectBounded,
-            (DirectPaint::RegionalRgba, false) => Self::Regional,
-            (DirectPaint::RegionalRgba, true) => Self::RegionalBounded,
-            (DirectPaint::Solid, false) => Self::Solid,
-            (DirectPaint::Solid, true) => Self::SolidBounded,
-            (DirectPaint::Coverage, _) => Self::DirectCoverage,
-        }
-    }
 }
 pub(crate) struct PaintPrograms {
     entries: [OnceCell<Box<Shader>>; COUNT * 4],
@@ -78,15 +55,10 @@ impl PaintPrograms {
             eprintln!(
                 "[reel-render] paint shader={kind:?} clipped={clipped} instanced={instanced}"
             );
-            let bounded = matches!(
-                kind,
-                Kind::DirectBounded | Kind::RegionalBounded | Kind::SolidBounded
-            );
-            let vertex = match (instanced, bounded) {
-                (false, false) => shader_code!("vertex"),
-                (false, true) => shader_code!("vertex_bounded"),
-                (true, false) => shader_code!("vertex_instances"),
-                (true, true) => shader_code!("vertex_instances_bounded"),
+            let vertex = if instanced {
+                shader_code!("vertex_instances")
+            } else {
+                shader_code!("vertex")
             };
             let program =
                 create_program_with_vertex(device, vertex, kind.code(clipped), clipped, instanced)?;

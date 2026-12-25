@@ -53,7 +53,6 @@ impl Context<'_> {
         let Some(first) = commands.get(0).and_then(quad) else {
             return Ok(0);
         };
-        self.expand_instances()?;
         let handle = first.brush.image.resource;
         let image = self.image_resource(handle, commands.at(0).origin.at)?;
         let mut batch = mesh::Mesh::new();

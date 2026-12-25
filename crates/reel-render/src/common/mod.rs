@@ -21,7 +21,6 @@ pub(crate) mod resources;
 pub(crate) mod retained;
 pub(crate) mod scopes;
 
-pub(crate) mod precision;
 pub(crate) mod quad_instances;
 pub(crate) mod scissor;
 pub(crate) mod source_plan;

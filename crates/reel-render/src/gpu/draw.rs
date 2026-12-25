@@ -1,6 +1,5 @@
 #[path = "draw_instances.rs"]
 mod instances;
-pub(super) use instances::InstanceBatch;
 use super::{GpuError, mesh, pipeline::Pipelines, replay::Context, resources, targets::Target};
 use reel_ui::frame::{FrameDraw, FrameDrawing, ImageAppearance, RecordLocation};
 use reel_ui::{
@@ -28,9 +27,6 @@ struct PaintState {
     repeat: [bool; 2],
     quality: ImageQuality,
     appearance: Option<super::gradient::Uniform>,
-    direct: Option<mesh::DirectPaint>,
-    bounded: bool,
-    opaque: Option<mesh::OpaquePaint>,
     scissor: super::targets::Scissor,
 }
 impl PaintState {
@@ -48,7 +44,6 @@ struct SampledImage<'a> {
     coverage: bool,
     yuv: Option<&'a super::video::Planes>,
     quality: ImageQuality,
-    source: mesh::PaintSource,
 }
 impl<'a> SampledImage<'a> {
     fn coverage(page: &'a super::glyph_cache::Page) -> Self {
@@ -63,7 +58,6 @@ impl<'a> SampledImage<'a> {
             coverage: false,
             yuv: None,
             quality: ImageQuality::Medium,
-            source: mesh::PaintSource::Texture,
         }
     }
 }
@@ -131,10 +125,7 @@ impl Context<'_> {
         self.paint_mesh(
             target,
             mesh,
-            SampledImage {
-                source: mesh::PaintSource::Solid,
-                ..SampledImage::plain(&white.view)
-            },
+            SampledImage::plain(&white.view),
             [false; 2],
             None,
         )
@@ -170,7 +161,6 @@ impl Context<'_> {
         if self.sprite_instances(target, batch, outer, at, &image)? {
             return Ok(());
         }
-        self.expand_instances()?;
         let mut mesh = mesh::Mesh::new();
         mesh.sprites(
             batch,
@@ -201,9 +191,6 @@ impl Context<'_> {
         origin: reel_ui::frame::CommandOrigin,
     ) -> Result<(), GpuError> {
         let at = origin.at;
-        if !matches!(draw, FrameDraw::Sprites(_)) {
-            self.expand_instances()?;
-        }
         let (transform, shape, fill, stroke, brush, brush_transform, composite) = match draw {
             FrameDraw::Fill {
                 transform,
@@ -609,7 +596,6 @@ impl Context<'_> {
                 coverage: false,
                 yuv: image.yuv.as_ref(),
                 quality,
-                source: mesh::PaintSource::Texture,
             },
             repeat,
             image_appearance(image, appearance, quality, repeat),
@@ -630,7 +616,6 @@ impl Context<'_> {
             coverage,
             yuv,
             quality,
-            source,
         } = image;
         if mesh.indices.is_empty() || self.state.scissor.empty() {
             return Ok(());
@@ -647,19 +632,9 @@ impl Context<'_> {
         if mesh.indices.is_empty() {
             return Ok(());
         }
-        let direct = if coverage {
-            mesh.direct_coverage(appearance.as_ref())
-        } else {
-            yuv.is_none()
-                .then(|| mesh.direct_paint(source, repeat, appearance.as_ref()))
-                .flatten()
-        };
         let state = PaintState {
-            bounded: mesh.bounded_color.paint(direct),
-            direct,
-            opaque: mesh.opaque_paint(direct),
             image: image.clone(),
-            coverage: coverage && direct.is_none(),
+            coverage,
             yuv: yuv.map(|planes| VideoState {
                 chroma: planes.chroma.clone(),
                 color: planes.color,
@@ -667,13 +642,12 @@ impl Context<'_> {
             }),
             repeat,
             quality,
-            appearance: if direct.is_some() { None } else { appearance },
+            appearance,
             scissor: self
                 .state
                 .scissor
                 .for_vertices(&mesh.vertices, self.state.size),
         };
-        self.expand_instances()?;
         self.queue_mesh(target, mesh, state)
     }
     fn queue_mesh(
@@ -760,20 +734,6 @@ impl PaintState {
             &pipelines.coverage
         } else if self.yuv.is_some() {
             &pipelines.yuv
-        } else if let Some(direct) = self.direct {
-            let index = direct as usize;
-            if let Some(bounded) = pipelines.bounded.as_ref().filter(|_| self.bounded) {
-                let index = crate::common::precision::paint_index(direct);
-                if self.opaque.is_some() {
-                    pipelines.bounded_opaque.as_ref().unwrap()
-                } else {
-                    &bounded[index]
-                }
-            } else if self.opaque.is_some() {
-                &pipelines.opaque
-            } else {
-                &pipelines.direct[index]
-            }
         } else {
             &pipelines.paint
         }
@@ -783,7 +743,6 @@ impl PaintState {
 impl Context<'_> {
     /// Consume an ordered segment in one pass; uploads remain immutable in flight.
     pub(super) fn flush_draws(&mut self) -> Result<(), GpuError> {
-        self.finish_instances()?;
         let Some(batch) = self.paint_batch.take() else {
             return Ok(());
         };

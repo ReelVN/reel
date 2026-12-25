@@ -1,8 +1,7 @@
 //! Ordered exact-position quads: shared sampling attributes and 48-byte instances.
 use super::{
     GpuError,
-    mesh::{self, ImageSampling, Mesh, Vertex},
-    precision::BoundedColor,
+    mesh::{self, ImageSampling},
 };
 use reel_core::texture::ImageLayout;
 use reel_ui::{
@@ -14,7 +13,7 @@ use reel_ui::{
 pub(crate) const INDICES: [u16; 6] = [0, 1, 2, 0, 2, 3];
 pub(crate) const MAX_INSTANCES: usize = u16::MAX as usize;
 // Amortize the shared template/index payload to at most half of ordinary u16
-// quad geometry. Smaller source calls can still join an existing instance run.
+// quad geometry. Smaller calls go through the ordinary draw batch.
 pub(crate) const MIN_INSTANCES: usize = 3;
 pub(crate) struct Attribute {
     pub location: u32,
@@ -66,11 +65,6 @@ pub(crate) struct QuadVertex {
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Template {
     pub vertices: [QuadVertex; 4],
-}
-impl Template {
-    pub fn same(&self, other: &Self) -> bool {
-        bytemuck::bytes_of(self) == bytemuck::bytes_of(other)
-    }
 }
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -153,25 +147,13 @@ impl<'a> Input<'a> {
 pub(crate) struct Batch {
     pub template: Template,
     pub instances: smallvec::SmallVec<[Instance; 8]>,
-    pub bounded_color: BoundedColor,
-    pub opaque: bool,
 }
 impl Batch {
     pub fn new(input: &Input<'_>) -> Result<Self, GpuError> {
         let mut batch = Self {
             template: input.template,
             instances: Default::default(),
-            bounded_color: BoundedColor::UNKNOWN,
-            opaque: true,
         };
-        batch.append(input)?;
-        Ok(batch)
-    }
-    pub fn append(&mut self, input: &Input<'_>) -> Result<(), GpuError> {
-        assert!(
-            self.template.same(&input.template),
-            "instance run shares one sampling template"
-        );
         let viewport = Rect::new(0., 0., f64::from(input.size[0]), f64::from(input.size[1]));
         for sprite in &input.batch.instances {
             if sprite.alpha <= 0. || !sprite.has_area() {
@@ -197,14 +179,7 @@ impl Batch {
             let alpha =
                 sprite.alpha * input.batch.composite.alpha * input.batch.brush.sampler.alpha;
             let color = input.batch.brush.image.color.map(|value| value * alpha);
-            let bounded = BoundedColor::new(color);
-            self.bounded_color = if self.instances.is_empty() {
-                bounded
-            } else {
-                self.bounded_color.intersect(bounded)
-            };
-            self.opaque &= color[3] == 1.;
-            self.instances.push(Instance {
+            batch.instances.push(Instance {
                 positions: [
                     [
                         positions[0][0],
@@ -222,42 +197,7 @@ impl Batch {
                 color,
             });
         }
-        Ok(())
-    }
-    pub fn bytes(&self) -> u64 {
-        size_of::<Template>() as u64
-            + size_of_val(&INDICES) as u64
-            + self.instances.len() as u64 * size_of::<Instance>() as u64
-    }
-    pub fn expanded_bytes(&self) -> usize {
-        self.instances
-            .len()
-            .saturating_mul(4 * size_of::<Vertex>() + 6 * size_of::<u32>())
-    }
-    pub fn direct_paint(
-        &self,
-        source: mesh::PaintSource,
-        repeat: [bool; 2],
-        appearance: Option<&[[f32; 4]; 10]>,
-    ) -> Option<mesh::DirectPaint> {
-        mesh::direct_paint(
-            source,
-            repeat,
-            appearance,
-            std::iter::once(self.template.vertices[0].window),
-        )
-    }
-    #[cfg(all(feature = "gxm", target_os = "vita"))]
-    pub fn direct_coverage(
-        &self,
-        appearance: Option<&[[f32; 4]; 10]>,
-    ) -> Option<mesh::DirectPaint> {
-        (self.direct_paint(mesh::PaintSource::Texture, [false; 2], appearance)
-            == Some(mesh::DirectPaint::Rgba))
-        .then_some(mesh::DirectPaint::Coverage)
-    }
-    pub fn opaque_paint(&self, direct: Option<mesh::DirectPaint>) -> Option<mesh::OpaquePaint> {
-        mesh::opaque_paint(direct, self.opaque)
+        Ok(batch)
     }
     pub fn scissor(
         &self,
@@ -270,54 +210,5 @@ impl Batch {
                 .flat_map(|instance| (0..4).map(|corner| instance.position(corner))),
             size,
         )
-    }
-    pub fn worthwhile(&self) -> bool {
-        self.bytes() * 2
-            <= self.instances.len() as u64 * (4 * size_of::<Vertex>() + 6 * size_of::<u16>()) as u64
-    }
-    pub fn instanced(&self, merges_before: bool, merges_after: bool) -> bool {
-        self.worthwhile() && !merges_before && !merges_after
-    }
-    /// Preserve the old upload boundary if this run later needs mesh fallback.
-    pub fn can_merge(&self, other: &Self) -> bool {
-        self.expanded_bytes().saturating_add(other.expanded_bytes()) <= super::draw_batch::MAX_BYTES
-    }
-    pub fn merge(&mut self, other: Self) {
-        assert!(
-            self.template.same(&other.template),
-            "instance run shares one sampling template"
-        );
-        if self.instances.is_empty() {
-            self.bounded_color = other.bounded_color;
-        } else {
-            self.bounded_color = self.bounded_color.intersect(other.bounded_color);
-        }
-        self.opaque &= other.opaque;
-        self.instances.extend_from_slice(&other.instances);
-    }
-    /// Expand instances for adjacent ordinary draws.
-    pub fn into_mesh(self) -> Result<Mesh, GpuError> {
-        let count = self.instances.len();
-        let vertices_len = count
-            .checked_mul(4)
-            .filter(|&n| n <= u32::MAX as usize)
-            .ok_or(GpuError::InvalidSize)?;
-        let indices_len = count.checked_mul(6).ok_or(GpuError::InvalidSize)?;
-        let mut vertices = Vec::with_capacity(vertices_len);
-        for instance in self.instances {
-            for (corner, vertex) in self.template.vertices.iter().enumerate() {
-                vertices.push(Vertex {
-                    position: instance.position(corner),
-                    uv: vertex.uv,
-                    color: instance.color,
-                    source_window: vertex.window,
-                });
-            }
-        }
-        let mut indices = Vec::with_capacity(indices_len);
-        for index in 0..count {
-            indices.extend(INDICES.map(|vertex| index as u32 * 4 + u32::from(vertex)));
-        }
-        Ok(Mesh::from_geometry(vertices, indices, self.bounded_color))
     }
 }

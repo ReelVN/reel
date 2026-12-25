@@ -584,7 +584,6 @@ impl Renderer {
             available_targets: Default::default(),
             target_writes: Default::default(),
             paint_batch: None,
-            instance_batch: None,
             geometry_cache,
         };
         let replay = reel_core::profile::Scope::new(reel_core::profile::Phase::Replay);

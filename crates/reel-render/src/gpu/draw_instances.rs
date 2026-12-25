@@ -2,13 +2,6 @@
 use super::*;
 use crate::common::quad_instances::{self, Batch, Input};
 
-pub(in crate::gpu) struct InstanceBatch {
-    target: Target,
-    geometry: Batch,
-    state: PaintState,
-    size: [u32; 2],
-    clip: super::super::targets::Scissor,
-}
 impl Context<'_> {
     pub(super) fn sprite_instances(
         &mut self,
@@ -24,8 +17,7 @@ impl Context<'_> {
                 target.texture.format(),
                 wgpu::TextureFormat::R8Unorm | wgpu::TextureFormat::R16Float
             )
-            || (batch.instances.len() < quad_instances::MIN_INSTANCES
-                && self.instance_batch.is_none())
+            || batch.instances.len() < quad_instances::MIN_INSTANCES
         {
             return Ok(false);
         }
@@ -40,11 +32,6 @@ impl Context<'_> {
         else {
             return Ok(false);
         };
-        if self.instance_batch.as_ref().is_some_and(|pending| {
-            pending.state.image != image.view || !pending.geometry.template.same(&input.template)
-        }) {
-            self.expand_instances()?;
-        }
         let geometry = Batch::new(&input)?;
         if geometry.instances.is_empty() {
             return Ok(true);
@@ -61,126 +48,41 @@ impl Context<'_> {
             batch.brush.sampler.y_extend == Extend::Repeat,
         ];
         let appearance = image_appearance(image, appearance, batch.brush.sampler.quality, repeat);
-        let direct = geometry.direct_paint(mesh::PaintSource::Texture, repeat, appearance.as_ref());
         let state = PaintState {
             image: image.view.clone(),
             yuv: None,
             coverage: false,
             repeat,
             quality: batch.brush.sampler.quality,
-            appearance: if direct.is_some() { None } else { appearance },
-            direct,
-            bounded: geometry.bounded_color.paint(direct),
-            opaque: geometry.opaque_paint(direct),
+            appearance,
             scissor: geometry.scissor(self.state.scissor, self.state.size),
         };
-        if let Some(mut pending) = self.instance_batch.take() {
-            if pending.state.same_material(&state)
-                && pending.state.direct == state.direct
-                && pending.state.bounded == state.bounded
-                && pending.state.opaque == state.opaque
-                && pending.clip == self.state.scissor
-                && pending.geometry.template.same(&geometry.template)
-                && pending.target.slot == target.slot
-                && pending.size == self.state.size
-            {
-                if pending.geometry.can_merge(&geometry) {
-                    pending.geometry.merge(geometry);
-                    pending.state.scissor = pending.geometry.scissor(pending.clip, pending.size);
-                    self.instance_batch = Some(pending);
-                    return Ok(true);
-                }
-                self.instance_batch = Some(pending);
-                self.finish_instances()?;
-            } else {
-                self.instance_batch = Some(pending);
-                self.expand_instances()?;
-            }
-        }
-        let occupied = self.paint_batch.as_ref().is_some_and(|batch| {
-            batch.target.slot == target.slot
-                && !batch.geometry.full_bytes(geometry.expanded_bytes())
-        });
-        if !geometry.instanced(occupied, false) {
-            self.queue_mesh(target, geometry.into_mesh()?.into(), state)?;
-        } else {
-            self.instance_batch = Some(InstanceBatch {
-                target: target.clone(),
-                geometry,
-                state,
-                size: self.state.size,
-                clip: self.state.scissor,
-            });
-        }
-        Ok(true)
-    }
-    pub(in crate::gpu) fn expand_instances(&mut self) -> Result<(), GpuError> {
-        if let Some(pending) = self.instance_batch.take() {
-            self.queue_mesh(
-                &pending.target,
-                pending.geometry.into_mesh()?.into(),
-                pending.state,
-            )?;
-        }
-        Ok(())
-    }
-    pub(super) fn finish_instances(&mut self) -> Result<(), GpuError> {
-        let Some(pending) = self.instance_batch.take() else {
-            return Ok(());
-        };
-        let occupied = self.paint_batch.as_ref().is_some_and(|batch| {
-            batch.target.slot == pending.target.slot
-                && !batch.geometry.full_bytes(pending.geometry.expanded_bytes())
-        });
-        if !pending.geometry.instanced(occupied, false) {
-            return self.queue_mesh(
-                &pending.target,
-                pending.geometry.into_mesh()?.into(),
-                pending.state,
-            );
+        if state.scissor.empty() {
+            return Ok(true);
         }
         self.flush_draws()?;
-        self.submit_instances(pending)
-    }
-    fn submit_instances(&mut self, pending: InstanceBatch) -> Result<(), GpuError> {
-        let pipeline = self.pipelines.instance_pipeline(
-            self.gpu,
-            self.quality,
-            pending.state.direct,
-            pending.state.bounded,
-            pending.state.opaque,
-        )?;
-        let (group, block) = pending.state.brush(&mut self.uniforms, &self.pipelines)?;
-        let storage = self.uniforms.instances(&pending.geometry)?;
+        let (group, block) = state.brush(&mut self.uniforms, &self.pipelines)?;
+        let storage = self.uniforms.instances(&geometry)?;
         let mut pass = self.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("reel ordered sprite instances"),
             color_attachments: &[Some(
-                pending
-                    .target
-                    .attachment(self.target_writes.take(pending.target.slot)),
+                target.attachment(self.target_writes.take(target.slot)),
             )],
             depth_stencil_attachment: None,
             timestamp_writes: None,
             multiview_mask: None,
             occlusion_query_set: None,
         });
-        pass.set_viewport(
-            0.,
-            0.,
-            pending.target.size[0] as f32,
-            pending.target.size[1] as f32,
-            0.,
-            1.,
-        );
-        pass.set_pipeline(&pipeline);
-        pending.state.scissor.apply(&mut pass);
+        pass.set_viewport(0., 0., target.size[0] as f32, target.size[1] as f32, 0., 1.);
+        pass.set_pipeline(&self.pipelines.instances);
+        state.scissor.apply(&mut pass);
         block.bind(&mut pass, &group);
         storage.bind(&mut pass);
-        for start in (0..pending.geometry.instances.len()).step_by(quad_instances::MAX_INSTANCES) {
-            let end = (start + quad_instances::MAX_INSTANCES).min(pending.geometry.instances.len());
+        for start in (0..geometry.instances.len()).step_by(quad_instances::MAX_INSTANCES) {
+            let end = (start + quad_instances::MAX_INSTANCES).min(geometry.instances.len());
             let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Draw);
             pass.draw_indexed(0..6, 0, start as u32..end as u32);
         }
-        Ok(())
+        Ok(true)
     }
 }

@@ -1,13 +1,6 @@
 //! Ordered instance runs retain material state and completion-owned storage.
 use super::*;
 use crate::common::quad_instances::{self, Batch, Input};
-pub(in crate::gxm) struct InstanceBatch {
-    target: Target,
-    geometry: Batch,
-    state: PaintState,
-    size: [u32; 2],
-    clip: crate::common::scissor::Scissor,
-}
 impl<'a> Paint<'a> {
     pub(super) fn image(
         image: &'a Image,
@@ -42,62 +35,28 @@ impl<'a> Paint<'a> {
             repeat,
             coverage: image.coverage,
             quality,
-            source: mesh::PaintSource::Texture,
         })
     }
-    pub(super) fn state(
-        self,
-        direct: Option<mesh::DirectPaint>,
-        bounded: bool,
-        opaque: Option<mesh::OpaquePaint>,
-        scissor: crate::common::scissor::Scissor,
-    ) -> PaintState {
+    pub(super) fn state(self, scissor: crate::common::scissor::Scissor) -> PaintState {
         PaintState {
             texture: self.texture.clone(),
             planes: self.planes.iter().cloned().collect(),
             kind: self.kind,
             video: *self.video,
             dimensions: self.dimensions,
-            appearance: if direct.is_some() {
-                [[0.; 4]; 10]
-            } else {
-                self.appearance
-            },
+            appearance: self.appearance,
             repeat: self.repeat,
             quality: self.quality,
             coverage: self.coverage,
-            direct,
-            bounded,
-            opaque,
             scissor,
         }
     }
 }
 impl PaintState {
-    fn same_instance_paint(&self, other: &Self) -> bool {
-        self.texture == other.texture
-            && self.planes == other.planes
-            && self.kind == other.kind
-            && self.video == other.video
-            && self.dimensions == other.dimensions
-            && self.appearance == other.appearance
-            && self.repeat == other.repeat
-            && self.quality == other.quality
-            && self.coverage == other.coverage
-            && self.direct == other.direct
-            && self.bounded == other.bounded
-            && self.opaque == other.opaque
-    }
     pub(super) fn shader_kind(&self) -> super::super::programs::PaintKind {
         use super::super::programs::PaintKind;
         let styled = self.appearance[5][3] != 0. || self.appearance[7][3] != 0.;
-        if let Some(direct) = self.direct {
-            if self.kind > 1.5 {
-                PaintKind::VideoDirectNv12
-            } else {
-                PaintKind::direct(direct, self.bounded)
-            }
-        } else if self.kind > 0. {
+        if self.kind > 0. {
             if styled {
                 PaintKind::VideoAppearance
             } else {
@@ -133,7 +92,6 @@ impl Context<'_> {
             || image.kind != 0.
             || target.view.format() == native::TextureFormat::Coverage8
             || batch.instances.len() < quad_instances::MIN_INSTANCES
-                && self.instance_batch.is_none()
         {
             return Ok(false);
         }
@@ -148,12 +106,6 @@ impl Context<'_> {
         else {
             return Ok(false);
         };
-        if self.instance_batch.as_ref().is_some_and(|pending| {
-            pending.state.texture != image.storage.planes[0]
-                || !pending.geometry.template.same(&input.template)
-        }) {
-            self.expand_instances()?;
-        }
         let geometry = Batch::new(&input)?;
         if geometry.instances.is_empty() {
             return Ok(true);
@@ -170,101 +122,20 @@ impl Context<'_> {
         ) else {
             return Ok(true);
         };
-        let direct = if paint.coverage {
-            geometry.direct_coverage(Some(&paint.appearance))
-        } else {
-            geometry.direct_paint(paint.source, repeat, Some(&paint.appearance))
-        };
-        let bounded = geometry.bounded_color.paint(direct);
-        let opaque = geometry.opaque_paint(direct);
-        let state = paint.state(
-            direct,
-            bounded,
-            opaque,
-            geometry.scissor(self.state.scissor, self.state.size),
-        );
-        if let Some(mut pending) = self.instance_batch.take() {
-            if pending.state.same_instance_paint(&state)
-                && pending.clip == self.state.scissor
-                && pending.geometry.template.same(&geometry.template)
-                && pending.target.slot == target.slot
-                && pending.size == self.state.size
-            {
-                if pending.geometry.can_merge(&geometry) {
-                    pending.geometry.merge(geometry);
-                    pending.state.scissor = pending.geometry.scissor(pending.clip, pending.size);
-                    self.instance_batch = Some(pending);
-                    return Ok(true);
-                }
-                self.instance_batch = Some(pending);
-                self.finish_instances()?;
-            } else {
-                self.instance_batch = Some(pending);
-                self.expand_instances()?;
-            }
-        }
-        let before = self.paint_batch.as_ref().is_some_and(|batch| {
-            batch.target.slot == target.slot
-                && !batch.geometry.full_bytes(geometry.expanded_bytes())
-        });
-        if !geometry.instanced(before, false) {
-            self.queue_mesh(target, geometry.into_mesh()?.into(), state)?;
+        let state = paint.state(geometry.scissor(self.state.scissor, self.state.size));
+        if state.scissor.empty() {
             return Ok(true);
         }
-        self.instance_batch = Some(InstanceBatch {
-            target: target.clone(),
-            geometry,
-            state,
-            size: self.state.size,
-            clip: self.state.scissor,
-        });
-        Ok(true)
-    }
-    pub(super) fn image_instances(&mut self, _image: &Image) -> Result<(), GpuError> {
-        self.expand_instances()
-    }
-    pub(super) fn expand_instances(&mut self) -> Result<(), GpuError> {
-        if let Some(pending) = self.instance_batch.take() {
-            self.queue_mesh(
-                &pending.target,
-                pending.geometry.into_mesh()?.into(),
-                pending.state,
-            )?;
-        }
-        Ok(())
-    }
-    pub(super) fn finish_instances(&mut self) -> Result<(), GpuError> {
-        let Some(pending) = self.instance_batch.take() else {
-            return Ok(());
-        };
-        let before = self.paint_batch.as_ref().is_some_and(|batch| {
-            batch.target.slot == pending.target.slot
-                && !batch.geometry.full_bytes(pending.geometry.expanded_bytes())
-        });
-        if !pending.geometry.instanced(before, false) {
-            return self.queue_mesh(
-                &pending.target,
-                pending.geometry.into_mesh()?.into(),
-                pending.state,
-            );
-        }
         self.flush_draws()?;
-        self.submit_instances(pending)
-    }
-    fn submit_instances(&mut self, pending: InstanceBatch) -> Result<(), GpuError> {
-        self.ensure_target(&pending.target)?;
-        let storage = super::super::geometry::upload_instances(
-            self.geometry_cache,
-            self.gpu,
-            &pending.geometry,
-        )?;
+        self.ensure_target(target)?;
+        let storage =
+            super::super::geometry::upload_instances(self.geometry_cache, self.gpu, &geometry)?;
         self.buffers.push(storage);
         let storage = &self.buffers.last().unwrap().storage;
-        let state = &pending.state;
         let shader = self.programs.paint.get(
             self.gpu,
             state.shader_kind(),
-            !state.scissor.tile_exact(32, pending.target.view.size()),
+            !state.scissor.tile_exact(32, target.view.size()),
             true,
         )?;
         let mut values = Values::new();
@@ -272,7 +143,7 @@ impl Context<'_> {
             values.extend(shader.int(name, unit));
         }
         values.extend(shader.vec2("u_dimensions", state.dimensions.map(|n| n as f32)));
-        values.extend(shader.vec2("u_output_size", pending.size.map(|n| n as f32)));
+        values.extend(shader.vec2("u_output_size", self.state.size.map(|n| n as f32)));
         values.extend(shader.vec2("u_repeat", state.repeat.map(f32::from)));
         values.extend(shader.array("u_appearance[0]", &state.appearance));
         values.extend(shader.array("u_video[0]", &state.video));
@@ -294,13 +165,13 @@ impl Context<'_> {
                 .or(state.planes.first())
                 .unwrap_or(&state.texture),
         ];
-        for start in (0..pending.geometry.instances.len()).step_by(quad_instances::MAX_INSTANCES) {
-            let end = (start + quad_instances::MAX_INSTANCES).min(pending.geometry.instances.len());
+        for start in (0..geometry.instances.len()).step_by(quad_instances::MAX_INSTANCES) {
+            let end = (start + quad_instances::MAX_INSTANCES).min(geometry.instances.len());
             let _draw = reel_core::profile::Scope::new(reel_core::profile::Phase::Draw);
             self.gpu.draw_filtered(
                 native::Draw {
-                    target: native::Target::Framebuffer(&pending.target.framebuffer),
-                    size: pending.size,
+                    target: native::Target::Framebuffer(&target.framebuffer),
+                    size: self.state.size,
                     program: &shader.program,
                     vertices: &storage.vertices,
                     instances: Some(native::DrawInstances {
@@ -311,11 +182,7 @@ impl Context<'_> {
                     range: 0..6,
                     textures: &textures,
                     uniforms: &values,
-                    blend: if state.opaque.is_some() {
-                        native::Blend::Replace
-                    } else {
-                        native::Blend::Premultiplied
-                    },
+                    blend: native::Blend::Premultiplied,
                     scissor: Some([
                         state.scissor.x,
                         state.scissor.y,
@@ -332,6 +199,6 @@ impl Context<'_> {
                 state.shader_kind().diagnostic_label(),
             )?;
         }
-        Ok(())
+        Ok(true)
     }
 }

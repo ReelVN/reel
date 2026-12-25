@@ -51,7 +51,6 @@ pub(super) struct Context<'a> {
     pub(super) target_allocations: super::target_cache::Checkout,
     pub(super) available_targets: crate::common::target_cache::Scratch<Target>,
     pub(super) target_writes: crate::common::target_writes::TargetWrites,
-    pub(super) instance_batch: Option<super::draw::InstanceBatch>,
     pub(super) paint_batch: Option<super::draw::PaintBatch>,
     pub(super) geometry_cache: &'a super::geometry::Cache,
 }

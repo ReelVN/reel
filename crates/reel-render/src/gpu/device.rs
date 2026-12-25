@@ -119,7 +119,7 @@ impl Gpu {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("reel device"),
-                required_features: adapter.features() & wgpu::Features::SHADER_F16,
+                required_features: wgpu::Features::empty(),
                 // Mobile Vulkan adapters may expose 16 KiB uniform bindings.
                 // Effects already check their size against the granted limits.
                 required_limits: wgpu::Limits::default().or_worse_values_from(&adapter.limits()),

@@ -185,18 +185,13 @@ pub(super) struct CompositeInputs<'a> {
     pub backdrop: &'a wgpu::TextureView,
 }
 pub struct Pipelines {
-    instances: Mutex<[Option<Arc<wgpu::RenderPipeline>>; 10]>,
+    pub instances: wgpu::RenderPipeline,
     paint_shader: wgpu::ShaderModule,
-    bounded_shader: Option<wgpu::ShaderModule>,
     resample_shader: wgpu::ShaderModule,
     quality: Quality,
     resample_construction: Mutex<()>,
     pub paint: wgpu::RenderPipeline,
     pub coverage: wgpu::RenderPipeline,
-    pub direct: [wgpu::RenderPipeline; 4],
-    pub bounded: Option<[wgpu::RenderPipeline; 3]>,
-    pub bounded_opaque: Option<wgpu::RenderPipeline>,
-    pub opaque: wgpu::RenderPipeline,
     pub yuv: wgpu::RenderPipeline,
     pub yuv_layout: wgpu::BindGroupLayout,
     pub composite: wgpu::RenderPipeline,
@@ -240,9 +235,7 @@ impl Pipelines {
             composite_layout,
             yuv_layout,
             paint_shader,
-            bounded_shader,
             composite_shader,
-            bounded_composite_shader,
             samplers,
             nearest_samplers,
         ) = validation_scope(gpu, || {
@@ -263,33 +256,12 @@ impl Pipelines {
                     include_str!("instance_vertex.wgsl")
                 ),
             );
-            let bounded_supported = quality.format == wgpu::TextureFormat::Rgba8Unorm
-                && device.features().contains(wgpu::Features::SHADER_F16);
-            let bounded_shader = bounded_supported.then(|| {
-                shader_module(
-                    device,
-                    concat!(
-                        include_str!("paint_bounded.wgsl"),
-                        "\n",
-                        include_str!("instance_vertex.wgsl")
-                    ),
-                )
-            });
             let yuv_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("planar video"),
                 entries: &[texture(0), sampler(1), texture(3), texture(4)],
             });
             let composite_code = include_str!("composite.wgsl");
             let composite_shader = shader_module(device, composite_code);
-            let bounded_composite = crate::common::precision::composite_wgsl(
-                composite_code,
-                quality.format == wgpu::TextureFormat::Rgba8Unorm,
-                device.features().contains(wgpu::Features::SHADER_F16),
-            );
-            let bounded_composite_shader = match bounded_composite {
-                std::borrow::Cow::Borrowed(_) => None,
-                std::borrow::Cow::Owned(code) => Some(shader_module(device, &code)),
-            };
             let create_samplers = |filter| {
                 std::array::from_fn(|index| {
                     device.create_sampler(&wgpu::SamplerDescriptor {
@@ -322,133 +294,73 @@ impl Pipelines {
                 composite_layout,
                 yuv_layout,
                 paint_shader,
-                bounded_shader,
                 composite_shader,
-                bounded_composite_shader,
                 samplers,
                 nearest_samplers,
             )
         })?;
 
         let over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
-        let paint_pipeline = |shader: &wgpu::ShaderModule, entry, blend| {
-            pipeline_module(
-                device,
-                quality,
-                &paint_layout,
-                shader,
-                (VertexInput::Mesh, "vertex"),
-                FragmentOutput { entry, blend },
-            )
-        };
-        let compile_paint = || {
-            validation_scope(gpu, || {
-                ["fragment", "fragment_coverage"]
-                    .map(|entry| paint_pipeline(&paint_shader, entry, over))
-            })
-        };
-        let compile_yuv = || {
-            validation_scope(gpu, || {
+        let (
+            paint,
+            coverage,
+            instances,
+            yuv,
+            composite,
+            source_over,
+            alpha_mask,
+            transition,
+            backdrop_blend,
+        ) = validation_scope(gpu, || {
+            let paint = |layout, vertex, entry| {
                 pipeline_module(
                     device,
                     quality,
-                    &yuv_layout,
+                    layout,
                     &paint_shader,
-                    (VertexInput::Mesh, "vertex"),
-                    FragmentOutput {
-                        entry: "fragment_yuv",
-                        blend: over,
-                    },
+                    vertex,
+                    FragmentOutput { entry, blend: over },
                 )
-            })
-        };
-        let compile_composite = || {
-            validation_scope(gpu, || {
-                let composite_pipeline = |shader: &wgpu::ShaderModule, entry, blend| {
-                    pipeline_module(
-                        device,
-                        quality,
-                        &composite_layout,
-                        shader,
-                        (VertexInput::None, "vertex"),
-                        FragmentOutput { entry, blend },
-                    )
-                };
-                let resample_shader = bounded_composite_shader
-                    .as_ref()
-                    .unwrap_or(&composite_shader);
-                let composite = composite_pipeline(&composite_shader, "fragment", over);
-                let source_over = composite_pipeline(resample_shader, "source_over", over);
-                let alpha_mask = composite_pipeline(resample_shader, "alpha_mask", over);
-                let transition = composite_pipeline(&composite_shader, "transition", None);
-                let backdrop_blend = composite_pipeline(&composite_shader, "backdrop_blend", None);
-                (
-                    composite,
-                    source_over,
-                    alpha_mask,
-                    transition,
-                    backdrop_blend,
+            };
+            let composite = |entry, blend| {
+                pipeline_module(
+                    device,
+                    quality,
+                    &composite_layout,
+                    &composite_shader,
+                    (VertexInput::None, "vertex"),
+                    FragmentOutput { entry, blend },
                 )
-            })
-        };
-        let compile_specialized = || {
-            validation_scope(gpu, || {
-                let direct = [
-                    "fragment_direct",
-                    "fragment_regional",
-                    "fragment_direct_coverage",
-                    "fragment_solid",
-                ]
-                .map(|entry| paint_pipeline(&paint_shader, entry, over));
-                let bounded = bounded_shader.as_ref().map(|shader| {
-                    ["fragment_direct", "fragment_solid", "fragment_regional"]
-                        .map(|entry| paint_pipeline(shader, entry, over))
-                });
-                let bounded_opaque = bounded_shader
-                    .as_ref()
-                    .map(|shader| paint_pipeline(shader, "fragment_solid", None));
-                let opaque = paint_pipeline(&paint_shader, "fragment_solid", None);
-                (direct, bounded, bounded_opaque, opaque)
-            })
-        };
-        // Each worker owns its WGPU error scopes.
-        #[cfg(not(target_arch = "wasm32"))]
-        let (paint, specialized, yuv, composite) = std::thread::scope(|scope| {
-            let paint = scope.spawn(compile_paint);
-            let yuv = scope.spawn(compile_yuv);
-            let composite = scope.spawn(compile_composite);
-            let specialized = compile_specialized();
+            };
             (
-                paint.join().unwrap(),
-                specialized,
-                yuv.join().unwrap(),
-                composite.join().unwrap(),
+                paint(&paint_layout, (VertexInput::Mesh, "vertex"), "fragment"),
+                paint(
+                    &paint_layout,
+                    (VertexInput::Mesh, "vertex"),
+                    "fragment_coverage",
+                ),
+                paint(
+                    &paint_layout,
+                    (VertexInput::Instances, "instance_vertex"),
+                    "fragment",
+                ),
+                paint(&yuv_layout, (VertexInput::Mesh, "vertex"), "fragment_yuv"),
+                composite("fragment", over),
+                composite("source_over", over),
+                composite("alpha_mask", over),
+                composite("transition", None),
+                composite("backdrop_blend", None),
             )
-        });
-        #[cfg(target_arch = "wasm32")]
-        let (paint, specialized, yuv, composite) = (
-            compile_paint(),
-            compile_specialized(),
-            compile_yuv(),
-            compile_composite(),
-        );
-        let [paint, coverage] = paint?;
-        let (direct, bounded, bounded_opaque, opaque) = specialized?;
-        let (composite, source_over, alpha_mask, transition, backdrop_blend) = composite?;
+        })?;
         Ok(Self {
-            instances: Default::default(),
+            instances,
             paint_shader,
-            bounded_shader,
-            resample_shader: bounded_composite_shader.unwrap_or(composite_shader),
+            resample_shader: composite_shader,
             quality,
             resample_construction: Mutex::default(),
             paint,
             coverage,
-            direct,
-            bounded,
-            bounded_opaque,
-            opaque,
-            yuv: yuv?,
+            yuv,
             yuv_layout,
             composite,
             source_over,
@@ -677,8 +589,6 @@ fn instance_attributes<const N: usize>(
         },
     })
 }
-#[path = "pipeline_instances.rs"]
-mod instances;
 
 pub(super) fn operation_words(operation: CompositeOperation) -> (u32, f32, f32) {
     match operation {

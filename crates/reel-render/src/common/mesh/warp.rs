@@ -1,7 +1,6 @@
 //! A deformed image is one indexed draw. Adjacent cells share their edge
 //! vertices, including the original source UVs, on both graphics backends.
 use super::{GpuError, ImageSampling, Mesh, Vertex, project_position, project_uv};
-use crate::common::precision::BoundedColor;
 use reel_ui::{
     frame::{FrameMesh, RecordLocation},
     kurbo::Affine,
@@ -36,7 +35,6 @@ impl Mesh {
         let source_uv = texture_uv * draw.brush_transform;
         let alpha = draw.composite.alpha * sampler.alpha;
         let color = draw.brush.image.color.map(|channel| channel * alpha);
-        mesh.bounded_color = BoundedColor::new(color);
         let source_window = sampling.window();
         let project = |(source, displaced)| {
             let position = project_position(displaced, transform, size);

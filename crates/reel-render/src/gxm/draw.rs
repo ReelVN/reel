@@ -23,7 +23,6 @@ use reel_ui::{
 use std::{cell::RefCell, rc::Weak};
 #[path = "draw_instances.rs"]
 mod instances;
-pub(super) use instances::InstanceBatch;
 
 struct Paint<'a> {
     texture: &'a native::Texture,
@@ -35,7 +34,6 @@ struct Paint<'a> {
     repeat: [bool; 2],
     coverage: bool,
     quality: ImageQuality,
-    source: mesh::PaintSource,
 }
 
 pub(super) struct PaintBatch {
@@ -53,9 +51,6 @@ struct PaintState {
     repeat: [bool; 2],
     quality: ImageQuality,
     coverage: bool,
-    direct: Option<mesh::DirectPaint>,
-    bounded: bool,
-    opaque: Option<mesh::OpaquePaint>,
     scissor: crate::common::scissor::Scissor,
 }
 
@@ -324,7 +319,6 @@ impl Context<'_> {
                 repeat: [false; 2],
                 coverage: false,
                 quality: ImageQuality::Medium,
-                source: mesh::PaintSource::Texture,
             },
         )?;
         self.flush_draws()
@@ -379,7 +373,6 @@ impl Context<'_> {
                 repeat: [false; 2],
                 coverage: false,
                 quality: ImageQuality::Medium,
-                source: mesh::PaintSource::Solid,
             },
         )
     }
@@ -395,7 +388,6 @@ impl Context<'_> {
         if self.sprite_instances(target, batch, outer, &image, at)? {
             return Ok(());
         }
-        self.expand_instances()?;
         let mut mesh = mesh::Mesh::new();
         mesh.sprites(
             batch,
@@ -426,9 +418,6 @@ impl Context<'_> {
         origin: reel_ui::frame::CommandOrigin,
     ) -> Result<(), GpuError> {
         let at = origin.at;
-        if !matches!(draw, FrameDraw::Sprites(_)) {
-            self.expand_instances()?;
-        }
         let (transform, shape, fill, stroke, brush, brush_transform, composite) = match draw {
             FrameDraw::Fill {
                 transform,
@@ -534,7 +523,6 @@ impl Context<'_> {
                     });
                 }
                 let image = self.image_resource(brush.image.resource, at)?;
-                self.image_instances(&image)?;
                 let repeat = [
                     brush.sampler.x_extend == Extend::Repeat,
                     brush.sampler.y_extend == Extend::Repeat,
@@ -607,7 +595,6 @@ impl Context<'_> {
                         repeat: [false; 2],
                         coverage: false,
                         quality: ImageQuality::Medium,
-                        source: mesh::PaintSource::Texture,
                     },
                 )
             }
@@ -635,7 +622,6 @@ impl Context<'_> {
             return Ok(0);
         }
         let image = self.image_resource(first_brush.image.resource, first.origin.at)?;
-        self.image_instances(&image)?;
         let repeat = [
             first_brush.sampler.x_extend == Extend::Repeat,
             first_brush.sampler.y_extend == Extend::Repeat,
@@ -857,7 +843,6 @@ impl Context<'_> {
                 repeat: [false; 2],
                 coverage: true,
                 quality: ImageQuality::Medium,
-                source: mesh::PaintSource::Texture,
             },
         )
     }
@@ -897,25 +882,11 @@ impl Context<'_> {
         if mesh.indices.is_empty() {
             return Ok(());
         }
-        let direct = if paint.coverage {
-            mesh.direct_coverage(Some(&paint.appearance))
-        } else {
-            (paint.kind == 0. || paint.kind > 1.5)
-                .then(|| mesh.direct_paint(paint.source, paint.repeat, Some(&paint.appearance)))
-                .flatten()
-                .filter(|direct| paint.kind == 0. || *direct == mesh::DirectPaint::Rgba)
-        };
-        let bounded = mesh.bounded_color.paint(direct);
-        let opaque = mesh.opaque_paint(direct);
         let state = paint.state(
-            direct,
-            bounded,
-            opaque,
             self.state
                 .scissor
                 .for_vertices(&mesh.vertices, self.state.size),
         );
-        self.expand_instances()?;
         self.queue_mesh(target, mesh, state)
     }
     fn queue_mesh(
@@ -945,7 +916,6 @@ impl Context<'_> {
     }
     /// Flush before target clearing, composition, or leaving the replay stream.
     pub(super) fn flush_draws(&mut self) -> Result<(), GpuError> {
-        self.finish_instances()?;
         let Some(batch) = self.paint_batch.take() else {
             return Ok(());
         };
@@ -971,9 +941,6 @@ impl Context<'_> {
                 repeat,
                 quality,
                 coverage,
-                direct: _,
-                bounded: _,
-                opaque,
                 scissor,
             } = entry.state;
             {
@@ -1024,11 +991,7 @@ impl Context<'_> {
                         planes.get(1).or(planes.first()).unwrap_or(&texture),
                     ],
                     uniforms: &values,
-                    blend: if opaque.is_some() {
-                        native::Blend::Replace
-                    } else {
-                        native::Blend::Premultiplied
-                    },
+                    blend: native::Blend::Premultiplied,
                     scissor: Some([scissor.x, scissor.y, scissor.width, scissor.height]),
                 },
                 if quality == ImageQuality::Low {

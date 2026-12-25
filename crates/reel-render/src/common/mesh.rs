@@ -123,79 +123,11 @@ pub(crate) struct ImagePaint {
     pub(crate) color: [f32; 4],
     pub(crate) sampling: ImageSampling,
 }
-/// Sampling follows the actual paint source; a solid-colored glyph still samples
-/// its atlas and therefore uses `Texture`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PaintSource {
-    Solid,
-    Texture,
-}
-/// Fixed paint programs preserve solid color, coverage and RGBA8 semantics.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(usize)]
-pub(crate) enum DirectPaint {
-    Rgba,
-    RegionalRgba,
-    Coverage,
-    Solid,
-}
-/// Fixed paint shaders whose source and interpolated vertex alpha are opaque.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(usize)]
-pub(crate) enum OpaquePaint {
-    Solid,
-}
 pub struct Mesh {
-    pub(crate) bounded_color: super::precision::BoundedColor,
     pub vertices: smallvec::SmallVec<[Vertex; 4]>,
     pub indices: smallvec::SmallVec<[u32; 6]>,
 }
 impl Mesh {
-    pub(crate) fn from_geometry(
-        vertices: Vec<Vertex>,
-        indices: Vec<u32>,
-        bounded_color: super::precision::BoundedColor,
-    ) -> Self {
-        Self {
-            vertices: vertices.into(),
-            indices: indices.into(),
-            bounded_color,
-        }
-    }
-    /// Solid glyph color uses the atlas's linear coverage channel directly.
-    /// Gradient or adjusted brushes retain their existing color operations.
-    pub(crate) fn direct_coverage(
-        &self,
-        appearance: Option<&[[f32; 4]; 10]>,
-    ) -> Option<DirectPaint> {
-        (self.direct_paint(PaintSource::Texture, [false; 2], appearance) == Some(DirectPaint::Rgba))
-            .then_some(DirectPaint::Coverage)
-    }
-    /// Prove opacity after clipping and before batching. Vertex alpha includes
-    /// authored opacity and analytic edge coverage; multisample coverage stays
-    /// with the rasterizer and remains equivalent under per-sample replacement.
-    pub(crate) fn opaque_paint(&self, direct: Option<DirectPaint>) -> Option<OpaquePaint> {
-        opaque_paint(
-            direct,
-            self.vertices.iter().all(|vertex| vertex.color[3] == 1.),
-        )
-    }
-    /// Classify before batching: solid paint uses its prepared vertex color;
-    /// texture draws retain their own source windows. Zero windows delegate edge
-    /// clamping to the sampler; regional windows keep the half-texel clamp.
-    pub(crate) fn direct_paint(
-        &self,
-        source: PaintSource,
-        repeat: [bool; 2],
-        appearance: Option<&[[f32; 4]; 10]>,
-    ) -> Option<DirectPaint> {
-        direct_paint(
-            source,
-            repeat,
-            appearance,
-            self.vertices.iter().map(|vertex| vertex.source_window),
-        )
-    }
     pub(crate) fn bytes(&self) -> usize {
         self.vertices.len() * size_of::<Vertex>() + self.indices.len() * size_of::<u32>()
     }
@@ -206,7 +138,6 @@ impl Mesh {
             return Ok(None);
         }
         let mut output = Self::new();
-        output.bounded_color = self.bounded_color;
         for triangle in self.indices.as_chunks::<3>().0 {
             let first = self.vertices[triangle[0] as usize];
             let mut polygon = [first; 8];
@@ -292,7 +223,6 @@ impl Mesh {
     }
     pub(crate) fn new() -> Self {
         Self {
-            bounded_color: super::precision::BoundedColor::UNKNOWN,
             vertices: Default::default(),
             indices: Default::default(),
         }
@@ -312,15 +242,6 @@ impl Mesh {
         indices: impl ExactSizeIterator<Item = u32>,
     ) -> Result<(), GpuError> {
         let start = self.vertex_base(vertices.len())?;
-        let mut proof = if self.vertices.is_empty() {
-            super::precision::BoundedColor::new([1.; 4])
-        } else {
-            self.bounded_color
-        };
-        for vertex in vertices {
-            proof = proof.intersect(super::precision::BoundedColor::new(vertex.color));
-        }
-        self.bounded_color = proof;
         self.vertices.extend_from_slice(vertices);
         self.indices.extend(indices.map(|index| start + index));
         Ok(())
@@ -350,12 +271,6 @@ impl Mesh {
     ) -> Result<(), GpuError> {
         let start = self.vertices.len();
         self.quad(rect, rect)?;
-        let proof = super::precision::BoundedColor::new(paint.color);
-        self.bounded_color = if start == 0 {
-            proof
-        } else {
-            self.bounded_color.intersect(proof)
-        };
         paint.sampling.apply(&mut self.vertices[start..]);
         transform_vertices(
             &mut self.vertices[start..],
@@ -684,51 +599,7 @@ fn transform_mesh(
     color: [f32; 4],
     at: RecordLocation,
 ) -> Result<(), GpuError> {
-    mesh.bounded_color = super::precision::BoundedColor::new(color);
     transform_vertices(&mut mesh.vertices, transform, size, uv, color, at)
-}
-pub(crate) fn opaque_paint(direct: Option<DirectPaint>, opaque: bool) -> Option<OpaquePaint> {
-    let paint = match direct? {
-        DirectPaint::Solid => OpaquePaint::Solid,
-        _ => return None,
-    };
-    opaque.then_some(paint)
-}
-pub(crate) fn direct_paint(
-    source: PaintSource,
-    repeat: [bool; 2],
-    appearance: Option<&[[f32; 4]; 10]>,
-    windows: impl Iterator<Item = [f32; 4]>,
-) -> Option<DirectPaint> {
-    if repeat != [false; 2]
-        || appearance.is_some_and(|values| {
-            !matches!(values[4][3], 0. | 1.) || values[5][3] != 0. || values[7][3] != 0.
-        })
-    {
-        return None;
-    }
-    if source == PaintSource::Solid {
-        return Some(DirectPaint::Solid);
-    }
-    let mut windows = windows.peekable();
-    let view = appearance
-        .map(|values| values[9])
-        .filter(|bounds| *bounds != [0.; 4]);
-    let regional = windows.peek().is_some_and(|window| *window != [0.; 4]);
-    if windows.any(|window| {
-        if regional {
-            window[2] <= 0. || window[3] <= 0. || view.is_some()
-        } else {
-            window != [0.; 4] || view.is_some()
-        }
-    }) {
-        return None;
-    }
-    Some(if regional {
-        DirectPaint::RegionalRgba
-    } else {
-        DirectPaint::Rgba
-    })
 }
 pub(crate) fn quad_local(rect: Rect) -> [[f32; 2]; 4] {
     [

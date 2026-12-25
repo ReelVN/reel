@@ -60,7 +60,6 @@ pub(super) struct Context<'a> {
     pub geometry_cache: &'a mut super::geometry::Cache,
     pub buffers: Vec<super::geometry::Storage>,
     pub paint_batch: Option<draw::PaintBatch>,
-    pub instance_batch: Option<draw::InstanceBatch>,
 }
 pub(super) struct Work {
     pub stream_started: bool,
