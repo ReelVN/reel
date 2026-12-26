@@ -13,10 +13,10 @@ use std::{
     sync::Arc,
 };
 
-/// Maximum conversion workspace used by automatic project commands (512 MiB).
+/// Maximum conversion workspace used by automatic project commands (2 GiB).
 /// Image conversion reserves its complete pixel/workspace estimate before decode;
 /// audio uses its streaming decoder and encoder's shared budget pool.
-pub const MEMORY_BYTES: u64 = 512 << 20;
+pub const MEMORY_BYTES: u64 = 2 << 30;
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
