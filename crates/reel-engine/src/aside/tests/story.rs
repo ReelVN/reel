@@ -44,6 +44,27 @@ fn chapter_rejects_a_write_through_a_captured_global_before_the_first_effect() {
     );
 }
 #[test]
+fn shared_chapter_tables_reject_writes_through_aliases() {
+    let mut vm = prepared(r#"
+        let db = { rows: [{score: 5}], names: ["one"] };
+        fn opening() { story.play("visit", {}); }
+        fn visit(s) {
+            let row = db.rows[0];
+            try { row.score += 1; } catch _e {}
+            try { row["extra"] = 7; } catch _e {}
+            try { db.names.append("two"); } catch _e {}
+            if row.score != 5 || row.has_own("extra") || db.names.len() != 1 {
+                throw "edited module data";
+            }
+            narrator(db.names[0]);
+        }"#);
+    drive(&mut vm, false);
+    let save = vm.story_save(&None).unwrap();
+    replay(&mut vm, save).unwrap();
+    assert!(matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "one"));
+}
+
+#[test]
 fn chapter_replays_keys_and_rejects_equal_sequence_score_changes() {
     let source = r#"
         fn opening() {
@@ -160,7 +181,10 @@ fn replay_consumes_external_success_and_failure_once() {
 #[test]
 fn game_scope_records_only_its_return_and_honors_author_switches() {
     let source = r#"
-        fn opening(){story.play("match_game",{score:0});}
+        fn opening(){
+            let initial = story.record("title", || { 0 });
+            story.play("match_game",{score:initial});
+        }
         fn match_game(state) {
 saves.track_history(true);story.allow_save(false); story.allow_rollback(false);
             narrator("locked");
@@ -195,6 +219,47 @@ let won=story.record("game",||{
     assert!(
         matches!(vm.reading.view().interaction,Some(crate::InteractionView::Dialogue(d)) if d.text()=="score")
     );
+}
+
+#[test]
+fn edits_during_dialogue_keep_immutable_class_fields() {
+    let mut vm = prepared(r#"
+        class State {
+            let label: string = "fixed";
+            let mut n: int = 0;
+        }
+        fn opening() { story.play("visit", State()); }
+        fn visit(s: State) {
+            let line = narrator(s.label, wait: false);
+            s.n = 3;
+            line.wait();
+            narrator(f"{s.label}:{s.n}");
+        }"#);
+    drive(&mut vm, false);
+    let save = vm.story_save(&None).unwrap();
+    replay(&mut vm, save).unwrap();
+    models::advance_dialogue(&mut vm);
+    assert!(matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "fixed:3"));
+}
+
+#[test]
+fn setup_cannot_await_the_frame_that_would_commit_its_own_load() {
+    let source = r#"
+        fn setup(s) { null }
+        fn opening() { story.configure(context: setup); story.play("visit", {}); }
+        fn visit(s, ctx) { narrator("wait"); }"#;
+    let mut original = prepared(source);
+    drive(&mut original, false);
+    let save = original.story_save(&None).unwrap();
+    let mut title = prepared(&source
+        .replace("fn setup(s) { null }", "fn setup(s) { await stage.presented(); null } fn after(s) {}")
+        .replace("context: setup); story.play(\"visit\", {});", "context: setup, resume: after); await saves.load(\"slot\");"));
+    drive(&mut title, false);
+    let request = title.take_save_request().unwrap();
+    title.begin_jump(&mut None, save).unwrap();
+    assert!(title.advance_jump(&mut None, "en", SliceBudget::default(), || 0).is_err());
+    assert!(!title.jumping());
+    assert!(title.complete_save_request(request.id, SaveResult::Failed("load failed".into())).unwrap());
 }
 
 #[test]

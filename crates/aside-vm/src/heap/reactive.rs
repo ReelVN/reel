@@ -765,6 +765,19 @@ impl Heap {
         Ok(())
     }
 
+    /// Mark a plain collection read-only to scripts without enabling observation.
+    /// Aliases refer to the same collection. The host chooses which nested values to seal.
+    pub fn freeze_collection(&mut self, value: Value) -> Result<(), HeapError> {
+        let key = self.key(value)?;
+        let object = self.objects.get_mut(key).ok_or(HeapError::InvalidHandle)?;
+        if !matches!(object.kind, ObjectKind::Array | ObjectKind::Dict | ObjectKind::Tuple) {
+            return Err(HeapError::WrongKind);
+        }
+        object.set_readonly_collection(true);
+        Ok(())
+    }
+
+    /// Whether a script can no longer write through this collection.
     pub fn collection_is_readonly(&self, value: Value) -> Result<bool, HeapError> {
         Ok(self.object(self.key(value)?)?.readonly_collection())
     }

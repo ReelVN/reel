@@ -4,7 +4,7 @@
 
 ## 未发布
 
-- 新增 `story.configure(game_id, story_ver, context, resume)` 统一配置默认剧情标识、录制外实时上下文构造器以及读档接力入口，使 `await saves.load(slot)` 在标题页与章节内跨章节保持完全一致的写法；`story.play` 支持带模块路径的章节名（如 `"app::chapter"`），剧情存档与 `persistent` 原生支持纯数据 `class` 实例（含响应式恢复），章节内允许读取不可变模块绑定与纯类。
+- `story.configure(game_id, story_ver, context, resume)` 配置剧情标识、实时建场和标题读档后的入口。`story.play` 接受 `"app::chapter"` 等带模块路径的章节名。章节存档保留纯数据类及响应式状态，包括对白等待期间的修改。`persistent` 将类字段读回为普通字典。与章节共享的模块表及其别名只读。建场若等待呈现草稿帧，读档会拒绝本次跳转。
 
 - Rust 宿主直接调用 `Game::sync` 时，虚拟列表布局引发的脚本任务会及时唤醒，待构建的行可在当前帧完成。
 

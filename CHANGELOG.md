@@ -4,7 +4,7 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
-- `story.configure(game_id, story_ver, context, resume)` sets default story identity, optional live context construction outside replay recording, and a resume handler so `await saves.load(slot)` works uniformly from title screens and across chapters. `story.play` resolves module-qualified chapter names (e.g. `"app::chapter"`), plain-data `class` instances roundtrip through story saves and `persistent` storage with reactive `model` observation, and chapters may read immutable module bindings and pure classes.
+- `story.configure(game_id, story_ver, context, resume)` sets story identity, live setup and the title-screen load continuation. `story.play` accepts module-qualified names such as `"app::chapter"`. Chapter saves preserve plain-data classes and reactive state, including edits made during dialogue. `persistent` reads class fields as dictionaries. Tables shared with chapters become read-only through all aliases. Loading rejects a setup that waits for a draft frame to be presented.
 
 - Standalone Rust hosts using `Game::sync` now wake script work queued by virtual list layout. A pending row can finish in the same frame.
 

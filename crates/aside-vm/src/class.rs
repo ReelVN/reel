@@ -406,7 +406,8 @@ impl Heap {
         })
     }
 
-    pub(crate) fn instance_field_contract(
+    /// Read a field's declared type and mutability, including inherited fields.
+    pub fn instance_field_contract(
         &self,
         instance: Value,
         index: u32,

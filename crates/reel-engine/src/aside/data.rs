@@ -130,6 +130,11 @@ impl DataDocument {
                             Object::Instance { .. } => {
                                 let count = heap.instance_field_count(target)?;
                                 for index in 0..count {
+                                    // Read-only references already belong to the live instance.
+                                    // Edits to nested objects have their own retained targets.
+                                    if !heap.instance_field_contract(target, index)?.mutable {
+                                        continue;
+                                    }
                                     let next = heap.instance_field_value(source, index)?;
                                     let current = heap.instance_field_value(target, index)?;
                                     if !current.same_bits(next) {

@@ -177,9 +177,10 @@ pub(super) struct Saves {
 }
 
 impl Saves {
-    pub(super) fn discard_pending(&mut self) {
-        self.pending = Default::default();
-        self.restores = Default::default();
+    pub(super) fn exchange_pending(&mut self, other: &mut Self) {
+        // Claims keep session-wide serial numbers even when the draft is discarded.
+        std::mem::swap(&mut self.pending, &mut other.pending);
+        std::mem::swap(&mut self.restores, &mut other.restores);
     }
     pub(super) fn active(&self) -> bool {
         !self.pending.is_empty() || !self.restores.is_empty()
@@ -556,6 +557,16 @@ impl Session {
         fallback: Option<Value>,
         charge: Option<HeapReservation>,
     ) -> Result<(), AdapterError> {
+        if self.jumping()
+            && !matches!(
+                operation,
+                SaveOperation::ReadData { .. } | SaveOperation::List | SaveOperation::Thumbnail { .. }
+            )
+        {
+            return Err(AdapterError::Input(
+                "only storage reads are allowed during replay setup",
+            ));
+        }
         let saves = &mut self.requests.saves;
         let serial = saves
             .serial

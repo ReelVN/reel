@@ -15,6 +15,7 @@ struct Foreground {
     stage: stage::StageBinding,
     narratives: narrative::Contexts,
     scopes: scopes::Scopes,
+    saves: saves::Saves,
     results: results::Results,
     activities: activity::Activities,
     particles: particles::Particles,
@@ -38,6 +39,7 @@ impl Foreground {
         host.stage.invalidate_mounted_fields();
         swap(&mut self.narratives, &mut host.narratives);
         swap(&mut self.scopes, &mut host.scopes);
+        self.saves.exchange_pending(&mut host.requests.saves);
         swap(&mut self.results, &mut host.results);
         swap(&mut self.activities, &mut host.activities);
         swap(&mut self.particles, &mut host.particles);
@@ -80,14 +82,9 @@ impl Session {
         self.story.jump.as_ref().is_some_and(|j| j.ready)
     }
 
-    /// Whether a live context setup task is running during an in-progress jump.
+    /// Whether the pending draft has queued or in-flight storage reads.
     pub fn jump_needs_storage(&self) -> bool {
-        self.jumping()
-            && self
-                .story
-                .active
-                .as_ref()
-                .is_some_and(|c| c.setup_task.is_some())
+        self.jumping() && self.requests.saves.active()
     }
 
     /// Park the current foreground and start replay in the same VM. Version
@@ -107,7 +104,7 @@ impl Session {
             }
             let module = self.vm.program().package().functions[old.play.function.index()].module;
             let function = chapter_function(
-                &self.vm,
+                &mut self.vm,
                 module,
                 &save.chapter_id,
                 old.play.context.is_some(),
@@ -125,7 +122,7 @@ impl Session {
                 return Err(MISMATCH);
             }
             let function = chapter_function(
-                &self.vm,
+                &mut self.vm,
                 cfg.module,
                 &save.chapter_id,
                 cfg.context.is_some(),
@@ -161,6 +158,7 @@ impl Session {
             scheduler: Default::default(),
             narratives: Default::default(),
             scopes: Default::default(),
+            saves: Default::default(),
             results: Default::default(),
             activities: Default::default(),
             particles: Default::default(),
@@ -258,13 +256,8 @@ impl Session {
                 {
                     break;
                 }
-                SessionStep::Vm(RunOutcome::Waiting(_))
-                    if at_target || self.completion_pending() || self.jump_needs_storage() =>
-                {
-                    if self.jump_needs_storage() {
-                        break;
-                    }
-                }
+                SessionStep::Vm(RunOutcome::Waiting(_)) if self.jump_needs_storage() => break,
+                SessionStep::Vm(RunOutcome::Waiting(_)) if at_target || self.completion_pending() => (),
                 _ => return Err(MISMATCH),
             }
             if budget.deadline_ns.is_some_and(|end| now() >= end) {
@@ -366,7 +359,6 @@ impl Session {
                 &mut jump.parked.chapter.as_mut().unwrap().events,
             );
         }
-        self.requests.saves.discard_pending();
         self.requests.captures.discard_pending();
         self.requests.assets.cancel_pending();
         self.window.discard_pending();

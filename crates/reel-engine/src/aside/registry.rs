@@ -277,7 +277,8 @@ fn build() -> Vec<Binding> {
     contracts.push(declare!(
         /// Configure default story identity, optional live `context(state)` builder,
         /// and optional `resume(result)` handler for saves loaded outside an active
-        /// chapter (such as from a title screen).
+        /// chapter (such as from a title screen). Setup may await persistent reads.
+        /// Keep presentation waits and persistent writes out of setup during a load.
         Kind::StoryConfigure,
         Forbidden,
         native(
@@ -295,6 +296,7 @@ fn build() -> Vec<Binding> {
     contracts.push(declare!(
         /// Run a temporary game or effect and remember its plain result or thrown value.
         /// Change chapter data after this call. Replaying the event skips the callback.
+        /// Outside a chapter, run the same scoped callback without recording.
         Kind::StoryRecord,
         Recorded,
         native(

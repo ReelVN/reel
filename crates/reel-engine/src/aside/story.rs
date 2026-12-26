@@ -589,9 +589,9 @@ impl Session {
                     text::read_string(self.vm.heap(), args[3])?
                 };
                 let context = self.story.config.as_ref().and_then(|c| c.context);
-                let function =
-                    chapter_function(&self.vm, module, &chapter_id, context.is_some())?;
                 let entry = DataDocument::capture(self.vm.heap(), args[1])?;
+                let function =
+                    chapter_function(&mut self.vm, module, &chapter_id, context.is_some())?;
                 let wait = ticket.wait_id();
                 let play = Play {
                     parent: Parent::Caller {
@@ -618,7 +618,7 @@ impl Session {
                     }
                 }
             }
-            Kind::StoryRecord if self.story.active.is_some() => {
+            Kind::StoryRecord => {
                 self.dispatch_scope(ticket, "reel::story::record")?
             }
             _ => {
@@ -965,7 +965,7 @@ fn validate_unary_handler(
 /// The state argument is detached. Mutable module globals remain forbidden;
 /// immutable module constants, data tables, functions and pure classes may cross.
 fn chapter_function(
-    vm: &aside_vm::executor::Vm,
+    vm: &mut Vm,
     module: bc::ModuleId,
     name: &str,
     has_context: bool,
@@ -1011,57 +1011,63 @@ fn chapter_function(
     }
     let entry = FunctionId(index as u32);
     let mut seen = std::collections::HashSet::new();
-    let mut todo = vec![entry];
-    while let Some(id) = todo.pop() {
-        if !seen.insert(id) {
-            continue;
-        }
-        for reference in program.references(id) {
-            match reference {
-                bc::Reference::Global(module, global) => {
-                    let binding = program
-                        .global_binding(module, global)
-                        .map_err(|_| MISMATCH)?;
-                    if binding.mutable {
-                        return Err(AdapterError::Input(
-                            "chapter cannot access external mutable data",
-                        ));
-                    }
-                    let (m, g) = p
-                        .modules
-                        .iter()
-                        .flat_map(|m| m.globals.iter().map(move |g| (m, g)))
-                        .nth(binding.offset as usize)
-                        .ok_or(MISMATCH)?;
-                    if let Some(function) = g.linked_function.or_else(|| {
-                        let index = p.functions.iter().position(|f| {
-                            p.modules[f.module.index()].path == m.path
-                                && f.name == g.name
-                                && f.kind == bc::FunctionKind::Plain
-                                && f.captures.is_empty()
-                        })?;
-                        Some(FunctionId(index as u32))
-                    }) {
-                        todo.push(function);
-                        continue;
-                    }
-                    if let Ok(value) = vm.global_value(module, global)
-                        && value.tag() == aside_vm::ValueTag::Object
-                        && vm
-                            .heap()
-                            .info(value)
-                            .is_ok_and(|i| i.kind == aside_vm::ObjectKind::Class)
-                    {
-                        for method in vm.heap().class_functions(value)? {
-                            todo.push(method);
-                        }
+    let mut functions = vec![entry];
+    let mut tables = Vec::new();
+    let mut visited = std::collections::HashSet::new();
+    let mut inspect = |value: Value, functions: &mut Vec<FunctionId>, tables: &mut Vec<Value>| {
+        use aside_vm::ObjectKind::*;
+        let heap = vm.heap();
+        if value.tag() == aside_vm::ValueTag::Object {
+            match heap.info(value)?.kind {
+                String | Bytes | BigInt => (),
+                Class => functions.extend(heap.class_functions(value)?),
+                Closure => functions.push(vm.unbound_function(value)?),
+                Dict | Array | Tuple if !heap.is_model_dict(value)? => {
+                    if !heap.collection_is_readonly(value)? && visited.insert(heap.handle(value)?) {
+                        tables.push(value);
                     }
                 }
-                bc::Reference::Closure(function) | bc::Reference::Call(function) => {
-                    todo.push(function)
+                _ => return Err(AdapterError::Input("chapter requires immutable module data")),
+            }
+        }
+        Ok(())
+    };
+    let mut next = 0;
+    loop {
+        while let Some(id) = functions.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            for reference in program.references(id) {
+                match reference {
+                    bc::Reference::Global(module, global) => {
+                        if program.global_binding(module, global).map_err(|_| MISMATCH)?.mutable {
+                            return Err(AdapterError::Input(
+                                "chapter cannot access external mutable data",
+                            ));
+                        }
+                        inspect(vm.global_value(module, global)?, &mut functions, &mut tables)?;
+                    }
+                    bc::Reference::Closure(f) | bc::Reference::Call(f) => functions.push(f),
                 }
             }
         }
+        let Some(&table) = tables.get(next) else { break };
+        next += 1;
+        let info = vm.heap().info(table)?;
+        for i in 0..info.len {
+            let value = if info.kind == aside_vm::ObjectKind::Dict {
+                vm.heap().dict_entry(table, i)?.1
+            } else {
+                vm.heap().sequence_get(table, i)?
+            };
+            inspect(value, &mut functions, &mut tables)?;
+        }
+    }
+    // No alias changes until the reachable graph has passed admission. Frozen
+    // tables are shared directly on later visits, including through cycles.
+    for table in tables {
+        vm.heap_mut().freeze_collection(table)?;
     }
     Ok(entry)
 }

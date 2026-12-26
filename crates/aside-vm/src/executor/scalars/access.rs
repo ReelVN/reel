@@ -94,6 +94,9 @@ impl Vm {
         }
         let read = self.heap.read_object(object)?;
         let kind = read.kind();
+        if write && read.readonly_collection() {
+            return Err(FaultKind::ReadOnly.into());
+        }
         let data = Reg((if write { if named { b } else { c } } else { a }) as u8);
         let index = if named {
             Value::NULL
@@ -195,7 +198,7 @@ impl Vm {
                     self.heap.observation_growth(object, None)?
                 },
             )?;
-            if write && (kind != ObjectKind::Array || self.heap.collection_is_readonly(object)?) {
+            if write && kind != ObjectKind::Array {
                 return Err(FaultKind::ReadOnly.into());
             }
             let pos = self
@@ -250,7 +253,7 @@ impl Vm {
                 trusted.then_some(entry)
             });
             if let Some((position, current)) =
-                self.heap.dict_point(read, index, name, write, cached)
+                self.heap.dict_point(read, index, name, cached)
             {
                 if cached.is_none()
                     && let Some(v) = version

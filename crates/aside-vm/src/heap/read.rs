@@ -94,6 +94,11 @@ impl<'a> ObjectRead<'a> {
     }
 
     #[inline]
+    pub(crate) fn readonly_collection(self) -> bool {
+        self.object.readonly_collection()
+    }
+
+    #[inline]
     pub(crate) fn len(self) -> u32 {
         match &self.object.payload {
             Payload::Dict(dict) => dict.len(),

@@ -208,14 +208,10 @@ impl Heap {
         read: ObjectRead<'_>,
         key: Value,
         name: Option<&str>,
-        write: bool,
         cached: Option<u32>,
     ) -> Option<(u32, Option<Value>)> {
         let object = read.object;
-        if object.observable(&self.changes)
-            || self.reactive_evaluating()
-            || (write && object.readonly_collection())
-        {
+        if object.observable(&self.changes) || self.reactive_evaluating() {
             return None;
         }
         let Payload::Dict(dict) = &object.payload else {
