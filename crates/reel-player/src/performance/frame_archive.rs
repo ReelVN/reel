@@ -74,10 +74,6 @@ fn recover_pixels(
     deadline: Instant,
 ) -> io::Result<()> {
     for lease in drawing.resources().leases() {
-        let lease = match lease.view() {
-            reel_ui::resources::ResourceView::AtlasView { backing, .. } => backing,
-            _ => lease,
-        };
         if lease.pixel_byte_len().is_none() || lease.pixels_resident() {
             continue;
         }
