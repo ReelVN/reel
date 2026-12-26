@@ -385,9 +385,16 @@ impl Run {
         status: &str,
     ) -> Result<(), Exit> {
         self.progress.phase("Preparing resources");
+        let resources = playback.assets.unwrap_or_else(|| project.join("resources"));
+        let options = reel_player::distribution::project_options(
+            project,
+            Some((&resources, &playback.resource_target)),
+            None,
+        )
+        .map_err(|e| self.failed(1, "tl", None, e))?;
         let files = reel_cli::playback::prepare_story_assets(
             project,
-            playback.assets,
+            Some(resources),
             &playback.resource_target,
             &story.effects,
         )
@@ -397,8 +404,7 @@ impl Run {
             files,
             options: reel_player::player::PlayerOptions {
                 save_directory: playback.save_directory,
-                ..reel_player::distribution::project_options(project, None)
-                    .map_err(|e| self.failed(1, "tl", None, e))?
+                ..options
             },
         };
         self.progress.finish(status);

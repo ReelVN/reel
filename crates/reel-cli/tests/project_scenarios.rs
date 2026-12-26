@@ -87,7 +87,12 @@ fn scenario_files(path: &Path, package_directory: &Path) -> (FileStory, FileStor
         )
         .unwrap(),
         story: reel_cli::into_story(checked, entry).unwrap(),
-        options: reel_player::distribution::project_options(&loaded.project_root, None).unwrap(),
+        options: reel_player::distribution::project_options(
+            &loaded.project_root,
+            Some((&loaded.assets(), &ResourceTarget::default())),
+            None,
+        )
+        .unwrap(),
     };
     let packaged =
         reel_cli::playback::load(&output.join("game.asb"), None, ResourceTarget::default())
@@ -708,10 +713,15 @@ fn main(){stage.replace(stack(width:320,height:180));
 #[test]
 fn project_scenario_loads_effects_translations_images_and_audio_from_release_archives() {
     let project = scenario_project();
-    std::fs::create_dir(project.path().join("tl")).unwrap();
+    let resources = project.path().join("resources");
+    std::fs::create_dir(resources.join("tl")).unwrap();
+    std::fs::write(resources.join("tl/en.jsonl"), r#"["原文","base"]"#).unwrap();
+    let overlay = resources.join(format!("@{}/tl", ResourceTarget::default().as_str()));
+    std::fs::create_dir_all(&overlay).unwrap();
     std::fs::write(
-        project.path().join("tl/en.jsonl"),
+        overlay.join("en.jsonl"),
         r#"["原文","Prepared resources"]
+["旁注",null]
 ["再见","Packaged"]"#,
     )
     .unwrap();
@@ -733,7 +743,7 @@ fn project_scenario_loads_effects_translations_images_and_audio_from_release_arc
 fn main() {
             localization.set_locale("en");
             let caption = tr("原文");
-            if caption != "Prepared resources" { throw "packaged translation missing"; }
+            if caption != "Prepared resources" || tr("旁注") != "" { throw "translation missing"; }
             let page = stack(width: 64, height: 64, effect: effect(tint)) {
                 image("tile.png", width: 64, height: 64);
             };

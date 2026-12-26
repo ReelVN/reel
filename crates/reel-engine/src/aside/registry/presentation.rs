@@ -720,6 +720,7 @@ pub(super) fn register_text(contracts: &mut Vec<Binding>) {
     ));
     contracts.push(declare!(
         /// Translate text in the observable language or an explicit locale.
+        /// JSONL null suppresses the text. An empty translation falls through.
         /// Look up id, then call location, then source. Substitute {name} from
         /// params in the result, including when only the source is available.
         Kind::Localization,

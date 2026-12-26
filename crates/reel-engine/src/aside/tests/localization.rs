@@ -13,6 +13,7 @@ fn language_change_updates_ui_and_substitutes_each_argument_once() {
         r#"fn opening() {
         stage.replace(column {
             text(value: derive(|| tr("Hello {name}", id: "greet", params: {name: "{num}", num: 2})));
+            text(value: derive(|| "[" + tr("phonetic") + tr("untranslated") + "]"));
             button("Switch", on_click: || localization.set_locale("zh-CN"));
         });
         narrator("ready");
@@ -20,7 +21,9 @@ fn language_change_updates_ui_and_substitutes_each_argument_once() {
     );
     let mut tables = crate::localization::Tables::default();
     let bytes = r#"["greet","{num}次，你好{name}"]
-["Hello {name}","错"]"#
+["Hello {name}","错"]
+["phonetic",null]
+["untranslated",""]"#
         .as_bytes();
     let mut feed = tables.index(
         "tl/zh.jsonl",
@@ -38,6 +41,7 @@ fn language_change_updates_ui_and_substitutes_each_argument_once() {
     assert!(vm.click(button).unwrap());
     models::drive(&mut vm, true);
     assert!(has_caption(&vm, "2次，你好{num}"));
+    assert!(has_caption(&vm, "[untranslated]"));
 }
 
 #[test]
@@ -46,7 +50,7 @@ fn paged_choices_resume_at_the_requested_label_and_return_the_original_key() {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
-    let mut data = b"[\"a\",\"Left\"]\n[\"b\",\"Right\"]\n".to_vec();
+    let mut data = b"[\"a\",\"Left\"]\n[\"b\",\"Right\"]\n[\"note\",null]\n".to_vec();
     data.resize((2 << 20) + 1, b' ');
     let mut tables = crate::localization::Tables::default();
     let reads = Arc::new(AtomicUsize::new(0));
@@ -62,6 +66,7 @@ fn paged_choices_resume_at_the_requested_label_and_return_the_original_key() {
     tables.index("tl/en.txt", file.len() as u64, Arc::new(read))(&file).unwrap();
     let mut vm = models::prepared(
         r#"fn opening() {
+        if tr("note") != "" { throw "blank translation lost"; }
         let key = choose([{key:"a",label:"Go"}, {key:"b",label:"Go"}]);
         if key != "b" { throw "changed key"; }
     }"#,
@@ -94,7 +99,7 @@ fn paged_choices_resume_at_the_requested_label_and_return_the_original_key() {
                 .unwrap();
             }
             Progress::Finished => {
-                assert_eq!(reads.load(Ordering::Relaxed), 4);
+                assert_eq!(reads.load(Ordering::Relaxed), 6);
                 return;
             }
             Progress::Faulted(_) => panic!("{:?}", vm.fault()),

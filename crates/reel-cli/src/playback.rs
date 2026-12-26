@@ -185,6 +185,12 @@ mod tests {
             overlay(&exported, None),
             output.canonicalize().unwrap().join("resources"),
         );
+        let tables = project.assets().join("@preview/tl");
+        fs::create_dir_all(&tables).unwrap();
+        fs::write(tables.join("de.jsonl"), "invalid").unwrap();
+        let error = load(&package, None, target.clone()).err().unwrap();
+        assert!(error.contains("tl/de.jsonl:1"), "{error}");
+
         let explicit = root.join("overrides");
         for path in [&package, &exported] {
             check(

@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- 源码预览与本地 ASB 播放会读取 `resources/tl` 和目标平台对应的译表。JSONL 译文用 `null` 表示刻意留白，空字符串仍会回退。原生宿主在 `project_options` 或 `LoadedDistribution::into_file_story` 选定资源后读取 `FileStory.options`。
+
 - 章节建场和重放时可以单独调用 `game.configure(text_speed: ...)` 调整文字速度。读档失败会保留当前速度。
 
 - Windows 发行播放器将运行时致命错误记录到可执行文件同目录的 `last-error.log`，同时保留标准错误输出。

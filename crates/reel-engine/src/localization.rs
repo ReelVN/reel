@@ -32,7 +32,7 @@ struct Table {
 }
 
 #[derive(serde::Deserialize)]
-struct Line(String, String, #[serde(default)] serde::de::IgnoredAny);
+struct Line(String, Option<String>, #[serde(default)] serde::de::IgnoredAny);
 
 fn hash(key: &str) -> u32 {
     let digest = blake3::hash(key.as_bytes());
@@ -67,12 +67,12 @@ impl Tables {
                 if !buffer.iter().all(u8::is_ascii_whitespace) {
                     let Line(key, text, _) = serde_json::from_slice(&buffer)
                         .map_err(|e| io::Error::other(format!("{path}:{number}: {e}")))?;
-                    if !text.is_empty() {
+                    if text.as_deref() != Some("") {
                         if table.read.is_some() {
                             let len = buffer.len().try_into().map_err(io::Error::other)?;
                             table.rows.push((hash(&key), at, len));
                         } else {
-                            table.text.insert(key, text);
+                            table.text.insert(key, text.unwrap_or_default());
                         }
                     }
                 }
@@ -118,7 +118,7 @@ impl Tables {
                     }
                     let Line(original, text, _) = serde_json::from_slice(&read(at, len as usize)?)?;
                     if original == key {
-                        return Ok(Some(text));
+                        return Ok(Some(text.unwrap_or_default()));
                     }
                     misses.insert((i, at), original);
                 }

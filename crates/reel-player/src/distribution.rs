@@ -87,8 +87,8 @@ pub struct LoadedDistribution {
     archives: Archives,
     /// Optional loose-resource directory; `None` keeps archive-only resolution.
     pub loose: Option<PathBuf>,
-    /// Initial language and translation tables selected by the installed files.
-    pub options: PlayerOptions,
+    table_root: PathBuf,
+    base_volumes: usize,
 }
 
 /// A compiled story and the file selection consumed by its native launch.
@@ -170,14 +170,19 @@ impl LoadedDistribution {
         self,
         target: ResourceTarget,
         prepared: Option<SelectedFiles>,
-    ) -> Result<FileStory, reel_package::Error> {
+    ) -> io::Result<FileStory> {
+        let options = project_options(
+            &self.table_root,
+            self.loose.as_deref().map(|root| (root, &target)),
+            Some((&self.archives, self.base_volumes)),
+        )?;
         let overlay = match (prepared, self.loose) {
             (Some(files), _) => ArchiveOverlay::Prepared(files),
             (None, Some(root)) => ArchiveOverlay::Loose(target.directory(root)),
             (None, None) => ArchiveOverlay::None,
         };
         Ok(FileStory {
-            story: story_from_package(self.package)?,
+            story: story_from_package(self.package).map_err(io::Error::other)?,
             files: FileAssets {
                 options: AssetOptions::default(),
                 source: FileSource::Archives {
@@ -186,7 +191,7 @@ impl LoadedDistribution {
                     overlay,
                 },
             },
-            options: self.options,
+            options,
         })
     }
 }
@@ -260,9 +265,12 @@ fn ranges(
     }
 }
 
-/// Discover native translations in mounted files and the game directory.
+/// Index native translations after selecting the resource root and target.
+/// Later directories override matching archive and resource paths. Only
+/// patches and loose tables beside the game can select the initial locale.
 pub fn project_options(
     root: &Path,
+    resources: Option<(&Path, &ResourceTarget)>,
     mount: Option<(&Archives, usize)>,
 ) -> io::Result<PlayerOptions> {
     use reel_engine::localization::language;
@@ -274,19 +282,40 @@ pub fn project_options(
                 if !matches!(e.storage, EntryStorage::Raw) {
                     return Err(io::Error::other(format!("expected raw table {}", e.path)));
                 }
-                files.insert(e.path.to_owned(), (i, file.clone(), e.offset, e.length));
+                files.insert(
+                    e.path.to_owned(),
+                    (i, i >= base, file.clone(), e.offset, e.length),
+                );
             }
         }
     }
-    let dir = root.join("tl");
-    if dir.try_exists()? {
+    let mut dirs = if let Some((path, target)) = resources {
+        target.source_directories(path, "tl")?
+    } else {
+        Vec::new()
+    };
+    dirs.reverse();
+    let resource_count = dirs.len();
+    let game_tables = root.join("tl");
+    if game_tables.try_exists()? {
+        dirs.push(game_tables);
+    }
+    let first = mount.map_or(0, |(archives, _)| archives.volumes.len());
+    for (i, dir) in dirs.iter().enumerate() {
         for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
             let path = format!("tl/{}", entry.file_name().to_string_lossy());
             if language(&path).is_some() && entry.file_type()?.is_file() {
                 let file = File::open(entry.path())?;
                 let len = file.metadata()?.len();
-                files.insert(path, (usize::MAX, Arc::new(Mutex::new(file)), 0, len));
+                let table = (
+                    first + i,
+                    i == resource_count,
+                    Arc::new(Mutex::new(file)),
+                    0,
+                    len,
+                );
+                files.insert(path, table);
             }
         }
     }
@@ -295,8 +324,8 @@ pub fn project_options(
     let mut options = PlayerOptions::default();
     let tables = Arc::get_mut(&mut options.translations).unwrap();
     let mut extra = std::collections::BTreeSet::new();
-    for (path, (rank, file, start, len)) in &files {
-        if *rank >= base {
+    for (path, (_, selects_locale, file, start, len)) in &files {
+        if *selects_locale {
             extra.extend(language(path));
         }
         let read = Arc::new(ranges(file.clone(), *start));
@@ -353,7 +382,8 @@ pub(crate) fn load_from(
     let table_root = project_resources
         .filter(|_| matches!(manifest.loose, Some(LooseResources::Project)))
         .and_then(Path::parent)
-        .unwrap_or(&root);
+        .unwrap_or(&root)
+        .to_path_buf();
     let mut context = resource_context(&root, manifest, project_resources);
     if !game_id.is_empty() {
         append_patches(&root, &mut context.packages)?;
@@ -384,14 +414,15 @@ pub(crate) fn load_from(
     } else if package.program().package().text_pool.is_some() {
         return Err(io::Error::other("ASB requires a text package"));
     }
-    let options = project_options(table_root, Some((&archives, base.len())))?;
+    let base_volumes = base.len();
     Ok(LoadedDistribution {
         package,
         root,
         archives,
         packages: context.packages,
         loose: context.loose,
-        options,
+        table_root,
+        base_volumes,
     })
 }
 
