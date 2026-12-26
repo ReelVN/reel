@@ -126,11 +126,11 @@ pub struct Distribution {
     pub vita_script_memory_mib: Option<NonZeroU32>,
 }
 
-/// Loose assets selected by a project build or a relocatable export.
+/// Loose assets resolved relative to the ASB.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LooseResources {
-    /// Use the surrounding project's `resources`, or `resources` beside the ASB.
+    /// Use the `resources` directory beside the ASB.
     Project,
     /// Resolve a directory relative to the ASB, such as an export's `resources`.
     Directory(String),
