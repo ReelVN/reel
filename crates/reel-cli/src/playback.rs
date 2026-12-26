@@ -170,6 +170,7 @@ mod tests {
             temporary.path().canonicalize().unwrap().join("resources"),
         );
         let options = crate::distribution::ExportOptions {
+            progress: &|_, _| {},
             output: Some(root.join("build/export/debug")),
             overwrite: false,
             resources: vec![],

@@ -61,6 +61,7 @@ fn scenario_files(path: &Path, package_directory: &Path) -> (FileStory, FileStor
         &loaded,
         &artifact,
         &reel_cli::distribution::ExportOptions {
+            progress: &|_, _| {},
             output: Some(output.clone()),
             overwrite: false,
             resources: if loaded.assets().is_dir() {

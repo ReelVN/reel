@@ -348,6 +348,29 @@ fn read_records(
     Ok(entries)
 }
 
+/// Stream encoded data once, returning its byte length and BLAKE3 digest.
+/// Used for archive entries and individually addressable Web media.
+pub fn write_hashed(
+    out: &mut dyn Write,
+    write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+) -> io::Result<(u64, blake3::Hash)> {
+    struct Payload<'a>(&'a mut dyn Write, blake3::Hasher);
+    impl Write for Payload<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let n = self.0.write(bytes)?;
+            self.1.update(&bytes[..n]);
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.0.flush()
+        }
+    }
+    let mut payload = Payload(out, blake3::Hasher::new());
+    write(&mut payload)?;
+    let length = payload.1.count();
+    Ok((length, payload.1.finalize()))
+}
+
 /// Stream raw payloads or compress individual data entries into an empty output.
 /// Finish writes the sorted index and publishes its location in the header.
 pub struct ArchiveWriter<W> {
@@ -450,25 +473,12 @@ impl<W: Write + Seek> ArchiveWriter<W> {
         write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
     ) -> io::Result<Entry<'_>> {
         self.append(path, |out, offset| {
-            struct Payload<'a>(&'a mut dyn Write, blake3::Hasher);
-            impl Write for Payload<'_> {
-                fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-                    let n = self.0.write(bytes)?;
-                    self.1.update(&bytes[..n]);
-                    Ok(n)
-                }
-                fn flush(&mut self) -> io::Result<()> {
-                    self.0.flush()
-                }
-            }
-            let mut payload = Payload(out, blake3::Hasher::new());
-            write(&mut payload)?;
-            let length = payload.1.count();
+            let (length, hash) = write_hashed(out, write)?;
             Ok(EntryData {
                 offset,
                 stored_length: length,
                 length,
-                version: *payload.1.finalize().as_bytes(),
+                version: *hash.as_bytes(),
             })
         })
     }

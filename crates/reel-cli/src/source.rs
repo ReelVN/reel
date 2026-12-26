@@ -322,6 +322,7 @@ impl Run {
             });
         }
         let options = ExportOptions {
+            progress: &|done, total| self.progress.update("Packing resources", done, total),
             output: args.output,
             overwrite: args.settings.overwrite,
             resources,
@@ -330,11 +331,13 @@ impl Run {
             runtime,
         };
         self.progress.phase("Packing resources");
-        let (output, result) =
-            distribution::export(&loaded, &artifact, &options).map_err(|error| {
+        let (output, result) = match distribution::export(&loaded, &artifact, &options) {
+            Ok(exported) => exported,
+            Err(error) => {
                 let path = options.base_directory(&loaded.project_root, profile);
-                self.failed(1, "export", path.to_str(), error)
-            })?;
+                return Err(self.failed(1, "export", path.to_str(), error));
+            }
+        };
         self.progress.finish("Exported");
         export_report(self.json, &output, &artifact, result)?;
         Ok(())

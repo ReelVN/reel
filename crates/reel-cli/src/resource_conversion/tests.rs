@@ -324,6 +324,7 @@ fn prepared_logical_paths_reach_the_player_and_both_export_profiles() {
     for profile in [crate::BuildProfile::Debug, crate::BuildProfile::Release] {
         let artifact = crate::build_export(&checked, crate::project::ENTRY, profile).unwrap();
         let options = crate::distribution::ExportOptions {
+            progress: &|_, _| {},
             output: Some(root.join("build/export").join(profile.name())),
             overwrite: false,
             resources: vec![crate::distribution::Mount {

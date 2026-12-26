@@ -85,6 +85,7 @@ fn resource_target_selection_matches_live_reads_and_relocated_exports_in_both_pr
     for profile in [BuildProfile::Debug, BuildProfile::Release] {
         let output = root.join(profile.name());
         let options = ExportOptions {
+            progress: &|_, _| {},
             output: Some(output.clone()),
             overwrite: false,
             resources: vec![Mount {
@@ -237,6 +238,7 @@ fn development_and_release_relocate_and_release_accepts_translation_patches() {
     let loaded = project::load(&source).unwrap_or_else(|e| panic!("{:?}", e.failure));
     let checked = loaded.check().unwrap();
     let mut options = ExportOptions {
+        progress: &|_, _| {},
         resource_target: ResourceTarget::default(),
         output: None,
         overwrite: false,
@@ -428,6 +430,7 @@ fn web_release_separates_player_game_and_save_identity() {
     )
     .unwrap();
     let clip = include_bytes!("../../reel-media/tests/fixtures/baseline-aac.mp4");
+    fs::copy(root.join("resources/tone.wav"), root.join("resources/tone2.wav")).unwrap();
     fs::write(root.join("resources/intro.MP4"), clip).unwrap();
     fs::write(root.join("resources/alias.mp4"), clip).unwrap();
     fs::write(
@@ -496,6 +499,8 @@ fn web_release_separates_player_game_and_save_identity() {
         .unwrap();
     assert!(package.program().is_paged());
     let audio = &index.media["tone.wav"];
+    assert_eq!(audio.file, index.media["tone2.wav"].file);
+    assert_eq!(audio.hash, blake3::hash(&fs::read(output.join(&audio.file)).unwrap()).to_hex().as_str());
     assert!(audio.file.ends_with(".ogg"));
     assert!(
         fs::read(output.join(&audio.file))
@@ -535,6 +540,9 @@ fn web_release_separates_player_game_and_save_identity() {
     let start = background.offset as usize;
     assert_eq!(volume[start..start + background.length as usize], [7; 4096]);
     assert!(directory.get("intro.MP4").is_none());
+    let prior = fs::read(output.join("game.web.json")).unwrap();
+    assert_eq!(publish(), first);
+    assert_eq!(fs::read(output.join("game.web.json")).unwrap(), prior);
     fs::write(root.join("resources/@web/logo.bin"), b"updated").unwrap();
     let second = publish();
     assert_eq!(first.0, second.0);
@@ -844,6 +852,7 @@ fn failed_player_copy_preserves_previous_export_and_overwrite_requires_embedded_
     let player = root.join("player");
     fs::write(&player, "player fixture").unwrap();
     let mut options = ExportOptions {
+        progress: &|_, _| {},
         resource_target: ResourceTarget::default(),
         output: Some(root.join("release")),
         overwrite: false,

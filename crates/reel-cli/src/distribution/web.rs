@@ -14,73 +14,85 @@ use std::{
     path::Path,
 };
 
-pub(super) fn previous_media(path: &Path) -> Option<WebManifest> {
+fn previous_media(path: &Path) -> Option<WebManifest> {
     let file = fs::File::open(path.join(WEB_MANIFEST)).ok()?;
     serde_json::from_reader(file.take(WEB_MANIFEST_BYTES as u64)).ok()
+}
+
+pub(super) fn media_extension(name: &str, asset: &super::Resource) -> Option<String> {
+    let ext = asset
+        .extension()
+        .or_else(|| Path::new(name).extension()?.to_str())?
+        .to_ascii_lowercase();
+    web_media_type(&ext).map(|_| ext)
 }
 
 pub(super) fn stage_media(
     volumes: &super::Volumes<'_>,
     index: &mut WebManifest,
-    previous: Option<&WebManifest>,
-    name: &str,
-    asset: &super::Resource,
-) -> io::Result<Option<(u64, bool)>> {
-    let ext = asset
-        .extension()
-        .or_else(|| Path::new(name).extension()?.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if web_media_type(&ext).is_none() {
-        return Ok(None);
-    }
-    validate_path(name)?;
-    let input = blake3::hash(&asset.fingerprint(volumes.target)?)
-        .to_hex()
-        .to_string();
+    files: Vec<(&str, &super::Resource, String)>,
+    advance: &mut dyn FnMut(),
+) -> io::Result<(u64, usize)> {
+    use super::{Job, MEMORY_BYTES, ordered};
+    let previous = previous_media(volumes.previous);
     let media = volumes.staging.join("media");
     fs::create_dir_all(&media)?;
-    if let Some(old) = previous.and_then(|web| web.media.get(name))
-        && old.input == input
-        && blake3::Hash::from_hex(&old.hash).is_ok()
-        && old.file == format!("media/{}.{ext}", old.hash)
-        && volumes.previous.join(&old.file).is_file()
-    {
-        let output = volumes.staging.join(&old.file);
-        let added = if output.exists() {
-            0
-        } else {
-            copy(&volumes.previous.join(&old.file), &output)?
-        };
-        index.media.insert(name.into(), old.clone());
-        return Ok(Some((added, true)));
-    }
-    let mut staging = tempfile::NamedTempFile::new_in(&media)?;
-    asset.write(name, volumes.target, staging.as_file_mut())?;
-    let hash = crate::input::hash_file(staging.path())?
-        .to_hex()
-        .to_string();
-    let file = format!("media/{hash}.{ext}");
-    let destination = volumes.staging.join(&file);
-    let length = staging.as_file().metadata()?.len();
-    let added = if destination.exists() {
-        0
-    } else {
-        staging
-            .persist_noclobber(destination)
-            .map_err(|e| e.error)?;
-        length
-    };
-    index.media.insert(
-        name.into(),
-        WebAsset {
-            file,
-            length,
-            hash,
-            input,
-        },
-    );
-    Ok(Some((added, false)))
+    let jobs = files.into_iter().map(|(name, asset, ext)| {
+        validate_path(name)?;
+        let input = blake3::hash(&asset.fingerprint(volumes.target)?)
+            .to_hex()
+            .to_string();
+        if let Some(old) = previous.as_ref().and_then(|web| web.media.get(name))
+            && old.input == input
+            && blake3::Hash::from_hex(&old.hash).is_ok()
+            && old.file == format!("media/{}.{ext}", old.hash)
+            && volumes.previous.join(&old.file).is_file()
+        {
+            return Ok(Job::Direct((name, old.clone(), None)));
+        }
+        let workspace = asset.parallel_workspace(name)?.unwrap_or(MEMORY_BYTES);
+        let directory = &media;
+        Ok(Job::Convert(
+            workspace,
+            Box::new(move || {
+                let mut temp = tempfile::NamedTempFile::new_in(directory)?;
+                let (length, hash) =
+                    reel_package::archive::write_hashed(temp.as_file_mut(), |out| {
+                        asset.write(name, volumes.target, out, workspace)
+                    })?;
+                let hash = hash.to_hex().to_string();
+                let file = format!("media/{hash}.{ext}");
+                Ok((
+                    name,
+                    WebAsset {
+                        file,
+                        length,
+                        hash,
+                        input,
+                    },
+                    Some(temp),
+                ))
+            }),
+        ))
+    });
+    let mut bytes = 0;
+    let mut reused = 0;
+    ordered(jobs, |(name, item, temp)| {
+        let destination = volumes.staging.join(&item.file);
+        reused += usize::from(temp.is_none());
+        if !destination.exists() {
+            bytes += if let Some(temp) = temp {
+                temp.persist_noclobber(destination).map_err(|e| e.error)?;
+                item.length
+            } else {
+                copy(&volumes.previous.join(&item.file), &destination)?
+            };
+        }
+        index.media.insert(name.into(), item);
+        advance();
+        Ok(())
+    })?;
+    Ok((bytes, reused))
 }
 
 pub(super) fn write_index(index: WebManifest, staging: &Path) -> io::Result<u64> {

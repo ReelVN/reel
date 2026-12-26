@@ -317,6 +317,7 @@ fn export_allows_project_build_but_protects_imported_sources_and_resource_trees(
     let player = root.join("player");
     fs::write(&player, "player fixture").unwrap();
     let mut options = distribution::ExportOptions {
+        progress: &|_, _| {},
         output: Some(root.join("build/export/release")),
         overwrite: true,
         resources: vec![

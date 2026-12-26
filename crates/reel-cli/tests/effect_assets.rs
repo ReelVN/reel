@@ -173,6 +173,7 @@ fn export_prepares_destination_shaders() {
     let artifact =
         reel_cli::build_export(&checked, project::ENTRY, reel_cli::BuildProfile::Release).unwrap();
     let options = reel_cli::distribution::ExportOptions {
+        progress: &|_, _| {},
         output: Some(root.join("build/export")),
         overwrite: false,
         resources: vec![reel_cli::distribution::Mount {

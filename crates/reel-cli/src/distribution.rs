@@ -1,6 +1,7 @@
 //! Publish a relocatable game through the shared ASB and RPK formats.
-use crate::resource_conversion::Resource;
+use crate::resource_conversion::{MEMORY_BYTES, Resource};
 use crate::{BuildProfile, PreparedCode, project::Loaded, resource_conversion, resource_files};
+use convert::{Job, ordered};
 use reel_package::{
     archive::{ArchiveIndex, ArchiveKind, ArchiveWriter, Entry},
     distribution::{Distribution, LooseResources, MAIN_PACKAGE, TEXT_POOL_ENTRY, relative_path},
@@ -18,6 +19,7 @@ use std::{
 use reel_player::distribution::read_manifest;
 
 mod android;
+mod convert;
 mod desktop;
 mod vita;
 mod web;
@@ -239,7 +241,9 @@ impl Runtime {
 }
 
 /// Inputs and publication policy for a project export.
-pub struct ExportOptions {
+pub struct ExportOptions<'a> {
+    /// Report the number of staged resources and the total on the caller's thread.
+    pub progress: &'a dyn Fn(usize, usize),
     /// Explicit destination. Omit to use the platform layout under `dist/<target>`.
     pub output: Option<PathBuf>,
     /// Allow replacing a recognized previous export at an explicit destination.
@@ -254,7 +258,7 @@ pub struct ExportOptions {
     pub runtime: Option<Runtime>,
 }
 
-impl ExportOptions {
+impl ExportOptions<'_> {
     /// Base destination for diagnostics before platform metadata is available.
     /// Use the path returned by [`export`] to locate a finished application.
     pub fn base_directory(&self, project: &Path, profile: BuildProfile) -> PathBuf {
@@ -311,26 +315,50 @@ fn finish_volume(
     Ok(())
 }
 
-fn write_entry(
-    writer: &mut ArchiveWriter<File>,
+fn write_entry<'a>(
+    writer: &'a mut ArchiveWriter<impl Write + Seek>,
     name: &str,
     asset: &Resource,
     target: &ResourceTarget,
-) -> io::Result<u64> {
-    let entry = if reel_engine::localization::language(name).is_some()
+    workspace: u64,
+) -> io::Result<Entry<'a>> {
+    if reel_engine::localization::language(name).is_some()
         || target.as_str() == "web"
         || asset.kind() != "data"
         // A partial read can require both buffers within the smallest player's
         // temporary decode budget. Keep large data directly seekable.
         || fs::metadata(&asset.source)?.len() > reel_player::assets::VITA_DECODE_BYTES / 2
     {
-        writer.stream(name, |out| asset.write(name, target, out))?
+        writer.stream(name, |out| asset.write(name, target, out, workspace))
     } else {
         let mut data = Vec::new();
-        asset.write(name, target, &mut data)?;
-        writer.add_data(name, &data)?
+        asset.write(name, target, &mut data, workspace)?;
+        writer.add_data(name, &data)
+    }
+}
+
+enum Payload<'a> {
+    Previous(&'a File),
+    Encoded(tempfile::SpooledTempFile),
+}
+
+/// A one-entry writer applies exactly the release compression and hashing rules.
+/// Its index is already in memory. Only the stored payload needs to be copied.
+fn stage_entry<'a>(
+    name: &'a str,
+    asset: &Resource,
+    target: &ResourceTarget,
+    workspace: u64,
+    buffer: usize,
+) -> io::Result<(Entry<'a>, Payload<'a>)> {
+    let mut output = tempfile::spooled_tempfile(buffer);
+    let mut writer = ArchiveWriter::new(&mut output, ArchiveKind::Resources)?;
+    let entry = write_entry(&mut writer, name, asset, target, workspace)?;
+    let entry = Entry {
+        path: name,
+        ..entry
     };
-    Ok(entry.length)
+    Ok((entry, Payload::Encoded(output)))
 }
 
 fn previous_volumes(root: &Path, id: &str) -> io::Result<Vec<(File, ArchiveIndex)>> {
@@ -353,15 +381,16 @@ fn previous_volumes(root: &Path, id: &str) -> io::Result<Vec<(File, ArchiveIndex
 }
 
 fn previous_entry<'a>(
-    old: &'a mut [(File, ArchiveIndex)],
+    old: &'a [(File, ArchiveIndex)],
     name: &str,
     key: &[u8; 64],
-) -> io::Result<Option<(&'a mut File, Entry<'a>)>> {
+) -> io::Result<Option<(&'a File, Entry<'a>)>> {
     for (file, index) in old {
         if let Some(entry) = index.get(name)
             && entry.offset >= reel_package::archive::HEADER_LEN + 64
         {
             let mut previous = [0; 64];
+            let mut file = file;
             file.seek(SeekFrom::Start(entry.offset - 64))?;
             file.read_exact(&mut previous)?;
             if previous == *key {
@@ -385,25 +414,32 @@ impl Volumes<'_> {
         manifest: &mut Distribution,
         files: &BTreeMap<String, Resource>,
         index: &mut Option<reel_package::distribution::WebManifest>,
+        progress: &dyn Fn(usize, usize),
     ) -> io::Result<(u64, usize)> {
-        let mut old = previous_volumes(self.previous, &manifest.game_id)?;
-        let old_web = index
-            .as_ref()
-            .and_then(|_| web::previous_media(self.previous));
-        let mut bytes = 0;
-        let mut reused = 0;
+        let old = previous_volumes(self.previous, &manifest.game_id)?;
         let mut groups = BTreeMap::<_, Vec<_>>::new();
+        let mut media = Vec::new();
         for (name, asset) in files {
-            if let Some(index) = index
-                && let Some((size, hit)) =
-                    web::stage_media(self, index, old_web.as_ref(), name, asset)?
+            if index.is_some()
+                && let Some(ext) = web::media_extension(name, asset)
             {
-                bytes += size;
-                reused += hit as usize;
+                media.push((name.as_str(), asset, ext));
             } else {
-                groups.entry(asset.kind()).or_default().push((name, asset));
+                groups
+                    .entry(asset.kind())
+                    .or_default()
+                    .push((name.as_str(), asset));
             }
         }
+        let mut done = 0;
+        let mut advance = || {
+            done += 1;
+            progress(done, files.len());
+        };
+        let (mut bytes, mut reused) = match index {
+            Some(index) if !media.is_empty() => web::stage_media(self, index, media, &mut advance)?,
+            _ => (0, 0),
+        };
         for kind in KINDS {
             let Some(files) = groups.remove(kind) else {
                 continue;
@@ -417,36 +453,43 @@ impl Volumes<'_> {
                 ArchiveWriter::new(file, ArchiveKind::Resources)?.with_game_id(&manifest.game_id)
             };
             let mut writer = start(manifest)?;
-            for (name, asset) in files {
+            let jobs = files.into_iter().map(|(name, asset)| {
                 let key = asset.fingerprint(self.target)?;
-                let mut temporary;
-                let stored = if let Some(hit) = previous_entry(&mut old, name, &key)? {
-                    reused += 1;
-                    Some(hit)
-                } else if self.cap < u64::MAX
+                if let Some((file, entry)) = previous_entry(&old, name, &key)? {
+                    let hit = Some((entry, Payload::Previous(file)));
+                    return Ok(Job::Direct((name, asset, key, hit)));
+                }
+                let Some(workspace) = asset.parallel_workspace(name)? else {
+                    return Ok(Job::Direct((name, asset, key, None)));
+                };
+                // Small encoded assets stay in memory. Account for Vec growth
+                // and spill larger outputs to a short-lived file until written.
+                let buffer = ((MEMORY_BYTES - workspace) / 2).min(1 << 20);
+                Ok(Job::Convert(
+                    workspace + 2 * buffer,
+                    Box::new(move || {
+                        let stored =
+                            stage_entry(name, asset, self.target, workspace, buffer as usize)?;
+                        Ok((name, asset, key, Some(stored)))
+                    }),
+                ))
+            });
+            ordered(jobs, |(name, asset, key, mut stored)| {
+                if stored.is_none()
+                    && self.cap < u64::MAX
                     && (asset.extension().is_some()
                         || writer
                             .raw_len_after(name, fs::metadata(&asset.source)?.len())?
                             .saturating_add(64)
                             > self.cap)
                 {
-                    // Only hard-capped targets need the exact length of an unknown
-                    // or borderline entry before choosing a volume.
-                    let mut stage =
-                        ArchiveWriter::new(tempfile::tempfile()?, ArchiveKind::Resources)?;
-                    write_entry(&mut stage, name, asset, self.target)?;
-                    let (mut file, _) = stage.finish()?;
-                    let index = ArchiveIndex::read(&mut file)?;
-                    temporary = (file, index);
-                    Some((&mut temporary.0, temporary.1.entry_at(0).unwrap()))
-                } else {
-                    None
-                };
-                if let Some((file, entry)) = stored {
+                    stored = Some(stage_entry(name, asset, self.target, MEMORY_BYTES, 0)?);
+                }
+                if let Some((entry, source)) = stored {
                     let size = 64 + entry.stored_length;
                     if writer.raw_len_after(name, size)? > self.cap && !writer.is_empty() {
-                        finish_volume(writer, manifest, index)?;
-                        writer = start(manifest)?;
+                        let full = std::mem::replace(&mut writer, start(manifest)?);
+                        finish_volume(full, manifest, index)?;
                     }
                     if writer.raw_len_after(name, size)? > self.cap {
                         return Err(io::Error::other(format!(
@@ -454,13 +497,22 @@ impl Volumes<'_> {
                         )));
                     }
                     writer.fingerprint(&key)?;
-                    writer.copy_stored(entry, file)?;
+                    match source {
+                        Payload::Previous(mut file) => {
+                            writer.copy_stored(entry, &mut file)?;
+                            reused += 1;
+                        }
+                        Payload::Encoded(mut data) => writer.copy_stored(entry, &mut data)?,
+                    }
                     bytes += entry.length;
                 } else {
                     writer.fingerprint(&key)?;
-                    bytes += write_entry(&mut writer, name, asset, self.target)?;
+                    bytes +=
+                        write_entry(&mut writer, name, asset, self.target, MEMORY_BYTES)?.length;
                 }
-            }
+                advance();
+                Ok(())
+            })?;
             finish_volume(writer, manifest, index)?;
         }
         Ok((bytes, reused))
@@ -489,7 +541,9 @@ fn volume_limit_uses_the_encoded_payload_and_complete_index() {
         loose: None,
         vita_script_memory_mib: None,
     };
-    volumes.pack(&mut manifest, &files, &mut None).unwrap();
+    volumes
+        .pack(&mut manifest, &files, &mut None, &|_, _| {})
+        .unwrap();
     assert_eq!(manifest.resources, ["data.rpk", "data_02.rpk"]);
     for (name, count) in manifest.resources.iter().zip([2, 1]) {
         let mut file = File::open(temp.path().join(name)).unwrap();
@@ -1003,12 +1057,13 @@ fn stage_export(
                     u64::MAX
                 }),
             };
-            let (size, hits) = volumes.pack(&mut manifest, &resources, &mut index)?;
+            let (size, hits) =
+                volumes.pack(&mut manifest, &resources, &mut index, options.progress)?;
             asset_bytes += size;
             reused = hits;
         } else {
             fs::create_dir_all(staging.join("resources"))?;
-            for (name, resource) in &resources {
+            for (n, (name, resource)) in resources.iter().enumerate() {
                 let path = if reel_engine::localization::language(name).is_some() {
                     staging.join(name)
                 } else {
@@ -1016,8 +1071,9 @@ fn stage_export(
                 };
                 fs::create_dir_all(path.parent().unwrap())?;
                 let mut file = File::create_new(&path)?;
-                resource.write(name, target, &mut file)?;
+                resource.write(name, target, &mut file, MEMORY_BYTES)?;
                 asset_bytes += file.metadata()?.len();
+                (options.progress)(n + 1, resources.len());
             }
             for (name, file) in &text {
                 asset_bytes += copy(file, &staging.join("resources").join(name))?;

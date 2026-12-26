@@ -1,10 +1,10 @@
 //! Apply resource selection once, then choose an explicit conversion or the
 //! default for the logical path. Export and preview use the same recipes.
 pub(crate) mod webp;
-use reel_player::assets::SelectedFiles;
 use crate::{input::hash_file, resource_files};
 use globset::{GlobBuilder, GlobMatcher};
 use reel_package::resource_target::ResourceTarget;
+use reel_player::assets::SelectedFiles;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -459,14 +459,60 @@ impl Resource {
         Ok(())
     }
 
+    /// Reserve pixels and filters, font data or one streaming audio pipeline.
+    /// Raw copies and external video encoders run on the ordered writer.
+    pub fn parallel_workspace(&self, name: &str) -> io::Result<Option<u64>> {
+        let bytes = match &self.recipe {
+            Recipe::Webp {
+                scale, max_size, ..
+            } => image::ImageReader::open(&self.source)
+                .and_then(|reader| reader.with_guessed_format())
+                .and_then(|reader| reader.into_dimensions().map_err(invalid))
+                .map(|(w, h)| {
+                    // Reserve a whole number of RGBA working surfaces. Scaling
+                    // can hold three float buffers at the larger resolution.
+                    let bytes = if *scale == 1. && max_size.is_none() {
+                        32
+                    } else {
+                        48
+                    };
+                    let factor = scale.max(1.).ceil() as u64;
+                    (u64::from(w) * u64::from(h))
+                        .saturating_mul(factor)
+                        .saturating_mul(factor)
+                        .saturating_mul(bytes)
+                        .saturating_add(1 << 20)
+                }),
+            Recipe::Font { characters } => self.source.metadata().map(|file| {
+                file.len()
+                    .saturating_mul(16)
+                    .saturating_add(characters.len() as u64 * 128 + (16 << 20))
+            }),
+            // Streaming codecs keep one mono/stereo packet, the sinc filter and
+            // a pair of Opus buffers. Duration does not affect this reservation.
+            Recipe::Opus { .. } => Ok(8 << 20),
+            Recipe::Video { .. } | Recipe::Copy => return Ok(None),
+        };
+        bytes
+            .map(|n| Some(n.min(MEMORY_BYTES)))
+            .map_err(|e| self.conversion_error(name, e))
+    }
+
+    fn conversion_error(&self, name: &str, error: io::Error) -> io::Error {
+        io::Error::other(format!(
+            "resource {name:?} ({}): {error}",
+            self.source.display()
+        ))
+    }
+
     pub fn write(
         &self,
         name: &str,
         target: &ResourceTarget,
         output: &mut dyn io::Write,
+        memory_bytes: u64,
     ) -> io::Result<()> {
         let source = &self.source;
-        let memory_bytes = MEMORY_BYTES;
         let vita = target.as_str() == "vita";
         match &self.recipe {
             Recipe::Webp {
@@ -500,7 +546,7 @@ impl Resource {
             }
         }
         .map(|_| ())
-        .map_err(|e| io::Error::other(format!("resource {name:?} ({}): {e}", source.display())))
+        .map_err(|e| self.conversion_error(name, e))
     }
 }
 
@@ -523,7 +569,7 @@ pub(crate) fn prepare_preview(
         }
         let path = if let Some(ext) = resource.extension() {
             let path = temporary(&mut prepared, ext)?;
-            resource.write(&name, target, &mut File::create_new(&path)?)?;
+            resource.write(&name, target, &mut File::create_new(&path)?, MEMORY_BYTES)?;
             path
         } else {
             resource.validate_copy(&name, target)?;
