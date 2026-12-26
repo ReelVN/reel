@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- `game.configure(text_speed: ...)` now works during chapter setup and replay. Failed loads preserve the current reading speed.
+
 - The Windows release player writes fatal runtime errors to `last-error.log` beside the executable and keeps reporting them on stderr.
 
 - `reel export` converts images, audio and font subsets concurrently within a shared workspace limit, including Web media. Progress counts published entries in staging. `reel dev` prepares each asset when first requested and reuses it until the preview closes.

@@ -309,15 +309,21 @@ fn setup_rejects_live_window_changes_and_waits_for_uncommitted_frames() {
     let mut original = prepared(source);
     drive(&mut original, false);
     let save = original.story_save(&None).unwrap();
-    for setup in ["await stage.presented()", "await window.configure(width: 800)", r#"localization.set_locale("de")"#] {
+    for setup in [
+        "await stage.presented()",
+        "await window.configure(width: 800)",
+        "game.configure(text_speed: 2, width: 800)",
+        r#"localization.set_locale("de")"#,
+    ] {
         let mut title = prepared(&source
-            .replace("fn setup(s) { null }", &format!("fn setup(s) {{ {setup}; null }} fn after(s) {{}}"))
+            .replace("fn setup(s) { null }", &format!("fn setup(s) {{ game.configure(text_speed: 8); {setup}; null }} fn after(s) {{}}"))
             .replace("context: setup); story.play(\"visit\", {});", "context: setup, resume: after); await saves.load(\"slot\");"));
         drive(&mut title, false);
         let request = title.take_save_request().unwrap();
         title.begin_jump(&mut None, save.clone()).unwrap();
         assert!(title.advance_jump(&mut None, "en", SliceBudget::default(), || 0).is_err());
         assert!(!title.jumping());
+        assert_eq!(title.game_settings().text_speed, 30.);
         assert!(title.complete_save_request(request.id, SaveResult::Failed("load failed".into())).unwrap());
     }
 }
@@ -404,6 +410,7 @@ fn story_configure_loads_from_title_with_live_context_and_resumes() {
             let mut label: string = "init";
         }
         fn build_ctx(state: StoryState) {
+            game.configure(text_speed: 8);
             let live_pref = await persistent.read("pref", default: "old");
             { pref: live_pref }
         }
@@ -426,6 +433,7 @@ fn story_configure_loads_from_title_with_live_context_and_resumes() {
         }
         fn ch1(state: StoryState, ctx) {
             if !(state is StoryState) { throw "lost class type"; }
+            game.configure(text_speed: if ctx.pref == "new" { 0 } else { 15 });
             narrator(f"{LABELS.start}:{ctx.pref}");
             state.n += 1;
             state.label = "saved";
@@ -489,7 +497,9 @@ fn story_configure_loads_from_title_with_live_context_and_resumes() {
     );
     vm.maintain_save_results(1024).unwrap();
     assert!(vm.advance_jump(&mut None, "en", SliceBudget::default(), || 0).unwrap());
+    assert_eq!(vm.game_settings().text_speed, 30.);
     vm.commit_jump(&mut None).unwrap();
+    assert_eq!(vm.game_settings().text_speed, 0.);
     assert!(
         matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "line2:new")
     );

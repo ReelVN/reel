@@ -7,6 +7,7 @@ pub(super) struct Jump {
     parked: Foreground,
     ready: bool,
     pub(super) rollback: bool,
+    pub(super) text_speed: f64,
 }
 
 struct Foreground {
@@ -169,6 +170,7 @@ impl Session {
             parked: draft,
             ready: false,
             rollback: false,
+            text_speed: self.game.text_speed,
         }));
         let save = &self.story.jump.as_ref().unwrap().save;
         let imported = save
@@ -355,7 +357,11 @@ impl Session {
         self.window.discard_pending();
         self.media
             .handoff(devices, &mut jump.parked.media, self.vm.heap_mut())?;
-        jump.parked.discard(self)
+        jump.parked.discard(self)?;
+        if jump.text_speed != self.game.text_speed {
+            Arc::make_mut(&mut self.game).text_speed = jump.text_speed;
+        }
+        Ok(())
     }
 
     pub(in crate::aside) fn close_chapter(&mut self, devices: &mut MediaOutput) -> Result<()> {

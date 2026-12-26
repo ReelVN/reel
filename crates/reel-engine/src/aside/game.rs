@@ -34,7 +34,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
     );
     api.refine("reel::game::exit", TypeHint::Null, &[]);
 }
-use aside_vm::{Value, ValueTag};
+use aside_vm::{Heap, Value, ValueTag};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -75,6 +75,16 @@ impl GameSettings {
         }
     }
 }
+pub(super) fn text_speed(heap: &Heap, value: Value) -> Result<f64, AdapterError> {
+    value
+        .as_float()
+        .or_else(|| heap.as_int(value).map(|n| n as f64))
+        .filter(|n| n.is_finite() && *n >= 0.)
+        .ok_or(AdapterError::Input(
+            "text_speed must be finite and nonnegative",
+        ))
+}
+
 impl Session {
     /// The immutable value changes identity only when a setting changes.
     pub fn game_settings(&self) -> &Arc<GameSettings> {
@@ -122,14 +132,7 @@ impl Session {
             }
         }
         if args[4].tag() != ValueTag::Null {
-            let speed = args[4]
-                .as_float()
-                .or_else(|| self.vm.heap().as_int(args[4]).map(|n| n as f64))
-                .filter(|n| n.is_finite() && *n >= 0.)
-                .ok_or(AdapterError::Input(
-                    "text_speed must be finite and nonnegative",
-                ))?;
-            next.text_speed = speed;
+            next.text_speed = text_speed(self.vm.heap(), args[4])?;
         }
         if args[5].tag() != ValueTag::Null {
             let rate = args[5]

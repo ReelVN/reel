@@ -444,6 +444,8 @@ pub(super) fn register_bindings(contracts: &mut Vec<Binding>) {
         /// contain scaling and one transform for drawing and input.
         /// `title` accepts string or null; `width` and `height` accept positive integers
         /// or null; `text_speed` accepts nonnegative numeric values or null.
+        /// During a load, setup and replay may set `text_speed` alone. The last
+        /// speed takes effect when the new scene is accepted.
         /// `fonts` accepts one asset-path string, an array or tuple of asset-path strings,
         /// or null.
         /// `frame_rate` accepts 1..1000 Hz, rounded to 0.001 Hz; 0 selects automatic

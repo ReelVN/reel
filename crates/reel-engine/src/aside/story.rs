@@ -742,6 +742,18 @@ impl Session {
             Route::Native(kind) => Some(kind),
             _ => None,
         };
+        // A speed override belongs to the line being replayed. All other
+        // game settings affect the live host and remain forbidden.
+        if let Some(jump) = &mut self.story.jump
+            && matches!(op, Some(Kind::GameConfigure))
+            && args.iter().enumerate().all(|(i, v)| i == 4 || v.same_bits(Value::NULL))
+        {
+            if !args[4].same_bits(Value::NULL) {
+                jump.text_speed = game::text_speed(self.vm.heap(), args[4])?;
+            }
+            self.respond_ready(ticket, Value::NULL)?;
+            return Ok(true);
+        }
         if c.setup_task.is_some() {
             // Storage handles read-only setup requests in dispatch_save.
             // Window, locale and mixer settings belong to the live session.
