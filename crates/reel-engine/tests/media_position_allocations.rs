@@ -180,7 +180,8 @@ fn media_position_sampling_and_observer_cost() {
         let source = format!(
             r#"fn opening() {{
             let media=audio.play("measure");
-            for i in 0..{pending} {{media.at(100000);}}
+            let pending_cues=[];
+            for i in 0..{pending} {{pending_cues.append(media.at(100000));}}
             narrator("ready");
             for i in 0..60 {{media.seek(1);media.seek(0);}}
             narrator("done");
