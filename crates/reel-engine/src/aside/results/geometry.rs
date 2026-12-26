@@ -5,6 +5,8 @@ pub(super) mod types;
 
 use crate::aside::observable;
 use reel_ui::stage::{NodeId, StageIdentity};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GeometryQuery {
@@ -13,13 +15,13 @@ pub struct GeometryQuery {
     pub relative_to: Option<NodeId>,
     pub reveal_margins: Option<[f64; 2]>,
 }
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RevealProjection {
     pub requested: [f64; 2],
     pub rendered: [f64; 2],
     pub target: [f64; 2],
 }
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NodeGeometry {
     pub width: f64,
     pub height: f64,
@@ -40,6 +42,13 @@ pub struct GeometryReply {
     pub sequence: u64,
     /// None means the accepted frame cannot provide the requested geometry.
     pub geometry: Option<NodeGeometry>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(in crate::aside) enum Recorded {
+    Measured(Arc<NodeGeometry>),
+    Unavailable,
+    Cancelled,
 }
 
 /// Charged numerical payload retained by exactly one recorded projection.
@@ -114,7 +123,35 @@ fn value(
     )
 }
 
+fn unavailable(heap: &mut Heap) -> Result<Value, AdapterError> {
+    let code = heap.alloc_string("GeometryUnavailable")?;
+    observable::record(heap, &[("code", code)], &[])
+}
+
 impl Session {
+    /// Rebuild a terminal request without registering a new presentation barrier.
+    pub(in crate::aside) fn replay_presentation(
+        &mut self,
+        geometry: Option<&Recorded>,
+    ) -> Result<Value, AdapterError> {
+        let ty = geometry
+            .map(|_| self.vm.heap().host_type("reel::types::GeometryRequest"))
+            .transpose()?;
+        let request = self.results.create_typed(&mut self.vm, Value::NULL, Kind::Presentation, ty)?;
+        let heap = self.vm.heap_mut();
+        let (state, payload) = match geometry {
+            None => (State::Resolved, Value::NULL),
+            Some(Recorded::Measured(g)) => (
+                State::Resolved,
+                value(heap, &mut self.results.geometry_keys, **g)?,
+            ),
+            Some(Recorded::Unavailable) => (State::Rejected, unavailable(heap)?),
+            Some(Recorded::Cancelled) => (State::Cancelled, Value::NULL),
+        };
+        settle(heap, request, state, payload)?;
+        Ok(request)
+    }
+
     pub(in crate::aside) fn dispatch_geometry(
         &mut self,
         ticket: HostTicket,
@@ -287,13 +324,13 @@ impl Session {
                                 .map(Value::float),
                         )?
                     } else {
+                        self.story.accept_geometry(heap, result, geometry)?;
                         value(heap, &mut self.results.geometry_keys, geometry)?
                     };
                     heap.set_field(barrier, 1, value)?;
                 }
                 None => {
-                    let code = heap.alloc_string("GeometryUnavailable")?;
-                    let error = observable::record(heap, &[("code", code)], &[])?;
+                    let error = unavailable(heap)?;
                     settle(heap, result, State::Rejected, error)?;
                 }
             }

@@ -29,7 +29,8 @@ fn geometry_results_wait_for_geometry_and_acceptance_and_are_readonly_and_reusab
         r#"use reel::types::{GeometryRequest,Presentation,Geometry,Bounds,Transform,Point};
             fn change_x(value){value.x=0;}
             fn inspect(g:Geometry,b:Bounds,t:Transform,p:Point)->float{g.width+b.x+t.tx+p.y}
-            fn opening(){
+            fn opening(){ story.play("layout", 0); }
+            fn layout(data){
             let target=stack(width:20,height:30);stage.replace(target);
             let request:GeometryRequest=stage.geometry(target);
             let presentation:Presentation=request;
@@ -48,9 +49,12 @@ fn geometry_results_wait_for_geometry_and_acceptance_and_are_readonly_and_reusab
             if !readonly {throw "mutable reveal caret";}
             readonly=false;try{change_x(g.text_end);}catch e{readonly=true;}
             if !readonly {throw "mutable text endpoint";}
+            try { await stage.geometry(target); throw "lost rejection"; }
+            catch error { if error.code != "GeometryUnavailable" {throw error;} }
             target.remove();
             if (await request).bounds.x!=10 || (await request).text_end.y!=41 || cancel(){throw "terminal result lost";}
             stage.replace(text("done"));
+            narrator("save");
         }"#,
     );
     drive(&mut vm, true);
@@ -73,6 +77,16 @@ fn geometry_results_wait_for_geometry_and_acceptance_and_are_readonly_and_reusab
     later.geometry.as_mut().unwrap().width = 99.;
     vm.accept_geometry(&identity, &[later]).unwrap();
     drive(&mut vm, true);
+    let sequence = vm.geometry_queries().next().unwrap().unwrap().sequence;
+    vm.accept_geometry(&identity, &[GeometryReply { sequence, geometry: None }]).unwrap();
+    drive(&mut vm, true);
+    assert!(done(&vm));
+    let mut wire = Vec::new();
+    vm.story_save(&None).unwrap().write_to(&mut wire).unwrap();
+    let save = crate::aside::story::StorySave::decode(&wire).unwrap();
+    vm.begin_jump(&mut None, save).unwrap();
+    assert!(vm.advance_jump(&mut None, "en", SliceBudget::default(), || 0).unwrap());
+    vm.commit_jump(&mut None).unwrap();
     assert!(done(&vm));
     collect(&mut vm);
     assert!(vm.geometry_queries().next().is_none());

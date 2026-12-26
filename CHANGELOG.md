@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Chapters can use `await stage.geometry(...)` to position text cursors and overlays. Loading preserves the measured bounds, transform and carets.
+
 - Fatal script errors now include the source locations of underlying failures inside chapters and live setup.
 
 - Loading a chapter restores the tick count and elapsed time of each recorded clock wait. Background timers no longer interrupt a load.

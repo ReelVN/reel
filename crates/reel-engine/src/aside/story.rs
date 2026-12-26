@@ -2,6 +2,7 @@
 use super::*;
 use super::data::DataDocument;
 use super::dispatch::{Kind, Route};
+use super::results::geometry::Recorded as RecordedGeometry;
 use aside_host::ReplayPolicy;
 use aside_vm::{Heap, NewFault, bytecode as bc};
 use crate::{CompletionOutcome, Interaction};
@@ -35,6 +36,7 @@ enum Outcome {
     Error(FaultKind, Data),
     Random(u64),
     Operation(std::result::Result<Data, Data>),
+    Geometry(RecordedGeometry),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -92,6 +94,7 @@ impl StorySave {
                 | Outcome::Error(_, d)
                 | Outcome::Operation(Ok(d) | Err(d)) => d.retained_bytes() as usize,
                 Outcome::Selected(key) => key.capacity(),
+                Outcome::Geometry(RecordedGeometry::Measured(_)) => size_of::<NodeGeometry>(),
                 _ => 0,
             };
         }
@@ -285,21 +288,56 @@ impl StoryRunner {
         Ok(())
     }
 
+    // Capture the accepted numbers before they become typed, read-only host
+    // records. Requests from UI tasks have no corresponding chapter operation.
+    pub(super) fn accept_geometry(
+        &mut self,
+        heap: &Heap,
+        request: Value,
+        geometry: NodeGeometry,
+    ) -> Result<()> {
+        if let Some(c) = &mut self.active {
+            for &(index, root) in &c.operations {
+                if heap.root_value(root)?.same_bits(request) {
+                    c.events[index].outcome_or_err =
+                        Outcome::Geometry(RecordedGeometry::Measured(Arc::new(geometry)));
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn settle(&mut self, heap: &mut Heap) -> Result<()> {
         let Some(c) = &mut self.active else {
             return Ok(());
         };
         for i in (0..c.operations.len()).rev() {
             let (index, root) = c.operations[i];
-            let Some(done) = results::response(heap, heap.root_value(root)?)? else {
+            let request = heap.root_value(root)?;
+            let Some(done) = results::response(heap, request)? else {
                 continue;
             };
-            let data = match done {
-                VmCompletion::Ready(value) => Ok(DataDocument::capture(heap, value)?),
-                VmCompletion::Error(error) => Err(DataDocument::capture(heap, error.value)?),
+            let outcome = &mut c.events[index].outcome_or_err;
+            match done {
+                VmCompletion::Ready(_) if matches!(outcome, Outcome::Geometry(_)) => {}
+                VmCompletion::Ready(value) => {
+                    *outcome = Outcome::Operation(Ok(DataDocument::capture(heap, value)?));
+                }
+                VmCompletion::Error(error)
+                    if results::kind(heap, request)? == results::Kind::Presentation =>
+                {
+                    *outcome = Outcome::Geometry(if error.code.kind == FaultKind::Cancelled {
+                        RecordedGeometry::Cancelled
+                    } else {
+                        RecordedGeometry::Unavailable
+                    });
+                }
+                VmCompletion::Error(error) => {
+                    *outcome = Outcome::Operation(Err(DataDocument::capture(heap, error.value)?));
+                }
                 _ => unreachable!(),
-            };
-            c.events[index].outcome_or_err = Outcome::Operation(data);
+            }
             heap.release_root(root)?;
             c.operations.swap_remove(i);
         }
@@ -786,7 +824,7 @@ impl Session {
                     }
                     Some(Kind::AudioDuck) => args[0],
                     Some(Kind::Result(results::Command::Presented)) => {
-                        self.completed_operation(Ok(Value::NULL))?
+                        self.replay_presentation(None)?
                     }
                     Some(Kind::Speech(_)) => Value::bool(true),
                     _ => Value::NULL,
@@ -840,6 +878,10 @@ impl Session {
                     code: aside_vm::FaultCode::core(*kind),
                     cause: None,
                 }),
+                Outcome::Geometry(result) if matches!(op, Some(Kind::Geometry)) => {
+                    let result = result.clone();
+                    HostResponse::Ready(self.replay_presentation(Some(&result))?)
+                }
                 Outcome::Operation(result) => {
                     let value = match result {
                         Ok(data) => Ok(data.restore(&mut self.vm, owner)?),

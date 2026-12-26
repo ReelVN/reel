@@ -496,8 +496,8 @@ pub(super) fn register_timing(contracts: &mut Vec<Binding>) {
         /// reveal_caret uses the same coordinates at the end of the revealed prefix.
         /// It follows the accepted frame's reveal boundary, ignoring fade opacity,
         /// and is null for an empty prefix or a non-text node.
-        /// Unavailable geometry rejects with {code: GeometryUnavailable}; retirement cancels
-        /// it. Saved pending requests wait for a fresh presentation after restore.
+        /// Unavailable geometry rejects with {code: GeometryUnavailable}. Retirement cancels
+        /// the request. Chapter replay reuses the original measurements or terminal error.
         Kind::Geometry,
         Recorded,
         stage_command(
