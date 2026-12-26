@@ -3,7 +3,7 @@ use crate::resource_conversion::{MEMORY_BYTES, Resource};
 use crate::{BuildProfile, PreparedCode, project::Loaded, resource_conversion, resource_files};
 use convert::{Job, ordered};
 use reel_package::{
-    archive::{ArchiveIndex, ArchiveKind, ArchiveWriter, Entry},
+    archive::{ArchiveIndex, ArchiveKind, ArchiveWriter, Entry, HEADER_LEN, index_record_len},
     distribution::{Distribution, LooseResources, MAIN_PACKAGE, TEXT_POOL_ENTRY, relative_path},
     resource_target::ResourceTarget,
 };
@@ -456,44 +456,121 @@ fn stage_entry<'a>(
     Ok((entry, Payload::Encoded(output)))
 }
 
-fn previous_volumes(root: &Path, id: &str) -> io::Result<Vec<(File, ArchiveIndex)>> {
-    let mut old = Vec::new();
+struct PreviousVolume {
+    path: PathBuf,
+    file: File,
+    index: ArchiveIndex,
+}
+
+fn previous_volumes(root: &Path, id: &str) -> io::Result<BTreeMap<String, PreviousVolume>> {
+    let mut old = BTreeMap::new();
     if !root.is_dir() {
         return Ok(old);
     }
     for item in fs::read_dir(root)? {
         let item = item?;
-        if item.file_name().to_str().is_some_and(is_volume_name) && item.file_type()?.is_file() {
-            let mut file = File::open(item.path())?;
+        if let Ok(name) = item.file_name().into_string()
+            && is_volume_name(&name)
+            && item.file_type()?.is_file()
+        {
+            let path = item.path();
+            let mut file = File::open(&path)?;
             if let Ok(index) = ArchiveIndex::read(&mut file)
+                && index.kind() == ArchiveKind::Resources
                 && index.game_id.as_ref() == id
             {
-                old.push((file, index));
+                old.insert(name, PreviousVolume { path, file, index });
             }
         }
     }
     Ok(old)
 }
 
+fn previous_key(mut file: &File, entry: Entry<'_>) -> io::Result<[u8; 64]> {
+    let mut key = [0; 64];
+    file.seek(SeekFrom::Start(entry.offset - 64))?;
+    file.read_exact(&mut key)?;
+    Ok(key)
+}
+
 fn previous_entry<'a>(
-    old: &'a [(File, ArchiveIndex)],
+    old: &'a BTreeMap<String, PreviousVolume>,
     name: &str,
     key: &[u8; 64],
 ) -> io::Result<Option<(&'a File, Entry<'a>)>> {
-    for (file, index) in old {
-        if let Some(entry) = index.get(name)
-            && entry.offset >= reel_package::archive::HEADER_LEN + 64
+    for volume in old.values() {
+        if let Some(entry) = volume.index.get(name)
+            && entry.offset >= HEADER_LEN + 64
+            && previous_key(&volume.file, entry)? == *key
         {
-            let mut previous = [0; 64];
-            let mut file = file;
-            file.seek(SeekFrom::Start(entry.offset - 64))?;
-            file.read_exact(&mut previous)?;
-            if previous == *key {
-                return Ok(Some((file, entry)));
-            }
+            return Ok(Some((&volume.file, entry)));
         }
     }
     Ok(None)
+}
+
+// Defer opening the output while the ordered stream matches the old volume.
+// Only a count and the encoded length are needed, even for a multi-GB prefix.
+struct ResourceVolume<'a> {
+    path: PathBuf,
+    previous: Option<&'a PreviousVolume>,
+    matched: usize,
+    length: u64,
+    writer: Option<ArchiveWriter<File>>,
+}
+
+impl ResourceVolume<'_> {
+    fn len_after(&self, path: &str, payload: u64) -> io::Result<u64> {
+        self.length
+            .checked_add(64 + index_record_len(path))
+            .and_then(|len| len.checked_add(payload))
+            .ok_or_else(|| io::Error::other("archive exceeds format width"))
+    }
+
+    fn defer(&mut self, file: &File, entry: Entry<'_>) -> bool {
+        if let Some(old) = self.previous
+            && std::ptr::eq(file, &old.file)
+            && old.index.entry_at(self.matched) == Some(entry)
+        {
+            self.matched += 1;
+            return true;
+        }
+        false
+    }
+
+    fn writer(&mut self, id: &str) -> io::Result<&mut ArchiveWriter<File>> {
+        if self.writer.is_none() {
+            let file = File::create_new(&self.path)?;
+            let mut writer = ArchiveWriter::new(file, ArchiveKind::Resources)?.with_game_id(id)?;
+            if let Some(old) = self.previous.take() {
+                for entry in old.index.entries().take(self.matched) {
+                    writer.fingerprint(&previous_key(&old.file, entry)?)?;
+                    writer.copy_stored(entry, &mut &old.file)?;
+                }
+            }
+            self.writer = Some(writer);
+        }
+        Ok(self.writer.as_mut().unwrap())
+    }
+
+    fn finish(
+        mut self,
+        manifest: &mut Distribution,
+        web: &mut Option<reel_package::distribution::WebManifest>,
+    ) -> io::Result<()> {
+        if let Some(old) = self.previous
+            && self.matched == old.index.entries().len()
+            && fs::hard_link(&old.path, &self.path).is_ok()
+        {
+            manifest.volumes.push(old.index.identity);
+            if let Some(web) = web {
+                web.ranges.push([self.length, old.index.index_len()]);
+            }
+            return Ok(());
+        }
+        self.writer(&manifest.game_id)?;
+        finish_volume(self.writer.unwrap(), manifest, web)
+    }
 }
 
 struct Volumes<'a> {
@@ -543,11 +620,17 @@ impl Volumes<'_> {
             let mut start = |manifest: &mut Distribution| {
                 number += 1;
                 let name = volume_name(kind, number);
-                let file = File::create_new(self.staging.join(&name))?;
+                let volume = ResourceVolume {
+                    path: self.staging.join(&name),
+                    previous: old.get(&name),
+                    matched: 0,
+                    length: HEADER_LEN,
+                    writer: None,
+                };
                 manifest.resources.push(name);
-                ArchiveWriter::new(file, ArchiveKind::Resources)?.with_game_id(&manifest.game_id)
+                volume
             };
-            let mut writer = start(manifest)?;
+            let mut volume = start(manifest);
             let jobs = files.into_iter().map(|(name, asset)| {
                 let key = asset.fingerprint(self.target)?;
                 if let Some((file, entry)) = previous_entry(&old, name, &key)? {
@@ -573,42 +656,49 @@ impl Volumes<'_> {
                 if stored.is_none()
                     && self.cap < u64::MAX
                     && (asset.extension().is_some()
-                        || writer
-                            .raw_len_after(name, fs::metadata(&asset.source)?.len())?
-                            .saturating_add(64)
-                            > self.cap)
+                        || volume.len_after(name, fs::metadata(&asset.source)?.len())? > self.cap)
                 {
                     stored = Some(stage_entry(name, asset, self.target, MEMORY_BYTES, 0)?);
                 }
                 if let Some((entry, source)) = stored {
-                    let size = 64 + entry.stored_length;
-                    if writer.raw_len_after(name, size)? > self.cap && !writer.is_empty() {
-                        let full = std::mem::replace(&mut writer, start(manifest)?);
-                        finish_volume(full, manifest, index)?;
+                    let mut length = volume.len_after(name, entry.stored_length)?;
+                    if length > self.cap && volume.length > HEADER_LEN {
+                        let full = std::mem::replace(&mut volume, start(manifest));
+                        full.finish(manifest, index)?;
+                        length = volume.len_after(name, entry.stored_length)?;
                     }
-                    if writer.raw_len_after(name, size)? > self.cap {
+                    if length > self.cap {
                         return Err(io::Error::other(format!(
                             "{name} exceeds the platform volume limit"
                         )));
                     }
-                    writer.fingerprint(&key)?;
+                    volume.length = length;
                     match source {
                         Payload::Previous(mut file) => {
-                            writer.copy_stored(entry, &mut file)?;
+                            if !volume.defer(file, entry) {
+                                let writer = volume.writer(&manifest.game_id)?;
+                                writer.fingerprint(&key)?;
+                                writer.copy_stored(entry, &mut file)?;
+                            }
                             reused += 1;
                         }
-                        Payload::Encoded(mut data) => writer.copy_stored(entry, &mut data)?,
+                        Payload::Encoded(mut data) => {
+                            let writer = volume.writer(&manifest.game_id)?;
+                            writer.fingerprint(&key)?;
+                            writer.copy_stored(entry, &mut data)?;
+                        }
                     }
                     bytes += entry.length;
                 } else {
+                    let writer = volume.writer(&manifest.game_id)?;
                     writer.fingerprint(&key)?;
-                    bytes +=
-                        write_entry(&mut writer, name, asset, self.target, MEMORY_BYTES)?.length;
+                    bytes += write_entry(writer, name, asset, self.target, MEMORY_BYTES)?.length;
+                    volume.length = writer.encoded_len()?;
                 }
                 advance();
                 Ok(())
             })?;
-            finish_volume(writer, manifest, index)?;
+            volume.finish(manifest, index)?;
         }
         Ok((bytes, reused))
     }

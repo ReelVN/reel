@@ -13,6 +13,11 @@ pub const HEADER_LEN: u64 = 32 + crate::distribution::GAME_ID_BYTES as u64;
 const VERSION: u32 = 3;
 const ENTRY_FIXED_LEN: u64 = 60;
 
+/// Encoded directory bytes added by one logical path.
+pub fn index_record_len(path: &str) -> u64 {
+    ENTRY_FIXED_LEN + path.len() as u64
+}
+
 /// Physical representation of one entry's logical bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntryStorage {
@@ -150,6 +155,10 @@ impl ArchiveIndex {
     #[inline]
     pub fn entries(&self) -> impl ExactSizeIterator<Item = Entry<'_>> {
         self.entries.iter().map(|entry| entry.view(&self.paths))
+    }
+    /// Number of trailing index bytes to fetch for a Web mount.
+    pub fn index_len(&self) -> u64 {
+        self.entries.len() as u64 * ENTRY_FIXED_LEN + self.paths.len() as u64
     }
     /// Heap payload bytes retained by record and path capacities. Inline owner
     /// metadata and the caller's collection of index owners are excluded.
@@ -422,13 +431,6 @@ impl<W: Write + Seek> ArchiveWriter<W> {
             .checked_add(self.index_bytes)
             .ok_or_else(|| invalid("archive exceeds format width"))
     }
-    /// Exact final size after appending a contiguous payload.
-    pub fn raw_len_after(&mut self, path: &str, length: u64) -> io::Result<u64> {
-        self.encoded_len()?
-            .checked_add(ENTRY_FIXED_LEN + path.len() as u64)
-            .and_then(|n| n.checked_add(length))
-            .ok_or_else(|| invalid("archive exceeds format width"))
-    }
     /// Store the two export digests before the next payload. Players only
     /// address the payload itself and keep no per-entry conversion keys.
     pub fn fingerprint(&mut self, key: &[u8; 64]) -> io::Result<()> {
@@ -497,7 +499,7 @@ impl<W: Write + Seek> ArchiveWriter<W> {
         self.payload_end = None;
         let entry = write(&mut self.output, offset)?;
         self.payload_end = Some(offset + entry.stored_length);
-        self.index_bytes += ENTRY_FIXED_LEN + path.len() as u64;
+        self.index_bytes += index_record_len(path);
         self.entries.insert(path.into(), entry);
         let (path, entry) = self.entries.get_key_value(path).unwrap();
         Ok(entry.view(path))

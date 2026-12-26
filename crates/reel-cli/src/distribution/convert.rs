@@ -130,6 +130,15 @@ fn converted_entries_preserve_bytes_and_exact_volume_limits() {
     let (warm, hits) = pack("warm", "cold", 8, cap).unwrap();
     assert_eq!(hits, 8);
     assert_eq!(warm, cold);
+    // Changing the limit, removing a suffix and appending again must use the
+    // same boundaries and fingerprints as a fresh export.
+    let merged = pack("merged", "cold", 8, u64::MAX).unwrap();
+    assert_eq!(merged.1, 8);
+    assert_eq!(merged.0, pack("all", "missing", 8, u64::MAX).unwrap().0);
+    let shortened = pack("short", "merged", 5, u64::MAX).unwrap();
+    assert_eq!(shortened.1, 5);
+    assert_eq!(shortened.0, pack("five", "missing", 5, u64::MAX).unwrap().0);
+    assert_eq!(pack("append", "short", 8, u64::MAX).unwrap(), (merged.0, 5));
     for (dir, old) in [("fresh-small", "missing"), ("reused-small", "cold")] {
         let error = pack(dir, old, 8, cap - 1).unwrap_err();
         assert_eq!(
@@ -137,4 +146,12 @@ fn converted_entries_preserve_bytes_and_exact_volume_limits() {
             "00.png exceeds the platform volume limit"
         );
     }
+    fs::write(
+        root.path().join("resources.toml"),
+        "[[targets.vita]]\nmatch = '04.png'\nconvert = 'webp'\nscale = 0.5\n",
+    )
+    .unwrap();
+    let edited = pack("edited", "merged", 8, u64::MAX).unwrap();
+    assert_eq!(edited.1, 7);
+    assert_eq!(edited.0, pack("scaled", "missing", 8, u64::MAX).unwrap().0);
 }

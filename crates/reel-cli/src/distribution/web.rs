@@ -46,7 +46,11 @@ pub(super) fn stage_media(
             && old.input == input
             && blake3::Hash::from_hex(&old.hash).is_ok()
             && old.file == format!("media/{}.{ext}", old.hash)
-            && volumes.previous.join(&old.file).is_file()
+            && volumes
+                .previous
+                .join(&old.file)
+                .symlink_metadata()
+                .is_ok_and(|meta| meta.is_file() && meta.len() == old.length)
         {
             return Ok(Job::Direct((name, old.clone(), None)));
         }
@@ -85,7 +89,11 @@ pub(super) fn stage_media(
                 temp.persist_noclobber(destination).map_err(|e| e.error)?;
                 item.length
             } else {
-                copy(&volumes.previous.join(&item.file), &destination)?
+                let source = volumes.previous.join(&item.file);
+                match fs::hard_link(&source, &destination) {
+                    Ok(()) => item.length,
+                    Err(_) => copy(&source, &destination)?,
+                }
             };
         }
         index.media.insert(name.into(), item);
