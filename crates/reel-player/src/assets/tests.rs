@@ -1,10 +1,10 @@
 use super::*;
+use reel_core::texture::ImageLayout;
 use reel_core::{
     identity::ContentVersion,
     test_support::{MemoryAsset, MemoryAssetIo},
 };
 use reel_package::resource_target::ResourceTarget;
-use reel_core::texture::ImageLayout;
 use std::sync::LazyLock;
 
 use std::{
@@ -159,12 +159,7 @@ pub(crate) fn prepared_effect_assets(
 fn image_service(options: AssetOptions, threads: usize) -> Assets {
     let directory = ResourceTarget::default().directory(".".into());
     Assets::open(options, threads, |limits, wake, _, _| {
-        Ok::<_, std::convert::Infallible>(Box::new(DirectoryIo::new(
-            directory,
-            Default::default(),
-            limits,
-            wake,
-        )))
+        Ok::<_, std::convert::Infallible>(Box::new(DirectoryIo::new(directory, limits, wake)))
     })
     .unwrap()
 }

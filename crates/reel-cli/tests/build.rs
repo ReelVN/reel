@@ -1,8 +1,8 @@
 //! Author CLI build processes only compile and validate; no Aside runs.
-#[path = "support/run.rs"]
-pub mod run;
 #[path = "support/cli.rs"]
 mod cli;
+#[path = "support/run.rs"]
+pub mod run;
 
 use cli::{command, json_report, success, write};
 use reel_package as rp;
@@ -43,7 +43,7 @@ impl Case {
 }
 
 #[test]
-fn release_build_strips_debug_data_and_check_dev_reject_release() {
+fn release_build_strips_debug_data_and_check_rejects_release() {
     let case = Case::new("// private author note\nfn main() { \"正文不能删除\" }");
     let report = success(case.run(&["--release"]));
     assert_eq!(report["artifact"]["profile"], "release");
@@ -65,20 +65,9 @@ fn release_build_strips_debug_data_and_check_dev_reject_release() {
             .windows(b"private author note".len())
             .any(|bytes| bytes == b"private author note")
     );
-    for command in ["check", "dev"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_reel"))
-            .args([command, "--release", "--format", "json"])
-            .output()
-            .unwrap();
-        let report = json_report(output, 2);
-        assert_eq!(report["stage"], "usage");
-        assert!(
-            report["diagnostics"][0]["message"]
-                .as_str()
-                .unwrap()
-                .contains("--release")
-        );
-    }
+    let output = command(case.dir.path(), &["check", "--release", "--format", "json"]);
+    let report = json_report(output, 2);
+    assert_eq!(report["stage"], "usage");
 }
 
 #[test]
@@ -88,7 +77,9 @@ fn explicit_output_rules_and_source_protection() {
         vec!["build", "other.aside", "--format", "json"],
         vec!["build", "--output", "bad.rpk", "--format", "json"],
         vec!["build", "--output", "missing/out.asb", "--format", "json"],
-        vec!["build", "--entry", "main::main", "--format", "json"],
+        vec![
+            "build", "--pack", "--output", "game.asb", "--format", "json",
+        ],
     ] {
         let output = command(case.dir.path(), &args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");

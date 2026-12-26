@@ -1,7 +1,7 @@
 //! Runtime ASB loading and relocatable resource resolution, shared by platform hosts.
 //! Author project discovery and source compilation belong to the CLI.
 use crate::{
-    assets::{ArchiveOverlay, Archives, AssetOptions, Assets, SelectedFiles, file::File},
+    assets::{Archives, AssetOptions, Assets, file::File},
     player::PlayerOptions,
 };
 use aside_vm::bytecode::{self as bc, TextPool};
@@ -12,9 +12,9 @@ use reel_package::{
     resource_target::{ResourceDirectory, ResourceTarget},
 };
 use std::{
-    sync::{Arc, Mutex},
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
 };
 
 /// Decode and verify an ASB with embedded text and require its declared game entry.
@@ -87,7 +87,6 @@ pub struct LoadedDistribution {
     archives: Archives,
     /// Optional loose-resource directory; `None` keeps archive-only resolution.
     pub loose: Option<PathBuf>,
-    table_root: PathBuf,
     base_volumes: usize,
 }
 
@@ -106,55 +105,23 @@ pub struct FileStory {
 pub struct FileAssets {
     /// Resource budgets independent of file selection.
     pub options: AssetOptions,
-    /// The complete lookup policy transferred to the service.
-    pub source: FileSource,
-}
-
-/// The resource search order for a single launch.
-#[derive(Debug)]
-pub enum FileSource {
-    /// Prepared files first, then the target-specific directory and its base.
-    Directory {
-        /// Source directory with its selected target variant.
-        directory: ResourceDirectory,
-        /// Logical paths supplied by the authoring tools. May be empty.
-        prepared: SelectedFiles,
-    },
-    /// An optional directory or file selection first, then the packaged entries.
-    Archives {
-        /// ASB directory used to identify default saves, independent of overrides.
-        root: PathBuf,
-        /// Text archive followed by resource volumes. Later archives take precedence.
-        archives: Archives,
-        /// How development resources take precedence over archive entries.
-        overlay: ArchiveOverlay,
-    },
+    /// Canonical ASB directory used for save identity.
+    pub root: PathBuf,
+    /// Immutable archives in mount order.
+    pub archives: Archives,
+    /// Optional directory of already encoded resources.
+    pub overlay: Option<ResourceDirectory>,
 }
 
 impl FileAssets {
     /// Directory that identifies this game's saves when the host has no override.
     pub fn save_identity(&self) -> &Path {
-        match &self.source {
-            FileSource::Directory { directory, .. } => directory.root(),
-            FileSource::Archives { root, .. } => root,
-        }
+        &self.root
     }
 
-    /// Transfer this selection into a shared asset service for one launch.
+    /// Transfer the mounted files into the asset service.
     pub fn open(self) -> Result<Assets, reel_core::io::IoError> {
-        match self.source {
-            FileSource::Directory {
-                directory,
-                prepared,
-            } => Ok(Assets::directory_with_prepared(
-                self.options,
-                directory,
-                prepared,
-            )),
-            FileSource::Archives {
-                archives, overlay, ..
-            } => Assets::packaged(self.options, archives, overlay),
-        }
+        Assets::packaged(self.options, self.archives, self.overlay)
     }
 }
 
@@ -164,69 +131,25 @@ impl LoadedDistribution {
         &self.archives.volumes
     }
 
-    /// Prepare a file-backed launch. A supplied selection replaces loose lookup,
-    /// including when the selection is empty. Archives remain available in both modes.
-    pub fn into_file_story(
-        self,
-        target: ResourceTarget,
-        prepared: Option<SelectedFiles>,
-    ) -> io::Result<FileStory> {
-        let options = project_options(
-            &self.table_root,
+    /// Launch using the mounted volumes and optional runtime-ready loose files.
+    pub fn into_file_story(self, target: ResourceTarget) -> io::Result<FileStory> {
+        let options = player_options(
+            &self.root,
             self.loose.as_deref().map(|root| (root, &target)),
-            Some((&self.archives, self.base_volumes)),
+            &self.archives,
+            self.base_volumes,
         )?;
-        let overlay = match (prepared, self.loose) {
-            (Some(files), _) => ArchiveOverlay::Prepared(files),
-            (None, Some(root)) => ArchiveOverlay::Loose(target.directory(root)),
-            (None, None) => ArchiveOverlay::None,
-        };
         Ok(FileStory {
             story: story_from_package(self.package).map_err(io::Error::other)?,
             files: FileAssets {
                 options: AssetOptions::default(),
-                source: FileSource::Archives {
-                    root: self.root,
-                    archives: self.archives,
-                    overlay,
-                },
+                root: self.root,
+                archives: self.archives,
+                overlay: self.loose.map(|root| target.directory(root)),
             },
             options,
         })
     }
-}
-
-/// Resource locations resolved once for either an ASB launch or editable export.
-pub struct ResourceContext {
-    /// Text archive followed by resource volumes, resolved against the ASB root.
-    pub packages: Vec<PathBuf>,
-    /// Optional loose-resource directory selected by the manifest.
-    pub loose: Option<PathBuf>,
-}
-
-/// Interpret a distribution's package and loose-asset rules without decoding code.
-/// The manifest must already have passed [`Distribution::validate`].
-/// `project_resources` is an optional resource directory resolved by the embedding
-/// author tool. It affects only [`LooseResources::Project`]; without it that mode
-/// uses `resources` beside the ASB. This function performs no project discovery.
-pub fn resource_context(
-    root: &Path,
-    manifest: Distribution,
-    project_resources: Option<&Path>,
-) -> ResourceContext {
-    let mut packages = Vec::new();
-    if let Some(text) = manifest.text {
-        packages.push(root.join(text));
-    }
-    packages.extend(manifest.resources.into_iter().map(|name| root.join(name)));
-    let loose = match manifest.loose {
-        Some(LooseResources::Directory(directory)) => Some(root.join(directory)),
-        Some(LooseResources::Project) => {
-            Some(project_resources.map_or_else(|| root.join("resources"), Path::to_path_buf))
-        }
-        None => None,
-    };
-    ResourceContext { packages, loose }
 }
 
 fn append_patches(root: &Path, packages: &mut Vec<PathBuf>) -> io::Result<()> {
@@ -268,25 +191,23 @@ fn ranges(
 /// Index native translations after selecting the resource root and target.
 /// Later directories override matching archive and resource paths. Only
 /// patches and loose tables beside the game can select the initial locale.
-pub fn project_options(
+fn player_options(
     root: &Path,
     resources: Option<(&Path, &ResourceTarget)>,
-    mount: Option<(&Archives, usize)>,
+    archives: &Archives,
+    base: usize,
 ) -> io::Result<PlayerOptions> {
     use reel_engine::localization::language;
     let mut files = std::collections::BTreeMap::new();
-    let base = mount.map_or(0, |(_, count)| count);
-    if let Some((archives, _)) = mount {
-        for (i, (vol, file)) in archives.volumes.iter().zip(&archives.files).enumerate() {
-            for e in vol.entries().filter(|e| language(e.path).is_some()) {
-                if !matches!(e.storage, EntryStorage::Raw) {
-                    return Err(io::Error::other(format!("expected raw table {}", e.path)));
-                }
-                files.insert(
-                    e.path.to_owned(),
-                    (i, i >= base, file.clone(), e.offset, e.length),
-                );
+    for (i, (vol, file)) in archives.volumes.iter().zip(&archives.files).enumerate() {
+        for e in vol.entries().filter(|e| language(e.path).is_some()) {
+            if !matches!(e.storage, EntryStorage::Raw) {
+                return Err(io::Error::other(format!("expected raw table {}", e.path)));
             }
+            files.insert(
+                e.path.to_owned(),
+                (i, i >= base, file.clone(), e.offset, e.length),
+            );
         }
     }
     let mut dirs = if let Some((path, target)) = resources {
@@ -300,7 +221,7 @@ pub fn project_options(
     if game_tables.try_exists()? {
         dirs.push(game_tables);
     }
-    let first = mount.map_or(0, |(archives, _)| archives.volumes.len());
+    let first = archives.volumes.len();
     for (i, dir) in dirs.iter().enumerate() {
         for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
@@ -343,25 +264,24 @@ pub fn project_options(
 
 /// Decode and verify an ASB, bind its external original text, and resolve its
 /// resource volumes. Resource payloads remain in their archives.
-/// `project_resources` follows [`resource_context`]; native distribution hosts
-/// can pass `None` to resolve project-mode loose files beside the ASB.
-pub fn load(path: &Path, project_resources: Option<&Path>) -> io::Result<LoadedDistribution> {
+/// An explicit directory overrides the ASB's loose files. All inputs must
+/// already use runtime formats.
+pub fn load(path: &Path, assets: Option<&Path>) -> io::Result<LoadedDistribution> {
     let root = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
         .canonicalize()?;
-    load_from(root, path, project_resources, |path| {
-        File::open(path).map_err(|error| {
-            io::Error::new(error.kind(), format!("{}: {error}", path.display()))
-        })
+    load_from(root, path, assets, |path| {
+        File::open(path)
+            .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
     })
 }
 
 pub(crate) fn load_from(
     root: PathBuf,
     path: &Path,
-    project_resources: Option<&Path>,
+    assets: Option<&Path>,
     mut open: impl FnMut(&Path) -> io::Result<File>,
 ) -> io::Result<LoadedDistribution> {
     let mut package = reel_package::decode_reader(open(path)?, Default::default())?;
@@ -373,31 +293,34 @@ pub(crate) fn load_from(
             volumes: Vec::new(),
             text: None,
             resources: vec![],
-            loose: Some(LooseResources::Project),
+            loose: None,
             vita_script_memory_mib: None,
         });
     let ids = std::mem::take(&mut manifest.volumes);
     let has_text = manifest.text.is_some();
     let game_id = std::mem::take(&mut manifest.game_id);
-    let table_root = project_resources
-        .filter(|_| matches!(manifest.loose, Some(LooseResources::Project)))
-        .and_then(Path::parent)
-        .unwrap_or(&root)
-        .to_path_buf();
-    let mut context = resource_context(&root, manifest, project_resources);
+    let mut packages: Vec<_> = manifest
+        .text
+        .into_iter()
+        .chain(manifest.resources)
+        .map(|name| root.join(name))
+        .collect();
+    let loose = assets
+        .map(Path::to_path_buf)
+        .or_else(|| match manifest.loose {
+            Some(LooseResources::Directory(path)) => Some(root.join(path)),
+            Some(LooseResources::Project) => Some(root.join("resources")),
+            None => None,
+        });
     if !game_id.is_empty() {
-        append_patches(&root, &mut context.packages)?;
+        append_patches(&root, &mut packages)?;
     }
-    let archives = Archives::read(
-        &context.packages,
-        AssetOptions::default().metadata_bytes,
-        open,
-    )?;
+    let archives = Archives::read(&packages, AssetOptions::default().metadata_bytes, open)?;
     let (base, patches) = archives.volumes.split_at(ids.len());
     if base.iter().map(|v| v.identity).ne(ids) {
         return Err(io::Error::other("archive volume does not match ASB"));
     }
-    for (patch, path) in patches.iter().zip(&context.packages[base.len()..]) {
+    for (patch, path) in patches.iter().zip(&packages[base.len()..]) {
         if patch.kind() != ArchiveKind::Resources || patch.game_id.as_ref() != game_id {
             return Err(io::Error::other(format!(
                 "{}: expected an RPK for game_id {game_id:?}",
@@ -419,9 +342,8 @@ pub(crate) fn load_from(
         package,
         root,
         archives,
-        packages: context.packages,
-        loose: context.loose,
-        table_root,
+        packages,
+        loose,
         base_volumes,
     })
 }

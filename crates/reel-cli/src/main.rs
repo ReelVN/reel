@@ -99,11 +99,15 @@ fn run_package(args: commands::Run) -> io::Result<u8> {
         source
     } else {
         match reel_cli::project::locate(Path::new(".")) {
-            Ok(project) => project.root.join(if args.release {
-                "build/release/game.asb"
-            } else {
-                "build/debug/game.asb"
-            }),
+            Ok(project) => reel_cli::project::build_path(
+                &project.root,
+                &args.resource_target,
+                if args.release {
+                    reel_cli::BuildProfile::Release
+                } else {
+                    reel_cli::BuildProfile::Debug
+                },
+            ),
             Err(error) => {
                 failure(false, "project", None, &error.to_string())?;
                 return Ok(2);
@@ -119,15 +123,25 @@ fn run_package(args: commands::Run) -> io::Result<u8> {
         )?;
         return Ok(2);
     };
-    match reel_cli::playback::run(
-        &source,
-        args.playback.assets,
-        args.playback.save_directory,
-        args.playback.resource_target,
-    ) {
+    let result = reel_player::distribution::load(&source, args.assets.as_deref())
+        .and_then(|loaded| loaded.into_file_story(args.resource_target))
+        .and_then(|mut game| {
+            game.options.save_directory = args.save_directory;
+            #[cfg(feature = "window")]
+            return reel_player::platform::desktop::run_story(game)
+                .map_err(|e| io::Error::other(e.to_string()));
+            #[cfg(not(feature = "window"))]
+            {
+                drop(game);
+                Err(io::Error::other(
+                    "playback requires a Reel tool package with the desktop player",
+                ))
+            }
+        });
+    match result {
         Ok(()) => Ok(0),
         Err(error) => {
-            failure(false, "package", Some(path), &error)?;
+            failure(false, "package", Some(path), &error.to_string())?;
             Ok(1)
         }
     }

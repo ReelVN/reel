@@ -90,16 +90,10 @@ impl<R, E> Queue<R, E> {
 
     /// Start a specific pending request for cancellation or dispatch by priority, deadline, then FIFO.
     pub fn pop(&mut self, id: Option<u64>) -> Option<(u64, R)> {
-        self.pop_if(|key, _| id.is_none_or(|id| id == key))
-    }
-
-    /// Dispatch the highest priority job this worker can run. Other pending
-    /// jobs retain their reservations, deadlines and ordering.
-    pub fn pop_if(&mut self, eligible: impl Fn(u64, &R) -> bool) -> Option<(u64, R)> {
         let job = self
             .jobs
             .iter_mut()
-            .filter(|j| matches!(&j.step, Some(Step::Continue(r)) if eligible(j.id, r)))
+            .filter(|j| id.is_none_or(|id| j.id == id) && matches!(j.step, Some(Step::Continue(_))))
             .min_by_key(|j| {
                 let due = j.deadline.as_ref().and_then(ReadDeadline::get);
                 (Reverse(j.priority), due.is_none(), due)

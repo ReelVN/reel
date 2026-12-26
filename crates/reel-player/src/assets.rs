@@ -15,10 +15,9 @@ pub use stream::{AssetStream, StreamControl};
 #[cfg(test)]
 pub(crate) mod tests;
 
+use crate::artwork::Artwork;
 use hashbrown::HashMap;
-pub use io::{ArchiveOverlay, Archives, DirectoryIo, PackIo, SelectedFiles};
-#[cfg(not(target_os = "vita"))]
-pub use io::PrepareFile;
+pub use io::{Archives, DirectoryIo, PackIo};
 use reel_core::{
     budget::{BudgetPool, Domain, OwnedBytes, QueueLimits},
     identity::{AssetKey, AssetSource, IoId, ResourceVersion, Scope, WorkId},
@@ -26,7 +25,6 @@ use reel_core::{
     result::{RejectCode, RejectReason, Terminal},
     wake::WakeSignal,
 };
-use crate::artwork::Artwork;
 use reel_package::resource_target::ResourceDirectory;
 use reel_ui::{
     frame::{RetainedAsset, RetainedAssetKind},
@@ -264,39 +262,23 @@ impl Assets {
     /// Open fixed loose resources for this run. File identities use source paths;
     /// preparation reads only requested data. Restart after changing assets.
     pub fn directory(options: AssetOptions, directory: ResourceDirectory) -> Self {
-        Self::directory_with_prepared(options, directory, SelectedFiles::default())
-    }
-    pub(crate) fn directory_with_prepared(
-        options: AssetOptions,
-        directory: ResourceDirectory,
-        files: SelectedFiles,
-    ) -> Self {
         Self::with_io(options, |limits, wake, _, _| {
-            Ok::<_, std::convert::Infallible>(Box::new(DirectoryIo::new(
-                directory, files, limits, wake,
-            )))
+            Ok::<_, std::convert::Infallible>(Box::new(DirectoryIo::new(directory, limits, wake)))
         })
         .unwrap()
     }
     /// Mount only the selected physical files, without a fallback directory.
     pub fn selected(options: AssetOptions, files: BTreeMap<String, PathBuf>) -> Self {
         Self::with_io(options, |limits, wake, _, _| {
-            Ok::<_, std::convert::Infallible>(Box::new(DirectoryIo::selected(
-                SelectedFiles {
-                    files,
-                    ..Default::default()
-                },
-                limits,
-                wake,
-            )))
+            Ok::<_, std::convert::Infallible>(Box::new(DirectoryIo::selected(files, limits, wake)))
         })
         .unwrap()
     }
-    /// Mount archives and their optional loose directory or prepared selection.
+    /// Mount archives and their optional directory of runtime-ready overrides.
     pub fn packaged(
         options: AssetOptions,
         archives: Archives,
-        overlay: ArchiveOverlay,
+        overlay: Option<ResourceDirectory>,
     ) -> Result<Self, IoError> {
         Self::with_io(options, |limits, wake, temporary, metadata| {
             Ok(Box::new(PackIo::open(

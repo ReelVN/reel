@@ -1,4 +1,4 @@
-//! Manual source-level diagnosis through the normal desktop development command.
+//! Manual diagnosis of a packed debug build in the desktop player.
 use super::{Manifest, checked, collect, prepare, save};
 use anyhow::{Context, Result, ensure};
 use clap::Args;
@@ -15,7 +15,7 @@ use std::{
 pub struct DebugOptions {
     project: PathBuf,
     output: PathBuf,
-    /// Preview the selected target's resource overrides on the desktop.
+    /// Select the project target to pack and run.
     #[arg(long, default_value = std::env::consts::OS)]
     resource_target: String,
     /// Use an existing save directory, or use a fresh directory in this capture.
@@ -23,7 +23,7 @@ pub struct DebugOptions {
     save_directory: Option<PathBuf>,
 }
 
-/// Run source and write a reviewable record when the window closes.
+/// Pack a debug build and record the session until the window closes.
 pub fn debug(options: DebugOptions) -> Result<()> {
     reel_package::resource_target::ResourceTarget::parse(&options.resource_target)?;
     let project = fs::canonicalize(options.project).context("open game project")?;
@@ -51,13 +51,27 @@ pub fn debug(options: DebugOptions) -> Result<()> {
         Duration::from_secs(1800),
     )?;
     let exporter = prepare::artifact(&messages, "reel")?;
+    checked(
+        Command::new(&exporter).current_dir(&project).args([
+            "build",
+            "--pack",
+            "--resource-target",
+            &options.resource_target,
+        ]),
+        &directory.join("pack.log"),
+        Duration::from_secs(1800),
+    )?;
+    let package = project
+        .join("build")
+        .join(&options.resource_target)
+        .join("debug/game.asb");
     let manifest = Manifest {
         schema: 1,
         target: options.resource_target,
         environment: "host".into(),
         request: Request {
             version: 1,
-            package: project.join("build/dev/game.asb"),
+            package,
             saves,
             output: directory.join("reports"),
             frame: None,
@@ -76,7 +90,8 @@ pub fn debug(options: DebugOptions) -> Result<()> {
     );
     let exit = Command::new(&manifest.exporter)
         .current_dir(&manifest.project)
-        .arg("dev")
+        .arg("run")
+        .arg(&manifest.request.package)
         .arg("--resource-target")
         .arg(&manifest.target)
         .env("REEL_PERFORMANCE_CONFIG", request)

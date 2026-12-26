@@ -14,8 +14,8 @@ use reel_package::{
     resource_target::ResourceTarget,
 };
 use reel_player::{
-    session::{Game, Progress},
     assets::{AssetKind, AssetOptions, Assets},
+    session::{Game, Progress},
 };
 use std::{
     collections::BTreeMap,
@@ -131,23 +131,17 @@ fn resource_target_selection_matches_live_reads_and_relocated_exports_in_both_pr
                 expected.keys().copied().collect::<Vec<_>>()
             );
         }
-        let prepared = (profile == BuildProfile::Release).then(|| {
-            let marker = relocated.join("loose.bin");
-            fs::write(&marker, b"prepared only").unwrap();
+        if profile == BuildProfile::Release {
+            fs::write(relocated.join("loose.bin"), b"runtime override").unwrap();
             loaded.loose = Some(relocated.clone());
-            reel_player::assets::SelectedFiles {
-                files: BTreeMap::from([("mapped.bin".into(), marker)]),
-                ..Default::default()
-            }
-        });
-        let game = loaded.into_file_story(vita.clone(), prepared).unwrap();
+        }
+        let game = loaded.into_file_story(vita.clone()).unwrap();
         let assets = game.files.open().unwrap();
         if profile == BuildProfile::Release {
             assert_eq!(
-                asset_bytes(&assets, "mapped.bin").unwrap(),
-                b"prepared only"
+                asset_bytes(&assets, "loose.bin").unwrap(),
+                b"runtime override"
             );
-            assert!(asset_bytes(&assets, "loose.bin").is_err());
         }
         for (key, bytes) in &expected {
             assert_eq!(asset_bytes(&assets, key).unwrap(), *bytes);
@@ -161,7 +155,7 @@ fn resource_target_selection_matches_live_reads_and_relocated_exports_in_both_pr
 fn read_line(path: &Path) -> String {
     let game = reel_player::distribution::load(path, None)
         .unwrap()
-        .into_file_story(ResourceTarget::default(), None)
+        .into_file_story(ResourceTarget::default())
         .unwrap();
     let assets = game.files.open().unwrap();
     let mut driver = Game::from_compiled(
@@ -277,19 +271,8 @@ fn development_and_release_relocate_and_release_accepts_translation_patches() {
                     "resources".into()
                 ))
             );
-            // dev follows the relocated editable source; run still uses the ASB.
             fs::write(relocated.join("src/main.aside"), "fn main(").unwrap();
-            let failed = std::process::Command::new(env!("CARGO_BIN_EXE_reel"))
-                .arg("dev")
-                .current_dir(&relocated)
-                .output()
-                .unwrap();
-            assert!(!failed.status.success());
-            assert!(
-                String::from_utf8_lossy(&failed.stderr).contains("main.aside"),
-                "{}",
-                String::from_utf8_lossy(&failed.stderr)
-            );
+            reel_player::distribution::load(&relocated.join("game.asb"), None).unwrap();
         } else {
             assert_eq!(
                 fs::read(relocated.join(distribution::exported_player_name())).unwrap(),
@@ -372,9 +355,7 @@ fn development_and_release_relocate_and_release_accepts_translation_patches() {
                 ["game.asb", "game.rtp"].map(|name| fs::read(relocated.join(name)).unwrap());
             assert_eq!(read_line(&asb), "只在文本池保存的正文。");
             // Starting the worker must still work after all original paths disappear.
-            let game = decoded
-                .into_file_story(ResourceTarget::default(), None)
-                .unwrap();
+            let game = decoded.into_file_story(ResourceTarget::default()).unwrap();
             let moved = relocated.join("moved.rtp");
             fs::rename(relocated.join("game.rtp"), &moved).unwrap();
             let assets = game.files.open().unwrap();
@@ -430,7 +411,11 @@ fn web_release_separates_player_game_and_save_identity() {
     )
     .unwrap();
     let clip = include_bytes!("../../reel-media/tests/fixtures/baseline-aac.mp4");
-    fs::copy(root.join("resources/tone.wav"), root.join("resources/tone2.wav")).unwrap();
+    fs::copy(
+        root.join("resources/tone.wav"),
+        root.join("resources/tone2.wav"),
+    )
+    .unwrap();
     fs::write(root.join("resources/intro.MP4"), clip).unwrap();
     fs::write(root.join("resources/alias.mp4"), clip).unwrap();
     fs::write(
@@ -500,7 +485,12 @@ fn web_release_separates_player_game_and_save_identity() {
     assert!(package.program().is_paged());
     let audio = &index.media["tone.wav"];
     assert_eq!(audio.file, index.media["tone2.wav"].file);
-    assert_eq!(audio.hash, blake3::hash(&fs::read(output.join(&audio.file)).unwrap()).to_hex().as_str());
+    assert_eq!(
+        audio.hash,
+        blake3::hash(&fs::read(output.join(&audio.file)).unwrap())
+            .to_hex()
+            .as_str()
+    );
     assert!(audio.file.ends_with(".ogg"));
     assert!(
         fs::read(output.join(&audio.file))
@@ -819,7 +809,7 @@ fn release_separates_media_and_keeps_mp4_seekable() {
     let read = || {
         let game = mount()
             .unwrap()
-            .into_file_story(ResourceTarget::default(), None)
+            .into_file_story(ResourceTarget::default())
             .unwrap();
         let assets = game.files.open().unwrap();
         let bytes = asset_bytes(&assets, "data.bin").unwrap();

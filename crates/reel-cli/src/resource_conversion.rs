@@ -1,17 +1,16 @@
 //! Apply resource selection once, then choose an explicit conversion or the
-//! default for the logical path. Export and preview use the same recipes.
+//! default for the logical path. Builds and exports use the same recipes.
 pub(crate) mod webp;
-use crate::{input::hash_file, resource_files};
+use crate::input::hash_file;
 use globset::{GlobBuilder, GlobMatcher};
 use reel_package::resource_target::ResourceTarget;
-use reel_player::assets::SelectedFiles;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{self, Read, Seek},
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock, atomic::{AtomicBool, Ordering}},
+    sync::Arc,
 };
 
 /// Maximum conversion workspace used by automatic project commands (512 MiB).
@@ -330,18 +329,6 @@ fn rules(root: &Path, target: &ResourceTarget) -> io::Result<Vec<Rule>> {
     Ok(selected)
 }
 
-fn preview_directory(files: &mut SelectedFiles) -> io::Result<&Path> {
-    if files.temporary.is_none() {
-        files.temporary = Some(tempfile::tempdir()?);
-    }
-    Ok(files.temporary.as_ref().unwrap().path())
-}
-
-pub(crate) fn temporary(files: &mut SelectedFiles, ext: &str) -> io::Result<PathBuf> {
-    let n = files.files.len();
-    Ok(preview_directory(files)?.join(format!("{n}.{ext}")))
-}
-
 pub(crate) struct Resource {
     pub source: PathBuf,
     recipe: Recipe,
@@ -510,7 +497,6 @@ impl Resource {
         target: &ResourceTarget,
         output: &mut dyn io::Write,
         memory_bytes: u64,
-        cancelled: Option<&AtomicBool>,
     ) -> io::Result<()> {
         let source = &self.source;
         let vita = target.as_str() == "vita";
@@ -536,10 +522,9 @@ impl Resource {
                     alpha_layout: *alpha_layout,
                 },
                 memory_bytes,
-                cancelled,
             ),
             Recipe::Opus { bitrate, voice } => {
-                crate::prepare_audio::prepare(source, output, *bitrate, *voice, memory_bytes, cancelled)
+                crate::prepare_audio::prepare(source, output, *bitrate, *voice, memory_bytes)
             }
             Recipe::Copy => {
                 self.validate_copy(name, target)?;
@@ -548,71 +533,6 @@ impl Resource {
         }
         .map(|_| ())
         .map_err(|e| self.conversion_error(name, e))
-    }
-}
-
-pub(crate) fn prepare_preview(
-    root: &Path,
-    resources: &Path,
-    target: &ResourceTarget,
-    mut prepared: SelectedFiles,
-) -> io::Result<SelectedFiles> {
-    let files = if resources.is_dir() {
-        resource_files::selected(&resources.canonicalize()?, target)?
-    } else {
-        BTreeMap::new()
-    };
-    let mut pending = BTreeMap::new();
-    for (name, resource) in select(root, target, files)? {
-        if prepared.files.contains_key(&name) {
-            return Err(invalid(format!(
-                "resource conflicts with generated effect shader: {name}"
-            )));
-        }
-        if let Some(ext) = resource.extension() {
-            pending.insert(name, (resource, ext, OnceLock::new()));
-        } else {
-            resource.validate_copy(&name, target)?;
-            prepared.files.insert(name, resource.source);
-        }
-    }
-    if !pending.is_empty() {
-        prepared.prepare = Some(Arc::new(Preview {
-            directory: preview_directory(&mut prepared)?.to_owned(),
-            target: target.clone(),
-            files: pending,
-        }));
-    }
-    Ok(prepared)
-}
-
-struct Preview {
-    directory: PathBuf,
-    target: ResourceTarget,
-    files: BTreeMap<String, (Resource, &'static str, OnceLock<PathBuf>)>,
-}
-
-impl reel_player::assets::PrepareFile for Preview {
-    fn pending(&self, name: &str) -> bool {
-        self.files.get(name).is_some_and(|(_, _, path)| path.get().is_none())
-    }
-
-    fn resolve(&self, name: &str, cancelled: &AtomicBool) -> io::Result<Option<&Path>> {
-        let Some((resource, ext, ready)) = self.files.get(name) else {
-            return Ok(None);
-        };
-        if ready.get().is_none() {
-            let mut temp = tempfile::Builder::new()
-                .suffix(&format!(".{ext}"))
-                .tempfile_in(&self.directory)?;
-            resource.write(name, &self.target, temp.as_file_mut(), MEMORY_BYTES, Some(cancelled))?;
-            if cancelled.load(Ordering::Acquire) {
-                return Err(io::ErrorKind::Interrupted.into());
-            }
-            let (_, path) = temp.keep().map_err(|error| error.error)?;
-            ready.set(path).expect("one preview conversion worker");
-        }
-        Ok(ready.get().map(PathBuf::as_path))
     }
 }
 

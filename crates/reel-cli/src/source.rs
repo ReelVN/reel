@@ -51,7 +51,6 @@ pub(super) fn run(command: SourceCommand) -> io::Result<u8> {
         SourceCommand::Check(args) => run.check(args),
         SourceCommand::Build(args) => run.build(args),
         SourceCommand::Export(args) => run.export(args),
-        SourceCommand::Dev(args) => run.dev(args),
     };
     match result {
         Ok(()) => Ok(0),
@@ -202,12 +201,12 @@ impl Run {
         self.progress.update(label, event.completed, event.total);
     }
 
-    fn load(&mut self, preview: Option<&commands::Preview>) -> Result<Loaded, Exit> {
+    fn load(&mut self, project: Option<&commands::Project>) -> Result<Loaded, Exit> {
         self.progress.phase("Reading project");
         let mut report = |event| self.update(event);
-        let project = match preview {
+        let project = match project {
             Some(args) => {
-                project::load_preview_with_progress(&args.project, &args.entry, &mut report)
+                project::load_entry_with_progress(&args.project, &args.entry, &mut report)
             }
             None => project::load_with_progress(Path::new("."), &mut report),
         };
@@ -225,17 +224,17 @@ impl Run {
 
     fn compile(
         &mut self,
-        preview: Option<&commands::Preview>,
+        project: Option<&commands::Project>,
         target: &ResourceTarget,
     ) -> Result<(Loaded, Checked), Exit> {
-        let loaded = self.load(preview)?;
+        let loaded = self.load(project)?;
         let compilation = loaded.check_with_progress(target, &mut |event| self.update(event));
         let checked = self.source_result(&loaded, compilation)?;
         Ok((loaded, checked))
     }
 
     fn check(&mut self, args: commands::Check) -> Result<(), Exit> {
-        let loaded = self.load(Some(&args.preview))?;
+        let loaded = self.load(Some(&args.project))?;
         let compilation = loaded
             .check_resource_literals_with_progress(&args.resource_target, &mut |event| {
                 self.update(event)
@@ -250,12 +249,20 @@ impl Run {
             print_diagnostics(loaded.sources(), &warnings, None)?;
             Vec::new()
         };
-        compilation_report(&checked, None, None, self.json, &loaded.entry, &diagnostics)?;
+        compilation_report(
+            &checked,
+            None,
+            None,
+            self.json,
+            &loaded.entry,
+            &diagnostics,
+            None,
+        )?;
         Ok(())
     }
 
     fn build(&mut self, args: commands::Build) -> Result<(), Exit> {
-        let (loaded, checked) = self.compile(None, &args.resource_target)?;
+        let (loaded, checked) = self.compile(Some(&args.project), &args.resource_target)?;
         self.progress.phase("Building ASB");
         let profile = args.settings.profile();
         let code = self.source_result(
@@ -264,22 +271,38 @@ impl Run {
         )?;
         let implicit = args.output.is_none();
         let output = args.output.unwrap_or_else(|| {
-            loaded
-                .project_root
-                .join(format!("build/{}/game.asb", profile.name()))
+            project::build_path(&loaded.project_root, &args.resource_target, profile)
         });
+        if args.pack {
+            self.progress.phase("Packing resources");
+            let (artifact, packed) =
+                distribution::pack_build(&loaded, code, &args.resource_target, &|done, total| {
+                    self.progress.update("Packing resources", done, total)
+                })
+                .map_err(|e| self.failed(1, "resources", output.to_str(), e))?;
+            self.progress.finish("Built");
+            compilation_report(
+                &checked,
+                Some((&artifact, &output)),
+                None,
+                self.json,
+                &loaded.entry,
+                &[],
+                Some(&packed),
+            )?;
+            return Ok(());
+        }
         let directory = archive_directory(&output, implicit)
             .map_err(|error| self.failed(2, "output", output.to_str(), error))?;
-
         self.progress.phase("Preparing effect shaders");
-        let manifest = reel_cli::prepare_effects::prepare(
+        let manifest = distribution::build_manifest(
             &loaded.project_root,
-            &checked.effects,
-            reel_cli::prepare_effects::Target::for_export(args.resource_target.as_str()),
+            &args.resource_target,
+            &code,
+            &directory,
+            implicit.then_some(output.as_path()),
         )
-        .and_then(|effects| reel_cli::prepare_effects::archive(&effects, &directory))
-        .and_then(|effects| distribution::build_manifest(&loaded.project_root, effects.as_ref()))
-        .map_err(|error| self.failed(1, "effects", Some(SOURCE), error))?;
+        .map_err(|error| self.failed(1, "build", Some(SOURCE), error))?;
         let artifact = self.source_result(&loaded, code.finish(Some(&manifest)))?;
 
         self.progress.phase("Writing build");
@@ -298,6 +321,7 @@ impl Run {
             self.json,
             &loaded.entry,
             &[],
+            None,
         )?;
         Ok(())
     }
@@ -315,11 +339,8 @@ impl Run {
             reel_cli::build_export(&checked, &loaded.entry, profile),
         )?;
         let mut resources = args.resources;
-        if resources.is_empty() && args.text.is_empty() && loaded.assets().is_dir() {
-            resources.push(Mount {
-                prefix: ".".into(),
-                directory: loaded.assets(),
-            });
+        if resources.is_empty() && args.text.is_empty() {
+            resources = Mount::project(&loaded);
         }
         let options = ExportOptions {
             progress: &|done, total| self.progress.update("Packing resources", done, total),
@@ -341,75 +362,6 @@ impl Run {
         self.progress.finish("Exported");
         export_report(self.json, &output, &artifact, result)?;
         Ok(())
-    }
-
-    fn dev(&mut self, args: commands::Dev) -> Result<(), Exit> {
-        self.progress.phase("Checking development cache");
-        let target = &args.playback.resource_target;
-        let cache = reel_cli::development::Cache::probe(
-            &args.preview.project,
-            target.as_str(),
-            &args.preview.entry,
-        )
-        .ok();
-        if let Some(cache) = &cache
-            && let Some(story) = cache.read()
-        {
-            return self.launch(
-                story,
-                cache.project_root(),
-                args.playback,
-                "Using cached code; starting game",
-            );
-        }
-
-        let (loaded, checked) = self.compile(Some(&args.preview), target)?;
-        self.progress.phase("Saving development cache");
-        let cached = cache.map(|cache| cache.store(&checked));
-        let story = self.source_result(&loaded, reel_cli::into_story(checked, &loaded.entry))?;
-        if let Some(Err(error)) = cached {
-            self.progress.stop();
-            writeln!(io::stderr().lock(), "warning: compilation cache: {error}")?;
-        }
-        // Release source text and discovery data before entering the game loop.
-        let root = loaded.project_root.clone();
-        drop(loaded);
-        self.launch(story, &root, args.playback, "Starting game")
-    }
-
-    fn launch(
-        &mut self,
-        story: reel_engine::aside::source::CompiledStory,
-        project: &Path,
-        playback: commands::Playback,
-        status: &str,
-    ) -> Result<(), Exit> {
-        self.progress.phase("Preparing resources");
-        let resources = playback.assets.unwrap_or_else(|| project.join("resources"));
-        let options = reel_player::distribution::project_options(
-            project,
-            Some((&resources, &playback.resource_target)),
-            None,
-        )
-        .map_err(|e| self.failed(1, "tl", None, e))?;
-        let files = reel_cli::playback::prepare_story_assets(
-            project,
-            Some(resources),
-            &playback.resource_target,
-            &story.effects,
-        )
-        .map_err(|error| self.failed(1, "resources", None, error))?;
-        let game = reel_player::distribution::FileStory {
-            story,
-            files,
-            options: reel_player::player::PlayerOptions {
-                save_directory: playback.save_directory,
-                ..options
-            },
-        };
-        self.progress.finish(status);
-        reel_cli::playback::launch(game)
-            .map_err(|message| self.failed(1, "player", Some(SOURCE), message))
     }
 }
 
@@ -461,6 +413,7 @@ fn compilation_report(
     json_format: bool,
     entry: &str,
     diagnostics: &[Value],
+    packed: Option<&Exported>,
 ) -> io::Result<()> {
     if json_format {
         report_json(
@@ -470,6 +423,7 @@ fn compilation_report(
             "encoded_bytes": built.map_or(checked.compilation.program.stats().encoded_bytes, |(a, _)| a.bytecode_bytes),
             "entry": {"kind": "project-initializer", "function_id": checked.compilation.initializer.0},
             "story_entry": entry,
+            "resources": packed.map(|p| p.files), "reused": packed.map(|p| p.reused),
             "modules": checked.compilation.modules.iter().map(|m| json!({"module": m.metadata.canonical_path, "source_version": m.metadata.source_version})).collect::<Vec<_>>(),
             "limits": package_limits_json(),
             "artifact": built.map(|(a, output)| json!({"path": output.to_str(), "format": "ASB", "major": reel_package::VERSION, "minor": 0,
@@ -487,6 +441,14 @@ fn compilation_report(
                 artifact.bytes.len(),
                 artifact.profile.name()
             )?;
+            if let Some(packed) = packed {
+                writeln!(
+                    io::stdout().lock(),
+                    "Packed {} resources ({} reused).",
+                    packed.files,
+                    packed.reused
+                )?;
+            }
             if let Some(warning) = cleanup_warning {
                 writeln!(io::stderr().lock(), "warning: {warning}")?;
             }

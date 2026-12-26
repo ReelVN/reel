@@ -72,8 +72,6 @@ struct State<R, E> {
     workers: usize,
     #[cfg(not(target_arch = "wasm32"))]
     max_workers: usize,
-    #[cfg(not(target_arch = "wasm32"))]
-    helper: Option<Box<dyn Fn(&R) -> bool + Send>>,
 }
 impl<R, E> State<R, E> {
     fn closed(&self) -> bool {
@@ -161,10 +159,9 @@ impl<R: Send + 'static, E: Send + 'static> Lane<R, E> {
             return Ok(());
         };
         let lane = self.clone();
-        let primary = state.workers == 0;
         let worker = std::thread::Builder::new()
             .name("reel-resource".into())
-            .spawn(move || lane.run_thread(handler.as_ref(), primary));
+            .spawn(move || lane.run_thread(handler.as_ref()));
         match worker {
             Ok(_) => {
                 state.workers += 1;
@@ -184,20 +181,13 @@ impl<R: Send + 'static, E: Send + 'static> Lane<R, E> {
         Ok(())
     }
 
-    fn run_thread(&self, handler: &Handler<R, E>, primary: bool) {
+    fn run_thread(&self, handler: &Handler<R, E>) {
         loop {
-            let (entry, wake_helper) = {
+            let entry = {
                 let mut state = self.state.lock().unwrap();
                 loop {
-                    let State { queue, helper, .. } = &mut *state;
-                    let next = match helper.as_ref() {
-                        Some(ready) if !primary => queue.pop_if(|_, task| {
-                            task.control.cancelled.load(Ordering::Acquire) || ready(&task.payload)
-                        }),
-                        _ => queue.pop(None),
-                    };
-                    if let Some(entry) = next {
-                        break (entry, primary && helper.is_some());
+                    if let Some(entry) = state.queue.pop(None) {
+                        break entry;
                     }
                     if state.closed() {
                         let clients = state.clients.clone();
@@ -209,10 +199,6 @@ impl<R: Send + 'static, E: Send + 'static> Lane<R, E> {
                 }
             };
             self.execute(entry, handler);
-            if wake_helper {
-                // This step may have made other queued requests eligible.
-                self.ready.notify_one();
-            }
         }
     }
 }
@@ -262,8 +248,6 @@ impl<R: Send + 'static, E: Send + 'static> Worker<R, E> {
             workers: 0,
             #[cfg(not(target_arch = "wasm32"))]
             max_workers: 1,
-            #[cfg(not(target_arch = "wasm32"))]
-            helper: None,
         };
         Self {
             lane: Arc::new(Lane {
@@ -285,14 +269,6 @@ impl<R: Send + 'static, E: Send + 'static> Worker<R, E> {
         #[cfg(target_arch = "wasm32")]
         let _ = workers;
         self
-    }
-
-    /// Let one additional worker handle ready jobs on the same queue. The
-    /// predicate runs under the queue lock and must neither block nor do IO.
-    #[cfg(not(any(target_arch = "wasm32", target_os = "vita")))]
-    pub fn with_helper(self, ready: impl Fn(&R) -> bool + Send + 'static) -> Self {
-        self.lane.state.lock().unwrap().helper = Some(Box::new(ready));
-        self.with_parallelism(2)
     }
 
     /// Register a separately polled reader without starting another thread.
@@ -377,17 +353,11 @@ impl<R: Send + 'static, E: Send + 'static> Worker<R, E> {
             return Err(state.reject(self.client, task.payload, reason));
         }
         state.active.insert(id, control);
-        #[cfg(not(target_arch = "wasm32"))]
-        let filtered = state.helper.is_some();
         #[cfg(target_arch = "wasm32")]
         let wake = state.clients[&self.client].wake.clone();
         drop(state);
         #[cfg(not(target_arch = "wasm32"))]
-        if filtered {
-            self.lane.ready.notify_all();
-        } else {
-            self.lane.ready.notify_one();
-        }
+        self.lane.ready.notify_one();
         #[cfg(target_arch = "wasm32")]
         wake.wake();
         Ok(())
@@ -433,8 +403,6 @@ impl<R: Send + 'static, E: Send + 'static> Worker<R, E> {
             && control.client == self.client
         {
             control.cancelled.store(true, Ordering::Release);
-            #[cfg(not(target_arch = "wasm32"))]
-            self.lane.ready.notify_one();
         }
     }
 

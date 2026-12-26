@@ -58,7 +58,7 @@ pub(super) fn stage_media(
                 let mut temp = tempfile::NamedTempFile::new_in(directory)?;
                 let (length, hash) =
                     reel_package::archive::write_hashed(temp.as_file_mut(), |out| {
-                        asset.write(name, volumes.target, out, workspace, None)
+                        asset.write(name, volumes.target, out, workspace)
                     })?;
                 let hash = hash.to_hex().to_string();
                 let file = format!("media/{hash}.{ext}");

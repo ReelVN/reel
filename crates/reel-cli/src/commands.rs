@@ -85,8 +85,6 @@ pub enum SourceCommand {
     Build(Build),
     /// Export a complete project; Release packages code, text and resources.
     Export(Export),
-    /// Compile and play a project.
-    Dev(Dev),
 }
 impl SourceCommand {
     pub fn format(&self) -> Format {
@@ -94,7 +92,6 @@ impl SourceCommand {
             Self::Check(v) => v.format,
             Self::Build(v) => v.format,
             Self::Export(v) => v.format,
-            Self::Dev(_) => Format::Human,
         }
     }
 }
@@ -112,7 +109,7 @@ impl Format {
 }
 
 #[derive(Args)]
-pub struct Preview {
+pub struct Project {
     /// Search for the project starting in this directory.
     #[arg(value_name = "PROJECT_DIR", default_value = ".")]
     pub project: PathBuf,
@@ -124,7 +121,7 @@ pub struct Preview {
 #[derive(Args)]
 pub struct Check {
     #[command(flatten)]
-    pub preview: Preview,
+    pub project: Project,
     /// Select the compile-time build target.
     #[arg(long, short = 't', visible_alias = "target", value_name = "NAME", default_value = std::env::consts::OS, value_parser = resource_target)]
     pub resource_target: ResourceTarget,
@@ -151,12 +148,17 @@ impl BuildSettings {
 }
 #[derive(Args)]
 pub struct Build {
+    #[command(flatten)]
+    pub project: Project,
+    /// Pack assets now. Otherwise reuse this target and profile's last packed volumes.
+    #[arg(long, conflicts_with = "output")]
+    pub pack: bool,
     /// Select the compile-time build target and effect program format.
     #[arg(long, short = 't', visible_alias = "target", value_name = "NAME", default_value = std::env::consts::OS, value_parser = resource_target)]
     pub resource_target: ResourceTarget,
     #[command(flatten)]
     pub settings: BuildSettings,
-    /// Destination ASB file; defaults to build/debug/game.asb (build/release with --release).
+    /// Write standalone code and effects here instead of updating the project build.
     #[arg(long, value_name = "FILE.asb", value_parser = asb_output)]
     pub output: Option<PathBuf>,
     #[arg(long, value_enum, default_value = "human")]
@@ -205,19 +207,6 @@ impl Export {
         Runtime::resolve(&self.resource_target, self.runtime.as_deref()).map(Some)
     }
 }
-#[derive(Args)]
-pub struct Playback {
-    /// Asset directory; for exported ASB this explicitly enables loose-file overrides.
-    #[arg(long, value_name = "DIRECTORY")]
-    pub assets: Option<PathBuf>,
-    /// Select @NAME resource variants for preview in the current platform player.
-    #[arg(long, short = 't', visible_alias = "target", value_name = "NAME", default_value = std::env::consts::OS, value_parser = resource_target)]
-    pub resource_target: ResourceTarget,
-    /// Override the player's save directory.
-    #[arg(long, value_name = "DIRECTORY")]
-    pub save_directory: Option<PathBuf>,
-}
-
 fn resource_target(value: &str) -> Result<ResourceTarget, String> {
     ResourceTarget::parse(value).map_err(|error| error.to_string())
 }
@@ -225,25 +214,22 @@ fn resource_target(value: &str) -> Result<ResourceTarget, String> {
 #[command(
     after_help = "Playback requires the complete Reel tool package, including its platform player."
 )]
-pub struct Dev {
-    #[command(flatten)]
-    pub preview: Preview,
-    #[command(flatten)]
-    pub playback: Playback,
-}
-#[derive(Args)]
-#[command(
-    after_help = "Playback requires the complete Reel tool package, including its platform player."
-)]
 pub struct Run {
-    /// ASB path; defaults to the current project's build/debug/game.asb.
+    /// ASB to run. Defaults to build/<target>/debug/game.asb in the project.
     #[arg(value_name = "ASB")]
     pub source: Option<PathBuf>,
-    /// Run the current project's build/release/game.asb instead of build/debug/game.asb.
+    /// Use the release build for this target.
     #[arg(long, conflicts_with = "source")]
     pub release: bool,
-    #[command(flatten)]
-    pub playback: Playback,
+    /// Directory of runtime-ready loose overrides. No conversion is performed.
+    #[arg(long, value_name = "DIRECTORY")]
+    pub assets: Option<PathBuf>,
+    /// Select a built target and its ready loose-file variants.
+    #[arg(long, short = 't', visible_alias = "target", value_name = "NAME", default_value = std::env::consts::OS, value_parser = resource_target)]
+    pub resource_target: ResourceTarget,
+    /// Override the player's save directory.
+    #[arg(long, value_name = "DIRECTORY")]
+    pub save_directory: Option<PathBuf>,
 }
 
 /// Invalid commands still honor machine-readable diagnostics. This only selects

@@ -56,9 +56,7 @@ pub fn load_game(
     }
     let target = reel_package::resource_target::ResourceTarget::parse("android")
         .map_err(io::Error::other)?;
-    let mut game = loaded
-        .into_file_story(target, None)
-        .map_err(io::Error::other)?;
+    let mut game = loaded.into_file_story(target).map_err(io::Error::other)?;
     game.options.save_directory = Some(saves);
     Ok(game)
 }

@@ -73,7 +73,7 @@ pub(super) struct MountedIndexes {
 pub(super) struct Files {
     files: Vec<Arc<Mutex<File>>>,
     indexes: Arc<MountedIndexes>,
-    pub(super) overlay: Option<directory::Files>,
+    overlay: Option<directory::Files>,
     temporary: BudgetPool,
 }
 impl Drop for MountedIndexes {

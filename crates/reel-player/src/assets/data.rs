@@ -100,9 +100,9 @@ impl Drop for AssetDataLoader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{session::Game, assets::AssetOptions};
+    use crate::{assets::AssetOptions, session::Game};
     use reel_core::{
-        budget::{Domain, BudgetPool, OwnedBytes, QueueLimits},
+        budget::{BudgetPool, Domain, OwnedBytes, QueueLimits},
         identity::{ContentVersion, ResourceVersion},
         test_support::{MemoryAsset, MemoryAssetIo},
     };
@@ -150,7 +150,7 @@ mod tests {
                 writer.finish().unwrap();
                 let archives =
                     crate::assets::Archives::open(&[path], options.metadata_bytes).unwrap();
-                Assets::packaged(options, archives, crate::assets::ArchiveOverlay::None).unwrap()
+                Assets::packaged(options, archives, None).unwrap()
             } else {
                 Assets::directory(
                     options,

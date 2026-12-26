@@ -117,27 +117,109 @@ impl PublishedArchive {
     }
 }
 
-/// Resolve the content-addressed sidecars for a standalone ASB build.
+/// Bind script-owned effects and reuse only the previous project's material
+/// volumes. Building code never enumerates or converts source assets.
 pub fn build_manifest(
     project: &Path,
-    effects: Option<&PublishedArchive>,
+    target: &ResourceTarget,
+    code: &PreparedCode,
+    directory: &Path,
+    previous: Option<&Path>,
 ) -> io::Result<Distribution> {
-    let name = |archive: &PublishedArchive| {
-        archive
-            .path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .map(str::to_owned)
-            .ok_or_else(|| io::Error::other("archive filename must be UTF-8"))
-    };
-    Ok(Distribution {
+    let mut manifest = Distribution {
         game_id: game_id(project)?,
-        volumes: effects.iter().map(|archive| archive.identity).collect(),
+        volumes: Vec::new(),
         text: None,
-        resources: effects.map(name).transpose()?.into_iter().collect(),
-        loose: Some(LooseResources::Project),
+        resources: Vec::new(),
+        loose: None,
         vita_script_memory_mib: None,
-    })
+    };
+    if let Some(path) = previous
+        && path.try_exists()?
+    {
+        let old = read_manifest(path)?;
+        if old.game_id != manifest.game_id {
+            return Err(io::Error::other(
+                "game_id changed. Run 'reel build --pack' to rebuild resources",
+            ));
+        }
+        let ids = old
+            .volumes
+            .into_iter()
+            .skip(usize::from(old.text.is_some()));
+        for (name, id) in old.resources.into_iter().zip(ids) {
+            if is_volume_name(&name) {
+                manifest.resources.push(name);
+                manifest.volumes.push(id);
+            }
+        }
+    }
+    let effects = crate::prepare_effects::prepare(
+        project,
+        &code.effects,
+        crate::prepare_effects::Target::for_export(target.as_str()),
+    )?;
+    if let Some(archive) = crate::prepare_effects::archive(&effects, directory)? {
+        let name = archive.path.file_name().unwrap().to_str().unwrap();
+        manifest.resources.insert(0, name.to_owned());
+        manifest.volumes.insert(0, archive.identity);
+    }
+    Ok(manifest)
+}
+
+/// Stage the project's code, shaders and material volumes together, then replace
+/// the last build for this target and profile. Original text stays in the ASB.
+pub fn pack_build(
+    loaded: &Loaded,
+    code: PreparedCode,
+    target: &ResourceTarget,
+    progress: &dyn Fn(usize, usize),
+) -> io::Result<(crate::Artifact, Exported)> {
+    let path = crate::project::build_path(&loaded.project_root, target, code.profile);
+    let options = ExportOptions {
+        progress,
+        output: None,
+        overwrite: true,
+        resources: Mount::project(loaded),
+        text: Vec::new(),
+        resource_target: target.clone(),
+        runtime: None,
+    };
+    let destination = Destination::new(
+        loaded,
+        &options,
+        path.parent().unwrap().to_owned(),
+        PreviousExport::Package(MAIN_PACKAGE.into()),
+    )?;
+    let staging = destination.staging.path();
+    let (resources, _) = select_resources(loaded, &options, &destination.output)?;
+    let mut manifest = build_manifest(&loaded.project_root, target, &code, staging, None)?;
+    let (size, reused) = Volumes {
+        previous: &destination.output,
+        staging,
+        target,
+        cap: volume_limit(target),
+    }
+    .pack(&mut manifest, &resources, &mut None, progress)?;
+    let artifact = code
+        .finish(Some(&manifest))
+        .map_err(|e| io::Error::other(e.diagnostics[0].diagnostic.message.clone()))?;
+    fs::write(staging.join(MAIN_PACKAGE), &artifact.bytes)?;
+    let (_, result) = destination.publish(Exported {
+        kind: ExportKind::Directory,
+        reused,
+        files: resources.len(),
+        bytes: size + artifact.bytes.len() as u64,
+    })?;
+    Ok((artifact, result))
+}
+
+fn volume_limit(target: &ResourceTarget) -> u64 {
+    if target.as_str() == "vita" {
+        u64::from(u32::MAX)
+    } else {
+        u64::MAX
+    }
 }
 
 pub fn player_path(cli: &Path) -> PathBuf {
@@ -154,6 +236,19 @@ pub struct Mount {
     pub directory: PathBuf,
 }
 impl Mount {
+    /// Select the standard resource directory when the project has one.
+    pub fn project(loaded: &Loaded) -> Vec<Self> {
+        let directory = loaded.assets();
+        if directory.is_dir() {
+            vec![Self {
+                prefix: ".".into(),
+                directory,
+            }]
+        } else {
+            Vec::new()
+        }
+    }
+
     pub fn parse(value: &str) -> Result<Self, String> {
         let (prefix, directory) = value.split_once('=').ok_or("expected prefix=directory")?;
         relative_path(prefix).map_err(|e| e.to_string())?;
@@ -329,10 +424,10 @@ fn write_entry<'a>(
         // temporary decode budget. Keep large data directly seekable.
         || fs::metadata(&asset.source)?.len() > reel_player::assets::VITA_DECODE_BYTES / 2
     {
-        writer.stream(name, |out| asset.write(name, target, out, workspace, None))
+        writer.stream(name, |out| asset.write(name, target, out, workspace))
     } else {
         let mut data = Vec::new();
-        asset.write(name, target, &mut data, workspace, None)?;
+        asset.write(name, target, &mut data, workspace)?;
         writer.add_data(name, &data)
     }
 }
@@ -579,7 +674,7 @@ pub struct Exported {
     pub kind: ExportKind,
     /// Number of selected resources and text files.
     pub files: usize,
-    /// Resource payloads copied from the previous release without conversion.
+    /// Resource payloads retained from the previous output without conversion.
     pub reused: usize,
     /// Payload size reported by the packager, including any bundled runtime.
     pub bytes: u64,
@@ -950,20 +1045,11 @@ struct StageOptions {
     volume_cap: Option<u64>,
 }
 
-fn stage_export(
+fn select_resources(
     loaded: &Loaded,
-    artifact: &PreparedCode,
     options: &ExportOptions,
     output: &Path,
-    staging: &Path,
-    stage: StageOptions,
-) -> io::Result<Exported> {
-    let StageOptions {
-        web_resources,
-        vita_script_memory_mib,
-        previous,
-        volume_cap,
-    } = stage;
+) -> io::Result<(BTreeMap<String, Resource>, BTreeMap<String, PathBuf>)> {
     let target = &options.resource_target;
     let mut resources = BTreeMap::new();
     let mut text = BTreeMap::new();
@@ -985,15 +1071,34 @@ fn stage_export(
     if languages.try_exists()? {
         resource_files::mount(&languages, "tl", None, &mut resources)?;
     }
-    let mut resources = resource_conversion::select(&loaded.project_root, target, resources)?;
+    let resources = resource_conversion::select(&loaded.project_root, target, resources)?;
+    Ok((resources, text))
+}
+
+fn stage_export(
+    loaded: &Loaded,
+    artifact: &PreparedCode,
+    options: &ExportOptions,
+    output: &Path,
+    staging: &Path,
+    stage: StageOptions,
+) -> io::Result<Exported> {
+    let StageOptions {
+        web_resources,
+        vita_script_memory_mib,
+        previous,
+        volume_cap,
+    } = stage;
+    let target = &options.resource_target;
+    let (mut resources, text) = select_resources(loaded, options, output)?;
     let shaders = crate::prepare_effects::prepare(
         &loaded.project_root,
         &artifact.effects,
         crate::prepare_effects::Target::for_export(target.as_str()),
     )?;
-    for (name, path) in shaders.files {
+    for (name, path) in &shaders {
         if resources
-            .insert(name.clone(), Resource::copy(path))
+            .insert(name.clone(), Resource::copy(path.to_path_buf()))
             .is_some()
         {
             return Err(io::Error::other(format!(
@@ -1051,11 +1156,7 @@ fn stage_export(
                 previous: previous.as_deref().unwrap_or(output),
                 staging,
                 target,
-                cap: volume_cap.unwrap_or(if target.as_str() == "vita" {
-                    u64::from(u32::MAX)
-                } else {
-                    u64::MAX
-                }),
+                cap: volume_cap.unwrap_or_else(|| volume_limit(target)),
             };
             let (size, hits) =
                 volumes.pack(&mut manifest, &resources, &mut index, options.progress)?;
@@ -1071,7 +1172,7 @@ fn stage_export(
                 };
                 fs::create_dir_all(path.parent().unwrap())?;
                 let mut file = File::create_new(&path)?;
-                resource.write(name, target, &mut file, MEMORY_BYTES, None)?;
+                resource.write(name, target, &mut file, MEMORY_BYTES)?;
                 asset_bytes += file.metadata()?.len();
                 (options.progress)(n + 1, resources.len());
             }

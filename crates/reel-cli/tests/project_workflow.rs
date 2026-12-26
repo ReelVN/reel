@@ -47,8 +47,8 @@ fn init_creates_a_formatted_offline_project_and_preserves_existing_files() {
 }
 
 #[test]
-fn dev_entry_executes_and_logs_headlessly() {
-    const ARTIFACT: &str = "REEL_TEST_DEV_ENTRY_ARTIFACT";
+fn packed_entry_executes_after_a_script_only_rebuild() {
+    const ARTIFACT: &str = "REEL_TEST_ENTRY_ARTIFACT";
     if let Some(artifact) = std::env::var_os(ARTIFACT) {
         use reel_engine::aside::{SliceBudget, VmLimits};
         use reel_engine::{Epoch, Reading, SessionId};
@@ -73,7 +73,7 @@ fn dev_entry_executes_and_logs_headlessly() {
                 _ => {}
             }
         }
-        panic!("development entry did not return");
+        panic!("entry did not return");
     }
 
     let temporary = temporary();
@@ -109,21 +109,41 @@ fn dev_entry_executes_and_logs_headlessly() {
         "src/preview/chapters.aside"
     );
     assert!(!root.join("build").exists());
-    // Fail resource setup after publication of the debug ASB, before launching a window.
+    write(root, "resources/tl/fr.jsonl", "[\"x\",\"y\"]\n");
+    let pack = || command(root, &["build", "--pack", "--format", "json"]);
+    assert_eq!(success(pack())["resources"], 1);
+    let package = project::build_path(root, &ResourceTarget::default(), BuildProfile::Debug);
+    let baseline = fs::read(&package).unwrap();
+    // A broken replacement recipe must leave the previous package playable.
     write(root, "resources.toml", "[");
-    let output = command(temporary.path(), &["dev", "game project", "--entry", entry]);
-    let errors = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "{errors}");
-    assert!(errors.contains("error[resources]"), "{errors}");
+    assert_eq!(json_report(pack(), 1)["stage"], "resources");
+    assert_eq!(fs::read(&package).unwrap(), baseline);
+    fs::remove_dir_all(root.join("resources")).unwrap();
+
+    let built = success(command(
+        temporary.path(),
+        &[
+            "build",
+            "game project",
+            "--entry",
+            entry,
+            "--format",
+            "json",
+        ],
+    ));
+    assert_eq!(built["story_entry"], entry);
     assert!(!temporary.path().join("build").exists());
+    let mount = reel_player::distribution::load(&package, None).unwrap();
+    assert!(mount.indexes()[0].get("tl/fr.jsonl").is_some());
+    drop(mount);
 
     let output = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "dev_entry_executes_and_logs_headlessly",
+            "packed_entry_executes_after_a_script_only_rebuild",
             "--nocapture",
         ])
-        .env(ARTIFACT, root.join("build/dev/game.asb"))
+        .env(ARTIFACT, package)
         .output()
         .unwrap();
     let errors = String::from_utf8_lossy(&output.stderr);
@@ -282,7 +302,7 @@ fn cleaning_build_products_keeps_distribution_source_and_saves() {
         ],
     ));
     let exported = root.join("dist/vita/release/game.asb");
-    assert!(root.join("build/release/game.asb").is_file());
+    assert!(project::build_path(root, &ResourceTarget::default(), BuildProfile::Release).is_file());
     let cleaned = command(root, &["clean"]);
     assert!(cleaned.status.success());
     assert_eq!(

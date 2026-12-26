@@ -1,13 +1,12 @@
 use super::*;
 use reel_core::texture::ImageLayout;
 
-fn prepare_project(root: &Path, target: &ResourceTarget) -> io::Result<SelectedFiles> {
-    prepare_preview(
-        root,
-        &root.join("resources"),
-        target,
-        SelectedFiles::default(),
-    )
+fn convert(root: &Path, target: &ResourceTarget, name: &str) -> io::Result<Vec<u8>> {
+    let files = crate::resource_files::selected(&root.join("resources"), target)?;
+    let selected = select(root, target, files)?;
+    let mut bytes = Vec::new();
+    selected[name].write(name, target, &mut bytes, MEMORY_BYTES)?;
+    Ok(bytes)
 }
 
 #[test]
@@ -34,11 +33,10 @@ convert = "copy"
     ] {
         fs::write(&configuration, copy_rule).unwrap();
         fs::write(&source, clip).unwrap();
-        let prepared = prepare_project(root, &vita).unwrap();
-        assert_eq!(fs::read(&prepared.files["clip.mp4"]).unwrap(), clip);
+        assert_eq!(convert(root, &vita, "clip.mp4").unwrap(), clip);
 
         fs::write(&source, &oversized).unwrap();
-        let error = prepare_project(root, &vita).err().unwrap().to_string();
+        let error = convert(root, &vita, "clip.mp4").err().unwrap().to_string();
         for text in [
             "clip.mp4",
             "for vita",
@@ -48,16 +46,19 @@ convert = "copy"
         ] {
             assert!(error.contains(text), "{error}");
         }
-        prepare_project(root, &desktop).unwrap();
+        convert(root, &desktop, "clip.mp4").unwrap();
     }
 
     let mut high = clip.to_vec();
     let profile = clip.windows(4).position(|kind| kind == b"avcC").unwrap() + 5;
     high[profile] = 100;
     fs::write(&source, &high).unwrap();
-    let error = prepare_project(root, &desktop).err().unwrap().to_string();
+    let error = convert(root, &desktop, "clip.mp4")
+        .err()
+        .unwrap()
+        .to_string();
     assert!(error.contains("H.264 profile 100 (High)"), "{error}");
-    prepare_project(root, &vita).unwrap();
+    convert(root, &vita, "clip.mp4").unwrap();
 
     fs::write(
         &configuration,
@@ -69,7 +70,7 @@ size = [1920, 1080]
 "#,
     )
     .unwrap();
-    let error = prepare_project(root, &vita).err().unwrap().to_string();
+    let error = convert(root, &vita, "clip.mp4").err().unwrap().to_string();
     assert!(
         error.contains("Vita video size must fit within [960, 544]"),
         "{error}"
@@ -109,9 +110,8 @@ max_size=[6,5]
 "#,
     )
     .unwrap();
-    let mut prepared = prepare_project(root, &target).unwrap();
-    let mut read = |name: &str| {
-        let bytes = fs::read(prepared.resolve(name).unwrap().unwrap()).unwrap();
+    let read = |name: &str| {
+        let bytes = convert(root, &target, name).unwrap();
         let pixels = image::load_from_memory_with_format(
             &bytes[ImageLayout::PREFIX..],
             image::ImageFormat::WebP,
@@ -149,10 +149,7 @@ max_size=[6,5]
     let (room, px) = read("images/room.png");
     assert_eq!((room.logical_size, room.scaled_size), ([12, 6], [6, 3]));
     assert_eq!(px.get_pixel(0, 0).0, [0, 255, 0, 128]);
-    assert_eq!(
-        fs::read(&prepared.files["only.txt"]).unwrap(),
-        b"target only"
-    );
+    assert_eq!(convert(root, &target, "only.txt").unwrap(), b"target only");
 }
 
 fn fixture() -> (tempfile::TempDir, ResourceTarget) {
@@ -194,99 +191,6 @@ scale = 0.5
 }
 
 #[test]
-fn exact_preview_uses_prepared_files_before_loose_target_resources() {
-    use reel_player::{assets::AssetKind, distribution::FileSource};
-    use std::time::{Duration, Instant};
-
-    let (directory, _) = fixture();
-    let root = directory.path();
-    let resources = root.join("resources");
-    fs::create_dir_all(resources.join("@windows/images")).unwrap();
-    image::RgbaImage::from_pixel(3, 2, image::Rgba([10, 20, 30, 255]))
-        .save(resources.join("@windows/images/room.png"))
-        .unwrap();
-    fs::write(resources.join("@windows/plain.txt"), b"target override").unwrap();
-    fs::create_dir_all(resources.join("@desktop")).unwrap();
-    fs::write(resources.join("@desktop/example.txt"), b"shared override").unwrap();
-    fs::write(resources.join("@windows/EXAMPLE.txt"), b"uppercase target").unwrap();
-    fs::write(
-        root.join("resources.toml"),
-        r#"
-[[targets.windows]]
-match = "images/room.png"
-convert = "webp"
-[[targets.desktop]]
-match = "images/room.png"
-convert = "copy"
-[[targets.desktop]]
-match = "images/ROOM.png"
-convert = "copy"
-"#,
-    )
-    .unwrap();
-    let target = ResourceTarget::parse("windows").unwrap();
-    let preview =
-        crate::playback::prepare_story_assets(root, None, &target, &Default::default()).unwrap();
-    let FileSource::Directory {
-        prepared: files, ..
-    } = &preview.source
-    else {
-        panic!("expected a source preview");
-    };
-    let temp = files.temporary.as_ref().unwrap().path().to_owned();
-    assert_eq!(fs::read_dir(&temp).unwrap().count(), 0);
-    let assets = preview.open().unwrap();
-    let read = |path| {
-        let request = assets.request(path, AssetKind::Bytes).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            assets.maintain();
-            if let Some((_, bytes)) = assets.take_bytes(request).unwrap() {
-                return bytes.as_slice().to_vec();
-            }
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    };
-    let image = read("images/room.png");
-    assert_eq!(read("images/room.png"), image);
-    assert_eq!(fs::read_dir(&temp).unwrap().count(), 1);
-    assert_eq!(
-        ImageLayout::from_prefix(&image, [3, 2]),
-        Some(ImageLayout::identity([3, 2]))
-    );
-    assert_eq!(
-        &image[ImageLayout::PREFIX..ImageLayout::PREFIX + 4],
-        b"RIFF"
-    );
-    assert_eq!(read("plain.txt"), b"target override");
-    assert_eq!(read("example.txt"), b"shared override");
-    assert_eq!(read("EXAMPLE.txt"), b"uppercase target");
-    assets.close();
-    // The IO worker retires asynchronously after its owner releases the lane.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while temp.exists() {
-        assert!(Instant::now() < deadline, "preview files outlived their worker");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
-
-#[test]
-fn failed_preview_conversion_can_retry_without_a_partial_file() {
-    let (directory, target) = fixture();
-    let broken = directory.path().join("resources/broken.png");
-    fs::write(&broken, b"unfinished").unwrap();
-    let mut files = prepare_project(directory.path(), &target).unwrap();
-    let error = files.resolve("broken.png").unwrap_err();
-    assert!(error.to_string().contains("broken.png"));
-    assert_eq!(fs::read_dir(files.temporary.as_ref().unwrap()).unwrap().count(), 0);
-    fs::copy(directory.path().join("resources/images/ui.png"), &broken).unwrap();
-    let ready = files.resolve("broken.png").unwrap().unwrap().to_owned();
-    fs::write(&broken, b"changed").unwrap();
-    assert_eq!(files.resolve("broken.png").unwrap(), Some(ready.as_path()));
-}
-
-#[test]
 fn prepared_logical_paths_reach_the_player_and_both_export_profiles() {
     use reel_player::assets::{AssetKind, Assets};
     use std::time::{Duration, Instant};
@@ -319,8 +223,29 @@ fn prepared_logical_paths_reach_the_player_and_both_export_profiles() {
     let mut config = fs::read_to_string(root.join("resources.toml")).unwrap();
     config.push_str("\n[[targets.vita]]\nmatch = '*.wav'\nconvert = 'opus'\nbitrate = 64000\n");
     fs::write(root.join("resources.toml"), config).unwrap();
-    let live = crate::playback::prepare_story_assets(root, None, &target, &Default::default())
-        .unwrap().open().unwrap();
+    let project = crate::project::load(root).unwrap_or_else(|error| panic!("{:?}", error.failure));
+    let checked = project.check().unwrap();
+    let code = crate::prepare_build(
+        &checked,
+        Some(crate::project::ENTRY),
+        crate::BuildProfile::Debug,
+    )
+    .unwrap();
+    crate::distribution::pack_build(&project, code, &target, &|_, _| {}).unwrap();
+    let open = |path: &Path| {
+        reel_player::distribution::load(path, None)
+            .unwrap()
+            .into_file_story(target.clone())
+            .unwrap()
+            .files
+            .open()
+            .unwrap()
+    };
+    let live = open(&crate::project::build_path(
+        root,
+        &target,
+        crate::BuildProfile::Debug,
+    ));
     let expected_image = bytes(&live, "images/room.png");
     let expected_audio = bytes(&live, "chime.wav");
     assert!(expected_audio.starts_with(b"OggS"));
@@ -341,8 +266,6 @@ fn prepared_logical_paths_reach_the_player_and_both_export_profiles() {
     );
     live.close();
 
-    let project = crate::project::load(root).unwrap_or_else(|error| panic!("{:?}", error.failure));
-    let checked = project.check().unwrap();
     for profile in [crate::BuildProfile::Debug, crate::BuildProfile::Release] {
         let artifact = crate::build_export(&checked, crate::project::ENTRY, profile).unwrap();
         let options = crate::distribution::ExportOptions {
@@ -358,8 +281,7 @@ fn prepared_logical_paths_reach_the_player_and_both_export_profiles() {
             runtime: None,
         };
         let (output, _) = crate::distribution::export(&project, &artifact, &options).unwrap();
-        let game = crate::playback::load(&output.join("game.asb"), None, target.clone()).unwrap();
-        let assets = game.files.open().unwrap();
+        let assets = open(&output.join("game.asb"));
         assert_eq!(bytes(&assets, "images/room.png"), expected_image);
         assert_eq!(bytes(&assets, "chime.wav"), expected_audio);
         assert!(bytes(&assets, "plain.txt").starts_with(b"common text"));

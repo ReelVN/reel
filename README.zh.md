@@ -23,14 +23,15 @@ Reel 是面向视觉小说和 2D 叙事游戏的跨平台引擎，使用内置�
 reel init MyGame
 cd MyGame
 reel check
-reel dev
+reel build --pack
+reel run
 ```
 
 打开 `src/main.aside`，在 `main` 中改写对白和选项，在 `setup` 中调整界面。示例自带 Atkinson Hyperlegible 字体及其许可证。要显示中文等文字，请把覆盖相应字符的字体放到 `resources/fonts/`，并更新 `game.configure` 的字体列表。
 
-在项目的上一级目录，可以运行 `reel check MyGame` 或 `reel dev MyGame`。要试用其他入口，在 `src/main.aside` 顶层定义 `fn demo()`，再给任一命令加上 `--entry main::demo`。
+修改剧本后依次运行 `reel build` 和 `reel run`。要从其他函数开始，在 `src/main.aside` 顶层定义 `fn demo()`，再用 `reel build --entry main::demo` 构建。修改素材、译表、转换规则或为字体子集补充新字符时，再执行一次 `reel build --pack`。
 
-在项目目录内运行 `reel build --release`，把脚本编译到 `build/release/game.asb`。要把游戏和资源一起分发，请使用 `reel export --release`。这两条命令都以 `main::main` 为入口。各平台的打包要求见[发行指南](https://reelvn.com/zh/docs/resources-export)。
+构建产物位于 `build/<target>/<profile>/game.asb`。在上一级目录可用 `reel check MyGame` 检查工程。使用 `reel export --release` 从 `main::main` 入口构建并分发游戏和资源。各平台的打包要求见[发行指南](https://reelvn.com/zh/docs/resources-export)。
 
 ## Web 和 Android
 

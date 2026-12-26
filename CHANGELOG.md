@@ -26,13 +26,13 @@ English · [简体中文](CHANGELOG.zh.md)
 
 - Loading a chapter restores the tick count and elapsed time of each recorded clock wait. Background timers no longer interrupt a load.
 
-- Source preview and local ASB playback now load `resources/tl` tables, including target overlays. JSONL `null` translations display an intentional blank. Empty strings still fall back. Native hosts select resources in `project_options` or `LoadedDistribution::into_file_story` and read the resulting `FileStory.options`.
+- Local builds with `--pack` include `resources/tl` tables, including target overlays. JSONL `null` translations display an intentional blank. Empty strings still fall back.
 
 - `game.configure(text_speed: ...)` now works during chapter setup and replay. Failed loads preserve the current reading speed.
 
 - The Windows release player writes fatal runtime errors to `last-error.log` beside the executable and keeps reporting them on stderr.
 
-- `reel export` converts images, audio and font subsets concurrently within a shared workspace limit, including Web media. The audio budget includes embedded ID3v2 cover art. Progress counts published entries in staging. `reel dev` prepares each asset when first requested and reuses it until the preview closes. Reads of ready assets, including streaming audio, continue during conversion.
+- Replace `reel dev` with `reel build --pack` followed by `reel run`. Script edits need only `reel build`. Select a different entry with `--entry` and repack after changes to assets or font subsets. Each build target and profile has its own output directory. Playback reads finished resources without conversion.
 
 - `reel check` and the editor flag unknown literal chapters and invalid chapter signatures. Saves resolve local chapter names in their original module even when loaded from another module. Shared `story.record` callbacks also run outside chapters. Inside a chapter, recorded results are independent copies. Loading rejects changes to the live window or language during setup, and chapters reject mutable static fields. A `story.play` caller can catch errors from setup and the chapter. Shared instances with immutable fields can provide data and functions.
 
@@ -50,13 +50,13 @@ English · [简体中文](CHANGELOG.zh.md)
 
 - Translate a project or release with `reel tl extract` and `tl/<language>.jsonl`. Native players also discover translations in patches. `tr` accepts an optional `id` and named `params`. Inline translation dictionaries, Fluent files and `localization::load` are removed.
 
-- Export reuses unchanged entries in the last distribution. Source previews release temporary files on close. `prepare-resources` and `clean --resources` are removed. `reel clean` still clears `build/`.
+- Packing and export reuse unchanged resource volumes and entries. Images, audio and font subsets convert concurrently within a shared workspace limit, including Web media. The audio budget includes ID3v2 cover art. `prepare-resources` and `clean --resources` are removed. `reel clean` clears `build/`.
 
 - Native players load `patch*.rpk` from the game folder and `patches/` in ASCII filename order. Use the game’s `game_id` when exporting replacement resources. A mismatched patch stops loading. Re-export for REELPAK 3 and Web manifest 4. Native archives can compress ordinary data entries with LZ4. Media, translations and text remain directly seekable.
 
 - Releases group resources by kind in `image.rpk`, `audio.rpk`, `video.rpk` and `data.rpk`. Only platform size limits create numbered volumes. Set `game_id` in `distribution.toml` to keep the same identity when moving a project. The `--pack-bytes` option is removed.
 
-- Export and preview convert standalone audio to Ogg Opus. Re-export games for native players and use a browser with Ogg Opus support for Web playback.
+- Packing and export convert standalone audio to Ogg Opus. Re-export games for native players and use a browser with Ogg Opus support for Web playback.
 
 - Re-export artwork for lossless WebP with optional resizing and transparent-edge trimming. Layout uses the original canvas. `ResourceRegistry::register_image` takes RGBA8 pixels and drops the format argument. Image byte sources, `stage.capture` and save thumbnails use plain WebP. Texture, atlas and tile recipes and the `prepare-image` and `prepare-texture` commands have been removed.
 

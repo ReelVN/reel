@@ -25,7 +25,7 @@ pub fn run_release(executable: &Path, saves: Option<PathBuf>) -> Result<(), Erro
         (None, None) => root.join("saves"),
     };
     let mut launch = crate::distribution::load(&root.join(MAIN_PACKAGE), None)?
-        .into_file_story(Default::default(), None)?;
+        .into_file_story(Default::default())?;
     launch.options.save_directory = Some(saves);
     if let Some(identity) = identity {
         launch.options.title = identity.title;

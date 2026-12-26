@@ -3,15 +3,10 @@ use reel_cli::{
     prepare_effects::{self, Target},
     project,
 };
+#[cfg(feature = "vita-shader-tests")]
 use reel_package::resource_target::ResourceTarget;
-use reel_player::{assets::AssetKind, distribution::FileSource};
 use reel_ui::resources::{EffectShaderDescriptor, EffectShaderFormat};
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, fs, path::Path};
 
 const SOURCE: &str = r#"
 fn reveal(pixel, progress: float = 0.25) -> float {
@@ -34,11 +29,6 @@ fn project(source: &str) -> tempfile::TempDir {
     fs::create_dir_all(temporary.path().join("src")).unwrap();
     fs::create_dir_all(temporary.path().join("resources")).unwrap();
     fs::write(temporary.path().join("src/main.aside"), source).unwrap();
-    fs::write(
-        temporary.path().join("resources/marker"),
-        b"ordinary resource",
-    )
-    .unwrap();
     temporary
 }
 fn checked(root: &Path) -> reel_cli::Checked {
@@ -48,7 +38,7 @@ fn checked(root: &Path) -> reel_cli::Checked {
         .unwrap()
 }
 fn descriptors(
-    files: &BTreeMap<String, std::path::PathBuf>,
+    files: &BTreeMap<String, tempfile::TempPath>,
 ) -> BTreeMap<String, EffectShaderDescriptor> {
     files
         .iter()
@@ -65,7 +55,7 @@ fn descriptors(
 }
 
 #[test]
-fn preview_uses_desktop_products_with_stable_code_identity() {
+fn desktop_shader_code_is_stable_across_parameter_renames() {
     let temporary = project(SOURCE);
     let root = temporary.path();
     let first = checked(root);
@@ -74,7 +64,7 @@ fn preview_uses_desktop_products_with_stable_code_identity() {
         "checking source performs no shader IO"
     );
     let prepared = prepare_effects::prepare(root, &first.effects, Target::Desktop).unwrap();
-    let original = descriptors(&prepared.files);
+    let original = descriptors(&prepared);
     fs::write(
         root.join("src/main.aside"),
         SOURCE
@@ -92,52 +82,10 @@ fn preview_uses_desktop_products_with_stable_code_identity() {
         keys
     };
     assert_eq!(
-        keys(&descriptors(&rebuilt.files)),
+        keys(&descriptors(&rebuilt)),
         keys(&original),
         "names/defaults change definitions while keeping compiled code identity"
     );
-    let preview = reel_cli::playback::prepare_story_assets(
-        root,
-        None,
-        &ResourceTarget::parse("vita").unwrap(),
-        &changed.effects,
-    )
-    .unwrap();
-    let FileSource::Directory {
-        prepared: files, ..
-    } = &preview.source
-    else {
-        panic!("expected a source preview");
-    };
-    let files = &files.files;
-    assert!(!files.contains_key("marker"));
-    assert_eq!(
-        files
-            .keys()
-            .filter(|name| name.ends_with(".reel-effect"))
-            .count(),
-        2
-    );
-    assert!(
-        files
-            .keys()
-            .filter(|name| name.ends_with(".reel-effect"))
-            .all(|name| name.ends_with("/wgsl.reel-effect")),
-        "preview assets cannot change the desktop shader backend"
-    );
-    let assets = preview.open().unwrap();
-    let marker = assets.request("marker", AssetKind::Bytes).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        assets.maintain();
-        if let Some((_, bytes)) = assets.take_bytes(marker).unwrap() {
-            assert_eq!(bytes.as_slice(), b"ordinary resource");
-            break;
-        }
-        assert!(Instant::now() < deadline, "preview marker read timed out");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    assets.close();
 }
 
 #[cfg(feature = "vita-shader-tests")]
@@ -227,11 +175,11 @@ fn main() {
     assert_eq!(mask.sources().len(), 1);
     let prepared =
         prepare_effects::prepare(temporary.path(), &checked.effects, Target::Desktop).unwrap();
-    let products = descriptors(&prepared.files);
+    let products = descriptors(&prepared);
     let path = EffectShaderFormat::Wgsl.asset_path(definition);
     assert_eq!(products[&path].textures, 1);
     assert_eq!(products[&path].parameters.len(), 4);
-    let envelope = fs::read(&prepared.files[&path]).unwrap();
+    let envelope = fs::read(&prepared[&path]).unwrap();
     let (_, raw) =
         EffectShaderDescriptor::decode_payload(&envelope, prepare_effects::MAX_SHADER_BYTES)
             .unwrap();

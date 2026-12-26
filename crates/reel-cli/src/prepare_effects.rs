@@ -1,11 +1,11 @@
-//! Compile typed effect resources into the owning preview or export workspace.
-use reel_player::assets::SelectedFiles;
+//! Compile effect shaders for a build or export.
 use reel_engine::aside::source::{EffectDefinition, EffectProducts};
 use reel_package::archive::{ArchiveKind, ArchiveWriter};
 pub use reel_render::effect::MAX_SHADER_BYTES;
 use reel_render::effect::gxp_compiler::{Compiler, Stage};
 use reel_render::effect::{ShaderTarget, prepare_shader};
 use reel_ui::resources::EffectShaderFormat;
+use std::collections::BTreeMap;
 use std::{fs, io, path::Path};
 
 /// Targets emitted for the host renderer or for an offline Vita distribution.
@@ -15,8 +15,7 @@ pub enum Target {
     Vita,
 }
 impl Target {
-    /// Resource preview targets do not change a desktop renderer. Export selects
-    /// this target from its actual destination; development always uses Desktop.
+    /// Select GXP for Vita and WGSL for other targets.
     pub fn for_export(name: &str) -> Self {
         if name == "vita" {
             Self::Vita
@@ -26,14 +25,13 @@ impl Target {
     }
 }
 
-/// Compile the shaders consumed on this target. The files are released with
-/// the preview worker or immediately after the export has copied them.
+/// Compile the target shaders. Temporary files live until publication.
 pub fn prepare(
     project: &Path,
     products: &EffectProducts,
     target: Target,
-) -> io::Result<SelectedFiles> {
-    let mut prepared = SelectedFiles::default();
+) -> io::Result<BTreeMap<String, tempfile::TempPath>> {
+    let mut prepared = BTreeMap::new();
     if products.is_empty() {
         return Ok(prepared);
     }
@@ -65,9 +63,9 @@ pub fn prepare(
         let shader = prepare_shader(definition.id, &definition.program, shader)
             .map_err(|error| diagnostic(products, definition, format, &input, error))?;
         let name = format.asset_path(definition.id);
-        let path = crate::resource_conversion::temporary(&mut prepared, "reel-effect")?;
+        let path = tempfile::NamedTempFile::new()?.into_temp_path();
         fs::write(&path, shader.bytes)?;
-        prepared.files.insert(name, path);
+        prepared.insert(name, path);
     }
     Ok(prepared)
 }
@@ -98,10 +96,10 @@ fn diagnostic(
 /// Publish shaders next to a portable ASB using the existing seekable resource
 /// archive. Earlier ASBs retain their immutable archives across later builds.
 pub fn archive(
-    prepared: &SelectedFiles,
+    prepared: &BTreeMap<String, tempfile::TempPath>,
     output: &Path,
 ) -> io::Result<Option<crate::distribution::PublishedArchive>> {
-    if prepared.files.is_empty() {
+    if prepared.is_empty() {
         return Ok(None);
     }
     fs::create_dir_all(output)?;
@@ -109,7 +107,7 @@ pub fn archive(
     let mut writer = ArchiveWriter::new(candidate.as_file_mut(), ArchiveKind::Resources)?;
     let mut hash = blake3::Hasher::new();
     hash.update(b"Reel effect resources v3\0");
-    for (name, path) in &prepared.files {
+    for (name, path) in prepared {
         let entry = writer.add_data(name, &fs::read(path)?)?;
         hash.update(&(name.len() as u64).to_le_bytes());
         hash.update(name.as_bytes());

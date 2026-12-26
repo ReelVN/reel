@@ -10,7 +10,7 @@ use std::{
     fs::File,
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::{OnceLock, atomic::AtomicBool},
+    sync::OnceLock,
 };
 
 /// Arrangement of color and coverage in the encoded video frame.
@@ -48,7 +48,6 @@ pub fn external_tools_identity() -> io::Result<String> {
 /// completed file is decoded by FFprobe to check every frame timestamp, count,
 /// duration, profile, pixel layout and optional audio before publication.
 ///
-/// Preview cancellation interrupts frame scans and the encoder before publication.
 /// Returns a working-set estimate (32 MiB plus source/output frame storage and
 /// reference buffers). `memory_bytes` rejects estimates above that limit and
 /// limits any single FFmpeg allocation. External codec RSS is not a hard-capped
@@ -58,7 +57,6 @@ pub fn prepare(
     mut output: impl io::Write,
     options: Options,
     memory_bytes: u64,
-    cancelled: Option<&AtomicBool>,
 ) -> io::Result<u64> {
     if options.size.contains(&0) || !(16_000..=100_000_000).contains(&options.bitrate) {
         return Err(invalid(
@@ -66,7 +64,7 @@ pub fn prepare(
         ));
     }
     let tools = Tools::discover()?;
-    let mut original = probe(tools, source, false, memory_bytes, cancelled)?;
+    let mut original = probe(tools, source, false, memory_bytes)?;
     let dimensions = fitted_size(original.size, options.size, options.alpha_layout)?;
     let workspace = workspace_bytes(original.size, dimensions)?;
     if workspace > memory_bytes {
@@ -74,7 +72,7 @@ pub fn prepare(
             "video preparation estimates {workspace} workspace bytes; limit is {memory_bytes}"
         )));
     }
-    original.read_timeline(tools, source, memory_bytes, cancelled)?;
+    original.read_timeline(tools, source, memory_bytes)?;
     let temporary = tempfile::Builder::new()
         .prefix(".reel-video-")
         .suffix(".mp4")
@@ -160,8 +158,8 @@ pub fn prepare(
         "mp4",
     ]);
     command.arg(temporary.as_os_str());
-    run_to_file(&mut command, "FFmpeg video conversion", cancelled)?;
-    let converted = probe(tools, &temporary, true, memory_bytes, cancelled)?;
+    run(&mut command, "FFmpeg video conversion")?;
+    let converted = probe(tools, &temporary, true, memory_bytes)?;
     validate(&original, &converted, dimensions)?;
     io::copy(&mut File::open(&temporary)?, &mut output)?;
     Ok(workspace)
@@ -304,14 +302,8 @@ struct Video {
 }
 
 impl Video {
-    fn read_timeline(
-        &mut self,
-        tools: &Tools,
-        source: &Path,
-        memory_bytes: u64,
-        cancelled: Option<&AtomicBool>,
-    ) -> io::Result<()> {
-        let timeline = timeline(tools, source, memory_bytes, cancelled)?;
+    fn read_timeline(&mut self, tools: &Tools, source: &Path, memory_bytes: u64) -> io::Result<()> {
+        let timeline = timeline(tools, source, memory_bytes)?;
         if self.duration <= 0.
             || timeline.frames == 0
             || self.rate <= 0.
@@ -335,12 +327,7 @@ struct Timeline {
 
 // Frame timestamps stay on disk, with only one bounded line in memory. This is
 // also the decoded-frame count: validation does not need a second decode pass.
-fn timeline(
-    tools: &Tools,
-    source: &Path,
-    memory_bytes: u64,
-    cancelled: Option<&AtomicBool>,
-) -> io::Result<Timeline> {
+fn timeline(tools: &Tools, source: &Path, memory_bytes: u64) -> io::Result<Timeline> {
     let mut command = command(&tools.ffprobe);
     command
         .args([
@@ -359,7 +346,7 @@ fn timeline(
             "csv=p=0",
         ])
         .arg(source);
-    let mut file = run_to_file(&mut command, "FFprobe video frame timestamps", cancelled)?;
+    let mut file = run_to_file(&mut command, "FFprobe video frame timestamps")?;
     let mut frames = 0;
     {
         let mut reader = BufReader::new(&mut file);
@@ -393,13 +380,7 @@ fn next_timestamp(reader: &mut impl BufRead, line: &mut String) -> io::Result<Op
     }
 }
 
-fn probe(
-    tools: &Tools,
-    source: &Path,
-    count_frames: bool,
-    memory_bytes: u64,
-    cancelled: Option<&AtomicBool>,
-) -> io::Result<Video> {
+fn probe(tools: &Tools, source: &Path, count_frames: bool, memory_bytes: u64) -> io::Result<Video> {
     let probe_stream = |selection: &str| -> io::Result<(Option<Stream>, Container)> {
         let mut command = command(&tools.ffprobe);
         command.args([
@@ -448,7 +429,7 @@ fn probe(
         timeline: None,
     };
     if count_frames {
-        video.read_timeline(tools, source, memory_bytes, cancelled)?;
+        video.read_timeline(tools, source, memory_bytes)?;
     }
     Ok(video)
 }
@@ -639,20 +620,13 @@ mod tests {
                 bitrate: 400_000,
                 alpha_layout,
             };
-            assert!(prepare(&source, io::sink(), options, 1 << 20, None).is_err());
+            assert!(prepare(&source, io::sink(), options, 1 << 20).is_err());
             assert!(
-                prepare(
-                    &source,
-                    File::create(&output).unwrap(),
-                    options,
-                    128 << 20,
-                    None
-                )
-                .unwrap()
+                prepare(&source, File::create(&output).unwrap(), options, 128 << 20).unwrap()
                     < 128 << 20
             );
             assert_eq!(
-                probe(tools, &output, true, 128 << 20, None).unwrap().size,
+                probe(tools, &output, true, 128 << 20).unwrap().size,
                 expected
             );
         }

@@ -26,13 +26,13 @@
 
 - 读档时，已记录的时钟等待会同步恢复刻数和已用时间。后台计时不再中断读档。
 
-- 源码预览与本地 ASB 播放会读取 `resources/tl` 和目标平台对应的译表。JSONL 译文用 `null` 表示刻意留白，空字符串仍会回退。原生宿主在 `project_options` 或 `LoadedDistribution::into_file_story` 选定资源后读取 `FileStory.options`。
+- 本地构建使用 `--pack` 时会打包 `resources/tl` 和目标平台对应的译表。JSONL 译文用 `null` 表示刻意留白，空字符串仍会回退。
 
 - 章节建场和重放时可以单独调用 `game.configure(text_speed: ...)` 调整文字速度。读档失败会保留当前速度。
 
 - Windows 发行播放器将运行时致命错误记录到可执行文件同目录的 `last-error.log`，同时保留标准错误输出。
 
-- `reel export` 在共享工作区限制内并发转换图片、音频和字体子集，覆盖 Web 媒体。音频工作区计入 ID3v2 内嵌封面。进度按写入暂存区的条目数更新。`reel dev` 首次请求资源时才转换，同一会话内复用，预览关闭后释放。转换期间仍可读取已就绪的资源，为流式音频补充数据。
+- 移除 `reel dev`。先用 `reel build --pack` 打包，再用 `reel run` 运行。只改剧本时执行 `reel build` 即可。可用 `--entry` 指定入口。素材或字体子集变动后重新打包。不同平台和构建配置分目录输出，播放时直接读取成品资源。
 
 - `reel check` 和编辑器会标出无效的字面量章节名及章节签名。跨模块读档时仍按原始调用模块定位本地章节。`story.record` 回调可以在章节外复用。章节内的录制结果单独复制。读档建场时禁止修改当前窗口或语言，章节内禁止使用可变静态字段。`story.play` 调用方可以捕获建场或章节抛出的错误。只读字段组成的共享实例可以提供数据和函数。
 
@@ -50,13 +50,13 @@
 
 - 使用 `reel tl extract` 和 `tl/<语言>.jsonl` 翻译工程或发行包。原生播放器也会发现补丁里的译表。`tr` 接受可选的 `id` 和命名参数 `params`。移除内联翻译字典、Fluent 文件和 `localization::load`。
 
-- 重导直接复用上一版发行包的未变条目，源码预览关闭后释放临时文件。删除 `prepare-resources` 和 `clean --resources`，`reel clean` 仍清理 `build/`。
+- 打包和导出复用未变资源卷和条目。图片、音频和字体子集在工作区上限内并发转换，覆盖 Web 媒体。音频计入 ID3v2 封面。删除 `prepare-resources` 和 `clean --resources`，`reel clean` 清理 `build/`。
 
 - 原生播放器按文件名 ASCII 升序挂载游戏目录和 `patches/` 下的 `patch*.rpk`。替换资源导出时使用原游戏的 `game_id`，标识不匹配会中止加载。请重新导出 REELPAK 3 与 Web 清单第 4 版。原生卷可对普通数据整项使用 LZ4 压缩，媒体、译表和原文仍可直接定位读取。
 
 - 发行资源按类别写入 `image.rpk`、`audio.rpk`、`video.rpk` 和 `data.rpk`，仅在超过平台硬上限时分卷。可在 `distribution.toml` 设置 `game_id`，保持工程迁移前后的标识一致。删除 `--pack-bytes`。
 
-- 导出和预览统一把独立音频转为 Ogg Opus。原生播放器需要重新导出游戏，Web 播放需要支持 Ogg Opus 的浏览器。
+- 打包和导出统一把独立音频转为 Ogg Opus。原生播放器需要重新导出游戏，Web 播放需要支持 Ogg Opus 的浏览器。
 
 - 图片统一重新导出为无损 WebP，可配置缩放和透明裁边，布局沿用原图尺寸。`ResourceRegistry::register_image` 直接接收 RGBA8 像素，去掉格式参数。内存图片、`stage.capture` 与存档缩略图使用裸 WebP。移除旧纹理、图集和瓦片配置及 `prepare-image`、`prepare-texture` 命令。
 

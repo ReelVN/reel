@@ -6,7 +6,12 @@ use reel_core::{
     io::{IoError, IoErrorCode},
 };
 use reel_package::resource_target::ResourceDirectory;
-use std::{borrow::Cow, num::NonZeroUsize, path::Path};
+use std::{
+    borrow::Cow,
+    collections::BTreeMap,
+    num::NonZeroUsize,
+    path::{Path, PathBuf},
+};
 
 pub(super) struct OpenFile {
     pub file: File,
@@ -19,26 +24,18 @@ pub(super) struct Files {
     source: Source,
 }
 enum Source {
-    Directory {
-        directory: ResourceDirectory,
-        prepared: super::SelectedFiles,
-    },
-    Selected(super::SelectedFiles),
+    Directory(ResourceDirectory),
+    Selected(BTreeMap<String, PathBuf>),
 }
 impl Source {
-    fn resolve(&mut self, logical: &str) -> Result<Cow<'_, Path>, IoError> {
+    fn resolve(&self, logical: &str) -> Result<Cow<'_, Path>, IoError> {
         match self {
-            Self::Directory {
-                directory,
-                prepared,
-            } => match prepared.resolve(logical).map_err(io_error)? {
-                Some(path) => Ok(Cow::Borrowed(path)),
-                None => directory.resolve(logical).map(Cow::Owned).map_err(io_error),
-            },
+            Self::Directory(directory) => {
+                directory.resolve(logical).map(Cow::Owned).map_err(io_error)
+            }
             Self::Selected(files) => files
-                .resolve(logical)
-                .map_err(io_error)?
-                .map(Cow::Borrowed)
+                .get(logical)
+                .map(|path| Cow::Borrowed(path.as_path()))
                 .ok_or_else(|| IoError {
                     code: IoErrorCode::NotFound,
                     message: format!("asset not found in selected resources: {logical}"),
@@ -47,26 +44,10 @@ impl Source {
     }
 }
 impl Files {
-    #[cfg(not(target_os = "vita"))]
-    pub(super) fn selection(&self) -> &super::SelectedFiles {
-        match &self.source {
-            Source::Directory { prepared, .. } | Source::Selected(prepared) => prepared,
-        }
+    pub(super) fn new(directory: ResourceDirectory, capacity: usize) -> Self {
+        Self::from_source(Source::Directory(directory), capacity)
     }
-    pub(super) fn new(
-        directory: ResourceDirectory,
-        prepared: super::SelectedFiles,
-        capacity: usize,
-    ) -> Self {
-        Self::from_source(
-            Source::Directory {
-                directory,
-                prepared,
-            },
-            capacity,
-        )
-    }
-    pub(super) fn selected(files: super::SelectedFiles, capacity: usize) -> Self {
+    pub(super) fn selected(files: BTreeMap<String, PathBuf>, capacity: usize) -> Self {
         Self::from_source(Source::Selected(files), capacity)
     }
     fn from_source(source: Source, capacity: usize) -> Self {
@@ -128,7 +109,7 @@ mod tests {
             .unwrap();
         let mount = |name| {
             let target = ResourceTarget::parse(name).unwrap();
-            Files::new(target.directory(root.to_owned()), Default::default(), 1)
+            Files::new(target.directory(root.to_owned()), 1)
         };
         let mut files = mount("vita");
         let source = |key: &str| AssetSource {

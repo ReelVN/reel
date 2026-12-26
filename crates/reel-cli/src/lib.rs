@@ -1,7 +1,6 @@
 //! Author compilation, relocatable packages, and shared player startup.
 use aside_compiler::{Diagnostic, SourceMap, TextRange, lowering};
-use aside_vm::bytecode as bc;
-use reel_engine::aside::source::{self, CompiledStory, ProjectSourceCompilation, SourceError};
+use reel_engine::aside::source::{self, ProjectSourceCompilation, SourceError};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 mod input;
@@ -15,10 +14,8 @@ pub use artifact::{
     Artifact, BuildProfile, PreparedCode, build, build_export, build_with_profile,
     package_limits_json, prepare_build,
 };
-pub mod development;
 pub mod distribution;
 pub mod editor;
-pub mod playback;
 pub mod prepare_effects;
 pub mod prepare_font;
 pub mod prepare_video;
@@ -238,16 +235,6 @@ pub fn source_failure(failure: SourceError) -> Failure {
             result
         }
     }
-}
-
-pub fn into_story(checked: Checked, entry: &str) -> Result<CompiledStory, Failure> {
-    let entry = artifact::select_entry(&checked, Some(entry))?.expect("requested entry");
-    Ok(CompiledStory {
-        program: checked.compilation.program,
-        initializer: checked.compilation.initializer,
-        entry: bc::FunctionId(entry),
-        effects: checked.effects,
-    })
 }
 
 pub fn diagnostic_json(diagnostic: &Diagnostic, map: &SourceMap<'_>) -> Value {

@@ -31,7 +31,11 @@ pub(super) fn run(project: &Path) -> io::Result<u8> {
         "Created {}",
         project.join("src/main.aside").display()
     )?;
-    writeln!(output, "Run 'reel dev' in {} to play.", project.display())?;
+    writeln!(
+        output,
+        "In {}, run 'reel build --pack' and then 'reel run' to play.",
+        project.display()
+    )?;
     Ok(0)
 }
 

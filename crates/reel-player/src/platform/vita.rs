@@ -19,7 +19,7 @@ use crate::{
     player::Player,
 };
 use reel_core::{
-    budget::{Domain, BudgetPool, QueueLimits},
+    budget::{BudgetPool, Domain, QueueLimits},
     clock::{Clock, MonoTime, UnixMillis},
     wake::WakeSignal,
     window::{WindowCapabilities, WindowConfiguration, WindowInfo, WindowPlatform, WindowSize},
@@ -248,7 +248,7 @@ fn run_package_on(
         .package
         .distribution()
         .and_then(|config| config.vita_script_memory_mib);
-    let mut launch = loaded.into_file_story(ResourceTarget::parse("vita")?, None)?;
+    let mut launch = loaded.into_file_story(ResourceTarget::parse("vita")?)?;
     let assets = &mut launch.files.options;
     // Font payloads move from input to resident ownership without copying. Keep
     // complete Unicode fonts viable alongside images and dynamic player input.

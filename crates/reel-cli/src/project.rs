@@ -12,8 +12,16 @@ use std::{
     sync::Mutex,
 };
 
-/// The default project entry, always used by build and export.
+/// Default entry for project builds and the entry used by export.
 pub const ENTRY: &str = "main::main";
+
+/// Default package path shared by build and run. Each target owns its resources.
+pub fn build_path(root: &Path, target: &ResourceTarget, profile: crate::BuildProfile) -> PathBuf {
+    root.join("build")
+        .join(target.as_str())
+        .join(profile.name())
+        .join("game.asb")
+}
 
 /// Project directory and its fixed source entry.
 pub struct Location {
@@ -22,7 +30,7 @@ pub struct Location {
 }
 
 /// List every Aside file in the project's source tree in stable path order.
-/// Formatting and cache invalidation include modules outside the entry's import graph.
+/// Formatting includes modules outside the entry’s import graph.
 pub fn source_files(project_root: &Path) -> io::Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     for entry in walkdir::WalkDir::new(project_root.join("src")).min_depth(1) {
@@ -47,11 +55,6 @@ pub fn source_files(project_root: &Path) -> io::Result<Vec<PathBuf>> {
 /// Find `src/main.aside` in this directory or an ancestor, without scanning trees.
 pub fn locate(directory: &Path) -> io::Result<Location> {
     locate_with(&canonical_directory(directory)?, &Path::is_file)
-}
-
-/// Query project membership for compiled artifacts that may live without source.
-pub fn find(directory: &Path) -> io::Result<Option<Location>> {
-    Ok(find_with(&canonical_directory(directory)?, &Path::is_file))
 }
 
 /// Find the entry using the supplied directory spelling, as used by editor buffers.
@@ -153,20 +156,10 @@ impl Loaded {
         target: &ResourceTarget,
         progress: &mut dyn FnMut(aside_compiler::Progress),
     ) -> Result<Checked, Failure> {
-        self.check_preview_with_progress(target, &self.entry, progress)
+        self.check_with_module_check(target, &self.entry, progress, &mut |_, _| {})
     }
 
-    /// Compile the preview's source graph and require its selected entry.
-    pub fn check_preview_with_progress(
-        &self,
-        target: &ResourceTarget,
-        entry: &str,
-        progress: &mut dyn FnMut(aside_compiler::Progress),
-    ) -> Result<Checked, Failure> {
-        self.check_with_module_check(target, entry, progress, &mut |_, _| {})
-    }
-
-    /// Check literal asset paths against the same source overlays as development playback.
+    /// Check literal asset paths against the target overlays selected for packing.
     pub fn check_resource_literals_with_progress(
         &self,
         target: &ResourceTarget,
@@ -229,11 +222,11 @@ pub fn load_with_progress(
     input: &Path,
     progress: &mut dyn FnMut(aside_compiler::Progress),
 ) -> Result<Loaded, LoadError> {
-    load_preview_with_progress(input, ENTRY, progress)
+    load_entry_with_progress(input, ENTRY, progress)
 }
 
-/// Load the project and the selected development entry's module and imports.
-pub fn load_preview_with_progress(
+/// Load the project and the selected entry's module and imports.
+pub fn load_entry_with_progress(
     input: &Path,
     entry: &str,
     progress: &mut dyn FnMut(aside_compiler::Progress),

@@ -6,7 +6,7 @@ Repository checks write logs under `target/reel-artifacts/`. Commands that take 
 
 | Command (`cargo run --locked -p reel-dev -- ...`) | Purpose |
 | --- | --- |
-| `debug PROJECT OUTPUT` | Run project source and record a manually reproduced capture |
+| `debug PROJECT OUTPUT` | Pack and run a debug build to record a manually reproduced capture |
 | `perf --help` | Build, measure and report captures through the distribution player |
 | `package-size INPUT.asb OUTPUT.json [--resources DATA_ROOT]` | Report static bytecode sizes and optional exported archive index usage |
 | `save-inspect --saves DIRECTORY [--slot ID]` | Inspect committed logical saves as JSON without starting a story |

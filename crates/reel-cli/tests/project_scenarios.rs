@@ -13,10 +13,10 @@ use reel_engine::{
 };
 use reel_package::resource_target::ResourceTarget;
 use reel_player::{
-    session::{Game, StoryState},
     assets::{AssetOptions, Assets},
     distribution::FileStory,
     saves::{DirectorySaves, SaveService, SaveStorage},
+    session::{Game, StoryState},
 };
 use std::{
     collections::VecDeque,
@@ -78,26 +78,24 @@ fn scenario_files(path: &Path, package_directory: &Path) -> (FileStory, FileStor
         },
     )
     .unwrap();
-    let source = FileStory {
-        files: reel_cli::playback::prepare_story_assets(
-            &loaded.project_root,
-            None,
-            &ResourceTarget::default(),
-            &checked.effects,
-        )
-        .unwrap(),
-        story: reel_cli::into_story(checked, entry).unwrap(),
-        options: reel_player::distribution::project_options(
-            &loaded.project_root,
-            Some((&loaded.assets(), &ResourceTarget::default())),
-            None,
-        )
-        .unwrap(),
+    let target = ResourceTarget::default();
+    let debug =
+        reel_cli::prepare_build(&checked, Some(entry), reel_cli::BuildProfile::Debug).unwrap();
+    reel_cli::distribution::pack_build(&loaded, debug, &target, &|_, _| {}).unwrap();
+    let open = |path: &Path| {
+        reel_player::distribution::load(path, None)
+            .unwrap()
+            .into_file_story(target.clone())
+            .unwrap()
     };
-    let packaged =
-        reel_cli::playback::load(&output.join("game.asb"), None, ResourceTarget::default())
-            .unwrap();
-    (source, packaged)
+    (
+        open(&reel_cli::project::build_path(
+            &loaded.project_root,
+            &target,
+            reel_cli::BuildProfile::Debug,
+        )),
+        open(&output.join("game.asb")),
+    )
 }
 
 fn launch(game: FileStory, saves: &Path) -> (Game, audio::AudioClock, Arc<DirectorySaves>) {
@@ -141,10 +139,10 @@ fn execute_project_with_capture(
     first_capture_pressure: bool,
 ) -> (Vec<audio::AudioStats>, Vec<scenario_capture::CaptureStats>) {
     let package_directory = tempfile::tempdir().unwrap();
-    let (source, packaged) = scenario_files(path, package_directory.path());
+    let (debug, packaged) = scenario_files(path, package_directory.path());
     let mut audio_stats = Vec::new();
     let mut capture_stats = Vec::new();
-    for (kind, game) in [("source", source), ("ASB", packaged)] {
+    for (kind, game) in [("packed build", debug), ("release", packaged)] {
         let saves = tempfile::tempdir().unwrap();
         let (mut runtime, mut audio, _) = launch(game, saves.path());
         let mut captures = if gpu_capture {
@@ -362,7 +360,11 @@ fn main() {
     .unwrap();
     let (_, stats) =
         execute_project_with_capture(project.path(), Duration::from_secs(90), true, &[], true);
-    assert_eq!(stats.len(), 2, "source and actual ASB must both render");
+    assert_eq!(
+        stats.len(),
+        2,
+        "packed and exported builds must both render"
+    );
     for captured in stats {
         assert_eq!(captured.count, 2);
         assert_eq!(
@@ -481,9 +483,9 @@ fn trip(data) {
         )
         .unwrap();
         let output = tempfile::tempdir().unwrap();
-        let (source, release) = scenario_files(project.path(), output.path());
+        let (debug, release) = scenario_files(project.path(), output.path());
         let (mut game, mut audio, directory) =
-            launch(if original { source } else { release }, saves.path());
+            launch(if original { debug } else { release }, saves.path());
         let mut display = scenario_capture::ScenarioCapture::cpu();
         let (mut bridge, root) = support::bridge(&game);
         let start = Instant::now();
@@ -653,7 +655,7 @@ fn project_scenario_blends_cropped_portrait_meshes_during_a_ui_transition() {
     .unwrap();
     let (_, stats) =
         execute_project_with_capture(project.path(), Duration::from_secs(90), true, &[], false);
-    assert_eq!(stats.len(), 2, "source and ASB should render");
+    assert_eq!(stats.len(), 2, "packed and exported builds should render");
     for capture in stats {
         assert_eq!(capture.count, 2);
         assert_eq!(capture.centers[0], [0, 0, 255, 255]);
@@ -944,11 +946,11 @@ fn main() {
     std::fs::write(project.path().join("src/chapters.aside"), chapters).unwrap();
     std::fs::write(project.path().join("src/main.aside"), script).unwrap();
     let output = tempfile::tempdir().unwrap();
-    let (source, release) = scenario_files(project.path(), output.path());
+    let (debug, release) = scenario_files(project.path(), output.path());
 
-    // Run 1 (source): record save in chapter, update persistent "pref" to "v2", exit.
+    // Run 1 (packed debug build): record save in chapter, update persistent "pref" to "v2", exit.
     {
-        let (mut game, mut audio, directory) = launch(source, saves.path());
+        let (mut game, mut audio, directory) = launch(debug, saves.path());
         let mut display = scenario_capture::ScenarioCapture::cpu();
         let (mut bridge, root) = support::bridge(&game);
         let start = Instant::now();
@@ -988,7 +990,10 @@ fn main() {
                     }
                 } else if game.session.state() != StoryState::Running {
                     assert!(
-                        matches!(game.session.state(), StoryState::Finished | StoryState::Cancelled),
+                        matches!(
+                            game.session.state(),
+                            StoryState::Finished | StoryState::Cancelled
+                        ),
                         "run1 faulted: {:?}",
                         game.session.state()
                     );
@@ -1066,7 +1071,10 @@ fn main() {
             }
             if game.session.state() != StoryState::Running {
                 assert!(
-                    matches!(game.session.state(), StoryState::Finished | StoryState::Cancelled),
+                    matches!(
+                        game.session.state(),
+                        StoryState::Finished | StoryState::Cancelled
+                    ),
                     "run2 faulted: {:?}",
                     game.session.state()
                 );
@@ -1086,6 +1094,9 @@ fn main() {
             );
             std::thread::sleep(Duration::from_millis(2));
         }
-        assert!(saw_second_v2, "loaded chapter did not see live updated pref=v2");
+        assert!(
+            saw_second_v2,
+            "loaded chapter did not see live updated pref=v2"
+        );
     }
 }

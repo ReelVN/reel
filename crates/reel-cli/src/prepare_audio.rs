@@ -46,7 +46,6 @@ pub(crate) fn prepare(
     bitrate: Option<u32>,
     voice: bool,
     memory_bytes: u64,
-    cancelled: Option<&AtomicBool>,
 ) -> io::Result<u64> {
     let pool = BudgetPool::new(memory_bytes);
     reel_media::encode::opus(
@@ -55,7 +54,7 @@ pub(crate) fn prepare(
         bitrate,
         voice,
         pool.clone(),
-        cancelled.unwrap_or(&AtomicBool::new(false)),
+        &AtomicBool::new(false),
     )
     .map_err(io::Error::other)?;
     Ok(pool.usage().peak_bytes)
@@ -101,15 +100,8 @@ fn authoring_formats_share_one_opus_timeline() {
         )
         .unwrap();
         let path = temp.path().join("voice.opus");
-        let peak = prepare(
-            &source,
-            File::create(&path).unwrap(),
-            None,
-            true,
-            4 << 20,
-            None,
-        )
-        .unwrap_or_else(|e| panic!("{extension}: {e}"));
+        let peak = prepare(&source, File::create(&path).unwrap(), None, true, 4 << 20)
+            .unwrap_or_else(|e| panic!("{extension}: {e}"));
         let bytes = std::fs::read(&path).unwrap();
         let tag = |key: &str| bytes.windows(key.len()).any(|s| s == key.as_bytes());
         assert!(bytes.starts_with(b"OggS") && tag("BITRATE=64000"));
@@ -165,7 +157,6 @@ fn authoring_formats_share_one_opus_timeline() {
                 requested,
                 false,
                 4 << 20,
-                None,
             )
             .unwrap();
             assert!(
@@ -179,7 +170,6 @@ fn authoring_formats_share_one_opus_timeline() {
             Some(96_000),
             false,
             4 << 20,
-            None,
         )
         .unwrap();
         assert!(

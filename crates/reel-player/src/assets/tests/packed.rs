@@ -35,7 +35,7 @@ pub(super) fn packaged_assets(input_bytes: u64) -> (Assets, Fixture) {
             ..Default::default()
         },
         Archives::open(&[path], 32 << 20).unwrap(),
-        ArchiveOverlay::None,
+        None,
     )
     .unwrap();
     (assets, fixture)
@@ -194,9 +194,7 @@ fn pack_mount_order_explicit_overlay_and_range_versions_use_one_io_contract() {
         let requests = Requests::new();
         let mut io = PackIo::open(
             Archives::open(&[base.clone(), patch.clone()], 32 << 20).unwrap(),
-            overlay.map_or(ArchiveOverlay::None, |root| {
-                ArchiveOverlay::Loose(ResourceTarget::default().directory(root.to_owned()))
-            }),
+            overlay.map(|root| ResourceTarget::default().directory(root.to_owned())),
             &requests.temporary,
             &requests.metadata,
             LIMITS,
@@ -300,7 +298,7 @@ fn packed_reads_preserve_priority_cancel_queue_backpressure_and_budget_ownership
     let requests = Requests::new();
     let mut io = PackIo::open(
         Archives::open(&[path], 32 << 20).unwrap(),
-        ArchiveOverlay::None,
+        None,
         &requests.temporary,
         &requests.metadata,
         QueueLimits {
@@ -381,7 +379,7 @@ fn compressed_ranges_charge_only_the_active_read() {
         let temporary = BudgetPool::new(limit);
         let mut io = PackIo::open(
             Archives::open(std::slice::from_ref(&path), 32 << 20).unwrap(),
-            ArchiveOverlay::None,
+            None,
             &temporary,
             &requests.metadata,
             LIMITS,

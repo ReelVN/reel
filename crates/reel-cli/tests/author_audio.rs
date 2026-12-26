@@ -10,13 +10,13 @@ use reel_engine::{
 };
 use reel_media::DesktopAudio;
 use reel_player::{
-    session::{Game, StoryState},
     media::{MediaOptions, MediaPlayer},
+    session::{Game, StoryState},
 };
 use std::time::{Duration, Instant};
 
 #[test]
-fn author_audio_source_and_asb_complete_on_native_output() {
+fn successive_packed_sessions_complete_on_native_output() {
     // Silence preserves actual decoding, PCM consumption and device callbacks.
     let source = r#"fn main() {
         let sound = audio.play("assets/chime.wav", volume: 0);
@@ -25,27 +25,33 @@ fn author_audio_source_and_asb_complete_on_native_output() {
         music.pause(); music.resume(); music.stop();
         if await music != "Stopped" { throw "native stop"; }
     }"#;
-    let checked = reel_cli::check(source, "native_audio.aside").unwrap();
-    let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-    let stories = [
-        reel_cli::into_story(checked, "main::main").unwrap(),
-        reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-    ];
-    // Both sessions use the same physical endpoint, just like new game and load.
-    // The second renderer must reach its own completion after the first retires.
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("resources/assets")).unwrap();
+    std::fs::write(root.join("src/main.aside"), source).unwrap();
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/assets/chime.wav"),
+        root.join("resources/assets/chime.wav"),
+    )
+    .unwrap();
+    let project = reel_cli::project::load(root).unwrap_or_else(|e| panic!("{:?}", e.failure));
+    let checked = project.check().unwrap();
+    let target = reel_package::resource_target::ResourceTarget::default();
+    let profile = reel_cli::BuildProfile::Debug;
+    let code = reel_cli::prepare_build(&checked, Some(&project.entry), profile).unwrap();
+    reel_cli::distribution::pack_build(&project, code, &target, &|_, _| {}).unwrap();
+    let path = reel_cli::project::build_path(root, &target, profile);
     let wake = reel_core::wake::WakeSignal::new(|| {});
     let endpoint = DesktopAudio::new(wake.clone());
-    let temp = tempfile::tempdir().unwrap();
-    let assets = reel_cli::playback::prepare_story_assets(
-        temp.path(),
-        Some(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures")),
-        &Default::default(),
-        &Default::default(),
-    )
-    .unwrap()
-    .open()
-    .unwrap();
-    for story in stories {
+    for _ in 0..2 {
+        let game = reel_player::distribution::load(&path, None)
+            .unwrap()
+            .into_file_story(target.clone())
+            .unwrap();
+        let assets = game.files.open().unwrap();
+        let story = game.story;
         let output = endpoint.clone();
         let backend = MediaPlayer::new(
             assets.clone(),
