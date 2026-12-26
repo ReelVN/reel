@@ -287,8 +287,10 @@ impl Session {
         if let Some(data) = event.map(|e| &e.edits).unwrap_or(&save.pending_edits) {
             data.apply(&mut self.vm, self.root_owner, &c.original, c.state)?;
         }
+        self.media.retire_unowned(devices, self.vm.heap_mut(), &self.stage)?;
+        self.media
+            .replay_input(devices, &save.positions, event.is_some(), jump.rollback)?;
         if let Some(event) = event {
-            self.media.pass_input(devices, &save.positions);
             let outcome = match (&event.outcome_or_err, &mut self.reading.reading_data.active) {
                 (Outcome::Advance, Some(Interaction::Dialogue(d))) => {
                     for line in &mut d.lines {
@@ -334,10 +336,8 @@ impl Session {
                 }
             }
             c.trim(&mut self.reading);
-            if !jump.rollback {
-                self.media.cue(devices, &mut jump.save.positions)?;
-            }
         }
+        self.sample_media_positions()?;
         Ok(())
     }
 

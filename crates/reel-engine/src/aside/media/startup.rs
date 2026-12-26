@@ -84,9 +84,5 @@ pub(super) fn settle(heap: &mut Heap, cue: Value) -> Result<bool, AdapterError> 
     }
     // Once the producer's accepted start was observed, observer retirement
     // cannot rewrite that fact. Retirement only settles an unstarted wait false.
-    heap.set_host_payload(cue, Slot::Result as u32, Value::bool(started))?;
-    heap.set_host_payload(cue, Slot::Error as u32, Value::int(0))?;
-    heap.set_host_payload(cue, Slot::Id as u32, Value::NULL)?;
-    heap.set_host_payload(cue, Slot::Owner as u32, Value::NULL)?;
-    Ok(true)
+    finish_cue(heap, cue, Value::bool(started), Value::int(0))
 }

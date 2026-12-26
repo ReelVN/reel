@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Loading a long chapter releases stopped music as replay advances. Playbacks of the same source keep separate positions, and waiting again on an already completed media cue returns its recorded result.
+
 - A standalone `if` without a final `else` can now be followed on the next line by an array or parenthesized expression.
 
 - Loading a scene with a custom effect or shader mask now reuses its compiled definition and rebuilds the saved scene’s parameters.

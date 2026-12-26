@@ -82,7 +82,7 @@ struct Live {
     root: RootToken,
     latest_position: Duration,
     transport: Transport,
-    event: usize,
+    playback: Option<u64>,
     one_shot: bool,
 }
 
@@ -149,7 +149,7 @@ impl Media {
         owner: aside_vm::RootOwner,
         value: Value,
         latest_position: Duration,
-        event: usize,
+        playback: Option<u64>,
         one_shot: bool,
         open: impl FnOnce(
             &mut Self,
@@ -181,7 +181,7 @@ impl Media {
             root,
             transport,
             latest_position,
-            event,
+            playback,
             one_shot,
         });
         Ok(())
@@ -255,7 +255,7 @@ impl Media {
         }
     }
 
-    fn retire_unowned(
+    pub(super) fn retire_unowned(
         &mut self,
         devices: &mut MediaOutput,
         heap: &mut Heap,
@@ -419,11 +419,7 @@ fn settle_cue(heap: &mut Heap, cue: Value) -> Result<bool, AdapterError> {
     let owner = heap.host_payload(cue, Slot::Owner as u32)?;
     if !super::scopes::owner_live(heap, owner) {
         let message = heap.alloc_string("media position owner retired")?;
-        heap.set_host_payload(cue, Slot::Result as u32, message)?;
-        heap.set_host_payload(cue, Slot::Error as u32, Value::int(2))?;
-        heap.set_host_payload(cue, Slot::Id as u32, Value::NULL)?;
-        heap.set_host_payload(cue, Slot::Owner as u32, Value::NULL)?;
-        return Ok(true);
+        return finish_cue(heap, cue, message, Value::int(2));
     }
     let source = heap.host_payload(cue, Slot::Id as u32)?;
     let threshold = heap
@@ -443,6 +439,9 @@ fn settle_cue(heap: &mut Heap, cue: Value) -> Result<bool, AdapterError> {
     } else {
         return Ok(false);
     };
+    finish_cue(heap, cue, result, error)
+}
+fn finish_cue(heap: &mut Heap, cue: Value, result: Value, error: Value) -> Result<bool, AdapterError> {
     heap.set_host_payload(cue, Slot::Result as u32, result)?;
     heap.set_host_payload(cue, Slot::Error as u32, error)?;
     heap.set_host_payload(cue, Slot::Id as u32, Value::NULL)?;
@@ -1211,9 +1210,9 @@ impl Session {
         owner_value: Value,
         paused: bool,
     ) -> Result<Value, AdapterError> {
-        let (start, target) = match &request {
-            StartRequest::Audio(audio, _) => (audio.start_position, Value::NULL),
-            StartRequest::Video { request, node, .. } => (request.start_position, *node),
+        let (start, target, group) = match &request {
+            StartRequest::Audio(audio, _) => (audio.start_position, Value::NULL, Some(audio.group)),
+            StartRequest::Video { request, node, .. } => (request.start_position, *node, None),
         };
         let value = self.playback_value(start, owner_value, target, Value::NULL)?;
         let seeking = self.jumping();
@@ -1224,7 +1223,7 @@ impl Session {
             self.root_owner,
             value,
             start,
-            self.story.event_index(),
+            self.story.next_playback(group),
             one_shot,
             |media, devices, heap| media.open(devices, heap, task, request, paused, seeking),
         )?;

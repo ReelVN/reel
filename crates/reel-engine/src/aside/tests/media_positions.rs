@@ -10,6 +10,7 @@ struct Entry {
     position: Duration,
     paused: bool,
     result: Option<MediaResult>,
+    retired: bool,
     started: bool,
     duck: f64,
 }
@@ -32,9 +33,13 @@ impl Host {
 }
 impl MediaBackend for Host {
     fn play_audio(&mut self, request: AudioRequest, paused: bool) -> Result<MediaId, String> {
+        if self.0.borrow().iter().filter(|e| !e.retired).count() >= 64 {
+            return Err("playback limit".into());
+        }
         Ok(self.push(Entry {
             position: request.start_position,
             audio: Some(request),
+            retired: false,
             paused,
             duck: 1.,
             result: None,
@@ -46,6 +51,7 @@ impl MediaBackend for Host {
         Ok(self.push(Entry {
             position: request.start_position,
             audio: None,
+            retired: false,
             paused,
             duck: 1.,
             result: None,
@@ -108,9 +114,12 @@ impl MediaBackend for Host {
         }
     }
     fn take_result(&mut self, id: MediaId) -> Option<MediaCompletion> {
-        let entries = self.0.borrow();
-        let e = &entries[id.0 as usize - 1];
-        Some(MediaCompletion::new(e.result.clone()?, e.position))
+        let mut entries = self.0.borrow_mut();
+        let e = &mut entries[id.0 as usize - 1];
+        let result = e.result.clone()?;
+        assert!(!e.retired);
+        e.retired = true;
+        Some(MediaCompletion::new(result, e.position))
     }
     fn poll_after(&self) -> Option<Duration> {
         None
@@ -121,6 +130,73 @@ impl MediaBackend for Host {
     fn poll_cleanup(&mut self) -> Result<bool, String> {
         Ok(true)
     }
+}
+
+#[test]
+fn replay_restores_latched_start_and_position_after_a_seek_back() {
+    let mut vm = models::prepared(r#"
+        fn opening() { story.play("listen", null); }
+        fn listen(s) {
+            let p = audio.play("tone", looping: true);
+            let start = p.started();
+            let hit = p.at(0.5);
+            if !(await start) || !(await hit) { throw "missed"; }
+            p.pause();
+            p.seek(0);
+            narrator("save");
+            if await start && await hit && await p.started() { narrator("resumed"); }
+        }
+    "#);
+    let host = Host::default();
+    let mut devices: MediaOutput = Some(Box::new(host.clone()));
+    flush(&mut vm, &mut devices, 0.);
+    host.start(0);
+    host.set(0, 1., None);
+    flush(&mut vm, &mut devices, 1.);
+    dialogue(&vm.reading, "save");
+    let save = vm.story_save(&devices).unwrap();
+    vm.begin_jump(&mut devices, save).unwrap();
+    assert!(vm.advance_jump(&mut devices, "en", SliceBudget::default(), || 0).unwrap());
+    vm.commit_jump(&mut devices).unwrap();
+    reveal_and_advance(&mut vm.reading);
+    flush(&mut vm, &mut devices, 1.);
+    dialogue(&vm.reading, "resumed");
+}
+
+#[test]
+fn replay_releases_stopped_loops_and_only_cues_the_surviving_track() {
+    let mut vm = models::prepared(r#"
+        fn opening() { story.play("listen", null); }
+        fn listen(s) {
+            for i in 0..65 {
+                let previous = audio.play("tone", looping: true);
+                previous.stop();
+                narrator("line");
+            }
+            audio.play("tone", group: "music", looping: true);
+            audio.play("tone");
+            narrator("save");
+        }
+    "#);
+    let host = Host::default();
+    let mut devices: MediaOutput = Some(Box::new(host.clone()));
+    for _ in 0..65 {
+        flush(&mut vm, &mut devices, 0.);
+        reveal_and_advance(&mut vm.reading);
+    }
+    flush(&mut vm, &mut devices, 0.);
+    dialogue(&vm.reading, "save");
+    host.set(65, 4., None);
+    host.set(66, 0.1, Some(MediaResult::Completed));
+    flush(&mut vm, &mut devices, 0.);
+    let save = vm.story_save(&devices).unwrap();
+    vm.begin_jump(&mut devices, save).unwrap();
+    assert!((0..8).any(|_| vm.advance_jump(&mut devices, "en", SliceBudget::default(), || 0).unwrap()));
+    vm.commit_jump(&mut devices).unwrap();
+    let entries = host.0.borrow();
+    let held = &entries[67..];
+    assert_eq!(held[65].position, Duration::from_secs(4));
+    assert!(held[65].result.is_none() && held[66].result.is_some());
 }
 
 #[test]

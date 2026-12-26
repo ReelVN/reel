@@ -173,6 +173,7 @@ struct Chapter {
     original: data::ObjectIds,
     events: Vec<StoryEvent>,
     cursor: usize,
+    playback_counts: [u32; crate::audio::AudioGroup::ALL.len() + 1],
     future: Option<(std::ops::Range<u64>, Option<Site>)>,
     occurrences: HashMap<(String, String), u32>,
     next_site: Option<String>,
@@ -205,6 +206,16 @@ pub(super) struct StoryRunner {
 impl StoryRunner {
     pub(super) fn event_index(&self) -> usize {
         self.active.as_ref().map_or(0, |c| c.cursor)
+    }
+    // One unsigned slot field identifies the event and the start within it.
+    // Voices omitted during replay cannot renumber music, effects or movies.
+    pub(super) fn next_playback(&mut self, group: Option<crate::audio::AudioGroup>) -> Option<u64> {
+        let c = self.active.as_mut()?;
+        let tracks = c.playback_counts.len();
+        let lane = group.map_or(tracks - 1, |group| group as usize);
+        let index = c.playback_counts[lane] as u64 * tracks as u64 + lane as u64;
+        c.playback_counts[lane] += 1;
+        Some((c.cursor as u64) << 32 | index)
     }
     pub(super) fn jump_in_progress(&self) -> bool {
         self.jump.is_some()
@@ -285,7 +296,7 @@ impl StoryRunner {
             && let Some(site) = c.pending.take()
         {
             if self.jump.is_some() {
-                c.cursor += 1;
+                c.advance();
                 return Ok(());
             }
             let outcome_or_err = match outcome {
@@ -365,6 +376,11 @@ impl StoryRunner {
 }
 
 impl Chapter {
+    fn advance(&mut self) {
+        self.cursor += 1;
+        self.playback_counts.fill(0);
+    }
+
     fn push(&mut self, site: Site, outcome_or_err: Outcome, edits: Option<data::Edit>) {
         let event = StoryEvent {
             site,
@@ -376,7 +392,7 @@ impl Chapter {
         } else {
             self.events[self.cursor] = event;
         }
-        self.cursor += 1;
+        self.advance();
     }
 
     fn edits(&self, heap: &Heap, site: &Site) -> Result<Option<data::Edit>> {
@@ -548,6 +564,7 @@ impl Session {
             original: HashMap::new(),
             events: vec![],
             cursor: 0,
+            playback_counts: Default::default(),
             future: None,
             occurrences: HashMap::new(),
             next_site: None,
@@ -922,7 +939,7 @@ impl Session {
                     .consumed(devices, self.vm.heap_mut(), arg.unwrap(), &response)?;
             }
             self.respond(ticket, response)?;
-            self.story.active.as_mut().unwrap().cursor += 1;
+            self.story.active.as_mut().unwrap().advance();
             return Ok(true);
         }
         if matches!(op, Some(Kind::StoryRecord)) {

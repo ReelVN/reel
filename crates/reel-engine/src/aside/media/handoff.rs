@@ -7,7 +7,20 @@ pub(in crate::aside) struct MediaPosition {
     pub(in crate::aside) source: String,
     position: Duration,
     segment: u64,
-    event: usize,
+    playback: u64,
+}
+
+impl Live {
+    fn collect_draft(&mut self, backend: &mut dyn MediaBackend) -> Result<bool, AdapterError> {
+        let Some(done) = backend.take_result(self.id) else {
+            return Ok(false);
+        };
+        if let MediaResult::Failed(message) = done.result {
+            return Err(AdapterError::Asset(message));
+        }
+        self.finish(done);
+        Ok(true)
+    }
 }
 
 impl Media {
@@ -19,6 +32,25 @@ impl Media {
         value: Value,
         response: &HostResponse<'_>,
     ) -> Result<(), AdapterError> {
+        if is_cue(heap, value) {
+            let (result, error) = match response {
+                HostResponse::Ready(result) => (*result, 0),
+                HostResponse::Error(e) if e.code.kind == crate::aside::FaultKind::Cancelled => {
+                    (e.value, 2)
+                }
+                HostResponse::Error(e) => (e.value, 1),
+                _ => unreachable!(),
+            };
+            let source = heap.host_payload(value, Slot::Id as u32)?;
+            if result.as_bool() == Some(true)
+                && startup::is_start_cue(heap, value)
+                && source.tag() != ValueTag::Null
+            {
+                heap.set_host_payload(source, Slot::Started as u32, result)?;
+            }
+            finish_cue(heap, value, result, Value::int(error))?;
+            return Ok(());
+        }
         if !is_media(heap, value)
             || heap.host_payload(value, Slot::Result as u32)?.tag() != ValueTag::Null
         {
@@ -62,27 +94,52 @@ impl Media {
                     source: source.to_owned(),
                     position,
                     segment,
-                    event: l.event,
+                    playback: l.playback?,
                 })
             })
             .collect()
     }
 
-    // Short sounds from a completed line cannot accumulate during silent replay.
-    pub(in crate::aside) fn pass_input(
+    // The live clock is parked. Drain stopped transports before matching
+    // playheads or starting the next line, without advancing the old scene.
+    pub(in crate::aside) fn replay_input(
         &mut self,
         devices: &mut MediaOutput,
         positions: &[MediaPosition],
-    ) {
+        past: bool,
+        rollback: bool,
+    ) -> Result<(), AdapterError> {
         let Some(backend) = devices.as_deref_mut() else {
-            return;
+            return Ok(());
         };
-        for live in &mut self.live {
-            if live.one_shot && !live.ended() && !positions.iter().any(|p| p.event == live.event) {
-                Self::end_past(backend, live);
+        for live in self.live.iter_mut().filter(|l| !l.ended()) {
+            if live.collect_draft(backend)? {
                 self.pending_terminals += 1;
+                continue;
             }
+            if past {
+                if !live.one_shot || positions.iter().any(|p| Some(p.playback) == live.playback) {
+                    continue;
+                }
+            } else if rollback {
+                continue;
+            } else if let Some(saved) = positions.iter().find(|p| {
+                Some(p.playback) == live.playback
+                    && backend.select_segment(live.id, p.segment, &p.source)
+            }) {
+                let position = saved.position;
+                backend
+                    .command(live.id, MediaCommand::Seek(position))
+                    .map_err(AdapterError::Asset)?;
+                live.latest_position = position;
+                continue;
+            } else if !matches!(live.transport, Transport::Audio { .. }) {
+                continue;
+            }
+            Self::end_past(backend, live);
+            self.pending_terminals += 1;
         }
+        self.retire_ducks(devices)
     }
     fn end_past(backend: &mut dyn MediaBackend, live: &mut Live) {
         backend.retire(live.id, MediaRetirement::Cancelled);
@@ -90,31 +147,6 @@ impl Media {
             MediaResult::Completed,
             live.latest_position,
         ));
-    }
-    pub(in crate::aside) fn cue(
-        &mut self,
-        devices: &mut MediaOutput,
-        positions: &mut Vec<MediaPosition>,
-    ) -> Result<(), AdapterError> {
-        let Some(backend) = devices.as_deref_mut() else {
-            return Ok(());
-        };
-        for live in self.live.iter_mut().rev().filter(|l| !l.ended()) {
-            let found = positions.iter().rposition(|p| {
-                p.event == live.event && backend.select_segment(live.id, p.segment, &p.source)
-            });
-            if let Some(index) = found {
-                let position = positions.swap_remove(index).position;
-                backend
-                    .command(live.id, MediaCommand::Seek(position))
-                    .map_err(AdapterError::Asset)?;
-                live.latest_position = position;
-            } else if matches!(live.transport, Transport::Audio { .. }) {
-                Self::end_past(backend, live);
-                self.pending_terminals += 1;
-            }
-        }
-        Ok(())
     }
 
     pub(in crate::aside) fn prepared(
@@ -135,11 +167,7 @@ impl Media {
             if live.ended() {
                 continue;
             }
-            if let Some(done) = backend.take_result(live.id) {
-                if let MediaResult::Failed(message) = done.result {
-                    return Err(AdapterError::Asset(message));
-                }
-                live.finish(done);
+            if live.collect_draft(backend)? {
                 self.pending_terminals += 1;
                 continue;
             }
