@@ -797,11 +797,12 @@ pub(super) fn register_media(contracts: &mut Vec<Binding>) {
     contracts.push(declare!(
         /// Temporarily multiply one playback's gain while `by` is active.
         /// Both playbacks must be audio and distinct. Gain is in 0..1.
-        /// Multiple owners multiply their gains. Repeating the call replaces
-        /// that owner's previous layer. Attack and release are seconds.
-        /// The layer retires with its owning playback and returns the target.
+        /// One voice can lower several tracks. Multiple owners multiply their
+        /// gains on a track. Repeating a pair replaces only that pair's gain.
+        /// Attack and release are seconds. Returns the target unchanged if
+        /// either playback has ended. The layer expires with either playback.
         Kind::AudioDuck,
-        LiveOnly,
+        Pure,
         audio(
             "reel::audio::duck",
             vec![

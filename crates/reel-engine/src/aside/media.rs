@@ -34,7 +34,6 @@ enum Slot {
     Position,
     Target,
     Owner,
-    Duck,
     Started,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -381,7 +380,7 @@ fn active_audio(
     live: &[Live],
     heap: &Heap,
     value: Value,
-) -> Result<Option<(MediaId, RootToken)>, AdapterError> {
+) -> Result<Option<MediaId>, AdapterError> {
     if !is_media(heap, value) {
         return Err(HeapError::TypeMismatch.into());
     }
@@ -397,7 +396,7 @@ fn active_audio(
             live.iter()
                 .find(|entry| entry.id == id && matches!(entry.transport, Transport::Audio { .. }))
         })
-        .map(|entry| (entry.id, entry.root)))
+        .map(|entry| entry.id))
 }
 fn position(heap: &Heap, value: Value) -> Result<Value, AdapterError> {
     let record = heap.host_payload(value, Slot::Position as u32)?;
@@ -611,7 +610,7 @@ impl Session {
         } else if !self.media.live.is_empty() {
             return Err(AdapterError::Input("live media backend missing"));
         }
-        self.media.retire_ducks(devices, self.vm.heap_mut())?;
+        self.media.retire_ducks(devices)?;
         // Terminal delivery happens at the reactive sampling boundary. Request
         // that turn even for sounds with no waiter; an immediate poll alone
         // would keep waking the host without advancing the pending result.
@@ -710,30 +709,10 @@ impl Session {
     ) -> Result<(), AdapterError> {
         let args = self.vm.host_arguments(ticket)?;
         let level = match active_audio(&self.media.live, self.vm.heap(), args[0])? {
-            Some((id, _)) => devices.as_deref().expect("live media backend").level(id),
+            Some(id) => devices.as_deref().expect("live media backend").level(id),
             None => 0.,
         };
         self.respond_ready(ticket, Value::float(f64::from(level)))
-    }
-
-    pub(super) fn duck_audio(
-        &mut self,
-        devices: &mut MediaOutput,
-        ticket: HostTicket,
-    ) -> Result<(), AdapterError> {
-        let args = self.vm.host_arguments(ticket)?;
-        let target = args[0];
-        let voice = args[1];
-        let gain = args[2];
-        let attack = duration(self.vm.heap(), args[3])?;
-        let release = args[4];
-        let heap = self.vm.heap_mut();
-        let link = heap.alloc_tuple(&[target, gain, release])?;
-        if !self.media.apply_duck(devices, heap, voice, link, attack)? {
-            return self.media_error(ticket, "audio duck requires two live audio playbacks");
-        }
-        heap.set_host_payload(voice, Slot::Duck as u32, link)?;
-        self.respond_ready(ticket, target)
     }
 
     pub(super) fn audio_group_volume(
@@ -966,7 +945,7 @@ impl Session {
         playback: Value,
         item: crate::audio::AudioQueueItem,
     ) -> Result<(), AdapterError> {
-        let Some((id, _)) = active_audio(&self.media.live, self.vm.heap(), playback)? else {
+        let Some(id) = active_audio(&self.media.live, self.vm.heap(), playback)? else {
             let reason = if response(self.vm.heap(), playback)?.is_some() {
                 "audio has ended"
             } else {
@@ -1132,7 +1111,6 @@ impl Session {
                 position,
                 target_value,
                 owner_value,
-                Value::NULL,
                 if target_value.tag() == ValueTag::Null {
                     Value::bool(false)
                 } else {

@@ -1,82 +1,92 @@
-use crate::media::MediaOutput;
 use super::{
-    AdapterError, Heap, Media, MediaId, Slot, Transport, Value, active_audio, duration, is_media,
+    AdapterError, HostTicket, Media, MediaId, Session, Slot, Transport, active_audio, duration,
     volume,
 };
-use aside_vm::{HeapError, ObjectKind, RootToken};
+use crate::media::MediaOutput;
+use aside_vm::{Heap, ValueTag};
 use std::time::Duration;
 
 #[derive(Clone, Copy)]
 pub(super) struct Duck {
     voice: MediaId,
-    root: RootToken,
     target: MediaId,
     gain: f64,
     release: Duration,
 }
 
-fn read_link(
-    heap: &Heap,
-    voice: Value,
-    link: Value,
-) -> Result<(Value, f64, Duration), AdapterError> {
-    if heap.info(link)?.kind != ObjectKind::Tuple || heap.sequence_len(link)? != 3 {
-        return Err(HeapError::TypeMismatch.into());
+impl Duck {
+    pub(super) fn transfer(&mut self, held: MediaId, continuing: MediaId) {
+        if self.target == held {
+            self.target = continuing;
+        }
+        if self.voice == held {
+            self.voice = continuing;
+        }
     }
-    let target = heap.sequence_get(link, 0)?;
-    let gain = volume(heap, heap.sequence_get(link, 1)?)?;
-    if !is_media(heap, target) || target.same_bits(voice) || gain > 1. {
-        return Err(AdapterError::Input(
-            "audio duck requires distinct playbacks and gain in 0..1",
-        ));
+}
+
+impl Session {
+    pub(in crate::aside) fn duck_audio(
+        &mut self,
+        devices: &mut MediaOutput,
+        ticket: HostTicket,
+    ) -> Result<(), AdapterError> {
+        let args = self.vm.host_arguments(ticket)?;
+        let heap = self.vm.heap();
+        let gain = volume(heap, args[2])?;
+        let attack = duration(heap, args[3])?;
+        let release = duration(heap, args[4])?;
+        if args[0].same_bits(args[1]) || gain > 1. {
+            return Err(AdapterError::Input(
+                "audio duck requires distinct playbacks and gain in 0..1",
+            ));
+        }
+        let target = active_audio(&self.media.live, heap, args[0])?;
+        let voice = active_audio(&self.media.live, heap, args[1])?;
+        if heap.host_payload(args[0], Slot::Started as u32)?.tag() == ValueTag::Null
+            || heap.host_payload(args[1], Slot::Started as u32)?.tag() == ValueTag::Null
+        {
+            return self.media_error(ticket, "audio duck requires two audio playbacks");
+        }
+        // A skipped voice or a just-ended effect has no remaining gain to change.
+        if let (Some(voice), Some(target)) = (voice, target) {
+            let layer = Duck {
+                voice,
+                target,
+                gain,
+                release,
+            };
+            self.media.apply_duck(devices, heap, layer, attack)?;
+        }
+        self.respond_ready(ticket, args[0])
     }
-    Ok((target, gain, duration(heap, heap.sequence_get(link, 2)?)?))
 }
 
 impl Media {
-    pub(super) fn apply_duck(
+    fn apply_duck(
         &mut self,
         devices: &mut MediaOutput,
         heap: &Heap,
-        voice: Value,
-        link: Value,
+        next: Duck,
         attack: Duration,
-    ) -> Result<bool, AdapterError> {
-        let (target, gain, release) = read_link(heap, voice, link)?;
-        let Some((voice_id, root)) = active_audio(&self.live, heap, voice)? else {
-            return Ok(false);
-        };
-        let Some((target, _)) = active_audio(&self.live, heap, target)? else {
-            return Ok(false);
-        };
-        let next = Duck {
-            voice: voice_id,
-            root,
-            target,
-            gain,
-            release,
-        };
-        let current = self.ducks.iter().position(|layer| layer.voice == voice_id);
+    ) -> Result<(), AdapterError> {
+        let current = self
+            .ducks
+            .iter()
+            .position(|d| d.voice == next.voice && d.target == next.target);
         if current.is_none() {
             self.ducks.reserve_one(heap)?;
         }
-        self.target_duck(devices, target, Some(voice_id), gain, attack)?;
+        self.target_duck(devices, next.target, Some(next.voice), next.gain, attack)?;
         if let Some(index) = current {
-            let old = std::mem::replace(&mut self.ducks[index], next);
-            if old.target != target && self.duck_target_live(old.target) {
-                self.target_duck(devices, old.target, None, 1., old.release)?;
-            }
+            self.ducks[index] = next;
         } else {
             self.ducks.push_reserved(next);
         }
-        Ok(true)
+        Ok(())
     }
 
-    pub(super) fn retire_ducks(
-        &mut self,
-        devices: &mut MediaOutput,
-        heap: &mut Heap,
-    ) -> Result<(), AdapterError> {
+    pub(super) fn retire_ducks(&mut self, devices: &mut MediaOutput) -> Result<(), AdapterError> {
         let mut index = 0;
         while let Some(layer) = self.ducks.items().get(index).copied() {
             let target_live = self.duck_target_live(layer.target);
@@ -85,8 +95,6 @@ impl Media {
                 continue;
             }
             self.ducks.remove(index);
-            let voice = heap.root_value(layer.root)?;
-            heap.set_host_payload(voice, Slot::Duck as u32, Value::NULL)?;
             if target_live {
                 self.target_duck(devices, layer.target, None, 1., layer.release)?;
             }

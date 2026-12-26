@@ -11,6 +11,7 @@ struct Entry {
     paused: bool,
     result: Option<MediaResult>,
     started: bool,
+    duck: f64,
 }
 #[derive(Clone, Default)]
 pub(super) struct Host(Rc<RefCell<Vec<Entry>>>, Rc<Cell<Option<usize>>>);
@@ -35,6 +36,7 @@ impl MediaBackend for Host {
             position: request.start_position,
             audio: Some(request),
             paused,
+            duck: 1.,
             result: None,
             started: false,
         }))
@@ -45,6 +47,7 @@ impl MediaBackend for Host {
             position: request.start_position,
             audio: None,
             paused,
+            duck: 1.,
             result: None,
             started: false,
         }))
@@ -54,6 +57,19 @@ impl MediaBackend for Host {
     }
     fn position(&self, id: MediaId) -> Option<Duration> {
         Some(self.0.borrow()[id.0 as usize - 1].position)
+    }
+    fn playhead(&self, id: MediaId) -> Option<(&str, Duration, u64)> {
+        Some(("tone", self.position(id)?, 0))
+    }
+    fn same_music(&self, playing: MediaId, held: MediaId) -> bool {
+        let entries = self.0.borrow();
+        let a = &entries[playing.0 as usize - 1];
+        let b = &entries[held.0 as usize - 1];
+        a.duck == b.duck && a.audio.as_ref().unwrap().source == b.audio.as_ref().unwrap().source
+    }
+    fn duck_audio(&mut self, id: MediaId, gain: f64, _: Duration) -> Result<(), String> {
+        self.0.borrow_mut()[id.0 as usize - 1].duck = gain;
+        Ok(())
     }
     fn command(&mut self, id: MediaId, command: MediaCommand) -> Result<(), String> {
         let mut entries = self.0.borrow_mut();
@@ -105,6 +121,41 @@ impl MediaBackend for Host {
     fn poll_cleanup(&mut self) -> Result<bool, String> {
         Ok(true)
     }
+}
+
+#[test]
+fn ducking_tracks_each_pair_across_continuous_music_handoff() {
+    let mut vm = models::prepared(r#"
+        fn opening() { story.play("listen", null); }
+        fn listen(s) {
+            let music = audio.play("tone", group: "music", looping: true, continuous: "bg");
+            let effect = audio.play("tone");
+            let a = audio.play("tone", group: "voice");
+            let b = audio.play("tone", group: "voice");
+            audio.duck(music, by: a, gain: 0.6);
+            audio.duck(effect, by: a, gain: 0.25);
+            audio.duck(music, by: a, gain: 0.5);
+            audio.duck(music, by: b, gain: 0.5);
+            narrator("playing");
+        }
+    "#);
+    let host = Host::default();
+    let mut devices: MediaOutput = Some(Box::new(host.clone()));
+    let gain = |n: usize| host.0.borrow()[n].duck;
+    flush(&mut vm, &mut devices, 0.);
+    dialogue(&vm.reading, "playing");
+    assert_eq!((gain(0), gain(1)), (0.25, 0.25));
+    let save = vm.story_save(&devices).unwrap();
+    vm.begin_jump(&mut devices, save).unwrap();
+    assert!(vm.advance_jump(&mut devices, "en", SliceBudget::default(), || 0).unwrap());
+    assert_eq!((gain(4), gain(5)), (0.25, 0.25));
+    vm.commit_jump(&mut devices).unwrap();
+    host.set(6, 1., Some(MediaResult::Completed));
+    flush(&mut vm, &mut devices, 1.);
+    assert_eq!((gain(0), gain(5)), (0.5, 1.));
+    host.set(7, 2., Some(MediaResult::Completed));
+    flush(&mut vm, &mut devices, 2.);
+    assert_eq!(gain(0), 1.);
 }
 
 #[test]

@@ -165,6 +165,7 @@ impl Media {
                 _ => (),
             }
         }
+        self.retire_ducks(devices)?;
         Ok(ready)
     }
 
@@ -202,6 +203,9 @@ impl Media {
             {
                 let object = heap.root_value(live.root)?;
                 heap.set_host_payload(object, Slot::Id as u32, Value::int(old.id.0 as i64))?;
+                for duck in self.ducks.iter_mut() {
+                    duck.transfer(live.id, old.id);
+                }
                 swap(&mut live.id, &mut old.id);
                 live.latest_position = backend.position(live.id).unwrap_or(old.latest_position);
                 old.transport = Transport::Audio {

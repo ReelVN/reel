@@ -844,7 +844,6 @@ impl Session {
                         self.apply_change(ticket)?;
                         return Ok(true);
                     }
-                    Some(Kind::AudioDuck) => args[0],
                     Some(Kind::Result(results::Command::Presented)) => {
                         self.replay_presentation(None)?
                     }
