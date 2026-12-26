@@ -469,7 +469,14 @@ fn story_scheduling_wait_resume_finish_and_close_retire_real_vm() {
     assert!(!waiting.session.reader().is_owner_live(owner));
     assert!(waiting.session.task().is_none());
 
-    let mut faulted = runtime("fn main() {\n    throw \"boom\";\n}");
+    let mut faulted = runtime(
+        r#"fn main() {
+    story.play("chapter", 0);
+}
+fn chapter(state) {
+    throw "boom";
+}"#,
+    );
     let mut failure = None;
     for _ in 0..100 {
         if let Err(error) = faulted.tick(SliceBudget::default(), || 0) {
@@ -480,6 +487,7 @@ fn story_scheduling_wait_resume_finish_and_close_retire_real_vm() {
     let failure = failure.unwrap();
     assert!(failure.contains("window_story:2:5:"), "{failure}");
     assert!(failure.contains("Thrown: boom"), "{failure}");
+    assert!(failure.contains("window_story:5:5"), "{failure}");
     assert!(matches!(faulted.session.state(), StoryState::Faulted(_)));
     faulted.close().unwrap();
     drain(&mut faulted);

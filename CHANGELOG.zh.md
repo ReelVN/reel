@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- 剧本出现致命错误时，播放器会一并列出章节和实时建场内部出错的源码位置。
+
 - 读档时，已记录的时钟等待会同步恢复刻数和已用时间。后台计时不再中断读档。
 
 - 源码预览与本地 ASB 播放会读取 `resources/tl` 和目标平台对应的译表。JSONL 译文用 `null` 表示刻意留白，空字符串仍会回退。原生宿主在 `project_options` 或 `LoadedDistribution::into_file_story` 选定资源后读取 `FileStory.options`。

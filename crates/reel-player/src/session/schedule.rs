@@ -592,13 +592,29 @@ impl Game {
             }
             Progress::Faulted(_) => {
                 self.script = Script::Parked;
-                let fault = self
+                let mut fault = self
                     .session
                     .fault()?
                     .expect("fault delivery remains rooted");
                 let location = self.location_text(fault.location);
                 let value = self.session.format_fault_value(fault)?;
-                return Err(format!("{location}: story fault {:?}: {value}", fault.kind).into());
+                let mut message = format!("{location}: story fault {:?}: {value}", fault.kind);
+                // A parked caller reports its native call site. Follow the primary
+                // cause to the author code without expanding the whole fault graph.
+                let heap = self.session.vm().heap();
+                for _ in 0..16 {
+                    let mut causes = heap.fault_causes(fault.id)?;
+                    let Some(id) = causes.next(heap)?.and_then(|cause| cause.fault) else {
+                        break;
+                    };
+                    let cause = heap.fault_info(id)?;
+                    if cause.location != fault.location {
+                        message.push_str("\n  caused by ");
+                        message.push_str(&self.location_text(cause.location));
+                    }
+                    fault = cause;
+                }
+                return Err(message.into());
             }
             Progress::ResourceBlocked(blocked)
                 if blocked.resource == aside_vm::executor::BlockedResource::Program =>
