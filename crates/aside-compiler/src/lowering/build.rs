@@ -863,9 +863,8 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
                 l.b.span = symbol.declaration;
                 fixed += 1;
                 if fixed > l.b.limits.max_registers as usize {
-                    return Err(l
-                        .b
-                        .error(ErrorKind::Limit, "fixed register slots exceed limit"));
+                    // Keep the first overflowing declaration as the error site.
+                    break;
                 }
             }
         }

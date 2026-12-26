@@ -1,13 +1,13 @@
-//! Target-specific diagnostics for literal arguments to resolved native calls.
+//! Target-specific diagnostics for native arguments and media cue usage.
 use aside_compiler::{
-    Diagnostic, DiagnosticCode, Severity,
+    Diagnostic, DiagnosticCode, Fix, Severity, TextRange,
     editor::EditorModule,
     hir::{Form, FunctionKind, Hir, HirKind, NodeId, Type},
     lowering::BranchSelection,
     strings::static_text,
 };
 
-/// Collect only chapter calls until the active configuration signatures are known.
+/// Defer chapter resolution until the active configuration signatures are known.
 pub(super) fn check_selected<'a>(
     modules: &[EditorModule<'a>],
     selected: &[BranchSelection],
@@ -19,6 +19,16 @@ pub(super) fn check_selected<'a>(
     for (&module, branch) in modules.iter().zip(selected) {
         let hir = module.hir();
         for (index, node) in hir.nodes.iter().enumerate() {
+            let id = NodeId(index as u32);
+            if let Form::Statement {
+                expression,
+                terminated: true,
+            } = node.form
+                && branch.contains(id)
+                && let Some(d) = discarded_cue(module, expression)
+            {
+                errors.push((module, d));
+            }
             let Form::Call {
                 callee,
                 arguments: Some(args),
@@ -30,7 +40,7 @@ pub(super) fn check_selected<'a>(
             let Some(reference) = module.canonical_reference(callee) else {
                 continue;
             };
-            if !branch.contains(NodeId(index as u32)) {
+            if !branch.contains(id) {
                 continue;
             }
             match (reference.module.as_str(), reference.export.as_deref()) {
@@ -110,6 +120,70 @@ pub(super) fn check_selected<'a>(
     errors.into_iter()
 }
 
+// Use the resolved return type so a project's own cue helpers get the same
+// diagnostic. Commands that start playback or return an activity are valid.
+fn discarded_cue(module: EditorModule<'_>, expression: NodeId) -> Option<Diagnostic> {
+    let hir = module.hir();
+    let mut call = expression;
+    while let (HirKind::Group, Form::Single { child }) = (hir.node(call).kind, hir.node(call).form)
+    {
+        call = child;
+    }
+    if hir.node(call).kind != HirKind::Call {
+        return None;
+    }
+    let types = module.types();
+    let ty = module.facts()[call.0 as usize].ty;
+    let members = match &types[ty.0 as usize] {
+        Type::Named(_) => std::slice::from_ref(&ty),
+        Type::Union(members) => members.as_slice(),
+        _ => return None,
+    };
+    let mut cue = false;
+    for &id in members {
+        let Type::Named(name) = types[id.0 as usize] else {
+            return None;
+        };
+        match hir.name(name) {
+            "reel::types::MediaCue" => cue = true,
+            "reel::types::Completion" => (),
+            _ => return None,
+        }
+    }
+    if !cue {
+        return None;
+    }
+    let range = hir.node(expression).span;
+    let mut parent = hir.node(expression).parent;
+    let mut fix = None;
+    while let Some(id) = parent {
+        let node = hir.node(id);
+        match node.kind {
+            HirKind::Children | HirKind::Finally | HirKind::Parameter => break,
+            HirKind::Function | HirKind::Closure => {
+                if let Some(f) = module.facts()[id.0 as usize].function
+                    && !module.functions()[f.0 as usize].declared_context.no_wait
+                {
+                    fix = Some(Fix {
+                        range: TextRange::empty(range.start()),
+                        replacement: "await ".into(),
+                    });
+                }
+                break;
+            }
+            _ => parent = node.parent,
+        }
+    }
+    Some(Diagnostic {
+        code: DiagnosticCode::UnusedResult,
+        severity: Severity::Error,
+        range,
+        message: "creating a media cue does not wait for playback. Use `await` to wait here or keep the cue for later".into(),
+        related: Vec::new(),
+        fix,
+    })
+}
+
 fn context_arity(module: EditorModule<'_>, args: NodeId) -> Option<usize> {
     let hir = module.hir();
     for (i, arg) in hir.children(args).enumerate() {
@@ -175,6 +249,32 @@ fn check_play_arguments(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn media_cues_wait_only_when_awaited() {
+        let src = r#"
+            fn cue(track: Playback) -> MediaCue | Completion { track.at(1.0) }
+            fn main() {
+                let track = audio.play("sound.wav");
+                let saved = track.started();
+                await saved;
+                track.volume(0.5);
+                EXPR;
+            }
+        "#;
+        for expr in ["track.at(1.0)", "track.started()", "cue(track)"] {
+            let mut code = src.replace("EXPR", expr);
+            let compile =
+                |s: &str| super::super::compile_module(s, "game::main", "src/main.aside", 1);
+            let Some(super::super::SourceError::NativeArgument(e)) = compile(&code).err() else {
+                panic!("expected a discarded cue diagnostic for {expr}");
+            };
+            assert_eq!(&code[aside_compiler::byte_range(e.diagnostic.range)], expr);
+            let fix = e.diagnostic.fix.unwrap();
+            code.replace_range(aside_compiler::byte_range(fix.range), &fix.replacement);
+            compile(&code).unwrap_or_else(|e| panic!("{e:?}"));
+        }
+    }
+
     #[test]
     fn literal_chapters_resolve_with_the_selected_context() {
         for (entry, valid) in [

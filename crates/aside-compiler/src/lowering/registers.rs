@@ -20,7 +20,14 @@ pub(crate) struct Registers {
 impl Registers {
     pub fn new(pinned: u32, b: &Budget) -> Result<Self, Box<Error>> {
         if pinned > b.limits.max_registers {
-            return Err(b.error(ErrorKind::Limit, "fixed register slots exceed limit"));
+            return Err(b.error(
+                ErrorKind::Limit,
+                format!(
+                    "parameters and locals need at least {pinned} registers (limit {}). \
+                     Group related data in a table or split the function",
+                    b.limits.max_registers,
+                ),
+            ));
         }
         let mut slots = [Slot::Free; MAX_REGISTERS as usize];
         slots[..pinned as usize].fill(Slot::Live);
@@ -43,7 +50,15 @@ impl Registers {
         }
         b.work((start - self.pinned + 1) as u64)?;
         if len > b.limits.max_registers - start {
-            return Err(b.error(ErrorKind::Limit, "temporary register window exceeds limit"));
+            return Err(b.error(
+                ErrorKind::Limit,
+                format!(
+                    "expression needs {len} consecutive temporary registers at slot {start} \
+                     (limit {}, {} reserved for parameters and locals). \
+                     Split the expression or reduce local bindings",
+                    b.limits.max_registers, self.pinned,
+                ),
+            ));
         }
         let end = start + len;
         self.high = self.high.max(end);

@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- The editor and compiler flag a discarded `playback.at(...)` or `playback.started()` result and explain how to wait. Register limit errors report the occupied slots and suggest how to split large functions.
+
 - `audio.duck` can lower music and effects together for one voice. Updating a pair replaces only that pair’s gain. Chapter loads retain ducking for playbacks that continue.
 
 - Chapters can share immutable values such as text gradients from module tables. Errors for unsupported shared data name the module binding.

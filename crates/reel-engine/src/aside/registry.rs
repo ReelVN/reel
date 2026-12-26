@@ -300,9 +300,10 @@ fn build() -> Vec<Binding> {
         )
     ));
     contracts.push(declare!(
-        /// Run a temporary game or effect and remember its plain result or thrown value.
-        /// The result or thrown value is copied in both live play and replay.
-        /// Change chapter data after this call. Replaying the event skips the callback.
+        /// Run a custom interaction once. On load, skip the callback and replay its
+        /// plain result or thrown value. Both paths deliver a copy. Assign the
+        /// result outside the callback, e.g. `state.score = story.record("quiz", || quiz.run());`.
+        /// Dialogue, choices and directly awaited playback already support replay.
         /// Outside a chapter, run the same scoped callback without recording.
         Kind::StoryRecord,
         Recorded,

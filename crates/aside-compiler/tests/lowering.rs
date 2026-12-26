@@ -114,6 +114,7 @@ fn register_limit_is_a_source_error_even_with_a_larger_host_budget() {
     options.limits.max_registers = u32::MAX;
     let error = lowering::lower(&analyzed(&text), &Linkage::default(), options).unwrap_err();
     assert_eq!(error.kind, lowering::ErrorKind::Limit);
+    assert!(error.detail.contains("255 reserved for parameters and locals"));
     assert_eq!(&text[aside_compiler::byte_range(error.span)], "42");
 }
 

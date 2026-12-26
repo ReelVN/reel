@@ -846,6 +846,8 @@ pub(super) fn register_media(contracts: &mut Vec<Binding>) {
     contracts.push(declare!(
         /// Await a media activity or position cue. Ordinary `await activity` uses this
         /// same binding. Playback yields "Completed" or "Stopped"; cues yield a bool.
+        /// When the chapter depends on that result, await it in the chapter itself.
+        /// A background observer does not add an event to the chapter's log.
         /// Repeated awaits preserve the result. Playback and position cues propagate
         /// failure/cancellation; startup cues settle false if startup did not occur.
         Kind::Playback(PlaybackCall::Await),
@@ -940,7 +942,8 @@ pub(super) fn register_media(contracts: &mut Vec<Binding>) {
         }
     ));
     contracts.push(declare!(
-        /// Create an awaitable cue for a finite, nonnegative transport position in seconds.
+        /// Use `await playback.at(seconds)` to wait until playback reaches a position.
+        /// Calling `at` alone creates a cue for later. Seconds must be finite and nonnegative.
         /// Awaiting returns true once the cursor reaches that position, or false if normal
         /// playback ends first. Source failure or cancellation throws even at the threshold.
         /// The cue belongs to the current scope owner and does not pause or stop playback.
@@ -952,7 +955,8 @@ pub(super) fn register_media(contracts: &mut Vec<Binding>) {
         }
     ));
     contracts.push(declare!(
-        /// Observe first accepted audio startup, not device presentation or position.
+        /// Use `await playback.started()` to wait for the mixer to accept audio startup.
+        /// Creating the cue alone leaves the script running.
         /// Returns a MediaCue yielding true after preparation/mixer admission and
         /// accepted start. Paused preparation waits for resume. Before startup,
         /// stop, failure or owner retirement yield false; an established true latch
