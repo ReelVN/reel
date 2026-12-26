@@ -4,6 +4,8 @@
 
 ## 未发布
 
+## 0.5.1 — 2026-12-26
+
 - 长章节读档时会及时释放已经停播的音乐。同一资源的多次播放分别恢复各自的位置，对已完成的媒体等待点再次使用 `await` 会得到原先的结果。
 
 - 没有最终 `else` 分支的独立 `if` 语句后，可以另起一行直接写数组或带括号的表达式。
@@ -83,8 +85,7 @@
 - 拒帧后播放器保留已接受的命中几何。宿主可调用 `Player::set_accessibility_active` 启用无障碍支持，通过 `RenderRootSignal::Accessibility` 接收已接受帧的 AccessKit 更新，并用 `Player::access_event` 提交请求。
 
 - 舞台合并同一字段的重复修改，并同步更新共享依赖。Rust 宿主将 `Heap::watched_changes()` 收入待处理更新，在应用前调用 `accept_changes()`。脚本成功写入时解除属性占用。已删除原有 512 项变更游标和逐字段写入版本表。
-- 请重新导出为 ASB 2.1。即使文件同名同长，播放器也会拒绝混用不同发行版本的 RTP 和 RPK 卷。Rust 的 `AssetLoader::read` 仅接收路径，`poll` 直接返回 `OwnedBytes`。资源读取和截图结果在一轮内将缓冲区交给 VM。
-- Web 播放器与原生宿主读取同一份 RPK 文件索引。请使用配套播放器与 `game.web.json` v2 重新导出站点。截图宿主通过 `Step::Captured` 交付 `OwnedBytes`。
+- Rust 的 `AssetLoader::read` 仅接收路径，`poll` 直接返回 `OwnedBytes`。资源读取和截图结果在一轮内将缓冲区交给 VM，截图宿主通过 `Step::Captured` 交付 `OwnedBytes`。Web 播放器与原生宿主读取同一份 RPK 文件索引。
 - `reel-dev package-size --resources` 直接报告已挂载索引的实际容量。移除了按旧加载器布局推算的 Vita 内存数据。
 
 - 编辑器按所选目标平台报告音频和效果错误，包括导入的着色器函数中未保存的改动。
@@ -113,7 +114,7 @@
 
 - Aside 值现占 8 字节。宿主通过 `Heap::int` 和 `Heap::as_int` 处理完整的有符号 64 位整数，通过 `RootHandle` 交换对象标识。
 
-- 移除精确 VM 快照接口和 `aside_std::register_snapshots`。`Value` 和 `RootHandle` 不再实现 serde 接口。宿主校验器改用 `HostPropertyValidator::new(callback)`。剧情存档 `REELCHK2` 容器格式不变。随机流使用第 2 版 `std.random` 描述符，保存 8 字节原生状态。
+- 移除精确 VM 快照接口和 `aside_std::register_snapshots`。`Value` 和 `RootHandle` 不再实现 serde 接口。宿主校验器改用 `HostPropertyValidator::new(callback)`。随机流使用第 2 版 `std.random` 描述符，保存 8 字节原生状态。
 
 - 脚本默认值在函数入口求值。B02 使用 `ParameterDefault::Inline` 替代默认值函数编号。原生注册使用常量默认值。请重新编译字节码包。
 - VM 切片按缓冲区实际扩容和类实例布局计费。堆会统计捕获变量的存储单元和故障对象占用的空间。超过配置的栈上限时报告 `WindowCapacity`。显式 GC 字节上限对首个待释放载荷也生效，宿主可用 `Heap::gc_budget()` 处理较大的分配。

@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+## 0.5.1 — 2026-12-26
+
 - Loading a long chapter releases stopped music as replay advances. Playbacks of the same source keep separate positions, and waiting again on an already completed media cue returns its recorded result.
 
 - A standalone `if` without a final `else` can now be followed on the next line by an array or parenthesized expression.
@@ -83,8 +85,7 @@ English · [简体中文](CHANGELOG.zh.md)
 - The player retains accepted input geometry across refused frames. Hosts can call `Player::set_accessibility_active` to receive accepted AccessKit updates via `RenderRootSignal::Accessibility` and submit requests with `Player::access_event`.
 
 - Stage updates coalesce repeated field changes and keep shared dependencies in sync. Rust hosts collect `Heap::watched_changes()` into their pending updates and call `accept_changes()` before applying them. Property claims now end on successful script writes. The 512-entry cursor and per-field write versions have been removed.
-- Re-export games for ASB 2.1. The player rejects mismatched RTP and RPK volumes even when names and sizes coincide. Rust `AssetLoader::read` takes the path alone and `poll` delivers `OwnedBytes` directly. Asset reads and captures hand their buffers to the VM in one turn.
-- The Web player mounts the same on-disk RPK indexes as native hosts. Re-export the site with the matching player and `game.web.json` v2. Capture hosts deliver `OwnedBytes` to `Step::Captured`.
+- Rust `AssetLoader::read` takes the path alone and `poll` delivers `OwnedBytes` directly. Asset reads and captures hand their buffers to the VM in one turn, and capture hosts deliver `OwnedBytes` to `Step::Captured`. The Web player mounts the same on-disk RPK indexes as native hosts.
 - `reel-dev package-size --resources` now reports capacities from the mounted indexes. The previous Vita layout projection was removed because it modeled the retired loader.
 
 - Report audio and effect errors for the selected target in the editor, including unsaved changes to imported shader functions.
@@ -113,7 +114,7 @@ English · [简体中文](CHANGELOG.zh.md)
 
 - Aside values now occupy 8 bytes. Hosts use `Heap::int` and `Heap::as_int` for the full signed 64-bit range and `RootHandle` to exchange object identities.
 
-- Removed the exact VM snapshot API and `aside_std::register_snapshots`. `Value` and `RootHandle` no longer implement serde traits. Host validators now use `HostPropertyValidator::new(callback)`. The `REELCHK2` container format is unchanged. Random streams now use the version 2 `std.random` descriptor with eight bytes of native state.
+- Removed the exact VM snapshot API and `aside_std::register_snapshots`. `Value` and `RootHandle` no longer implement serde traits. Host validators now use `HostPropertyValidator::new(callback)`. Random streams now use the version 2 `std.random` descriptor with eight bytes of native state.
 
 - Script defaults run at function entry. `ParameterDefault::Inline` replaces function IDs in B02. Native registrations use constant defaults. Recompile bytecode packages.
 - VM slices now account for actual buffer growth and class instance layouts. The heap tracks storage for captured variables and faults. Exceeding the configured stack limit reports `WindowCapacity`. Explicit GC byte limits apply even to the first pending payload. Hosts can use `Heap::gc_budget()` to make progress on larger allocations.
