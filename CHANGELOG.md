@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Loading persistent data or a chapter restores string and byte keys before building dictionary indexes. Larger progress and settings tables remain searchable.
+
 - Chapters can use `await stage.geometry(...)` to position text cursors and overlays. Loading preserves the measured bounds, transform and carets.
 
 - Fatal script errors now include the source locations of underlying failures inside chapters and live setup.

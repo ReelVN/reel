@@ -44,6 +44,7 @@ fn instance_records_preserve_inherited_data_aliases_cycles_and_model_values() {
         }
         class Settings: Base {
             let mut volume: float = 0.8;
+            let flags: dict = {};
             let mut rows: array = [];
             let mut alias: array = [];
             let mut parent = null;
@@ -58,9 +59,13 @@ fn instance_records_preserve_inherited_data_aliases_cycles_and_model_values() {
             original.parent = original;
             let state = model(original);
             state.volume = 0.6;
+            for i in 0..24 { state.flags[f"unlock{i}"] = i; }
             await persistent.write("settings", state);
             let record = await persistent.read("settings");
             if record.revision != 1 || record.volume != 0.6 { throw "field values"; }
+            for i in 0..24 {
+                if record.flags.get(f"unlock{i}") != i { throw "unreachable key"; }
+            }
             if record.rows != record.alias || record.rows[0] != record || record.parent != record {
                 throw "data graph identity";
             }

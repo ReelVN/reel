@@ -556,8 +556,8 @@ impl Capture {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RestorePhase {
-    Populate,
-    Seal,
+    Sequences,
+    Fields,
     Validate,
 }
 
@@ -603,7 +603,7 @@ impl Restore {
             existing: HashMap::new(),
             cursor: 0,
             offset: 0,
-            phase: RestorePhase::Populate,
+            phase: RestorePhase::Sequences,
             _charge: charge,
         })
     }
@@ -646,12 +646,12 @@ impl Restore {
             }
             if self.cursor == len {
                 match self.phase {
-                    RestorePhase::Populate => {
-                        self.phase = RestorePhase::Seal;
+                    RestorePhase::Sequences => {
+                        self.phase = RestorePhase::Fields;
                         self.cursor = 0;
                         continue;
                     }
-                    RestorePhase::Seal => {
+                    RestorePhase::Fields => {
                         self.phase = RestorePhase::Validate;
                         self.cursor = 0;
                         continue;
@@ -663,16 +663,6 @@ impl Restore {
             }
             let value = heap.sequence_get(values, self.cursor as u32)?;
             let object = &self.document.objects[self.cursor];
-            if self.phase == RestorePhase::Seal {
-                match object {
-                    Object::String(_) => heap.seal_string(value)?,
-                    Object::Bytes(_) => heap.seal_bytes(value)?,
-                    Object::Tuple(_) => heap.seal_tuple(value)?,
-                    _ => {}
-                }
-                self.cursor += 1;
-                continue;
-            }
             if self.phase == RestorePhase::Validate {
                 if self.classes[self.cursor].is_some() {
                     heap.validate_instance_fields(value)?;
@@ -680,7 +670,21 @@ impl Restore {
                 self.cursor += 1;
                 continue;
             }
+            // dict_store indexes string and byte keys at insertion. Fill and
+            // seal every sequence before installing fields, including forward
+            // references and class records materialized as dictionaries.
+            let fields = matches!(object, Object::Dict(_) | Object::Instance { .. });
+            if fields != (self.phase == RestorePhase::Fields) {
+                self.cursor += 1;
+                continue;
+            }
             if self.offset == object.len() {
+                match object {
+                    Object::String(_) => heap.seal_string(value)?,
+                    Object::Bytes(_) => heap.seal_bytes(value)?,
+                    Object::Tuple(_) => heap.seal_tuple(value)?,
+                    _ => {}
+                }
                 self.cursor += 1;
                 self.offset = 0;
                 continue;
