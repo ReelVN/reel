@@ -32,7 +32,7 @@ Reel lets creators build visual novels, custom UI, live shader effects, meta-VN 
 
 The v2 host boundary has one owner per layer. A live game uses the same path as the session diagnostic.
 
-1. **Platform** owns native handles, surfaces, clocks, input devices, storage and device recovery.
+1. **Platform** owns native handles, surfaces, clocks, input devices, storage and device recovery. On Windows, a fatal release-player error is reported to stderr and written to `last-error.log` beside the executable when writable. The process still returns failure if the log cannot be written.
 2. **Player** routes input against the accepted view. It owns frame candidates, surface generations, mounted resources, presentation and the long-lived media service. Dropping a script scope retires its own playback and leaves transferred voices running.
 3. **Session** owns one VM, tasks, scopes, the authoritative stage, reading, animation tracks, optional chapter replay and logical playback. `Session::step` consumes time, admitted events, results or a frame receipt and reports work, stage changes, asynchronous requests and termination. Synchronous host calls return within the session. Scope cleanup owns the VM root cursor and waits only for work that still belongs to its generation.
 

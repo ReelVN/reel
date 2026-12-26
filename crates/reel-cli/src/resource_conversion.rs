@@ -11,6 +11,7 @@ use std::{
     fs::{self, File},
     io::{self, Read, Seek},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 /// Maximum conversion workspace used by automatic project commands (512 MiB).
@@ -94,7 +95,7 @@ enum Recipe {
         alpha_layout: crate::prepare_video::AlphaLayout,
     },
     Font {
-        characters: BTreeSet<u32>,
+        characters: Arc<BTreeSet<u32>>,
     },
 }
 
@@ -153,7 +154,7 @@ impl RuleInput {
                 }
             }
             Self::Font { unicode, text, .. } => Recipe::Font {
-                characters: font_characters(root, unicode, text)?,
+                characters: Arc::new(font_characters(root, unicode, text)?),
             },
             Self::Video {
                 size,
@@ -424,7 +425,7 @@ impl Resource {
         hash.update(b"Reel release recipe 3\0");
         hash.update(target.as_str().as_bytes());
         hash.update(converter_identity(recipe).as_bytes());
-        hash.update(&serde_json::to_vec(recipe).map_err(io::Error::other)?);
+        serde_json::to_writer(&mut hash, recipe).map_err(io::Error::other)?;
         if matches!(recipe, Recipe::Video { .. }) {
             hash.update(crate::prepare_video::external_tools_identity()?.as_bytes());
         }

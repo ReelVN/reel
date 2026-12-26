@@ -3208,7 +3208,6 @@ dependencies = [
  "codespan-reporting",
  "editpe",
  "globset",
- "guillotiere",
  "icns",
  "image",
  "libc",

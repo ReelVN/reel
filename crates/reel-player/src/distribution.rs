@@ -322,7 +322,11 @@ pub fn load(path: &Path, project_resources: Option<&Path>) -> io::Result<LoadedD
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
         .canonicalize()?;
-    load_from(root, path, project_resources, |path| File::open(path))
+    load_from(root, path, project_resources, |path| {
+        File::open(path).map_err(|error| {
+            io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+        })
+    })
 }
 
 pub(crate) fn load_from(

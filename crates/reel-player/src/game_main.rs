@@ -24,6 +24,17 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("game: {error}");
+            #[cfg(windows)]
+            if let Ok(executable) = std::env::current_exe() {
+                use std::fmt::Write;
+                let mut report = format!("game: {error}\n");
+                let mut cause = error.source();
+                while let Some(source) = cause {
+                    let _ = writeln!(report, "Caused by: {source}");
+                    cause = source.source();
+                }
+                let _ = std::fs::write(executable.with_file_name("last-error.log"), report);
+            }
             ExitCode::FAILURE
         }
     }
