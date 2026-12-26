@@ -221,7 +221,10 @@ impl Heap {
             return Ok(false);
         }
         let object = self.object(self.key(value)?)?;
+        // A frozen table stays shared when assigned to an observable owner.
+        // Only replacement of the owner's field can change what a reader sees.
         if object.model()
+            || object.readonly_collection()
             || !matches!(
                 object.kind,
                 ObjectKind::Dict

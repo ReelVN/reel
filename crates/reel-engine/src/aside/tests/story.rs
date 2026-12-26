@@ -122,7 +122,9 @@ fn shared_chapter_tables_reject_writes_through_aliases() {
         fn opening() { story.play("visit", {}); }
         fn visit(s) {
             game.reading().set_auto(condition: true).set_skip(false).pause(false);
-            let db = Data.db;
+            s.style = {table: Data.db};
+            let db = s.style.table;
+            if db != Data.db { throw "copied shared table"; }
             stage.replace(text("label", text_gradient: paint));
             let row = db.rows[0];
             try { row.score += 1; } catch _e {}

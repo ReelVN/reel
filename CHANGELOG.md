@@ -8,7 +8,7 @@ English · [简体中文](CHANGELOG.zh.md)
 
 - `audio.duck` can lower music and effects together for one voice. Updating a pair replaces only that pair’s gain. Chapter loads retain ducking for playbacks that continue.
 
-- Chapters can share immutable values such as text gradients from module tables. Errors for unsupported shared data name the module binding.
+- Chapters can share immutable values such as text gradients from module tables. Assigning a shared table to chapter state keeps it read-only across loads. Errors for unsupported shared data name the module binding.
 
 - Chapter replay lets local tasks finish and preserves the receiver of `Speech.revealed()`. Load errors identify the diverging event or a failing script location.
 
