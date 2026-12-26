@@ -798,9 +798,11 @@ impl Session {
             _ => return Ok(false),
         }
         if !foreground {
-            // Background voice watchers only wait on their draft transport. They
-            // never consume a foreground event or enter the chapter log.
-            return if matches!(op, Some(Kind::Playback(media::PlaybackCall::Await))) {
+            // Background tasks wait on their own draft sources, outside the log.
+            return if matches!(
+                op,
+                Some(Kind::ClockNext | Kind::Playback(media::PlaybackCall::Await))
+            ) {
                 Ok(false)
             } else {
                 Err(MISMATCH)
@@ -847,6 +849,10 @@ impl Session {
                 }
                 _ => return Err(MISMATCH),
             };
+            if let (Some(Kind::ClockNext), HostResponse::Ready(ticks)) = (op, &response) {
+                self.activities
+                    .replay_tick(self.vm.heap_mut(), arg.unwrap(), *ticks)?;
+            }
             if matches!(op, Some(Kind::Playback(media::PlaybackCall::Await))) {
                 self.media
                     .consumed(devices, self.vm.heap_mut(), arg.unwrap(), &response)?;

@@ -208,6 +208,35 @@ fn chapter_replays_keys_and_rejects_equal_sequence_score_changes() {
 }
 
 #[test]
+fn replay_restores_one_clock_and_continues_at_the_next_tick() {
+    let mut vm = prepared(r#"
+        fn opening() { story.play("visit", {}); }
+        fn visit(s) {
+            let root = stack();
+            stage.replace(root);
+            let timer = clock(interval: 0.25, owner: root);
+            let other = clock(interval: 2, owner: root);
+            spawn(|| { other.next(); }, owner: root);
+            if timer.next() != 3 || timer.ticks != 3 || timer.elapsed != 0.75 { throw "missed ticks"; }
+            narrator("save");
+            if timer.next() != 4 || timer.elapsed != 1 || other.ticks != 0 { throw "clock drift"; }
+            narrator("continued");
+        }
+    "#);
+    drive(&mut vm, false);
+    activities::advance_clock(&mut vm, 0.75, 32);
+    drive(&mut vm, false);
+    let save = vm.story_save(&None).unwrap();
+    replay(&mut vm, save).unwrap();
+    models::advance_dialogue(&mut vm);
+    let next = vm.logical_time() + 0.25;
+    activities::advance_clock(&mut vm, next, 32);
+    drive(&mut vm, false);
+    assert!(matches!(vm.reading.view().interaction,
+        Some(crate::InteractionView::Dialogue(line)) if line.text() == "continued"));
+}
+
+#[test]
 fn replay_consumes_external_success_and_failure_once() {
     let source = r#"
         fn opening(){story.play("meta",{});}

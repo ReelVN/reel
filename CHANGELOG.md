@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Loading a chapter restores the tick count and elapsed time of each recorded clock wait. Background timers no longer interrupt a load.
+
 - Source preview and local ASB playback now load `resources/tl` tables, including target overlays. JSONL `null` translations display an intentional blank. Empty strings still fall back. Native hosts select resources in `project_options` or `LoadedDistribution::into_file_story` and read the resulting `FileStory.options`.
 
 - `game.configure(text_speed: ...)` now works during chapter setup and replay. Failed loads preserve the current reading speed.

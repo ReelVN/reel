@@ -267,6 +267,52 @@ impl Activities {
         }
     }
 
+    /// Rebase only the clock whose foreground wait just replayed. Its next
+    /// live deadline is one interval after the restored reading boundary.
+    pub(in crate::aside) fn replay_tick(
+        &mut self,
+        heap: &mut Heap,
+        clock: Value,
+        count: Value,
+    ) -> Result<(), AdapterError> {
+        tagged(heap, clock, ACTIVITY)?;
+        let ticks = heap
+            .as_int(count)
+            .ok_or(AdapterError::Input("invalid clock tick"))?;
+        let part = self
+            .live
+            .get_mut(&serial(heap, clock)?)
+            .filter(|run| run.activity.same_bits(clock))
+            .map(|run| &mut run.parts[0])
+            .ok_or(AdapterError::Input("expected a running clock"))?;
+        let key = part
+            .event
+            .filter(|event| event.timing == Timing::Clock)
+            .ok_or(AdapterError::Input("expected a running clock"))?;
+        let elapsed = ticks as f64 * part.duration;
+        if ticks <= clock_ticks(heap, clock)? || !elapsed.is_finite() {
+            return Err(AdapterError::Input("invalid clock tick"));
+        }
+        part.started = Some(self.time - elapsed);
+        self.waits_dirty = true;
+        self.publish_tick(heap, key, ticks)
+    }
+
+    fn publish_tick(
+        &mut self,
+        heap: &mut Heap,
+        key: EventKey,
+        ticks: i64,
+    ) -> Result<(), AdapterError> {
+        let run = &self.live[&key.serial];
+        let elapsed = ticks as f64 * run.parts[key.index].duration;
+        let value = heap.int(ticks)?;
+        observable::publish(heap, run.activity, CLOCK_TICKS, value)?;
+        observable::publish(heap, run.activity, CLOCK_ELAPSED, Value::float(elapsed))?;
+        self.remove_event(key);
+        self.schedule(heap, key.serial, key.index)
+    }
+
     fn leaf_done(
         &mut self,
         heap: &mut Heap,
@@ -284,16 +330,7 @@ impl Activities {
             if ticks >= i64::MAX as f64 {
                 return Err(AdapterError::Input("clock tick count overflow"));
             }
-            let value = heap.int(ticks as i64)?;
-            observable::publish(heap, activity, CLOCK_TICKS, value)?;
-            observable::publish(
-                heap,
-                activity,
-                CLOCK_ELAPSED,
-                Value::float(ticks * part.duration),
-            )?;
-            self.remove_event(key.unwrap());
-            return self.schedule(heap, serial, index);
+            return self.publish_tick(heap, key.unwrap(), ticks as i64);
         }
         let failed = if let Some(motion) = &mut part.motion {
             let failed = motion

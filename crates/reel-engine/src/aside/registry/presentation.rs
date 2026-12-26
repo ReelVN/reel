@@ -460,7 +460,8 @@ pub(super) fn register_timing(contracts: &mut Vec<Binding>) {
         /// return its total integer ticks. Ordinary calls suspend the current task;
         /// no separate awaitable or condition is allocated per tick. Each consumer
         /// waits independently. Missed intervals are combined in the returned count.
-        /// Pause retains the wait; stopping or retiring the clock cancels it.
+        /// Pause retains the wait. Stopping or retiring the clock cancels it.
+        /// Chapter replay restores ticks and elapsed time at each recorded wait.
         Kind::ClockNext,
         Recorded,
         stage_wait("reel::clock::next", vec![required("clock")])

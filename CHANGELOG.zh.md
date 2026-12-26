@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- 读档时，已记录的时钟等待会同步恢复刻数和已用时间。后台计时不再中断读档。
+
 - 源码预览与本地 ASB 播放会读取 `resources/tl` 和目标平台对应的译表。JSONL 译文用 `null` 表示刻意留白，空字符串仍会回退。原生宿主在 `project_options` 或 `LoadedDistribution::into_file_story` 选定资源后读取 `FileStory.options`。
 
 - 章节建场和重放时可以单独调用 `game.configure(text_speed: ...)` 调整文字速度。读档失败会保留当前速度。
