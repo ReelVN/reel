@@ -50,7 +50,7 @@ impl Session {
         use Kind::*;
         match kind {
             // These handlers determine admission from their own continuation.
-            StoryPlay | StoryRecord | StorySite | AllowSave | AllowRollback => {
+            StoryPlay | StoryConfigure | StoryRecord | StorySite | AllowSave | AllowRollback => {
                 return self.dispatch_story(ticket, kind);
             }
             Pages(command) => return self.dispatch_pages(ticket, command, budget),

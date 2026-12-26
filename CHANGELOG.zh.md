@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- 新增 `story.configure(game_id, story_ver, context, resume)` 统一配置默认剧情标识、录制外实时上下文构造器以及读档接力入口，使 `await saves.load(slot)` 在标题页与章节内跨章节保持完全一致的写法；剧情存档与 `persistent` 现原生支持纯数据 `class` 实例（含响应式恢复），章节内允许读取模块不可变标量常量与纯类。
+
 - Rust 宿主直接调用 `Game::sync` 时，虚拟列表布局引发的脚本任务会及时唤醒，待构建的行可在当前帧完成。
 
 - 两个渲染后端按尺寸和格式复用离屏目标。GXM 使用线性布局和 sRGB 输出，移除实验性分块布局和旧输出开关。`reel-dev perf prepare` 删除 `--cache` 和 `--source-atlas`。固定帧报告保留完成耗时、串行绘制计时和内存记录，移除逐目标跟踪。

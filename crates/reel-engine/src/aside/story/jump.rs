@@ -80,25 +80,72 @@ impl Session {
         self.story.jump.as_ref().is_some_and(|j| j.ready)
     }
 
+    /// Whether a live context setup task is running during an in-progress jump.
+    pub fn jump_needs_storage(&self) -> bool {
+        self.jumping()
+            && self
+                .story
+                .active
+                .as_ref()
+                .is_some_and(|c| c.setup_task.is_some())
+    }
+
     /// Park the current foreground and start replay in the same VM. Version
     /// checks precede allocation, and live tasks retain their original waits.
     pub fn begin_jump(&mut self, devices: &mut MediaOutput, mut save: StorySave) -> Result<()> {
         self.live()?;
-        let old = self.story.active.as_ref().ok_or(MISMATCH)?;
-        if self.jumping()
-            || old.recording.is_some()
-            || old.play.game_id != save.game_id
-            || old.play.story_ver != save.story_ver
-            || old.play.chapter_id != save.chapter_id
-            || save.format_ver != 2
-        {
+        if self.jumping() || save.format_ver != 2 {
             return Err(MISMATCH);
         }
+        let play = if let Some(old) = self.story.active.as_ref() {
+            if old.setup_task.is_some()
+                || old.recording.is_some()
+                || old.play.game_id != save.game_id
+                || old.play.story_ver != save.story_ver
+            {
+                return Err(MISMATCH);
+            }
+            let module = self.vm.program().package().functions[old.play.function.index()].module;
+            let function = chapter_function(
+                &self.vm,
+                module,
+                &save.chapter_id,
+                old.play.context.is_some(),
+            )?;
+            Play {
+                function,
+                chapter_id: save.chapter_id.clone(),
+                ..old.play.clone()
+            }
+        } else if let Some(cfg) = self.story.config.as_ref() {
+            let Some(resume_fn) = cfg.resume else {
+                return Err(MISMATCH);
+            };
+            if cfg.game_id != save.game_id || cfg.story_ver != save.story_ver {
+                return Err(MISMATCH);
+            }
+            let function = chapter_function(
+                &self.vm,
+                cfg.module,
+                &save.chapter_id,
+                cfg.context.is_some(),
+            )?;
+            Play {
+                parent: Parent::Resume(resume_fn),
+                function,
+                context: cfg.context,
+                game_id: cfg.game_id.clone(),
+                chapter_id: save.chapter_id.clone(),
+                story_ver: cfg.story_ver,
+            }
+        } else {
+            return Err(MISMATCH);
+        };
         let stage = self.stage.fresh(self.vm.heap())?;
         let owner = self.reading.create_owner()?;
         let root_owner = RootOwner(owner.owner_id().0);
         let (mut chapter, task) =
-            match self.start_chapter(old.play.clone(), save.entry_state.clone(), root_owner) {
+            match self.start_chapter(play, save.entry_state.clone(), root_owner) {
                 Ok(pair) => pair,
                 Err(error) => {
                     self.reading.revoke_owner(owner)?;
@@ -212,9 +259,11 @@ impl Session {
                     break;
                 }
                 SessionStep::Vm(RunOutcome::Waiting(_))
-                    if at_target || self.completion_pending() =>
+                    if at_target || self.completion_pending() || self.jump_needs_storage() =>
                 {
-                    ()
+                    if self.jump_needs_storage() {
+                        break;
+                    }
                 }
                 _ => return Err(MISMATCH),
             }
@@ -237,7 +286,7 @@ impl Session {
             return Err(MISMATCH);
         }
         if let Some(data) = event.map(|e| &e.edits).unwrap_or(&save.pending_edits) {
-            data.apply(self.vm.heap_mut(), self.root_owner, &c.original, c.state)?;
+            data.apply(&mut self.vm, self.root_owner, &c.original, c.state)?;
         }
         if let Some(event) = event {
             self.media.pass_input(devices, &save.positions);
@@ -329,7 +378,9 @@ impl Session {
     pub(in crate::aside) fn close_chapter(&mut self, devices: &mut MediaOutput) -> Result<()> {
         self.abort_jump(devices)?;
         if let Some(chapter) = self.story.active.take() {
-            scheduler::retire_task(&mut self.vm, chapter.play.parent)?;
+            if let Parent::Caller { task, .. } = chapter.play.parent {
+                scheduler::retire_task(&mut self.vm, task)?;
+            }
             self.release_chapter(chapter)?;
         }
         Ok(())

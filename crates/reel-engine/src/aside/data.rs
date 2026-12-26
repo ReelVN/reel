@@ -1,8 +1,8 @@
 //! Code-independent values for system records. No VM handles cross the IO lane.
 use super::{AdapterError, budget::MAX_TRANSFER_BYTES};
 use aside_vm::{
-    Heap, RootHandle, HeapReservation, InstanceField, ObjectKind, RootKind, RootOwner, RootToken,
-    Value, ValueTag, bytecode::SymbolId,
+    Heap, HeapReservation, InstanceField, ObjectKind, RootHandle, RootKind, RootOwner, RootToken,
+    Value, ValueTag, bytecode::SymbolId, executor::Vm,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::Arc};
@@ -22,6 +22,10 @@ enum Object {
     Array(Vec<Atom>),
     Tuple(Vec<Atom>),
     Dict(Vec<(Atom, Atom)>),
+    Instance {
+        class: String,
+        fields: Vec<(Atom, Atom)>,
+    },
 }
 impl Object {
     fn bytes(&self) -> usize {
@@ -29,6 +33,9 @@ impl Object {
             Self::String(v) | Self::Bytes(v) => v.capacity(),
             Self::Array(v) | Self::Tuple(v) => v.capacity() * size_of::<Atom>(),
             Self::Dict(v) => v.capacity() * size_of::<(Atom, Atom)>(),
+            Self::Instance { class, fields } => {
+                class.capacity() + fields.capacity() * size_of::<(Atom, Atom)>()
+            }
         }
     }
     fn len(&self) -> usize {
@@ -36,6 +43,7 @@ impl Object {
             Self::String(v) | Self::Bytes(v) => v.len(),
             Self::Array(v) | Self::Tuple(v) => v.len(),
             Self::Dict(v) => v.len(),
+            Self::Instance { fields, .. } => fields.len(),
         }
     }
 }
@@ -82,20 +90,21 @@ impl DataDocument {
 
     pub(super) fn restore(
         self: &Arc<Self>,
-        heap: &mut Heap,
+        vm: &mut Vm,
         owner: RootOwner,
     ) -> Result<Value, AdapterError> {
-        self.materialize(heap, owner, false, HashMap::new())
+        self.materialize(vm, owner, false, HashMap::new())
     }
     pub(super) fn materialize(
         self: &Arc<Self>,
-        heap: &mut Heap,
+        vm: &mut Vm,
         owner: RootOwner,
         observe: bool,
         existing: HashMap<u32, Value>,
     ) -> Result<Value, AdapterError> {
-        let mut restore = Restore::new(heap, owner, self.clone())?;
+        let mut restore = Restore::new(vm, owner, self.clone(), true)?;
         restore.existing = existing;
+        let heap = vm.heap_mut();
         let value = (|| loop {
             match restore.step(heap, u32::MAX, MAX_TRANSFER_BYTES) {
                 Ok(None) => continue,
@@ -105,18 +114,30 @@ impl DataDocument {
                         for (i, object) in self.objects.iter().enumerate() {
                             if matches!(
                                 object,
-                                Object::Array(_) | Object::Dict(_) | Object::Tuple(_)
+                                Object::Array(_)
+                                    | Object::Dict(_)
+                                    | Object::Tuple(_)
+                                    | Object::Instance { .. }
                             ) {
                                 heap.observe_model_object(heap.sequence_get(values, i as u32)?)?;
                             }
                         }
                     }
                     for (&id, &target) in &restore.existing {
-                        if !matches!(self.objects[id as usize], Object::Tuple(_)) {
-                            heap.commit_collection(
-                                target,
-                                heap.sequence_get(heap.root_value(restore.root)?, id)?,
-                            )?;
+                        let source = heap.sequence_get(heap.root_value(restore.root)?, id)?;
+                        match &self.objects[id as usize] {
+                            Object::Tuple(_) => {}
+                            Object::Instance { .. } => {
+                                let count = heap.instance_field_count(target)?;
+                                for index in 0..count {
+                                    let next = heap.instance_field_value(source, index)?;
+                                    let current = heap.instance_field_value(target, index)?;
+                                    if !current.same_bits(next) {
+                                        heap.instance_field_write(target, index, next)?;
+                                    }
+                                }
+                            }
+                            _ => heap.commit_collection(target, source)?,
                         }
                     }
                     break Ok(value);
@@ -179,7 +200,7 @@ impl DataDocument {
                         check(value)?;
                     }
                 }
-                Object::Dict(entries) => {
+                Object::Dict(entries) | Object::Instance { fields: entries, .. } => {
                     for &(key, value) in entries {
                         check(key)?;
                         check(value)?;
@@ -216,7 +237,10 @@ impl Edit {
             .filter_map(|(handle, index)| {
                 if matches!(
                     data.objects[index as usize],
-                    Object::Array(_) | Object::Tuple(_) | Object::Dict(_)
+                    Object::Array(_)
+                        | Object::Tuple(_)
+                        | Object::Dict(_)
+                        | Object::Instance { .. }
                 ) {
                     Some((index, *original.get(&handle)?))
                 } else {
@@ -232,7 +256,7 @@ impl Edit {
     }
     pub fn apply(
         &self,
-        heap: &mut Heap,
+        vm: &mut Vm,
         owner: RootOwner,
         original: &ObjectIds,
         root: RootToken,
@@ -243,20 +267,21 @@ impl Edit {
             let Some(&handle) = before.get(&old) else {
                 return Err(AdapterError::Input("missing data reference"));
             };
-            let value = heap.import_handle(handle)?;
-            let kind = heap.info(value)?.kind;
+            let value = vm.heap().import_handle(handle)?;
+            let kind = vm.heap().info(value)?.kind;
             if !matches!(
                 (self.data.objects.get(next as usize), kind),
                 (Some(Object::Array(_)), ObjectKind::Array)
                     | (Some(Object::Tuple(_)), ObjectKind::Tuple)
                     | (Some(Object::Dict(_)), ObjectKind::Dict)
+                    | (Some(Object::Instance { .. }), ObjectKind::Instance)
             ) {
                 return Err(AdapterError::Input("incompatible data reference"));
             }
             existing.insert(next, value);
         }
-        let value = self.data.materialize(heap, owner, true, existing)?;
-        if !value.same_bits(heap.root_value(root)?) {
+        let value = self.data.materialize(vm, owner, true, existing)?;
+        if !value.same_bits(vm.heap().root_value(root)?) {
             return Err(AdapterError::Input("incompatible edit root"));
         }
         Ok(())
@@ -326,14 +351,21 @@ impl Capture {
                         ));
                     }
                 };
+                let class_name = if info.kind == ObjectKind::Instance {
+                    heap.instance_class_name(value)?
+                } else {
+                    None
+                };
+                let extra_bytes = class_name.as_ref().map_or(0, String::capacity);
                 // Include growing descriptor vectors, hash buckets and their old allocations.
                 let overhead = 4
                     * (size_of::<Object>()
                         + size_of::<Source>()
                         + size_of::<(RootHandle, u32)>()
                         + 16);
-                self.charge
-                    .resize(self.charge.bytes() + (overhead + len * unit) as u64)?;
+                self.charge.resize(
+                    self.charge.bytes() + (overhead + len * unit + extra_bytes) as u64,
+                )?;
                 fn buffer<T>(len: usize) -> Result<Vec<T>, AdapterError> {
                     let mut v = Vec::new();
                     v.try_reserve_exact(len)
@@ -345,7 +377,14 @@ impl Capture {
                     ObjectKind::Bytes => Object::Bytes(buffer(len)?),
                     ObjectKind::Array => Object::Array(buffer(len)?),
                     ObjectKind::Tuple => Object::Tuple(buffer(len)?),
-                    ObjectKind::Dict | ObjectKind::Instance => Object::Dict(buffer(len)?),
+                    ObjectKind::Dict => Object::Dict(buffer(len)?),
+                    ObjectKind::Instance => match class_name {
+                        Some(class) => Object::Instance {
+                            class,
+                            fields: buffer(len)?,
+                        },
+                        None => Object::Dict(buffer(len)?),
+                    },
                     _ => unreachable!(),
                 };
                 let id = u32::try_from(self.document.objects.len())
@@ -456,7 +495,7 @@ impl Capture {
                         bytes.extend_from_slice(&part[..part.len().min(end - bytes.len())]);
                     }
                 }
-                Object::Dict(_) => {
+                Object::Dict(_) | Object::Instance { .. } => {
                     let (key, value) = if info.kind == ObjectKind::Instance {
                         let field = heap.instance_field(value, offset as u32)?;
                         let (key, complete) = self.field_name(&field, chunk)?;
@@ -469,10 +508,12 @@ impl Capture {
                         (self.atom(heap, key)?, value)
                     };
                     let value = self.atom(heap, value)?;
-                    let Object::Dict(entries) = &mut self.document.objects[object] else {
-                        unreachable!()
-                    };
-                    entries.push((key, value));
+                    match &mut self.document.objects[object] {
+                        Object::Dict(entries) | Object::Instance { fields: entries, .. } => {
+                            entries.push((key, value));
+                        }
+                        _ => unreachable!(),
+                    }
                 }
                 Object::Array(_) | Object::Tuple(_) => {
                     let value = self.atom(heap, heap.sequence_get(value, offset as u32)?)?;
@@ -501,31 +542,56 @@ impl Capture {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RestorePhase {
+    Populate,
+    Seal,
+    Validate,
+}
+
 pub(super) struct Restore {
     document: Arc<DataDocument>,
+    classes: Vec<Option<Value>>,
     existing: HashMap<u32, Value>,
     root: RootToken,
     cursor: usize,
     offset: usize,
-    sealing: bool,
+    phase: RestorePhase,
     _charge: HeapReservation,
 }
 impl Restore {
     pub fn new(
-        heap: &mut Heap,
+        vm: &mut Vm,
         owner: RootOwner,
         document: Arc<DataDocument>,
+        preserve_classes: bool,
     ) -> Result<Self, AdapterError> {
+        let mut classes = Vec::new();
+        classes
+            .try_reserve_exact(document.objects.len())
+            .map_err(|_| AdapterError::Allocation)?;
+        for object in &document.objects {
+            let class = match object {
+                Object::Instance { class, .. } if preserve_classes => Some(
+                    vm.class_by_name(class)
+                        .ok_or(AdapterError::Input("unknown saved data class"))?,
+                ),
+                _ => None,
+            };
+            classes.push(class);
+        }
+        let heap = vm.heap_mut();
         let charge = heap.budget_usage().reserve(document.retained_bytes())?;
         let values = heap.alloc_array(&[])?;
         let root = heap.add_root(owner, RootKind::Host, values)?;
         Ok(Self {
             document,
+            classes,
             root,
             existing: HashMap::new(),
             cursor: 0,
             offset: 0,
-            sealing: false,
+            phase: RestorePhase::Populate,
             _charge: charge,
         })
     }
@@ -558,26 +624,46 @@ impl Restore {
                     Object::String(_) | Object::Bytes(_) => heap.alloc_byte_buffer(&[])?,
                     Object::Array(_) | Object::Tuple(_) => heap.alloc_array(&[])?,
                     Object::Dict(_) => heap.alloc_dict()?,
+                    Object::Instance { .. } => match self.classes[len] {
+                        Some(class) => heap.alloc_ready_instance(class)?,
+                        None => heap.alloc_dict()?,
+                    },
                 };
                 heap.array_push(values, value)?;
                 continue;
             }
             if self.cursor == len {
-                if self.sealing {
-                    return self.value(heap, values, self.document.root).map(Some);
+                match self.phase {
+                    RestorePhase::Populate => {
+                        self.phase = RestorePhase::Seal;
+                        self.cursor = 0;
+                        continue;
+                    }
+                    RestorePhase::Seal => {
+                        self.phase = RestorePhase::Validate;
+                        self.cursor = 0;
+                        continue;
+                    }
+                    RestorePhase::Validate => {
+                        return self.value(heap, values, self.document.root).map(Some);
+                    }
                 }
-                self.sealing = true;
-                self.cursor = 0;
-                continue;
             }
             let value = heap.sequence_get(values, self.cursor as u32)?;
             let object = &self.document.objects[self.cursor];
-            if self.sealing {
+            if self.phase == RestorePhase::Seal {
                 match object {
                     Object::String(_) => heap.seal_string(value)?,
                     Object::Bytes(_) => heap.seal_bytes(value)?,
                     Object::Tuple(_) => heap.seal_tuple(value)?,
                     _ => {}
+                }
+                self.cursor += 1;
+                continue;
+            }
+            if self.phase == RestorePhase::Validate {
+                if self.classes[self.cursor].is_some() {
+                    heap.validate_instance_fields(value)?;
                 }
                 self.cursor += 1;
                 continue;
@@ -603,6 +689,28 @@ impl Restore {
                     let key = self.value(heap, values, key)?;
                     let item = self.value(heap, values, entry)?;
                     heap.dict_store(value, self.offset as u32, key, item)?;
+                    self.offset += 1;
+                }
+                Object::Instance { fields, .. } => {
+                    let (key, entry) = fields[self.offset];
+                    if let Some(class) = self.classes[self.cursor] {
+                        let Atom::Object(key_id) = key else {
+                            return Err(AdapterError::Input("invalid class field name"));
+                        };
+                        let Object::String(bytes) = &self.document.objects[key_id as usize] else {
+                            return Err(AdapterError::Input("invalid class field name"));
+                        };
+                        let name = std::str::from_utf8(bytes)
+                            .map_err(|_| AdapterError::Input("invalid class field name"))?;
+                        if let Some(index) = heap.class_field_index(class, name)? {
+                            let item = self.value(heap, values, entry)?;
+                            heap.init_instance_field(value, index, item)?;
+                        }
+                    } else {
+                        let key = self.value(heap, values, key)?;
+                        let item = self.value(heap, values, entry)?;
+                        heap.dict_store(value, self.offset as u32, key, item)?;
+                    }
                     self.offset += 1;
                 }
             }

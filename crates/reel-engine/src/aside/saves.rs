@@ -199,7 +199,7 @@ impl Saves {
 
     fn accept(
         &mut self,
-        heap: &mut Heap,
+        vm: &mut Vm,
         owner: RootOwner,
         results: &mut results::Results,
         serial: u64,
@@ -215,8 +215,8 @@ impl Saves {
         let result = if let SaveResult::Data(Some(data)) = result {
             let prepared = self
                 .restores
-                .reserve_one(heap)
-                .and_then(|()| data::Restore::new(heap, owner, data));
+                .reserve_one(vm.heap())
+                .and_then(|()| data::Restore::new(vm, owner, data, false));
             match prepared {
                 Ok(graph) => {
                     let reply = self.pending.remove(index).unwrap().reply;
@@ -229,7 +229,7 @@ impl Saves {
         } else {
             result
         };
-        self.pending[index].reply.complete(heap, result)?;
+        self.pending[index].reply.complete(vm.heap_mut(), result)?;
         self.pending.remove(index);
         self.pending.release_if_empty();
         results.changed();
@@ -608,7 +608,7 @@ impl Session {
             return Ok(false);
         }
         self.requests.saves.accept(
-            self.vm.heap_mut(),
+            &mut self.vm,
             self.root_owner,
             &mut self.results,
             id.serial,

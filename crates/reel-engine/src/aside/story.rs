@@ -129,10 +129,16 @@ impl StorySave {
 }
 
 #[derive(Clone)]
+enum Parent {
+    Caller { task: TaskId, wait: WaitId },
+    Resume(FunctionId),
+}
+
+#[derive(Clone)]
 struct Play {
-    parent: TaskId,
-    wait: WaitId,
+    parent: Parent,
     function: FunctionId,
+    context: Option<FunctionId>,
     game_id: String,
     chapter_id: String,
     story_ver: i64,
@@ -141,6 +147,7 @@ struct Chapter {
     play: Play,
     entry: Data,
     state: RootToken,
+    setup_task: Option<TaskId>,
     original: data::ObjectIds,
     events: Vec<StoryEvent>,
     cursor: usize,
@@ -157,8 +164,18 @@ struct Chapter {
     chapter_start: u64,
 }
 
+#[derive(Clone)]
+struct StoryConfig {
+    module: bc::ModuleId,
+    game_id: String,
+    story_ver: i64,
+    context: Option<FunctionId>,
+    resume: Option<FunctionId>,
+}
+
 #[derive(Default)]
 pub(super) struct StoryRunner {
+    config: Option<StoryConfig>,
     active: Option<Chapter>,
     jump: Option<Box<Jump>>,
     track_history: bool,
@@ -172,7 +189,10 @@ impl StoryRunner {
         self.jump.is_some()
     }
     pub(super) fn replaying_past(&self) -> bool {
-        matches!(&self.active,Some(c) if self.jump.is_some()&&c.cursor<c.events.len())
+        matches!(
+            &self.active,
+            Some(c) if self.jump.is_some() && c.setup_task.is_none() && c.cursor < c.events.len()
+        )
     }
 
     pub(super) fn record_completion(
@@ -216,7 +236,8 @@ impl StoryRunner {
     pub(super) fn can_save(&self) -> bool {
         self.jump.is_none()
             && self.active.as_ref().is_some_and(|c| {
-                c.allow_save
+                c.setup_task.is_none()
+                    && c.allow_save
                     && c.pending.is_some()
                     && c.recording.is_none()
                     && c.operations.is_empty()
@@ -226,7 +247,10 @@ impl StoryRunner {
     pub(super) fn can_jump(&self, group: u64) -> bool {
         self.jump.is_none()
             && self.active.as_ref().is_some_and(|c| {
-                c.allow_rollback && c.recording.is_none() && c.history.iter().any(|p| p.0 == group)
+                c.setup_task.is_none()
+                    && c.allow_rollback
+                    && c.recording.is_none()
+                    && c.history.iter().any(|p| p.0 == group)
             })
     }
 
@@ -444,10 +468,11 @@ impl Session {
         entry: Data,
         owner: RootOwner,
     ) -> Result<(Chapter, TaskId)> {
-        let value = entry.materialize(self.vm.heap_mut(), owner, true, HashMap::new())?;
+        let value = entry.materialize(&mut self.vm, owner, true, HashMap::new())?;
         let state = self.vm.heap_mut().add_root(owner, RootKind::Host, value)?;
+        let target_fn = play.context.unwrap_or(play.function);
         let task = match self.vm.start(
-            play.function,
+            target_fn,
             &[value],
             RootOwner(self.owner.owner_id().0),
             Context::Ordinary,
@@ -458,10 +483,12 @@ impl Session {
                 return Err(err.into());
             }
         };
+        let setup_task = play.context.map(|_| task);
         let chapter = Chapter {
             play,
             entry,
             state,
+            setup_task,
             original: HashMap::new(),
             events: vec![],
             cursor: 0,
@@ -491,33 +518,88 @@ impl Session {
         }
         let args = self.vm.host_arguments(ticket)?;
         match kind {
+            Kind::StoryConfigure => {
+                if self.story.active.is_some() {
+                    return Err(AdapterError::Input(
+                        "story.configure must be called outside an active chapter",
+                    ));
+                }
+                let module = self.vm.program().package().functions
+                    [ticket.location.code.function.index()]
+                .module;
+                let game_id = if args[0].same_bits(Value::NULL) {
+                    let p = self.vm.program().package();
+                    p.symbols[p.modules[module.index()].path.index()].clone()
+                } else {
+                    text::read_string(self.vm.heap(), args[0])?
+                };
+                let story_ver = self
+                    .vm
+                    .heap()
+                    .as_int(args[1])
+                    .ok_or(AdapterError::Input("expected an integer story version"))?;
+                let context = if args[2].same_bits(Value::NULL) {
+                    None
+                } else {
+                    let f = self.vm.unbound_function(args[2])?;
+                    validate_unary_handler(self.vm.program(), f, "story context builder")?;
+                    Some(f)
+                };
+                let resume = if args[3].same_bits(Value::NULL) {
+                    None
+                } else {
+                    let f = self.vm.unbound_function(args[3])?;
+                    validate_unary_handler(self.vm.program(), f, "story resume handler")?;
+                    Some(f)
+                };
+                self.story.config = Some(StoryConfig {
+                    module,
+                    game_id,
+                    story_ver,
+                    context,
+                    resume,
+                });
+                self.respond_ready(ticket, Value::NULL)?;
+            }
             Kind::StoryPlay => {
                 Self::check_wait_context(ticket)?;
                 if self.story.active.is_some() {
                     return Err(AdapterError::Input("a chapter is already active"));
                 }
                 let chapter_id = text::read_string(self.vm.heap(), args[0])?;
-                let story_ver = self
-                    .vm
-                    .heap()
-                    .as_int(args[2])
-                    .ok_or(AdapterError::Input("expected an integer story version"))?;
+                let story_ver = if args[2].same_bits(Value::NULL) {
+                    self.story.config.as_ref().map_or(1, |c| c.story_ver)
+                } else {
+                    self.vm
+                        .heap()
+                        .as_int(args[2])
+                        .ok_or(AdapterError::Input("expected an integer story version"))?
+                };
                 let module = self.vm.program().package().functions
                     [ticket.location.code.function.index()]
                 .module;
                 let game_id = if args[3].same_bits(Value::NULL) {
-                    let p = self.vm.program().package();
-                    p.symbols[p.modules[module.index()].path.index()].clone()
+                    if let Some(cfg) = &self.story.config {
+                        cfg.game_id.clone()
+                    } else {
+                        let p = self.vm.program().package();
+                        p.symbols[p.modules[module.index()].path.index()].clone()
+                    }
                 } else {
                     text::read_string(self.vm.heap(), args[3])?
                 };
-                let function = chapter_function(self.vm.program(), module, &chapter_id)?;
+                let context = self.story.config.as_ref().and_then(|c| c.context);
+                let function =
+                    chapter_function(&self.vm, module, &chapter_id, context.is_some())?;
                 let entry = DataDocument::capture(self.vm.heap(), args[1])?;
                 let wait = ticket.wait_id();
                 let play = Play {
-                    parent: ticket.task,
-                    wait,
+                    parent: Parent::Caller {
+                        task: ticket.task,
+                        wait,
+                    },
                     function,
+                    context,
                     game_id,
                     story_ver,
                     chapter_id,
@@ -541,9 +623,9 @@ impl Session {
             }
             _ => {
                 let c = self.story.active.as_mut().ok_or(MISMATCH)?;
-                if c.recording.is_some() {
+                if c.recording.is_some() || c.setup_task.is_some() {
                     return Err(AdapterError::Input(
-                        "chapter directives are unavailable inside story.record",
+                        "chapter directives are unavailable inside story.record or context setup",
                     ));
                 }
                 match kind {
@@ -561,23 +643,86 @@ impl Session {
     }
 
     pub(super) fn return_chapter(&mut self, delivery: DeliveryId) -> Result<bool> {
-        let Some(chapter) = self.story.active.take() else {
+        let Some(mut chapter) = self.story.active.take() else {
             return Ok(false);
         };
+        if chapter.setup_task == Some(delivery.task()) {
+            if let Some(fault) = self.vm.delivery_fault(delivery)? {
+                if self.story.jump.is_some() {
+                    self.story.active = Some(chapter);
+                    return Err(MISMATCH);
+                }
+                return match chapter.play.parent {
+                    Parent::Caller { task, wait } => {
+                        self.vm
+                            .complete(wait, VmCompletion::ForwardFault(fault.id))?;
+                        self.vm.discard_delivery(delivery)?;
+                        self.scheduler.set_main(Some(task));
+                        self.release_chapter(chapter)?;
+                        Ok(true)
+                    }
+                    Parent::Resume(_) => {
+                        self.release_chapter(chapter)?;
+                        Ok(false)
+                    }
+                };
+            }
+            let ctx = self.vm.delivery_value(delivery)?;
+            let state = self.vm.heap().root_value(chapter.state)?;
+            let task = match self.vm.start(
+                chapter.play.function,
+                &[state, ctx],
+                RootOwner(self.owner.owner_id().0),
+                Context::Ordinary,
+            ) {
+                Ok(task) => task,
+                Err(error) => {
+                    self.story.active = Some(chapter);
+                    return Err(error.into());
+                }
+            };
+            self.vm.discard_delivery(delivery)?;
+            chapter.setup_task = None;
+            self.scheduler.set_main(Some(task));
+            self.story.active = Some(chapter);
+            return Ok(true);
+        }
         if self.story.jump.is_some() {
             self.story.active = Some(chapter);
             return Err(MISMATCH);
         }
-        let result = if let Some(fault) = self.vm.delivery_fault(delivery)? {
-            VmCompletion::ForwardFault(fault.id)
-        } else {
-            VmCompletion::Ready(self.vm.delivery_value(delivery)?)
-        };
-        self.vm.complete(chapter.play.wait, result)?;
-        self.vm.discard_delivery(delivery)?;
-        self.scheduler.set_main(Some(chapter.play.parent));
-        self.release_chapter(chapter)?;
-        Ok(true)
+        let fault = self.vm.delivery_fault(delivery)?;
+        match chapter.play.parent {
+            Parent::Caller { task, wait } => {
+                let result = if let Some(fault) = fault {
+                    VmCompletion::ForwardFault(fault.id)
+                } else {
+                    VmCompletion::Ready(self.vm.delivery_value(delivery)?)
+                };
+                self.vm.complete(wait, result)?;
+                self.vm.discard_delivery(delivery)?;
+                self.scheduler.set_main(Some(task));
+                self.release_chapter(chapter)?;
+                Ok(true)
+            }
+            Parent::Resume(resume_fn) => {
+                if fault.is_some() {
+                    self.release_chapter(chapter)?;
+                    return Ok(false);
+                }
+                let value = self.vm.delivery_value(delivery)?;
+                let task = self.vm.start(
+                    resume_fn,
+                    &[value],
+                    RootOwner(self.owner.owner_id().0),
+                    Context::Ordinary,
+                )?;
+                self.vm.discard_delivery(delivery)?;
+                self.scheduler.set_main(Some(task));
+                self.release_chapter(chapter)?;
+                Ok(true)
+            }
+        }
     }
 
     fn release_chapter(&mut self, chapter: Chapter) -> Result<()> {
@@ -597,6 +742,9 @@ impl Session {
         let Some(c) = &mut self.story.active else {
             return Ok(false);
         };
+        if c.setup_task.is_some() {
+            return Ok(false);
+        }
         let is_seeking = self.story.jump.is_some();
         let symbol = binding.contract.symbol.as_str();
         let args = self.vm.host_arguments(ticket)?;
@@ -659,21 +807,21 @@ impl Session {
             let owner = self.root_owner;
             let response = match &event.outcome_or_err {
                 Outcome::Returned(data) => {
-                    HostResponse::Ready(data.restore(self.vm.heap_mut(), owner)?)
+                    HostResponse::Ready(data.restore(&mut self.vm, owner)?)
                 }
                 Outcome::Random(seed) => HostResponse::Ready(aside_std::allocate_random_resource(
                     self.vm.heap_mut(),
                     *seed,
                 )?),
                 Outcome::Error(kind, data) => HostResponse::Error(NewFault {
-                    value: data.restore(self.vm.heap_mut(), owner)?,
+                    value: data.restore(&mut self.vm, owner)?,
                     code: aside_vm::FaultCode::core(*kind),
                     cause: None,
                 }),
                 Outcome::Operation(result) => {
                     let value = match result {
-                        Ok(data) => Ok(data.restore(self.vm.heap_mut(), owner)?),
-                        Err(data) => Err(data.restore(self.vm.heap_mut(), owner)?),
+                        Ok(data) => Ok(data.restore(&mut self.vm, owner)?),
+                        Err(data) => Err(data.restore(&mut self.vm, owner)?),
                     };
                     HostResponse::Ready(self.completed_operation(value)?)
                 }
@@ -706,6 +854,9 @@ impl Session {
         let Some(c) = &mut self.story.active else {
             return Ok(());
         };
+        if c.setup_task.is_some() {
+            return Ok(());
+        }
         if matches!(
             response,
             HostResponse::CallScript { .. } | HostResponse::Continue(_) | HostResponse::Pending(_)
@@ -761,7 +912,7 @@ impl Session {
         let Some(c) = &mut self.story.active else {
             return Ok(());
         };
-        if c.recording.is_some() {
+        if c.recording.is_some() || c.setup_task.is_some() {
             return Ok(());
         }
         let key = match input {
@@ -786,13 +937,61 @@ impl Session {
     }
 }
 
-/// Evaluate the reachable bytecode declarations before executing a chapter.
-/// The state argument is detached. Only function globals may cross that boundary.
-fn chapter_function(
+fn validate_unary_handler(
     program: &VerifiedProgram,
+    id: FunctionId,
+    role: &'static str,
+) -> Result<()> {
+    let p = program.package();
+    let f = &p.functions[id.index()];
+    let sig = &p.signatures[f.signature.index()];
+    if f.kind != bc::FunctionKind::Plain
+        || f.context != Context::Ordinary
+        || !f.captures.is_empty()
+        || sig.parameters.len() != 1
+        || sig.rest.is_some()
+    {
+        return Err(AdapterError::Input(match role {
+            "story context builder" => {
+                "story context builder requires a top-level function taking one state argument"
+            }
+            _ => "story resume handler requires a top-level function taking one result argument",
+        }));
+    }
+    Ok(())
+}
+
+fn is_pure_immutable(heap: &Heap, value: Value) -> bool {
+    match value.tag() {
+        aside_vm::ValueTag::Null
+        | aside_vm::ValueTag::Bool
+        | aside_vm::ValueTag::Int
+        | aside_vm::ValueTag::Float => true,
+        aside_vm::ValueTag::Object => {
+            let Ok(info) = heap.info(value) else {
+                return false;
+            };
+            match info.kind {
+                aside_vm::ObjectKind::String | aside_vm::ObjectKind::Bytes => true,
+                aside_vm::ObjectKind::Tuple => (0..info.len).all(|i| {
+                    heap.sequence_get(value, i)
+                        .is_ok_and(|item| is_pure_immutable(heap, item))
+                }),
+                _ => false,
+            }
+        }
+    }
+}
+
+/// Evaluate the reachable bytecode declarations before executing a chapter.
+/// The state argument is detached. Immutable scalars, functions and pure classes may cross.
+fn chapter_function(
+    vm: &aside_vm::executor::Vm,
     module: bc::ModuleId,
     name: &str,
+    has_context: bool,
 ) -> Result<FunctionId> {
+    let program = vm.program();
     let p = program.package();
     let mut entries = p.functions.iter().enumerate().filter(|(_, f)| {
         f.module == module
@@ -804,11 +1003,17 @@ fn chapter_function(
     let Some((index, f)) = entries.next() else {
         return Err(AdapterError::Input("unknown chapter function"));
     };
+    let expected_params = if has_context { 2 } else { 1 };
     let signature = &p.signatures[f.signature.index()];
-    if entries.next().is_some() || signature.parameters.len() != 1 || signature.rest.is_some() {
-        return Err(AdapterError::Input(
-            "chapter requires a unique function taking one state argument",
-        ));
+    if entries.next().is_some()
+        || signature.parameters.len() != expected_params
+        || signature.rest.is_some()
+    {
+        return Err(AdapterError::Input(if has_context {
+            "chapter requires a unique function taking (state, context)"
+        } else {
+            "chapter requires a unique function taking one state argument"
+        }));
     }
     let entry = FunctionId(index as u32);
     let mut seen = std::collections::HashSet::new();
@@ -834,7 +1039,7 @@ fn chapter_function(
                         .flat_map(|m| m.globals.iter().map(move |g| (m, g)))
                         .nth(binding.offset as usize)
                         .ok_or(MISMATCH)?;
-                    let function = g.linked_function.or_else(|| {
+                    if let Some(function) = g.linked_function.or_else(|| {
                         let index = p.functions.iter().position(|f| {
                             p.modules[f.module.index()].path == m.path
                                 && f.name == g.name
@@ -842,11 +1047,24 @@ fn chapter_function(
                                 && f.captures.is_empty()
                         })?;
                         Some(FunctionId(index as u32))
-                    });
-                    todo.push(
-                        function
-                            .ok_or(AdapterError::Input("chapter cannot capture a module value"))?,
-                    );
+                    }) {
+                        todo.push(function);
+                        continue;
+                    }
+                    let value = vm
+                        .global_value(module, global)
+                        .map_err(|_| AdapterError::Input("chapter cannot capture a module value"))?;
+                    if value.tag() == aside_vm::ValueTag::Object
+                        && vm.heap().info(value).is_ok_and(|i| i.kind == aside_vm::ObjectKind::Class)
+                    {
+                        for method in vm.heap().class_functions(value)? {
+                            todo.push(method);
+                        }
+                        continue;
+                    }
+                    if !is_pure_immutable(vm.heap(), value) {
+                        return Err(AdapterError::Input("chapter cannot capture a module value"));
+                    }
                 }
                 bc::Reference::Closure(function) | bc::Reference::Call(function) => {
                     todo.push(function)

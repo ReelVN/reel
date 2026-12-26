@@ -148,6 +148,142 @@ impl Heap {
         })
     }
 
+    /// Return the canonical `module::Name` identity of a named class, if any.
+    pub fn class_name(&self, class: Value) -> Result<Option<String>, HeapError> {
+        if self.object(self.key(class)?)?.kind != ObjectKind::Class {
+            return Err(HeapError::WrongKind);
+        }
+        let Some(function) = self.get_field(class, ClassSlot::Function as u32)?.as_int() else {
+            return Ok(None);
+        };
+        let Some(descriptor) = self
+            .get_field(class, ClassSlot::Definition as u32)?
+            .as_int()
+        else {
+            return Ok(None);
+        };
+        let Some(code) = self.code.as_ref() else {
+            return Ok(None);
+        };
+        let p = code.package();
+        let Some(nominal) = p.functions[function as usize].classes[descriptor as usize].nominal
+        else {
+            return Ok(None);
+        };
+        let TypeDef::Named { module, name, .. } = p.types[nominal.index()] else {
+            return Ok(None);
+        };
+        Ok(Some(format!(
+            "{}::{}",
+            p.symbols[p.modules[module.index()].path.index()],
+            p.symbols[name.index()]
+        )))
+    }
+
+    /// Return the canonical `module::Name` identity of an instance's class, if named.
+    pub fn instance_class_name(&self, instance: Value) -> Result<Option<String>, HeapError> {
+        let (class, _) = self.instance_data(instance)?;
+        self.class_name(class)
+    }
+
+    /// Look up an instance data field index by name on a Class value.
+    pub fn class_field_index(&self, class: Value, name: &str) -> Result<Option<u32>, HeapError> {
+        if self.object(self.key(class)?)?.kind != ObjectKind::Class {
+            return Err(HeapError::WrongKind);
+        }
+        let layout = self.get_field(class, ClassSlot::Fields as u32)?;
+        let count = self.sequence_len(layout)?;
+        let code = self.code.as_ref().ok_or(HeapError::WrongKind)?;
+        for index in 0..count {
+            let member = self.get_field(layout, index)?;
+            let key = self
+                .get_field(member, MemberSlot::Key as u32)?
+                .as_int()
+                .unwrap();
+            let symbol = SymbolId((key / 2) as u32);
+            if code.package().symbols[symbol.index()] == name {
+                return Ok(Some(index));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Allocate a Ready instance of a Class with uninitialized field slots for host materialization.
+    pub fn alloc_ready_instance(&mut self, class: Value) -> Result<Value, HeapError> {
+        if self.object(self.key(class)?)?.kind != ObjectKind::Class {
+            return Err(HeapError::WrongKind);
+        }
+        let layout = self.get_field(class, ClassSlot::Fields as u32)?;
+        let count = self.sequence_len(layout)?;
+        self.alloc_instance(class, count, State::Ready)
+    }
+
+    /// Store one field of a newly materialized instance before dependent values are sealed.
+    pub fn init_instance_field(
+        &mut self,
+        instance: Value,
+        index: u32,
+        value: Value,
+    ) -> Result<(), HeapError> {
+        let read = self.read_object(instance)?;
+        if read.kind() != ObjectKind::Instance {
+            return Err(HeapError::WrongKind);
+        }
+        if !read.field(index)?.is_uninit() {
+            return Err(HeapError::AlreadyInitialized);
+        }
+        self.store_instance_field_value(instance, index, value)
+    }
+
+    /// Verify every data field on a materialized instance is initialized and matches its contract.
+    pub fn validate_instance_fields(&self, instance: Value) -> Result<(), HeapError> {
+        let (_, count) = self.instance_data(instance)?;
+        for index in 0..count {
+            if !self.instance_field_initialized(instance, index)? {
+                return Err(HeapError::UninitializedField);
+            }
+            let value = self.instance_field_value(instance, index)?;
+            let contract = self.instance_field_contract(instance, index)?;
+            if !self.accepts_builtin(contract.ty, value)? {
+                return Err(HeapError::TypeMismatch);
+            }
+        }
+        Ok(())
+    }
+
+    /// Collect all method and field-initializer function IDs belonging to a class hierarchy.
+    pub fn class_functions(
+        &self,
+        mut class: Value,
+    ) -> Result<Vec<crate::bytecode::FunctionId>, HeapError> {
+        let Some(code) = self.code.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let p = code.package();
+        let mut out = Vec::new();
+        while !class.same_bits(Value::NULL) {
+            if self.object(self.key(class)?)?.kind != ObjectKind::Class {
+                return Err(HeapError::WrongKind);
+            }
+            if let (Some(function), Some(descriptor)) = (
+                self.get_field(class, ClassSlot::Function as u32)?.as_int(),
+                self.get_field(class, ClassSlot::Definition as u32)?.as_int(),
+            ) {
+                let desc = &p.functions[function as usize].classes[descriptor as usize];
+                for method in &desc.methods {
+                    out.push(method.function);
+                }
+                for field in &desc.fields {
+                    if let Some(init) = field.initializer {
+                        out.push(init);
+                    }
+                }
+            }
+            class = self.get_field(class, ClassSlot::Base as u32)?;
+        }
+        Ok(out)
+    }
+
     /// Read an initialized instance field directly (respecting any active property proposal).
     pub fn instance_field_value(&self, instance: Value, index: u32) -> Result<Value, HeapError> {
         let read = self.read_object(instance)?;

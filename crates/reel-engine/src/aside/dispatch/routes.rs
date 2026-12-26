@@ -45,6 +45,7 @@ impl Route {
 #[derive(Clone, Copy)]
 pub(in crate::aside) enum Kind {
     StoryPlay,
+    StoryConfigure,
     StoryRecord,
     StorySite,
     AllowSave,

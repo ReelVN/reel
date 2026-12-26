@@ -70,6 +70,53 @@ impl Game {
     ) -> Result<bool, Error> {
         self.finish_jump(now_ns);
         if self.jump_request.is_some() {
+            if self.session.jump_needs_storage() {
+                let mut events = Vec::new();
+                if let Some(service) = &mut self.storage {
+                    service.drain(&mut events, 8);
+                }
+                for event in events {
+                    if event.request.session != self.session.reader().identity() {
+                        continue;
+                    }
+                    let result = match event.result {
+                        Ok(StorageResult::Loaded(_)) => {
+                            SaveResult::Failed("nested save load during replay setup".into())
+                        }
+                        Ok(StorageResult::Saved | StorageResult::Deleted) => SaveResult::Done,
+                        Ok(StorageResult::Slots(slots)) => SaveResult::Slots(slots),
+                        Ok(StorageResult::Data(data)) => SaveResult::Data(data),
+                        Err(e) => SaveResult::Failed(e),
+                    };
+                    self.finish_request(event.request, result)?;
+                }
+                if self.session.save_results_pending() {
+                    self.session.maintain_save_results(256)?;
+                    self.script.wake();
+                } else if !self.storage_busy()
+                    && self.gc_turn.is_none()
+                    && let Some(request) = self.session.take_save_request()
+                {
+                    let id = request.id;
+                    let result = match request.operation {
+                        SaveOperation::Load { .. }
+                        | SaveOperation::Save { .. }
+                        | SaveOperation::Jump { .. } => {
+                            Err("story save/load is unavailable during context setup".into())
+                        }
+                        operation => {
+                            if let Some(service) = &mut self.storage {
+                                queue_job(service, id, storage_job(operation))
+                            } else {
+                                Err("save storage is not installed by this host".into())
+                            }
+                        }
+                    };
+                    if let Err(error) = result {
+                        self.finish_request(id, SaveResult::Failed(error))?;
+                    }
+                }
+            }
             if !self.clock.suspended() {
                 self.continue_jump(budget, now)?;
             }

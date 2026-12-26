@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- `story.configure(game_id, story_ver, context, resume)` sets default story identity, optional live context construction outside replay recording, and a resume handler so `await saves.load(slot)` works uniformly from title screens and across chapters. Plain-data `class` instances now roundtrip through story saves and `persistent` storage with reactive `model` observation, and chapters may read immutable module scalar constants and pure classes.
+
 - Standalone Rust hosts using `Game::sync` now wake script work queued by virtual list layout. A pending row can finish in the same frame.
 
 - Renderers now reuse offscreen targets by size and format. GXM uses linear target storage and sRGB output. The tiled experiment and legacy output switch are removed. `reel-dev perf prepare` drops `--cache` and `--source-atlas`. Fixed-frame reports retain completion, serial pass and memory timing without per-target traces.

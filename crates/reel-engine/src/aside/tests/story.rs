@@ -268,3 +268,141 @@ fn rollback_keeps_future_until_selection_and_rejects_missing_events() {
         ["before", "B"]
     );
 }
+
+#[test]
+fn story_configure_loads_from_title_with_live_context_and_resumes() {
+    let source = r#"
+        let GAME = "demo";
+        class StoryState {
+            let mut n: int = 1;
+            let mut label: string = "init";
+        }
+        fn build_ctx(state: StoryState) {
+            let live_pref = await persistent.read("pref", default: "old");
+            { pref: live_pref }
+        }
+        fn after_load(returned) {
+            narrator(f"resumed:{returned.n}:{returned.label}");
+        }
+        fn opening() {
+            story.configure(game_id: GAME, context: build_ctx, resume: after_load);
+            let mode = choose([{key: "start", label: "Start"}, {key: "load", label: "Load"}]);
+            if mode == "start" {
+                story.play("ch1", StoryState());
+                return;
+            }
+            try {
+                await saves.load("missing");
+                throw "missing slot should fail";
+            } catch _err {}
+            await saves.load("slot1");
+            throw "old title task should not resume after load";
+        }
+        fn ch1(state: StoryState, ctx) {
+            if !(state is StoryState) { throw "lost class type"; }
+            narrator(f"line1:{ctx.pref}");
+            state.n += 1;
+            state.label = "saved";
+            narrator(f"line2:{ctx.pref}");
+            return state;
+        }"#;
+    let mut recorder = prepared(source);
+    drive(&mut recorder, false);
+    select(&mut recorder.reading, "start");
+    drive(&mut recorder, false);
+    let pref_req = recorder.take_save_request().unwrap();
+    assert!(
+        recorder
+            .complete_save_request(pref_req.id, SaveResult::Data(None))
+            .unwrap()
+    );
+    drive(&mut recorder, false);
+    assert!(
+        matches!(recorder.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "line1:old")
+    );
+    models::advance_dialogue(&mut recorder);
+    assert!(
+        matches!(recorder.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "line2:old")
+    );
+    let save = recorder.story_save(&None).unwrap();
+
+    // Load from title screen when persistent "pref" has changed to "new":
+    let mut vm = prepared(source);
+    drive(&mut vm, false);
+    select(&mut vm.reading, "load");
+    drive(&mut vm, false);
+    let req1 = vm.take_save_request().unwrap();
+    assert!(
+        vm.complete_save_request(req1.id, SaveResult::Failed("not found".into()))
+            .unwrap()
+    );
+    drive(&mut vm, false);
+    let req2 = vm.take_save_request().unwrap();
+    assert!(matches!(
+        req2.operation,
+        super::super::saves::SaveOperation::Load { ref slot } if slot == "slot1"
+    ));
+    vm.begin_jump(&mut None, save).unwrap();
+    // Replay pauses in live build_ctx while awaiting persistent.read("pref"):
+    assert!(!vm.advance_jump(&mut None, "en", SliceBudget::default(), || 0).unwrap());
+    assert!(vm.jump_needs_storage());
+    let live_req = vm.take_save_request().unwrap();
+    let new_pref = {
+        let mut s = prepared(r#"fn opening() { await persistent.write("k", "new"); }"#);
+        drive(&mut s, false);
+        let super::super::saves::SaveOperation::WriteData { data, .. } =
+            s.take_save_request().unwrap().operation
+        else {
+            unreachable!()
+        };
+        data
+    };
+    assert!(
+        vm.complete_save_request(live_req.id, SaveResult::Data(Some(new_pref)))
+            .unwrap()
+    );
+    vm.maintain_save_results(1024).unwrap();
+    assert!(vm.advance_jump(&mut None, "en", SliceBudget::default(), || 0).unwrap());
+    vm.commit_jump(&mut None).unwrap();
+    assert!(
+        matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "line2:new")
+    );
+    models::advance_dialogue(&mut vm);
+    assert!(
+        matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "resumed:2:saved")
+    );
+}
+
+#[test]
+fn cross_chapter_load_replaces_active_chapter_and_returns_to_parent() {
+    let source = r#"
+        fn opening() {
+            story.configure(game_id: "demo");
+            let next = story.play("ch1", {tag: "a"});
+            let done = story.play(next, {tag: "b"});
+            narrator(f"done:{done}");
+        }
+        fn ch1(state) {
+            narrator("in_ch1");
+            return "ch2";
+        }
+        fn ch2(state) {
+            narrator("in_ch2");
+            return "end";
+        }"#;
+    let mut vm = prepared(source);
+    drive(&mut vm, false);
+    let ch1_save = vm.story_save(&None).unwrap();
+    models::advance_dialogue(&mut vm);
+    assert!(
+        matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "in_ch2")
+    );
+    replay(&mut vm, ch1_save).unwrap();
+    assert!(
+        matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "in_ch1")
+    );
+    models::advance_dialogue(&mut vm);
+    assert!(
+        matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "done:ch2")
+    );
+}

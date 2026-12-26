@@ -531,6 +531,38 @@ impl Vm {
     pub fn program(&self) -> &VerifiedProgram {
         &self.program
     }
+    /// Read the current value of an initialized module global cell.
+    pub fn global_value(&self, module: ModuleId, global: GlobalId) -> Result<Value, HeapError> {
+        let binding = self
+            .program
+            .global_binding(module, global)
+            .map_err(|_| HeapError::InvalidHandle)?;
+        let cell = *self
+            .globals
+            .get(binding.offset as usize)
+            .ok_or(HeapError::OutOfBounds)?;
+        self.heap.cell_read(cell)
+    }
+    /// Find an initialized module-level Class value by its canonical `module::Name`.
+    pub fn class_by_name(&self, full_name: &str) -> Option<Value> {
+        let (module_path, name) = full_name.rsplit_once("::")?;
+        let p = self.program.package();
+        let mut offset = 0usize;
+        for m in &p.modules {
+            let matches_module = p.symbols[m.path.index()] == module_path;
+            for g in &m.globals {
+                if matches_module && p.symbols[g.name.index()] == name {
+                    let cell = *self.globals.get(offset)?;
+                    let value = self.heap.cell_read(cell).ok()?;
+                    if self.heap.class_name(value).ok().flatten().as_deref() == Some(full_name) {
+                        return Some(value);
+                    }
+                }
+                offset += 1;
+            }
+        }
+        None
+    }
     pub fn limits(&self) -> VmLimits {
         self.limits
     }

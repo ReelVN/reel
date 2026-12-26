@@ -868,3 +868,209 @@ fn offline_audio_clock_preserves_fractional_time_and_releases_retired_outputs() 
         "clock retained a retired output"
     );
 }
+
+#[test]
+fn title_screen_loads_typed_story_state_with_live_context_and_resumes() {
+    let project = scenario_project();
+    let saves = tempfile::tempdir().unwrap();
+    let script = r#"
+let GAME_ID = "demo";
+
+class StoryState {
+    let mut step: string = "ch1";
+    let mut score: int = 10;
+}
+
+fn setup_scene(state: StoryState) -> {root: Node, pref: string} {
+    let root = stack(width: 640, height: 420);
+    stage.replace(root);
+    let pref = await persistent.read("pref", default: "v1");
+    { root, pref }
+}
+
+fn chapter(state: StoryState, ctx: {root: Node, pref: string}) -> StoryState | null {
+    if !(state is StoryState) { throw "expected StoryState instance"; }
+    ctx.root.add(button(x: 0, width: 90, height: 48, on_click: || {
+        await saves.save("slot1");
+    }));
+    narrator(f"first:{state.step}:{ctx.pref}");
+    state.score += 5;
+    narrator(f"second:{state.score}:{ctx.pref}");
+    state.step = "done";
+    state
+}
+
+fn after_load(next: StoryState | null) {
+    if next == null || !(next is StoryState) { throw "resume lost StoryState"; }
+    if next.step != "done" || next.score != 15 { throw "resume state mismatch"; }
+    await persistent.write("resumed", true);
+    game.exit();
+}
+
+fn main() {
+    game.configure(width: 640, height: 420, text_speed: 0);
+    story.configure(game_id: GAME_ID, context: setup_scene, resume: after_load);
+    let mode = await persistent.read("mode", default: "record");
+    if mode == "record" {
+        story.play("chapter", StoryState());
+        await persistent.write("pref", "v2");
+        await persistent.write("mode", "load");
+        game.exit();
+        return;
+    }
+    let root = stack(width: 640, height: 420);
+    stage.replace(root);
+    root.add(button(x: 200, width: 90, height: 48, on_click: || {
+        await saves.load("slot1");
+        throw "title load should not resume old button";
+    }));
+    stage.show(root, |_page| stack(width: 1, height: 1));
+}
+"#;
+    std::fs::write(project.path().join("src/main.aside"), script).unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let (source, release) = scenario_files(project.path(), output.path());
+
+    // Run 1 (source): record save in chapter, update persistent "pref" to "v2", exit.
+    {
+        let (mut game, mut audio, directory) = launch(source, saves.path());
+        let mut display = scenario_capture::ScenarioCapture::cpu();
+        let (mut bridge, root) = support::bridge(&game);
+        let start = Instant::now();
+        let mut frame = 0u64;
+        let mut reach = |click: Option<f64>, target: Option<&str>| {
+            if let Some(x) = click {
+                for event in support::click_events(x, 20., reel_ui::core::PointerType::Mouse) {
+                    game.handle_pointer(&mut bridge, event).unwrap();
+                }
+                game.wake_input();
+            }
+            loop {
+                let elapsed = start.elapsed();
+                let ns = elapsed.as_nanos() as u64;
+                audio.advance(elapsed);
+                game.tick(SliceBudget::default(), || ns).unwrap();
+                frame += 1;
+                display.present(&mut game, &mut bridge, root, frame, ns);
+                let reading = game.session.reader().view();
+                let at = match reading.interaction {
+                    Some(InteractionView::Dialogue(line))
+                        if line.lines().iter().all(|l| l.playback_complete()) =>
+                    {
+                        line.text()
+                    }
+                    _ => "",
+                };
+                if let Some(expected) = target {
+                    if bridge
+                        .accepted_key()
+                        .is_some_and(|k| k.frame_id().0 == frame)
+                        && !game.session.jumping()
+                        && (at == expected
+                            || (expected == "saved" && !directory.list().unwrap().is_empty()))
+                    {
+                        return;
+                    }
+                } else if game.session.state() != StoryState::Running {
+                    assert!(
+                        matches!(game.session.state(), StoryState::Finished | StoryState::Cancelled),
+                        "run1 faulted: {:?}",
+                        game.session.state()
+                    );
+                    return;
+                }
+                assert!(
+                    elapsed < Duration::from_secs(15),
+                    "run1 expected {target:?}, got {at:?}, state={:?}",
+                    game.session.state()
+                );
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        reach(None, Some("first:ch1:v1"));
+        reach(Some(40.0), Some("saved"));
+        reach(Some(550.0), Some("second:15:v1"));
+        reach(Some(550.0), None);
+    }
+
+    // Run 2 (release): boot to title screen, click Load (x=240), verify live pref="v2", advance -> after_load -> exit.
+    {
+        let (mut game, mut audio, _dir) = launch(release, saves.path());
+        let mut display = scenario_capture::ScenarioCapture::cpu();
+        let (mut bridge, root) = support::bridge(&game);
+        let start = Instant::now();
+        let mut frame = 0u64;
+        let mut clicked_load = false;
+        let mut clicked_first = false;
+        let mut saw_second_v2 = false;
+        loop {
+            let elapsed = start.elapsed();
+            let ns = elapsed.as_nanos() as u64;
+            audio.advance(elapsed);
+            game.tick(SliceBudget::default(), || ns).unwrap();
+            frame += 1;
+            display.present(&mut game, &mut bridge, root, frame, ns);
+            let accepted = bridge
+                .accepted_key()
+                .is_some_and(|k| k.frame_id().0 == frame);
+            if accepted
+                && !clicked_load
+                && !game.session.has_save_requests()
+                && !game.session.save_results_pending()
+                && elapsed > Duration::from_millis(80)
+            {
+                clicked_load = true;
+                for event in support::click_events(240.0, 20., reel_ui::core::PointerType::Mouse) {
+                    game.handle_pointer(&mut bridge, event).unwrap();
+                }
+                game.wake_input();
+            }
+            if accepted && !game.session.jumping() {
+                if let Some(InteractionView::Dialogue(line)) =
+                    game.session.reader().view().interaction
+                    && line.lines().iter().all(|l| l.playback_complete())
+                {
+                    if line.text() == "first:ch1:v2" && !clicked_first {
+                        clicked_first = true;
+                        for event in
+                            support::click_events(550.0, 20., reel_ui::core::PointerType::Mouse)
+                        {
+                            game.handle_pointer(&mut bridge, event).unwrap();
+                        }
+                        game.wake_input();
+                    } else if line.text() == "second:15:v2" && !saw_second_v2 {
+                        saw_second_v2 = true;
+                        for event in
+                            support::click_events(550.0, 20., reel_ui::core::PointerType::Mouse)
+                        {
+                            game.handle_pointer(&mut bridge, event).unwrap();
+                        }
+                        game.wake_input();
+                    }
+                }
+            }
+            if game.session.state() != StoryState::Running {
+                assert!(
+                    matches!(game.session.state(), StoryState::Finished | StoryState::Cancelled),
+                    "run2 faulted: {:?}",
+                    game.session.state()
+                );
+                break;
+            }
+            assert!(
+                elapsed < Duration::from_secs(10),
+                "run2 timed out: clicked_load={clicked_load} clicked_first={clicked_first} saw_second_v2={saw_second_v2} jumping={} jump_ready={} needs_storage={} state={:?} interaction={:?}",
+                game.session.jumping(),
+                game.session.jump_ready(),
+                game.session.jump_needs_storage(),
+                game.session.state(),
+                game.session.reader().view().interaction.map(|i| match i {
+                    InteractionView::Dialogue(d) => d.text().to_owned(),
+                    InteractionView::Choice(_) => "<choice>".to_owned(),
+                }),
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(saw_second_v2, "loaded chapter did not see live updated pref=v2");
+    }
+}

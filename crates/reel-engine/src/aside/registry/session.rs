@@ -539,9 +539,10 @@ pub(super) fn register_storage(contracts: &mut Vec<Binding>) {
     ));
     contracts.push(declare!(
         /// Request restoration of a nonempty save slot and return an awaitable operation.
-        /// Loading requires the active game, chapter and story version to match.
-        /// Successful replay transfers control at the saved interaction.
-        /// Failure rejects the operation in the requesting chapter.
+        /// Load a saved slot from inside a chapter or from outside (when `story.configure`
+        /// registered a `resume` handler). Requires matching game identity, story version
+        /// and a chapter function in the story module. Successful replay transfers control
+        /// at the saved interaction; failure rejects the operation without disturbing the scene.
         Kind::Save,
         Forbidden,
         native("reel::saves::load", vec![required("slot")], Any, COMMAND)

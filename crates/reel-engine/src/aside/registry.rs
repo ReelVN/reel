@@ -257,9 +257,9 @@ fn build() -> Vec<Binding> {
     ));
     contracts.extend(super::pages::bindings());
     contracts.push(declare!(
-        /// Run a named chapter with a private copy of plain data. The chapter is a
-        /// top-level function with one parameter. Bump story_ver when a calculation changes.
-        /// A game_id shared across releases identifies compatible story slots.
+        /// Run a named chapter with a private copy of plain data (including plain-data
+        /// class instances). Inherits `game_id`, `story_ver` and `context` from
+        /// `story.configure` when omitted. Bump `story_ver` when calculations change.
         Kind::StoryPlay,
         Forbidden,
         native(
@@ -267,11 +267,29 @@ fn build() -> Vec<Binding> {
             vec![
                 typed("chapter_id", BuiltinType::String),
                 required("state"),
-                optional("story_ver", Const::Int(1)),
+                nullable("story_ver"),
                 nullable("game_id")
             ],
             Any,
             WAIT_COMMAND
+        )
+    ));
+    contracts.push(declare!(
+        /// Configure default story identity, optional live `context(state)` builder,
+        /// and optional `resume(result)` handler for saves loaded outside an active
+        /// chapter (such as from a title screen).
+        Kind::StoryConfigure,
+        Forbidden,
+        native(
+            "reel::story::configure",
+            vec![
+                nullable("game_id"),
+                optional("story_ver", Const::Int(1)),
+                nullable("context"),
+                nullable("resume")
+            ],
+            BuiltinType::Null,
+            HOST_WRITE
         )
     ));
     contracts.push(declare!(
