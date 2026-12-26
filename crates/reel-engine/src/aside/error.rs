@@ -10,6 +10,8 @@ pub enum AdapterError {
     Heap(HeapError),
     Reading(SessionError),
     Input(&'static str),
+    /// A module binding reachable from a chapter exposes unsupported shared data.
+    ChapterBinding(String),
     /// A draft could not reach the saved interaction. The live session remains intact.
     Replay(String),
     Asset(String),
@@ -72,7 +74,7 @@ impl std::fmt::Display for AdapterError {
             Self::Heap(error) => write!(f, "{error}"),
             Self::Vm(error) => write!(f, "{error}"),
             Self::Declaration(error) => write!(f, "{error}"),
-            Self::Replay(message) | Self::Asset(message) => f.write_str(message),
+            Self::ChapterBinding(message) | Self::Replay(message) | Self::Asset(message) => f.write_str(message),
             _ => write!(f, "{self:?}"),
         }
     }
@@ -86,7 +88,9 @@ impl AdapterError {
             Self::Vm(VmError::Effect) => Some(FaultKind::Effect),
             Self::Vm(VmError::Limit) => Some(FaultKind::Resource),
             Self::InputQueue(_) => Some(FaultKind::Resource),
-            Self::Input(_) | Self::Declaration(_) | Self::Markup(_) => Some(FaultKind::Type),
+            Self::Input(_) | Self::ChapterBinding(_) | Self::Declaration(_) | Self::Markup(_) => {
+                Some(FaultKind::Type)
+            }
             Self::Stage(_) => Some(FaultKind::Type),
             Self::Allocation | Self::Reading(SessionError::AllocationFailed) => {
                 Some(FaultKind::Resource)

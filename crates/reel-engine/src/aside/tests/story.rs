@@ -100,13 +100,30 @@ fn recorded_results_and_errors_do_not_alias_chapter_data() {
 }
 
 #[test]
-fn shared_chapter_tables_reject_writes_through_aliases() {
+fn chapter_reports_the_binding_that_contains_a_live_handle() {
     let mut vm = prepared(r#"
+        let theme = { labels: [] };
+        fn opening() {
+            theme.labels.append(text("live"));
+            try { story.play("visit", {}); }
+            catch error { narrator(f"{error}"); }
+        }
+        fn visit(s) { stage.replace(theme.labels[0]); }"#);
+    drive(&mut vm, false);
+    assert!(matches!(vm.reading.view().interaction,
+        Some(crate::InteractionView::Dialogue(d)) if d.text().contains("::theme")));
+}
+
+#[test]
+fn shared_chapter_tables_reject_writes_through_aliases() {
+    let mut vm = prepared(r##"
+        let paint = linear_gradient("#ffffff", "#999999");
         class Data { static let db:dict = { rows: [{score: 5}], names: ["one"] }; }
         fn opening() { story.play("visit", {}); }
         fn visit(s) {
             game.reading().set_auto(condition: true).set_skip(false).pause(false);
             let db = Data.db;
+            stage.replace(text("label", text_gradient: paint));
             let row = db.rows[0];
             try { row.score += 1; } catch _e {}
             try { row["extra"] = 7; } catch _e {}
@@ -115,7 +132,7 @@ fn shared_chapter_tables_reject_writes_through_aliases() {
                 throw "edited module data";
             }
             narrator(db.names[0]);
-        }"#);
+        }"##);
     drive(&mut vm, false);
     let save = vm.story_save(&None).unwrap();
     replay(&mut vm, save).unwrap();

@@ -697,7 +697,8 @@ impl Heap {
             .set_host_model_value(true);
         Ok(host)
     }
-    pub(crate) fn is_immutable_host(&self, host: Value) -> Result<bool, HeapError> {
+    /// Whether this host carries the immutable data contract of [Self::alloc_immutable_host].
+    pub fn is_immutable_host(&self, host: Value) -> Result<bool, HeapError> {
         self.host_fields(host)?;
         Ok(self.object(self.key(host)?)?.host_model_value())
     }

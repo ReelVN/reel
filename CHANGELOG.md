@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Chapters can share immutable values such as text gradients from module tables. Errors for unsupported shared data name the module binding.
+
 - Chapter replay lets local tasks finish and preserves the receiver of `Speech.revealed()`. Load errors identify the diverging event or a failing script location.
 
 - Loading persistent data or a chapter restores string and byte keys before building dictionary indexes. Larger progress and settings tables remain searchable.

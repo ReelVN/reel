@@ -1126,6 +1126,7 @@ fn chapter_function(
         if value.tag() == aside_vm::ValueTag::Object {
             match heap.info(value)?.kind {
                 String | Bytes | BigInt => (),
+                Host if heap.is_immutable_host(value)? => (),
                 Class | Instance => {
                     if visited.insert(heap.handle(value)?) {
                         objects.push(value);
@@ -1142,70 +1143,87 @@ fn chapter_function(
         }
         Ok(())
     };
+    // Walk one binding at a time so a bad nested value can be attributed
+    // without storing a second provenance graph beside the shared tables.
+    let mut shared = |root: Value, functions: &mut Vec<FunctionId>| -> Result<()> {
+        let mut next = objects.len();
+        inspect(root, functions, &mut objects)?;
+        while next < objects.len() {
+            let object = objects[next];
+            next += 1;
+            let info = vm.heap().info(object)?;
+            if info.kind == aside_vm::ObjectKind::Instance {
+                let heap = vm.heap();
+                let (class, fields) = heap.instance_data(object)?;
+                inspect(class, functions, &mut objects)?;
+                for i in 0..fields {
+                    if heap.instance_field_contract(object, i)?.mutable {
+                        return Err(AdapterError::Input(
+                            "a shared chapter instance must have immutable fields",
+                        ));
+                    }
+                    inspect(heap.instance_field_value(object, i)?, functions, &mut objects)?;
+                }
+                continue;
+            }
+            if info.kind == aside_vm::ObjectKind::Class {
+                let heap = vm.heap();
+                heap.class_dependencies(object, functions, &mut statics)?;
+                for cell in statics.drain(..) {
+                    if heap.cell_info(cell)?.contract.mutable {
+                        return Err(AdapterError::Input(
+                            "chapter cannot access mutable static fields",
+                        ));
+                    }
+                    inspect(heap.cell_read(cell)?, functions, &mut objects)?;
+                }
+                continue;
+            }
+            for i in 0..info.len {
+                let value = if info.kind == aside_vm::ObjectKind::Dict {
+                    vm.heap().dict_entry(object, i)?.1
+                } else {
+                    vm.heap().sequence_get(object, i)?
+                };
+                inspect(value, functions, &mut objects)?;
+            }
+        }
+        Ok(())
+    };
     // Calls on data supplied by the caller use dynamic dispatch. The chapter
     // bytecode need not name the class, even for a direct state.method() call.
     for class in state.classes() {
         if let Some(value) = vm.class_by_name(class) {
-            inspect(value, &mut functions, &mut objects)?;
+            shared(value, &mut functions)?;
         }
     }
-    let mut next = 0;
-    loop {
-        while let Some(id) = functions.pop() {
-            if !seen.insert(id) {
-                continue;
-            }
-            for reference in program.references(id) {
-                match reference {
-                    bc::Reference::Global(module, global) => {
-                        if program.global_binding(module, global).map_err(|_| MISMATCH)?.mutable {
-                            return Err(AdapterError::Input(
-                                "chapter cannot access external mutable data",
-                            ));
-                        }
-                        inspect(vm.global_value(module, global)?, &mut functions, &mut objects)?;
+    while let Some(id) = functions.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        for reference in program.references(id) {
+            match reference {
+                bc::Reference::Global(module, global) => {
+                    let invalid = |message: &str| {
+                        let m = &p.modules[module.index()];
+                        let name = match m.globals.get(global.index()) {
+                            Some(def) => def.name,
+                            None => m.imports[global.index() - m.globals.len()].name,
+                        };
+                        AdapterError::ChapterBinding(format!(
+                            "{message} ({}::{})", p.symbols[m.path.index()], p.symbols[name.index()]
+                        ))
+                    };
+                    if program.global_binding(module, global).map_err(|_| MISMATCH)?.mutable {
+                        return Err(invalid("chapter cannot access external mutable data"));
                     }
-                    bc::Reference::Closure(f) | bc::Reference::Call(f) => functions.push(f),
+                    shared(vm.global_value(module, global)?, &mut functions).map_err(|e| match e {
+                        AdapterError::Input(message) => invalid(message),
+                        other => other,
+                    })?;
                 }
+                bc::Reference::Closure(f) | bc::Reference::Call(f) => functions.push(f),
             }
-        }
-        let Some(&object) = objects.get(next) else { break };
-        next += 1;
-        let info = vm.heap().info(object)?;
-        if info.kind == aside_vm::ObjectKind::Instance {
-            let heap = vm.heap();
-            let (class, fields) = heap.instance_data(object)?;
-            inspect(class, &mut functions, &mut objects)?;
-            for i in 0..fields {
-                if heap.instance_field_contract(object, i)?.mutable {
-                    return Err(AdapterError::Input(
-                        "a shared chapter instance must have immutable fields",
-                    ));
-                }
-                inspect(heap.instance_field_value(object, i)?, &mut functions, &mut objects)?;
-            }
-            continue;
-        }
-        if info.kind == aside_vm::ObjectKind::Class {
-            let heap = vm.heap();
-            heap.class_dependencies(object, &mut functions, &mut statics)?;
-            for cell in statics.drain(..) {
-                if heap.cell_info(cell)?.contract.mutable {
-                    return Err(AdapterError::Input(
-                        "chapter cannot access mutable static fields",
-                    ));
-                }
-                inspect(heap.cell_read(cell)?, &mut functions, &mut objects)?;
-            }
-            continue;
-        }
-        for i in 0..info.len {
-            let value = if info.kind == aside_vm::ObjectKind::Dict {
-                vm.heap().dict_entry(object, i)?.1
-            } else {
-                vm.heap().sequence_get(object, i)?
-            };
-            inspect(value, &mut functions, &mut objects)?;
         }
     }
     // No alias changes until the reachable graph has passed admission. Frozen
