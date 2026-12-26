@@ -166,7 +166,6 @@ struct Chapter {
 
 #[derive(Clone)]
 struct StoryConfig {
-    module: bc::ModuleId,
     game_id: String,
     story_ver: i64,
     context: Option<FunctionId>,
@@ -553,7 +552,6 @@ impl Session {
                     Some(f)
                 };
                 self.story.config = Some(StoryConfig {
-                    module,
                     game_id,
                     story_ver,
                     context,
@@ -566,7 +564,7 @@ impl Session {
                 if self.story.active.is_some() {
                     return Err(AdapterError::Input("a chapter is already active"));
                 }
-                let chapter_id = text::read_string(self.vm.heap(), args[0])?;
+                let name = text::read_string(self.vm.heap(), args[0])?;
                 let story_ver = if args[2].same_bits(Value::NULL) {
                     self.story.config.as_ref().map_or(1, |c| c.story_ver)
                 } else {
@@ -589,9 +587,17 @@ impl Session {
                     text::read_string(self.vm.heap(), args[3])?
                 };
                 let context = self.story.config.as_ref().and_then(|c| c.context);
+                let chapter_id = if name.contains("::") {
+                    name
+                } else {
+                    let p = self.vm.program().package();
+                    format!(
+                        "{}::{name}",
+                        p.symbols[p.modules[module.index()].path.index()]
+                    )
+                };
                 let entry = DataDocument::capture(self.vm.heap(), args[1])?;
-                let function =
-                    chapter_function(&mut self.vm, module, &chapter_id, context.is_some())?;
+                let function = chapter_function(&mut self.vm, &chapter_id, context.is_some())?;
                 let wait = ticket.wait_id();
                 let play = Play {
                     parent: Parent::Caller {
@@ -961,32 +967,21 @@ fn validate_unary_handler(
     Ok(())
 }
 
-/// Evaluate the reachable bytecode declarations before executing a chapter.
-/// The state argument is detached. Mutable module globals remain forbidden;
-/// immutable module constants, data tables, functions and pure classes may cross.
-fn chapter_function(
-    vm: &mut Vm,
-    module: bc::ModuleId,
-    name: &str,
-    has_context: bool,
-) -> Result<FunctionId> {
+pub(super) fn chapter_module(path: &str, name: &str) -> bool {
+    path == name || path.strip_prefix("game::") == Some(name)
+}
+
+/// Validate the entry and its reachable declarations before starting the chapter.
+fn chapter_function(vm: &mut Vm, name: &str, has_context: bool) -> Result<FunctionId> {
     let program = vm.program();
     let p = program.package();
-    let (target_module, fn_name) = if let Some((mod_path, fn_name)) = name.rsplit_once("::") {
-        let target = p
-            .modules
-            .iter()
-            .enumerate()
-            .find(|(_, m)| {
-                let path = p.symbols[m.path.index()].as_str();
-                path == mod_path || path.strip_prefix("game::") == Some(mod_path)
-            })
-            .map(|(i, _)| bc::ModuleId(i as u32))
-            .ok_or(AdapterError::Input("unknown chapter module"))?;
-        (target, fn_name)
-    } else {
-        (module, name)
-    };
+    let (path, fn_name) = name.rsplit_once("::").ok_or(MISMATCH)?;
+    let target_module = p
+        .modules
+        .iter()
+        .position(|m| chapter_module(&p.symbols[m.path.index()], path))
+        .map(|i| bc::ModuleId(i as u32))
+        .ok_or(AdapterError::Input("unknown chapter module"))?;
     let mut entries = p.functions.iter().enumerate().filter(|(_, f)| {
         f.module == target_module
             && f.kind == bc::FunctionKind::Plain

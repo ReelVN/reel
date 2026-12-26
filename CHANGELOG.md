@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- `reel check` and the editor flag unknown literal chapters and invalid chapter signatures. Saves resolve local chapter names in their original module even when loaded from another module. Shared `story.record` callbacks also run outside chapters.
+
 - `story.configure(game_id, story_ver, context, resume)` sets story identity, live setup and the title-screen load continuation. `story.play` accepts module-qualified names such as `"app::chapter"`. Chapter saves preserve plain-data classes and reactive state, including edits made during dialogue. `persistent` reads class fields as dictionaries. Tables shared with chapters become read-only through all aliases. Loading rejects a setup that waits for a draft frame to be presented.
 
 - Standalone Rust hosts using `Game::sync` now wake script work queued by virtual list layout. A pending row can finish in the same frame.

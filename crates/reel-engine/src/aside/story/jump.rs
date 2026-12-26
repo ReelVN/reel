@@ -102,13 +102,8 @@ impl Session {
             {
                 return Err(MISMATCH);
             }
-            let module = self.vm.program().package().functions[old.play.function.index()].module;
-            let function = chapter_function(
-                &mut self.vm,
-                module,
-                &save.chapter_id,
-                old.play.context.is_some(),
-            )?;
+            let function =
+                chapter_function(&mut self.vm, &save.chapter_id, old.play.context.is_some())?;
             Play {
                 function,
                 chapter_id: save.chapter_id.clone(),
@@ -121,12 +116,7 @@ impl Session {
             if cfg.game_id != save.game_id || cfg.story_ver != save.story_ver {
                 return Err(MISMATCH);
             }
-            let function = chapter_function(
-                &mut self.vm,
-                cfg.module,
-                &save.chapter_id,
-                cfg.context.is_some(),
-            )?;
+            let function = chapter_function(&mut self.vm, &save.chapter_id, cfg.context.is_some())?;
             Play {
                 parent: Parent::Resume(resume_fn),
                 function,

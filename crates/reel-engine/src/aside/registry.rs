@@ -258,8 +258,10 @@ fn build() -> Vec<Binding> {
     contracts.extend(super::pages::bindings());
     contracts.push(declare!(
         /// Run a named chapter with a private copy of plain data (including plain-data
-        /// class instances). Inherits `game_id`, `story_ver` and `context` from
-        /// `story.configure` when omitted. Bump `story_ver` when calculations change.
+        /// class instances). Use a local name in the caller's module or qualify it as
+        /// `"module::chapter"`. A configured context adds a second chapter argument.
+        /// Inherits `game_id` and `story_ver` from `story.configure` when omitted.
+        /// Bump `story_ver` when calculations change.
         Kind::StoryPlay,
         Forbidden,
         native(

@@ -19,7 +19,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-mod audio;
+mod calls;
 mod effects;
 mod resources;
 
@@ -72,18 +72,6 @@ fn select_branches(modules: &[EditorModule<'_>]) -> Result<Vec<BranchSelection>,
         .collect()
 }
 
-fn audio_errors<'a>(
-    modules: &'a [EditorModule<'a>],
-    selected: &'a [BranchSelection],
-) -> impl Iterator<Item = (EditorModule<'a>, aside_compiler::Diagnostic)> + 'a {
-    modules
-        .iter()
-        .zip(selected)
-        .flat_map(|(&module, selection)| {
-            audio::check_selected(module, selection).map(move |d| (module, d))
-        })
-}
-
 fn invalid_call(path: &str, range: aside_compiler::TextRange, message: String) -> ModuleDiagnostic {
     ModuleDiagnostic {
         module: path.into(),
@@ -116,7 +104,7 @@ pub fn target_diagnostics(
             return vec![error];
         }
     };
-    let mut errors = audio_errors(&modules, &selected)
+    let mut errors = calls::check_selected(&modules, &selected)
         .map(|(m, diagnostic)| ModuleDiagnostic {
             module: m.canonical_path().into(),
             diagnostic,
@@ -141,7 +129,7 @@ fn collect_effects(
 ) -> Result<Vec<CompiledEffect>, SourceError> {
     let modules = modules.iter().map(EditorModule::from).collect::<Vec<_>>();
     let selected = select_branches(&modules).map_err(SourceError::NativeArgument)?;
-    if let Some((module, diagnostic)) = audio_errors(&modules, &selected).next() {
+    if let Some((module, diagnostic)) = calls::check_selected(&modules, &selected).next() {
         return Err(SourceError::NativeArgument(ModuleDiagnostic {
             module: module.source_path().into(),
             diagnostic,
