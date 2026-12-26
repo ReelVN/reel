@@ -977,7 +977,10 @@ fn chapter_function(
             .modules
             .iter()
             .enumerate()
-            .find(|(_, m)| p.symbols[m.path.index()] == mod_path)
+            .find(|(_, m)| {
+                let path = p.symbols[m.path.index()].as_str();
+                path == mod_path || path.strip_prefix("game::") == Some(mod_path)
+            })
             .map(|(i, _)| bc::ModuleId(i as u32))
             .ok_or(AdapterError::Input("unknown chapter module"))?;
         (target, fn_name)

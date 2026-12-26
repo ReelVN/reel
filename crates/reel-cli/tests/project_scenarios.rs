@@ -873,22 +873,13 @@ fn offline_audio_clock_preserves_fractional_time_and_releases_retired_outputs() 
 fn title_screen_loads_typed_story_state_with_live_context_and_resumes() {
     let project = scenario_project();
     let saves = tempfile::tempdir().unwrap();
-    let script = r#"
-let GAME_ID = "demo";
-
-class StoryState {
+    let chapters = r#"
+pub class StoryState {
     let mut step: string = "ch1";
     let mut score: int = 10;
 }
 
-fn setup_scene(state: StoryState) -> {root: Node, pref: string} {
-    let root = stack(width: 640, height: 420);
-    stage.replace(root);
-    let pref = await persistent.read("pref", default: "v1");
-    { root, pref }
-}
-
-fn chapter(state: StoryState, ctx: {root: Node, pref: string}) -> StoryState | null {
+pub fn chapter(state: StoryState, ctx: {root: Node, pref: string}) -> StoryState | null {
     if !(state is StoryState) { throw "expected StoryState instance"; }
     ctx.root.add(button(x: 0, width: 90, height: 48, on_click: || {
         await saves.save("slot1");
@@ -898,6 +889,18 @@ fn chapter(state: StoryState, ctx: {root: Node, pref: string}) -> StoryState | n
     narrator(f"second:{state.score}:{ctx.pref}");
     state.step = "done";
     state
+}
+"#;
+    let script = r#"
+use chapters::StoryState;
+
+let GAME_ID = "demo";
+
+fn setup_scene(state: StoryState) -> {root: Node, pref: string} {
+    let root = stack(width: 640, height: 420);
+    stage.replace(root);
+    let pref = await persistent.read("pref", default: "v1");
+    { root, pref }
 }
 
 fn after_load(next: StoryState | null) {
@@ -912,7 +915,7 @@ fn main() {
     story.configure(game_id: GAME_ID, context: setup_scene, resume: after_load);
     let mode = await persistent.read("mode", default: "record");
     if mode == "record" {
-        story.play("chapter", StoryState());
+        story.play("chapters::chapter", StoryState());
         await persistent.write("pref", "v2");
         await persistent.write("mode", "load");
         game.exit();
@@ -927,6 +930,7 @@ fn main() {
     stage.show(root, |_page| stack(width: 1, height: 1));
 }
 "#;
+    std::fs::write(project.path().join("src/chapters.aside"), chapters).unwrap();
     std::fs::write(project.path().join("src/main.aside"), script).unwrap();
     let output = tempfile::tempdir().unwrap();
     let (source, release) = scenario_files(project.path(), output.path());
