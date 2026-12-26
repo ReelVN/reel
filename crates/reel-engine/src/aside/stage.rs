@@ -474,12 +474,13 @@ impl StageBinding {
         Ok(())
     }
     pub fn new(heap: &Heap) -> Result<Self, AdapterError> {
-        Self::empty(heap, Arc::default())
+        Self::empty(heap, Arc::default(), Default::default())
     }
 
     fn empty(
         heap: &Heap,
         effect_products: Arc<super::source::EffectProducts>,
+        effect_projection: super::effects::ProjectionCache,
     ) -> Result<Self, AdapterError> {
         Ok(Self {
             last_sync: None,
@@ -488,7 +489,7 @@ impl StageBinding {
             projection_index: Default::default(),
             scene: Stage::default(),
             effect_products,
-            effect_projection: Default::default(),
+            effect_projection,
             retirement_revision: 0,
             virtual_scrolls: Default::default(),
             handles: BTreeMap::new(),
@@ -903,7 +904,11 @@ impl StageBinding {
     }
 
     pub(super) fn fresh(&self, heap: &Heap) -> Result<Self, AdapterError> {
-        let mut empty = Self::empty(heap, self.effect_products.clone())?;
+        let mut empty = Self::empty(
+            heap,
+            self.effect_products.clone(),
+            self.effect_projection.fresh(),
+        )?;
         empty.retirement_revision = self.retirement_revision;
         empty.editing_limits = self.editing_limits;
         Ok(empty)
@@ -920,8 +925,6 @@ impl StageBinding {
         if status == crate::SessionStatus::Ended {
             std::mem::swap(&mut empty.scene, &mut self.scene);
         }
-        self.effect_projection.clear_instances();
-        empty.effect_projection = std::mem::take(&mut self.effect_projection);
         *self = empty;
         Ok(())
     }

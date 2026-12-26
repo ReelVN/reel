@@ -6,7 +6,10 @@ use aside_vm::{
     SharedHeapReservation, Value, ValueTag,
 };
 use reel_ui::stage::effect::{EffectInstance, EffectType, EffectValue};
-use std::sync::{Arc, Weak};
+use std::{
+    rc::Rc,
+    sync::{Arc, Weak},
+};
 
 const TAG: i64 = super::host_tag::HostTag::Effect as i64;
 const TEXTURE_TAG: i64 = super::host_tag::HostTag::EffectTexture as i64;
@@ -431,13 +434,19 @@ struct CachedInstance {
 }
 pub(super) type InstanceKey = (RootHandle, u64);
 
+// A draft shares the heap and compiled products with the parked stage. Only
+// the individual definitions travel with rendered frames across threads.
+struct AdmittedTable {
+    entries: Vec<Arc<AdmittedDefinition>>,
+    _charge: HeapReservation,
+}
+
 /// Heap-local weak identities; immutable allocations carry their own sendable
 /// admission owner when UI snapshots outlive the VM that prepared them.
 #[derive(Default)]
 pub(super) struct ProjectionCache {
-    definitions: Vec<Arc<AdmittedDefinition>>,
+    definitions: Option<Rc<AdmittedTable>>,
     instances: hashbrown::HashMap<InstanceKey, CachedInstance>,
-    _products_charge: Option<HeapReservation>,
     cache_charge: Option<HeapReservation>,
 }
 impl ProjectionCache {
@@ -447,7 +456,9 @@ impl ProjectionCache {
         }
         let definitions = products.definitions();
         let count = definitions.len();
-        let container_bytes = products.table_storage_bytes();
+        let container_bytes = products.table_storage_bytes()
+            + size_of::<AdmittedTable>()
+            + 2 * size_of::<usize>();
         let mut charge = heap
             .budget_usage()
             .reserve((container_bytes + count * size_of::<Arc<AdmittedDefinition>>()) as u64)?;
@@ -469,10 +480,30 @@ impl ProjectionCache {
             }));
         }
         Ok(Self {
-            definitions: admitted,
-            _products_charge: Some(charge),
+            definitions: Some(Rc::new(AdmittedTable {
+                entries: admitted,
+                _charge: charge,
+            })),
             ..Self::default()
         })
+    }
+
+    pub fn fresh(&self) -> Self {
+        Self {
+            definitions: self.definitions.clone(),
+            ..Self::default()
+        }
+    }
+
+    fn admitted(
+        &self,
+        definition: &source::EffectDefinition,
+    ) -> Result<Arc<AdmittedDefinition>, AdapterError> {
+        let entries = self.definitions.as_ref().map_or(&[][..], |t| t.entries.as_slice());
+        entries
+            .binary_search_by_key(&definition.id, |entry| entry.definition.id)
+            .map(|index| entries[index].clone())
+            .map_err(|_| AdapterError::Input("effect definition was not admitted"))
     }
 
     /// Reclaim retired parameter revisions once per synchronization batch.
@@ -483,14 +514,9 @@ impl ProjectionCache {
         self.instances
             .retain(|_, entry| entry.instance.strong_count() != 0);
         if self.instances.is_empty() {
-            self.clear_instances();
+            self.instances = hashbrown::HashMap::new();
+            self.cache_charge = None;
         }
-    }
-
-    // The compiled definitions and their charges outlive individual scenes.
-    pub fn clear_instances(&mut self) {
-        self.instances = hashbrown::HashMap::new();
-        self.cache_charge = None;
     }
 
     fn reserve_entry(&mut self, heap: &Heap) -> Result<(), AdapterError> {
@@ -537,10 +563,7 @@ impl ProjectionCache {
         let definition = products
             .get(function)
             .ok_or(AdapterError::Input("missing effect definition"))?;
-        let index = self
-            .definitions
-            .binary_search_by_key(&definition.id, |entry| entry.definition.id)
-            .map_err(|_| AdapterError::Input("effect definition was not admitted"))?;
+        let admitted = self.admitted(definition)?;
         let schema = definition.program.parameters();
         self.reserve_entry(heap)?;
         let instance_bytes = size_of::<EffectInstance>() + 2 * size_of::<usize>();
@@ -580,7 +603,7 @@ impl ProjectionCache {
         }
         let values = Arc::new(ParameterValues {
             values,
-            _definition: self.definitions[index].clone(),
+            _definition: admitted,
             _charge: charge.into_shared()?,
         });
         let instance = EffectInstance::from_owned_inputs(
@@ -628,10 +651,7 @@ impl ProjectionCache {
         {
             return Ok(Some(previous.clone()));
         }
-        let index = self
-            .definitions
-            .binary_search_by_key(&definition.id, |entry| entry.definition.id)
-            .map_err(|_| AdapterError::Input("mask definition was not admitted"))?;
+        let admitted = self.admitted(definition)?;
         let owner_bytes = size_of::<ParameterValues>() + 2 * size_of::<usize>();
         let storage = owner_bytes + 4 * size_of::<EffectValue>();
         let bytes = size_of::<EffectInstance>()
@@ -646,7 +666,7 @@ impl ProjectionCache {
         let charge = heap.budget_usage().reserve_shared(bytes as u64)?;
         let values = Arc::new(ParameterValues {
             values: parameters.map(|v| EffectValue::Float(v.to_bits())).to_vec(),
-            _definition: self.definitions[index].clone(),
+            _definition: admitted,
             _charge: charge,
         });
         let textures = mask

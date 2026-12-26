@@ -19,8 +19,8 @@ fn tone(pixel: Fragment, amount: float = 0.5) -> (float, float, float, float) {
     let (r, g, b, a) = pixel.sample();
     (r * amount, g, b, a)
 }
-fn opening() {
-    let state = model({amount: 0.25});
+fn opening() { story.play("show", {amount: 0.25}); }
+fn show(state) {
     let paint = effect(tone, params: {amount: bind(state.amount)});
     let node = stack(width: 64, height: 64, background: "#ffffff", effect: paint);
     stage.replace(node);
@@ -51,6 +51,12 @@ fn opening() {
     drop(initial);
     vm.sync_stage().unwrap();
     assert_eq!(usage.charged_bytes(), retained_bytes - initial_storage);
+    let save = vm.story_save(&None).unwrap();
+    super::story::replay(&mut vm, save).unwrap();
+    let restored = instance(&vm);
+    assert!(Arc::ptr_eq(updated.program(), restored.program()));
+    assert!(!Arc::ptr_eq(&updated, &restored));
+    assert_eq!(restored.values(), updated.values());
     models::advance_dialogue(&mut vm);
     assert!(
         vm.stage()

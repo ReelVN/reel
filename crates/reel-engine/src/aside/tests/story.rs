@@ -19,7 +19,7 @@ fn select(session: &mut Reading, key: &str) {
         .unwrap();
 }
 
-fn replay(vm: &mut Session, save: StorySave) -> Result<(), AdapterError> {
+pub(super) fn replay(vm: &mut Session, save: StorySave) -> Result<(), AdapterError> {
     vm.begin_jump(&mut None, save)?;
     assert!(vm.advance_jump(&mut None, "en", SliceBudget::default(), || 0)?);
     vm.commit_jump(&mut None)
