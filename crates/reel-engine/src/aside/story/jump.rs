@@ -250,7 +250,19 @@ impl Session {
                     break;
                 }
                 SessionStep::Vm(RunOutcome::Waiting(_)) if self.jump_needs_storage() => break,
-                SessionStep::Vm(RunOutcome::Waiting(_)) if at_target || self.completion_pending() => (),
+                // A single task yielded. A spawned producer or a pending
+                // completion can still satisfy this wait in the draft.
+                SessionStep::Vm(RunOutcome::Waiting(_))
+                    if at_target || self.completion_pending() || self.has_runnable_tasks() => (),
+                SessionStep::Vm(RunOutcome::Waiting(_)) => {
+                    let site = self.task()
+                        .and_then(|task| self.vm.task_location(task).ok().flatten())
+                        .map(|location| self.location_text(location))
+                        .unwrap_or_else(|| self.story.jump.as_ref().unwrap().save.chapter_id.clone());
+                    return Err(AdapterError::Replay(format!(
+                        "{site}: replay blocked before story event {}", self.story.event_index() + 1
+                    )));
+                }
                 _ => return Err(MISMATCH),
             }
             if budget.deadline_ns.is_some_and(|end| now() >= end) {
@@ -268,8 +280,9 @@ impl Session {
         let jump = self.story.jump.as_mut().unwrap();
         let save = &jump.save;
         let event = c.events.get(c.cursor);
-        if *site != *event.map(|e| &e.site).unwrap_or(&save.pending_target) {
-            return Err(MISMATCH);
+        let expected = event.map(|e| &e.site).unwrap_or(&save.pending_target);
+        if site != expected {
+            return Err(site.mismatch(c.cursor, Some(expected)));
         }
         if let Some(data) = event.map(|e| &e.edits).unwrap_or(&save.pending_edits) {
             data.apply(&mut self.vm, self.root_owner, &c.original, c.state)?;

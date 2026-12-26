@@ -286,6 +286,17 @@ impl Session {
             return Ok(NativeDispatch::Ready { work: 1 });
         }
         let dialogue = self.reading.open_dialogue(id)?;
+        if self.jumping() && matches!(command, SpeechCommand::Revealed) {
+            let Some(crate::Interaction::Dialogue(current)) = &mut self.reading.reading_data.active else {
+                unreachable!("open dialogue validated above");
+            };
+            for line in &mut current.lines {
+                line.complete_display();
+            }
+            self.sync_narrative()?;
+            self.respond_ready(ticket, receiver)?;
+            return Ok(NativeDispatch::Ready { work: 1 });
+        }
         if matches!(command, SpeechCommand::NoteHistory) {
             if let Some(index) = self
                 .reading

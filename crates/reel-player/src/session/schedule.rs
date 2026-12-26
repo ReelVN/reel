@@ -592,29 +592,11 @@ impl Game {
             }
             Progress::Faulted(_) => {
                 self.script = Script::Parked;
-                let mut fault = self
+                let fault = self
                     .session
                     .fault()?
                     .expect("fault delivery remains rooted");
-                let location = self.location_text(fault.location);
-                let value = self.session.format_fault_value(fault)?;
-                let mut message = format!("{location}: story fault {:?}: {value}", fault.kind);
-                // A parked caller reports its native call site. Follow the primary
-                // cause to the author code without expanding the whole fault graph.
-                let heap = self.session.vm().heap();
-                for _ in 0..16 {
-                    let mut causes = heap.fault_causes(fault.id)?;
-                    let Some(id) = causes.next(heap)?.and_then(|cause| cause.fault) else {
-                        break;
-                    };
-                    let cause = heap.fault_info(id)?;
-                    if cause.location != fault.location {
-                        message.push_str("\n  caused by ");
-                        message.push_str(&self.location_text(cause.location));
-                    }
-                    fault = cause;
-                }
-                return Err(message.into());
+                return Err(self.session.describe_fault(fault)?.into());
             }
             Progress::ResourceBlocked(blocked)
                 if blocked.resource == aside_vm::executor::BlockedResource::Program =>
@@ -627,7 +609,7 @@ impl Game {
                     let vm = self.session.vm();
                     let location = vm
                         .task_location(blocked.task)?
-                        .map(|location| self.location_text(location))
+                        .map(|location| self.session.location_text(location))
                         .unwrap_or_else(|| "story".into());
                     return Err(format!(
                         "{location}: story resource {:?}: used {}, requires {} after garbage collection",
@@ -707,7 +689,7 @@ impl Game {
                 .vm()
                 .task_id()
                 .and_then(|task| self.session.vm().task_location(task).ok().flatten())
-                .map(|location| self.location_text(location));
+                .map(|location| self.session.location_text(location));
             profile_output::log(format_args!(
                 "[reel-runtime] progress logical_ns={} ready={} derived_pending={} runnable={} native_entries={} native_resumes={} binding_hits={} binding_misses={} vm_slices={} collections={} gc_units={} chunk_allocations={} live_objects={} pending_objects={} heap_bytes={} stage_batches={} max_stage_batch_ms={:.3} frame_deferred_projection={} frame_deferred_candidate={} location={location:?}",
                 self.clock.sampled_ns(),
@@ -785,24 +767,5 @@ impl Game {
             stats.heap.live_objects,
             stats.heap.charged_bytes
         ));
-    }
-
-    fn location_text(&self, location: aside_vm::executor::Location) -> String {
-        let adapter = &self.session;
-        if let Some(span) = location.source {
-            adapter.source_location(span)
-        } else {
-            let package = adapter.vm().program().package();
-            let id = location.code.function;
-            let function = &package.functions[id.index()];
-            let module = &package.modules[function.module.index()];
-            format!(
-                "{}::{} [function {}, pc {}]",
-                package.symbols[module.path.index()],
-                package.symbols[function.name.index()],
-                id.0,
-                location.pc.0
-            )
-        }
     }
 }

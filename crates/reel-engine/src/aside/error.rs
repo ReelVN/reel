@@ -10,6 +10,8 @@ pub enum AdapterError {
     Heap(HeapError),
     Reading(SessionError),
     Input(&'static str),
+    /// A draft could not reach the saved interaction. The live session remains intact.
+    Replay(String),
     Asset(String),
     /// An outstanding range read will resume the same native ticket.
     AwaitRange,
@@ -70,7 +72,7 @@ impl std::fmt::Display for AdapterError {
             Self::Heap(error) => write!(f, "{error}"),
             Self::Vm(error) => write!(f, "{error}"),
             Self::Declaration(error) => write!(f, "{error}"),
-            Self::Asset(message) => f.write_str(message),
+            Self::Replay(message) | Self::Asset(message) => f.write_str(message),
             _ => write!(f, "{self:?}"),
         }
     }

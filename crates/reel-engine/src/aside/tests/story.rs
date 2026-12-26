@@ -218,6 +218,8 @@ fn replay_restores_one_clock_and_continues_at_the_next_tick() {
             let other = clock(interval: 2, owner: root);
             spawn(|| { other.next(); }, owner: root);
             if timer.next() != 3 || timer.ticks != 3 || timer.elapsed != 0.75 { throw "missed ticks"; }
+            let cue = spawn(|| { await wait(0.05, owner: root); 42 }, owner: root);
+            if await cue != 42 { throw "missing cue"; }
             narrator("save");
             if timer.next() != 4 || timer.elapsed != 1 || other.ticks != 0 { throw "clock drift"; }
             narrator("continued");
@@ -225,6 +227,8 @@ fn replay_restores_one_clock_and_continues_at_the_next_tick() {
     "#);
     drive(&mut vm, false);
     activities::advance_clock(&mut vm, 0.75, 32);
+    drive(&mut vm, false);
+    activities::advance_clock(&mut vm, 0.85, 32);
     drive(&mut vm, false);
     let save = vm.story_save(&None).unwrap();
     replay(&mut vm, save).unwrap();
@@ -361,8 +365,16 @@ fn setup_rejects_live_window_changes_and_waits_for_uncommitted_frames() {
 fn speech_handle_reaches_each_author_wait_once() {
     let mut vm = prepared(
         r#"fn opening(){story.play("chapter",{});}
- fn chapter(data){let line=narrator("A",wait:false);line.wait();line.append("B");narrator("C");}"#,
+ fn chapter(data){
+     let line=narrator("A",wait:false);
+     line.revealed().append("!",wait:false).wait();
+     line.append("B");
+     narrator("C");
+ }"#,
     );
+    drive(&mut vm, false);
+    let id = vm.reading.view().interaction.unwrap().id();
+    vm.reading.handle_local_input(vm.reading.root_owner(), InputAction::Advance(id)).unwrap();
     drive(&mut vm, false);
     for count in 0..=2 {
         let save = vm.story_save(&None).unwrap();
@@ -404,7 +416,8 @@ fn rollback_keeps_future_until_selection_and_rejects_missing_events() {
             1 => broken.events.push(broken.events[0].clone()),
             _ => broken.events.swap(0, 1),
         }
-        assert!(replay(&mut vm, broken).is_err());
+        let error = replay(&mut vm, broken).unwrap_err().to_string();
+        assert!(error.contains("story event") && error.contains("branch"), "{error}");
         assert_eq!(vm.reading.view().interaction.unwrap().id(), original);
     }
     let group = vm.reading.view().history[0].interaction_id().generation();

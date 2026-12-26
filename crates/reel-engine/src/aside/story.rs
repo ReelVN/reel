@@ -28,6 +28,25 @@ struct Site {
     state: [u8; 32],
 }
 
+impl Site {
+    fn mismatch(&self, index: usize, expected: Option<&Self>) -> AdapterError {
+        let detail = match expected {
+            Some(saved) if self.site_id != saved.site_id || self.kind != saved.kind
+                || self.occurrence != saved.occurrence =>
+            {
+                format!("expected {} {} #{}", saved.site_id, saved.kind, saved.occurrence)
+            }
+            Some(saved) if self.key_or_guard != saved.key_or_guard => "key or choices changed".into(),
+            Some(_) => "chapter state changed".into(),
+            None => "unexpected event".into(),
+        };
+        AdapterError::Replay(format!(
+            "story event {} at {} {} #{}: {detail}",
+            index + 1, self.site_id, self.kind, self.occurrence
+        ))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 enum Outcome {
     Advance,
@@ -714,7 +733,10 @@ impl Session {
         }
         if self.story.jump.is_some() {
             self.story.active = Some(chapter);
-            return Err(MISMATCH);
+            return Err(match fault {
+                Some(fault) => AdapterError::Replay(self.describe_fault(fault)?),
+                None => AdapterError::Input("chapter ended before reaching the saved interaction"),
+            });
         }
         match chapter.play.parent {
             Parent::Caller { task, wait } => {
@@ -817,7 +839,7 @@ impl Session {
             }
             ReplayPolicy::LiveOnly if is_seeking => {
                 let value = match op {
-                    Some(Kind::Activity(_)) => return Ok(false),
+                    Some(Kind::Activity(_) | Kind::Speech(_)) => return Ok(false),
                     Some(Kind::Transition) => {
                         self.apply_change(ticket)?;
                         return Ok(true);
@@ -826,7 +848,6 @@ impl Session {
                     Some(Kind::Result(results::Command::Presented)) => {
                         self.replay_presentation(None)?
                     }
-                    Some(Kind::Speech(_)) => Value::bool(true),
                     _ => Value::NULL,
                 };
                 self.respond_ready(ticket, value)?;
@@ -843,7 +864,10 @@ impl Session {
             ) {
                 Ok(false)
             } else {
-                Err(MISMATCH)
+                Err(AdapterError::Replay(format!(
+                    "{}: background call to {symbol} during story replay",
+                    self.location_text(ticket.location)
+                )))
             };
         }
         if ticket.input != NativeInput::Entry || c.issuing.is_some() {
@@ -859,11 +883,10 @@ impl Session {
         };
         let site = c.site(&self.vm, ticket, symbol, &key)?;
         if is_seeking {
-            let event = c
-                .events
-                .get(c.cursor)
-                .filter(|e| e.site == site)
-                .ok_or(MISMATCH)?;
+            let event = c.events.get(c.cursor);
+            let Some(event) = event.filter(|e| e.site == site) else {
+                return Err(site.mismatch(c.cursor, event.map(|e| &e.site)));
+            };
             let owner = self.root_owner;
             let response = match &event.outcome_or_err {
                 Outcome::Returned(data) => {

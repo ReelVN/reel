@@ -10,6 +10,48 @@ pub(super) struct Origin {
 }
 
 impl Session {
+    /// Resolve a runtime location to author source, or function and PC for stripped code.
+    pub fn location_text(&self, location: aside_vm::executor::Location) -> String {
+        if let Some(span) = location.source {
+            self.source_location(span)
+        } else {
+            let package = self.vm().program().package();
+            let id = location.code.function;
+            let function = &package.functions[id.index()];
+            let module = &package.modules[function.module.index()];
+            format!(
+                "{}::{} [function {}, pc {}]",
+                package.symbols[module.path.index()],
+                package.symbols[function.name.index()],
+                id.0,
+                location.pc.0
+            )
+        }
+    }
+
+    /// Describe a rooted script failure, including call sites across task boundaries.
+    pub fn describe_fault(&self, mut fault: aside_vm::FaultInfo) -> Result<String, super::AdapterError> {
+        let location = self.location_text(fault.location);
+        let value = self.format_fault_value(fault)?;
+        let mut message = format!("{location}: story fault {:?}: {value}", fault.kind);
+        // A parked caller reports its native call site. Follow the primary
+        // cause to the author code without expanding the whole fault graph.
+        let heap = self.vm().heap();
+        for _ in 0..16 {
+            let mut causes = heap.fault_causes(fault.id)?;
+            let Some(id) = causes.next(heap)?.and_then(|cause| cause.fault) else {
+                break;
+            };
+            let cause = heap.fault_info(id)?;
+            if cause.location != fault.location {
+                message.push_str("\n  caused by ");
+                message.push_str(&self.location_text(cause.location));
+            }
+            fault = cause;
+        }
+        Ok(message)
+    }
+
     /// Format a verified span from this program as path:line:column using
     /// one-based lines and Unicode scalar columns.
     pub fn source_location(&self, span: SourceSpan) -> String {
