@@ -471,7 +471,7 @@ fn story_configure_loads_from_title_with_live_context_and_resumes() {
         fn build_ctx(state: StoryState) {
             game.configure(text_speed: 8);
             let live_pref = await persistent.read("pref", default: "old");
-            { pref: live_pref }
+            { pref: live_pref, view: state }
         }
         fn after_load(returned) {
             narrator(f"resumed:{returned.n}:{returned.label}");
@@ -494,8 +494,9 @@ fn story_configure_loads_from_title_with_live_context_and_resumes() {
             if !(state is StoryState) { throw "lost class type"; }
             game.configure(text_speed: if ctx.pref == "new" { 0 } else { 15 });
             narrator(f"{LABELS.start}:{ctx.pref}");
-            state.n += 1;
+            ctx.view.n += 1;
             state.label = "saved";
+            if state.n != 2 || ctx.view.label != "saved" { throw "detached scene"; }
             narrator(f"{LABELS.next}:{ctx.pref}");
             return state;
         }"#;

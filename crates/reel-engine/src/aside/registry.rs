@@ -260,6 +260,8 @@ fn build() -> Vec<Binding> {
         /// Run a named chapter with a private copy of plain data (including plain-data
         /// class instances). Use a local name in the caller's module or qualify it as
         /// `"module::chapter"`. A configured context adds a second chapter argument.
+        /// Setup and the chapter receive the same observable state. Pass it directly
+        /// to views. Calling `model(state)` creates an independent copy.
         /// Inherits `game_id` and `story_ver` from `story.configure` when omitted.
         /// The caller can catch errors from setup or the chapter.
         /// Bump `story_ver` when calculations change.
