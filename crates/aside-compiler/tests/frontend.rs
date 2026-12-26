@@ -119,6 +119,10 @@ fn exact_operator_precedence_associativity_and_nonassociative_groups() {
     rejects("1 = 2;", E::Module, D::InvalidAssignment);
     rejects("let x = (a = 1);", E::Module, D::InvalidAssignment);
     rejects("let x = if ready { 1 };", E::Module, D::MissingElse);
+    ok("fn cues() { if fade { start(); }\n[a, b] }", E::Module);
+    ok("fn pair() { if a {} else if b {}\n(x, y) }", E::Module);
+    ok("let x = if a { xs } else { ys }\n[0];", E::Module);
+    rejects("let x = if a { xs }\n[0];", E::Module, D::MissingElse);
     ok(
         "let x = if ready { 1 } else if other { 2 } else { 3 };",
         E::Module,

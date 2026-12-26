@@ -9,7 +9,7 @@ Aside is a dynamic embedded scripting language implemented in safe Rust (`#![for
 - **Functions & closures**: `fn` declares ordinary (awaitable) functions; `gen fn` declares generators; `|x| expr` and `|| { ... }` create closures. Blocks evaluate to their final expression (or `null` with a trailing `;`).
 - **Bindings & imports**: `let` / `let mut` declare locals (`let` fixes the binding, and the object remains mutable unless the host marks the collection read-only); `use` imports module items, namespaces, globs, or aliases.
 - **Trailing children**: `widget(props) { child1; ...list; }` supplies an eagerly evaluated `children` array argument, allowing UI trees and control flow to compose naturally.
-- **Control flow**: `if`/`else`, `while`, `for pattern in values`, `loop`, labeled `break`/`continue`, `match` / `if let` (exhaustive on known `enum`s), and lazy integer ranges `a..b` / `a..=b`.
+- **Control flow**: `if`/`else`, `while`, `for pattern in values`, `loop`, labeled `break`/`continue`, `match` / `if let` (exhaustive on known `enum`s), and lazy integer ranges `a..b` / `a..=b`. An `if` used as a value requires a final `else`. After a standalone `if` without a final `else`, a new line starting with `[` or `(` begins a separate expression.
 - **Evaluation order**: Strictly left-to-right; assignments evaluate container and key before RHS. `&&`, `||`, `??`, and optional chaining (`?.`, `?[...]`, `?(...)`) short-circuit.
 - **Strings & comments**: UTF-8 strings with escapes, raw `r"..."`, interpolated `f"...{expr}..."`, and multiline `"""..."""`. `//` and nestable `/* ... */` comments; `///` doc comments feed editor hover and doc-tests.
 

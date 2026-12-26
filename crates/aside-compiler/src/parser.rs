@@ -523,7 +523,8 @@ impl Parser<'_> {
         let cp = self.checkpoint();
         let mut lhs = self.atom(head, value);
         while !self.halted {
-            if lhs.children_block
+            let op = self.peek();
+            if (lhs.children_block || lhs.missing_else && matches!(op, K::LBracket | K::LParen))
                 && !value
                 && min == 0
                 && self.tokens[self.cursor..]
@@ -533,7 +534,6 @@ impl Parser<'_> {
             {
                 break;
             }
-            let op = self.peek();
             if self.stop_pipe && op == K::Pipe {
                 break;
             }
@@ -1207,20 +1207,23 @@ impl Parser<'_> {
         self.bump();
         self.condition(true);
         self.block();
-        let has_else = self.eat(K::Else);
-        if has_else {
+        let missing_else = if self.eat(K::Else) {
             if self.peek() == K::If {
-                self.if_expr(value);
+                self.if_expr(value).missing_else
             } else {
                 self.block();
+                false
             }
-        } else if value {
-            self.error(D::MissingElse, "if used as a value requires else");
-        }
+        } else {
+            if value {
+                self.error(D::MissingElse, "if used as a value requires else");
+            }
+            true
+        };
         self.finish();
         self.leave();
         Expr {
-            missing_else: !has_else,
+            missing_else,
             ..Expr::new(K::IfExpr)
         }
     }

@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- A standalone `if` without a final `else` can now be followed on the next line by an array or parenthesized expression.
+
 - Loading a scene with a custom effect or shader mask now reuses its compiled definition and rebuilds the saved scene’s parameters.
 
 - The editor and compiler flag a discarded `playback.at(...)` or `playback.started()` result and explain how to wait. Register limit errors report the occupied slots and suggest how to split large functions.
