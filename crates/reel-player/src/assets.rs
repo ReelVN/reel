@@ -17,6 +17,8 @@ pub(crate) mod tests;
 
 use hashbrown::HashMap;
 pub use io::{ArchiveOverlay, Archives, DirectoryIo, PackIo, SelectedFiles};
+#[cfg(not(target_os = "vita"))]
+pub use io::PrepareFile;
 use reel_core::{
     budget::{BudgetPool, Domain, OwnedBytes, QueueLimits},
     identity::{AssetKey, AssetSource, IoId, ResourceVersion, Scope, WorkId},

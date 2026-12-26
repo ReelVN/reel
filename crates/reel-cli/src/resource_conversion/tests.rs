@@ -109,9 +109,9 @@ max_size=[6,5]
 "#,
     )
     .unwrap();
-    let prepared = prepare_project(root, &target).unwrap();
-    let read = |name: &str| {
-        let bytes = fs::read(&prepared.files[name]).unwrap();
+    let mut prepared = prepare_project(root, &target).unwrap();
+    let mut read = |name: &str| {
+        let bytes = fs::read(prepared.resolve(name).unwrap().unwrap()).unwrap();
         let pixels = image::load_from_memory_with_format(
             &bytes[ImageLayout::PREFIX..],
             image::ImageFormat::WebP,
@@ -233,7 +233,8 @@ convert = "copy"
     else {
         panic!("expected a source preview");
     };
-    assert_eq!(files.files["images/room.png"].extension().unwrap(), "webp");
+    let temp = files.temporary.as_ref().unwrap().path().to_owned();
+    assert_eq!(fs::read_dir(&temp).unwrap().count(), 0);
     let assets = preview.open().unwrap();
     let read = |path| {
         let request = assets.request(path, AssetKind::Bytes).unwrap();
@@ -248,6 +249,8 @@ convert = "copy"
         }
     };
     let image = read("images/room.png");
+    assert_eq!(read("images/room.png"), image);
+    assert_eq!(fs::read_dir(&temp).unwrap().count(), 1);
     assert_eq!(
         ImageLayout::from_prefix(&image, [3, 2]),
         Some(ImageLayout::identity([3, 2]))
@@ -260,6 +263,27 @@ convert = "copy"
     assert_eq!(read("example.txt"), b"shared override");
     assert_eq!(read("EXAMPLE.txt"), b"uppercase target");
     assets.close();
+    // The IO worker retires asynchronously after its owner releases the lane.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while temp.exists() {
+        assert!(Instant::now() < deadline, "preview files outlived their worker");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn failed_preview_conversion_can_retry_without_a_partial_file() {
+    let (directory, target) = fixture();
+    let broken = directory.path().join("resources/broken.png");
+    fs::write(&broken, b"unfinished").unwrap();
+    let mut files = prepare_project(directory.path(), &target).unwrap();
+    let error = files.resolve("broken.png").unwrap_err();
+    assert!(error.to_string().contains("broken.png"));
+    assert_eq!(fs::read_dir(files.temporary.as_ref().unwrap()).unwrap().count(), 0);
+    fs::copy(directory.path().join("resources/images/ui.png"), &broken).unwrap();
+    let ready = files.resolve("broken.png").unwrap().unwrap().to_owned();
+    fs::write(&broken, b"changed").unwrap();
+    assert_eq!(files.resolve("broken.png").unwrap(), Some(ready.as_path()));
 }
 
 #[test]
@@ -295,9 +319,9 @@ fn prepared_logical_paths_reach_the_player_and_both_export_profiles() {
     let mut config = fs::read_to_string(root.join("resources.toml")).unwrap();
     config.push_str("\n[[targets.vita]]\nmatch = '*.wav'\nconvert = 'opus'\nbitrate = 64000\n");
     fs::write(root.join("resources.toml"), config).unwrap();
-    let prepared = prepare_project(root, &target).unwrap();
-    let expected_image = fs::read(&prepared.files["images/room.png"]).unwrap();
-    let expected_audio = fs::read(&prepared.files["chime.wav"]).unwrap();
+    let mut prepared = prepare_project(root, &target).unwrap();
+    let expected_image = fs::read(prepared.resolve("images/room.png").unwrap().unwrap()).unwrap();
+    let expected_audio = fs::read(prepared.resolve("chime.wav").unwrap().unwrap()).unwrap();
     assert!(expected_audio.starts_with(b"OggS"));
     let live = Assets::selected(AssetOptions::default(), prepared.files);
     assert_eq!(bytes(&live, "images/room.png"), expected_image);

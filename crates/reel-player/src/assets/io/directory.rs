@@ -26,19 +26,19 @@ enum Source {
     Selected(super::SelectedFiles),
 }
 impl Source {
-    fn resolve(&self, logical: &str) -> Result<Cow<'_, Path>, IoError> {
+    fn resolve(&mut self, logical: &str) -> Result<Cow<'_, Path>, IoError> {
         match self {
             Self::Directory {
                 directory,
                 prepared,
-            } => match prepared.files.get(logical) {
+            } => match prepared.resolve(logical).map_err(io_error)? {
                 Some(path) => Ok(Cow::Borrowed(path)),
                 None => directory.resolve(logical).map(Cow::Owned).map_err(io_error),
             },
             Self::Selected(files) => files
-                .files
-                .get(logical)
-                .map(|path| Cow::Borrowed(path.as_path()))
+                .resolve(logical)
+                .map_err(io_error)?
+                .map(Cow::Borrowed)
                 .ok_or_else(|| IoError {
                     code: IoErrorCode::NotFound,
                     message: format!("asset not found in selected resources: {logical}"),

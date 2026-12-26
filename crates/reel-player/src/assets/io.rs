@@ -91,14 +91,41 @@ impl Reading {
         Ok(end == length)
     }
 }
+/// Prepare one missing selection on the file worker. Return None for an unrelated path.
+#[cfg(not(target_os = "vita"))]
+pub type PrepareFile = dyn FnMut(&str) -> std::io::Result<Option<PathBuf>> + Send;
+
 /// A resource selection and the temporary products that live until its worker retires.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct SelectedFiles {
-    /// Logical names mapped to physical files.
+    /// Logical names mapped to ready physical files.
     pub files: BTreeMap<String, PathBuf>,
+    /// Optional authoring callback. Only successful preparations enter the selection.
+    #[cfg(not(target_os = "vita"))]
+    pub prepare: Option<Box<PrepareFile>>,
     /// A source preview owns its temporary conversions. Packaged games have none.
     #[cfg(not(target_os = "vita"))]
     pub temporary: Option<tempfile::TempDir>,
+}
+
+impl SelectedFiles {
+    /// Resolve one logical name, preparing it once before the first successful read.
+    pub fn resolve(&mut self, name: &str) -> std::io::Result<Option<&std::path::Path>> {
+        #[cfg(not(target_os = "vita"))]
+        if let Some(prepare) = &mut self.prepare
+            && !self.files.contains_key(name)
+            && let Some(path) = prepare(name)?
+        {
+            self.files.insert(name.into(), path);
+        }
+        Ok(self.files.get(name).map(PathBuf::as_path))
+    }
+}
+
+impl std::fmt::Debug for SelectedFiles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SelectedFiles").field("files", &self.files).finish_non_exhaustive()
+    }
 }
 
 /// Loose or individually selected files, with a bounded cache of open descriptors.

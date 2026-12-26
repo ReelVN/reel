@@ -17,7 +17,7 @@ fn project_root(path: &Path) -> io::Result<Option<PathBuf>> {
     Ok(crate::project::find(root)?.map(|project| project.root))
 }
 
-/// Prepare a compiled source session with temporary desktop effect shaders.
+/// Prepare desktop shaders and select source assets for conversion on first use.
 /// The material preview target remains independent of the executing backend.
 pub fn prepare_story_assets(
     project_root: &Path,
@@ -89,7 +89,7 @@ pub fn load(
             Default::default(),
         )
         .map_err(|e| e.to_string())?;
-        selection.temporary.is_some().then_some(selection)
+        selection.prepare.is_some().then_some(selection)
     } else {
         None
     };

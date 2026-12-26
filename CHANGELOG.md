@@ -4,7 +4,7 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
-- `reel export` converts images, audio and font subsets concurrently within a shared workspace limit, including Web media. Progress counts published entries in staging.
+- `reel export` converts images, audio and font subsets concurrently within a shared workspace limit, including Web media. Progress counts published entries in staging. `reel dev` prepares each asset when first requested and reuses it until the preview closes.
 
 - `reel check` and the editor flag unknown literal chapters and invalid chapter signatures. Saves resolve local chapter names in their original module even when loaded from another module. Shared `story.record` callbacks also run outside chapters. Inside a chapter, recorded results are independent copies. Loading rejects changes to the live window or language during setup, and chapters reject mutable static fields. A `story.play` caller can catch errors from setup and the chapter. Shared instances with immutable fields can provide data and functions.
 

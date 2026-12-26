@@ -329,16 +329,16 @@ fn rules(root: &Path, target: &ResourceTarget) -> io::Result<Vec<Rule>> {
     Ok(selected)
 }
 
-pub(crate) fn temporary(files: &mut SelectedFiles, ext: &str) -> io::Result<PathBuf> {
+fn preview_directory(files: &mut SelectedFiles) -> io::Result<&Path> {
     if files.temporary.is_none() {
         files.temporary = Some(tempfile::tempdir()?);
     }
-    Ok(files
-        .temporary
-        .as_ref()
-        .unwrap()
-        .path()
-        .join(format!("{}.{ext}", files.files.len())))
+    Ok(files.temporary.as_ref().unwrap().path())
+}
+
+pub(crate) fn temporary(files: &mut SelectedFiles, ext: &str) -> io::Result<PathBuf> {
+    let n = files.files.len();
+    Ok(preview_directory(files)?.join(format!("{n}.{ext}")))
 }
 
 pub(crate) struct Resource {
@@ -561,21 +561,35 @@ pub(crate) fn prepare_preview(
     } else {
         BTreeMap::new()
     };
+    let mut pending = BTreeMap::new();
     for (name, resource) in select(root, target, files)? {
         if prepared.files.contains_key(&name) {
             return Err(invalid(format!(
                 "resource conflicts with generated effect shader: {name}"
             )));
         }
-        let path = if let Some(ext) = resource.extension() {
-            let path = temporary(&mut prepared, ext)?;
-            resource.write(&name, target, &mut File::create_new(&path)?, MEMORY_BYTES)?;
-            path
+        if let Some(ext) = resource.extension() {
+            pending.insert(name, (resource, ext));
         } else {
             resource.validate_copy(&name, target)?;
-            resource.source
-        };
-        prepared.files.insert(name, path);
+            prepared.files.insert(name, resource.source);
+        }
+    }
+    if !pending.is_empty() {
+        let directory = preview_directory(&mut prepared)?.to_owned();
+        let target = target.clone();
+        prepared.prepare = Some(Box::new(move |name| {
+            let Some((resource, ext)) = pending.get(name) else {
+                return Ok(None);
+            };
+            let mut temp = tempfile::Builder::new()
+                .suffix(&format!(".{ext}"))
+                .tempfile_in(&directory)?;
+            resource.write(name, &target, temp.as_file_mut(), MEMORY_BYTES)?;
+            let (_, path) = temp.keep().map_err(|error| error.error)?;
+            pending.remove(name);
+            Ok(Some(path))
+        }));
     }
     Ok(prepared)
 }
