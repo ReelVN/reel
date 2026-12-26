@@ -510,9 +510,9 @@ impl Session {
     fn respond(
         &mut self,
         ticket: HostTicket,
-        response: HostResponse<'_>,
+        mut response: HostResponse<'_>,
     ) -> Result<(), AdapterError> {
-        self.record_response(ticket, &response)?;
+        self.record_response(ticket, &mut response)?;
         self.native_call(ticket).respond(response)
     }
 
@@ -528,7 +528,7 @@ impl Session {
     ) -> Result<(), AdapterError> {
         self.record_response(
             ticket,
-            &HostResponse::Error(aside_vm::NewFault {
+            &mut HostResponse::Error(aside_vm::NewFault {
                 value: details,
                 code: aside_vm::FaultCode::core(kind),
                 cause: None,

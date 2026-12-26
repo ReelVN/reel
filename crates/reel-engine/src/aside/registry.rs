@@ -261,6 +261,7 @@ fn build() -> Vec<Binding> {
         /// class instances). Use a local name in the caller's module or qualify it as
         /// `"module::chapter"`. A configured context adds a second chapter argument.
         /// Inherits `game_id` and `story_ver` from `story.configure` when omitted.
+        /// The caller can catch errors from setup or the chapter.
         /// Bump `story_ver` when calculations change.
         Kind::StoryPlay,
         Forbidden,
@@ -280,7 +281,8 @@ fn build() -> Vec<Binding> {
         /// Configure default story identity, optional live `context(state)` builder,
         /// and optional `resume(result)` handler for saves loaded outside an active
         /// chapter (such as from a title screen). Setup may await persistent reads.
-        /// Keep presentation waits and persistent writes out of setup during a load.
+        /// Keep presentation waits, persistent writes and global settings changes
+        /// such as window configuration out of setup during a load.
         Kind::StoryConfigure,
         Forbidden,
         native(
@@ -297,6 +299,7 @@ fn build() -> Vec<Binding> {
     ));
     contracts.push(declare!(
         /// Run a temporary game or effect and remember its plain result or thrown value.
+        /// The result or thrown value is copied in both live play and replay.
         /// Change chapter data after this call. Replaying the event skips the callback.
         /// Outside a chapter, run the same scoped callback without recording.
         Kind::StoryRecord,

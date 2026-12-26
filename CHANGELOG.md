@@ -4,7 +4,7 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
-- `reel check` and the editor flag unknown literal chapters and invalid chapter signatures. Saves resolve local chapter names in their original module even when loaded from another module. Shared `story.record` callbacks also run outside chapters.
+- `reel check` and the editor flag unknown literal chapters and invalid chapter signatures. Saves resolve local chapter names in their original module even when loaded from another module. Shared `story.record` callbacks also run outside chapters. Inside a chapter, recorded results are independent copies. Loading rejects changes to the live window or language during setup, and chapters reject mutable static fields. A `story.play` caller can catch errors from setup and the chapter. Shared instances with immutable fields can provide data and functions.
 
 - `story.configure(game_id, story_ver, context, resume)` sets story identity, live setup and the title-screen load continuation. `story.play` accepts module-qualified names such as `"app::chapter"`. Chapter saves preserve plain-data classes and reactive state, including edits made during dialogue. `persistent` reads class fields as dictionaries. Tables shared with chapters become read-only through all aliases. Loading rejects a setup that waits for a draft frame to be presented.
 

@@ -103,7 +103,7 @@ impl Session {
                 return Err(MISMATCH);
             }
             let function =
-                chapter_function(&mut self.vm, &save.chapter_id, old.play.context.is_some())?;
+                chapter_function(&mut self.vm, &save.chapter_id, old.play.context, &save.entry_state)?;
             Play {
                 function,
                 chapter_id: save.chapter_id.clone(),
@@ -116,7 +116,8 @@ impl Session {
             if cfg.game_id != save.game_id || cfg.story_ver != save.story_ver {
                 return Err(MISMATCH);
             }
-            let function = chapter_function(&mut self.vm, &save.chapter_id, cfg.context.is_some())?;
+            let function =
+                chapter_function(&mut self.vm, &save.chapter_id, cfg.context, &save.entry_state)?;
             Play {
                 parent: Parent::Resume(resume_fn),
                 function,

@@ -69,6 +69,13 @@ impl<'de> Deserialize<'de> for DataDocument {
     }
 }
 impl DataDocument {
+    pub(super) fn classes(&self) -> impl Iterator<Item = &str> {
+        self.objects.iter().filter_map(|object| match object {
+            Object::Instance { class, .. } => Some(class.as_str()),
+            _ => None,
+        })
+    }
+
     pub(super) fn capture(heap: &Heap, value: Value) -> Result<Arc<Self>, AdapterError> {
         Ok(Self::indexed(heap, value)?.0)
     }

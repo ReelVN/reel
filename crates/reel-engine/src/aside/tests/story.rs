@@ -44,11 +44,69 @@ fn chapter_rejects_a_write_through_a_captured_global_before_the_first_effect() {
     );
 }
 #[test]
+fn chapter_checks_dynamic_state_methods_and_static_fields() {
+    for class in [
+        "class Counter { let mut n:int=0; fn go(self){ count+=1; self.n=count; } }",
+        "class Counter { static let mut n:int=0; fn go(self){ Counter.n+=1; } }",
+    ] {
+        let mut vm = prepared(&format!(
+            r#"let mut count=0;
+            {class}
+            fn opening() {{
+                try {{ story.play("visit", {{counter:Counter()}}); }}
+                catch _error {{ narrator("rejected"); return; }}
+            }}
+            fn visit(s) {{ s.counter.go(); narrator("ran"); }}"#
+        ));
+        drive(&mut vm, false);
+        assert!(matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "rejected"));
+    }
+}
+
+#[test]
+fn setup_and_chapter_errors_reach_the_parked_caller() {
+    let mut vm = prepared(r#"
+        class Style { let label: string = "caught"; }
+        let style = Style();
+        fn setup(s) { if s == 1 { throw "setup"; } null }
+        fn visit(s, ctx) { throw style.label; }
+        fn opening() {
+            story.configure(context: setup);
+            try { story.play("visit", 1); }
+            catch e { if e != "setup" { throw e; } }
+            try { story.play("visit", 2); }
+            catch e { narrator(e); }
+        }"#);
+    drive(&mut vm, false);
+    assert!(matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "caught"));
+}
+
+#[test]
+fn recorded_results_and_errors_do_not_alias_chapter_data() {
+    let mut vm = prepared(r#"
+        fn opening() { story.play("visit", {items:[1]}); }
+        fn visit(s) {
+            let result = story.record("items", || { s.items });
+            result[0] = 2;
+            try { story.record("throw", || { throw s.items; }); }
+            catch err { err[0] = 3; }
+            narrator(f"{s.items[0]}");
+        }"#);
+    drive(&mut vm, false);
+    let save = vm.story_save(&None).unwrap();
+    assert_eq!(save.event_count(), 2);
+    replay(&mut vm, save).unwrap();
+    assert!(matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "1"));
+}
+
+#[test]
 fn shared_chapter_tables_reject_writes_through_aliases() {
     let mut vm = prepared(r#"
-        let db = { rows: [{score: 5}], names: ["one"] };
+        class Data { static let db:dict = { rows: [{score: 5}], names: ["one"] }; }
         fn opening() { story.play("visit", {}); }
         fn visit(s) {
+            game.reading().set_auto(condition: true).set_skip(false).pause(false);
+            let db = Data.db;
             let row = db.rows[0];
             try { row.score += 1; } catch _e {}
             try { row["extra"] = 7; } catch _e {}
@@ -243,7 +301,7 @@ fn edits_during_dialogue_keep_immutable_class_fields() {
 }
 
 #[test]
-fn setup_cannot_await_the_frame_that_would_commit_its_own_load() {
+fn setup_rejects_live_window_changes_and_waits_for_uncommitted_frames() {
     let source = r#"
         fn setup(s) { null }
         fn opening() { story.configure(context: setup); story.play("visit", {}); }
@@ -251,15 +309,17 @@ fn setup_cannot_await_the_frame_that_would_commit_its_own_load() {
     let mut original = prepared(source);
     drive(&mut original, false);
     let save = original.story_save(&None).unwrap();
-    let mut title = prepared(&source
-        .replace("fn setup(s) { null }", "fn setup(s) { await stage.presented(); null } fn after(s) {}")
-        .replace("context: setup); story.play(\"visit\", {});", "context: setup, resume: after); await saves.load(\"slot\");"));
-    drive(&mut title, false);
-    let request = title.take_save_request().unwrap();
-    title.begin_jump(&mut None, save).unwrap();
-    assert!(title.advance_jump(&mut None, "en", SliceBudget::default(), || 0).is_err());
-    assert!(!title.jumping());
-    assert!(title.complete_save_request(request.id, SaveResult::Failed("load failed".into())).unwrap());
+    for setup in ["await stage.presented()", "await window.configure(width: 800)", r#"localization.set_locale("de")"#] {
+        let mut title = prepared(&source
+            .replace("fn setup(s) { null }", &format!("fn setup(s) {{ {setup}; null }} fn after(s) {{}}"))
+            .replace("context: setup); story.play(\"visit\", {});", "context: setup, resume: after); await saves.load(\"slot\");"));
+        drive(&mut title, false);
+        let request = title.take_save_request().unwrap();
+        title.begin_jump(&mut None, save.clone()).unwrap();
+        assert!(title.advance_jump(&mut None, "en", SliceBudget::default(), || 0).is_err());
+        assert!(!title.jumping());
+        assert!(title.complete_save_request(request.id, SaveResult::Failed("load failed".into())).unwrap());
+    }
 }
 
 #[test]

@@ -597,7 +597,7 @@ impl Session {
                     )
                 };
                 let entry = DataDocument::capture(self.vm.heap(), args[1])?;
-                let function = chapter_function(&mut self.vm, &chapter_id, context.is_some())?;
+                let function = chapter_function(&mut self.vm, &chapter_id, context, &entry)?;
                 let wait = ticket.wait_id();
                 let play = Play {
                     parent: Parent::Caller {
@@ -652,27 +652,8 @@ impl Session {
         let Some(mut chapter) = self.story.active.take() else {
             return Ok(false);
         };
-        if chapter.setup_task == Some(delivery.task()) {
-            if let Some(fault) = self.vm.delivery_fault(delivery)? {
-                if self.story.jump.is_some() {
-                    self.story.active = Some(chapter);
-                    return Err(MISMATCH);
-                }
-                return match chapter.play.parent {
-                    Parent::Caller { task, wait } => {
-                        self.vm
-                            .complete(wait, VmCompletion::ForwardFault(fault.id))?;
-                        self.vm.discard_delivery(delivery)?;
-                        self.scheduler.set_main(Some(task));
-                        self.release_chapter(chapter)?;
-                        Ok(true)
-                    }
-                    Parent::Resume(_) => {
-                        self.release_chapter(chapter)?;
-                        Ok(false)
-                    }
-                };
-            }
+        let fault = self.vm.delivery_fault(delivery)?;
+        if chapter.setup_task == Some(delivery.task()) && fault.is_none() {
             let ctx = self.vm.delivery_value(delivery)?;
             let state = self.vm.heap().root_value(chapter.state)?;
             let task = match self.vm.start(
@@ -697,11 +678,16 @@ impl Session {
             self.story.active = Some(chapter);
             return Err(MISMATCH);
         }
-        let fault = self.vm.delivery_fault(delivery)?;
         match chapter.play.parent {
             Parent::Caller { task, wait } => {
                 let result = if let Some(fault) = fault {
-                    VmCompletion::ForwardFault(fault.id)
+                    // The parked native owns neither the setup nor the chapter
+                    // task's fault. Preserve it as the cause at the call site.
+                    VmCompletion::Error(NewFault {
+                        value: self.vm.heap().fault_value(fault.id)?,
+                        code: fault.code,
+                        cause: Some(fault.id),
+                    })
                 } else {
                     VmCompletion::Ready(self.vm.delivery_value(delivery)?)
                 };
@@ -748,9 +734,6 @@ impl Session {
         let Some(c) = &mut self.story.active else {
             return Ok(false);
         };
-        if c.setup_task.is_some() {
-            return Ok(false);
-        }
         let is_seeking = self.story.jump.is_some();
         let symbol = binding.contract.symbol.as_str();
         let args = self.vm.host_arguments(ticket)?;
@@ -759,6 +742,19 @@ impl Session {
             Route::Native(kind) => Some(kind),
             _ => None,
         };
+        if c.setup_task.is_some() {
+            // Storage handles read-only setup requests in dispatch_save.
+            // Window, locale and mixer settings belong to the live session.
+            if is_seeking
+                && ((matches!(binding.replay, ReplayPolicy::Forbidden)
+                    && !matches!(op, Some(Kind::Save)))
+                    || (matches!(op, Some(Kind::AudioGroupVolume))
+                        && !args[1].same_bits(Value::NULL)))
+            {
+                return Err(AdapterError::Input("operation forbidden during story setup"));
+            }
+            return Ok(false);
+        }
         if !is_seeking && (!foreground || c.recording.is_some()) {
             return Ok(false);
         }
@@ -790,7 +786,13 @@ impl Session {
             _ => return Ok(false),
         }
         if !foreground {
-            return Err(MISMATCH);
+            // Background voice watchers only wait on their draft transport. They
+            // never consume a foreground event or enter the chapter log.
+            return if matches!(op, Some(Kind::Playback(media::PlaybackCall::Await))) {
+                Ok(false)
+            } else {
+                Err(MISMATCH)
+            };
         }
         if ticket.input != NativeInput::Entry || c.issuing.is_some() {
             return Ok(false);
@@ -852,7 +854,7 @@ impl Session {
     pub(super) fn record_response(
         &mut self,
         ticket: HostTicket,
-        response: &HostResponse<'_>,
+        response: &mut HostResponse<'_>,
     ) -> Result<()> {
         if self.story.jump.is_some() || self.task() != Some(ticket.task) {
             return Ok(());
@@ -890,7 +892,7 @@ impl Session {
             HostResponse::Ready(v) if binding.contract.symbol == "std::random" => {
                 Outcome::Random(aside_std::random_resource_state(heap, v)?)
             }
-            HostResponse::Ready(v) if results::kind(heap, v).is_ok() => {
+            HostResponse::Ready(v) if !record && results::kind(heap, v).is_ok() => {
                 let root = heap.add_root(self.root_owner, RootKind::Host, v)?;
                 c.operations.push((c.cursor, root));
                 Outcome::Advance
@@ -905,6 +907,25 @@ impl Session {
             ),
             _ => unreachable!(),
         };
+        // A callback can return (or throw) an alias of live chapter data.
+        // Give the caller the same detached result it will see after a load.
+        if record {
+            match &outcome_or_err {
+                Outcome::Returned(data) if matches!(response, HostResponse::Ready(v)
+                    if v.tag() == aside_vm::ValueTag::Object) =>
+                {
+                    *response = HostResponse::Ready(data.restore(&mut self.vm, self.root_owner)?);
+                }
+                Outcome::Error(kind, data) => {
+                    *response = HostResponse::Error(NewFault {
+                        value: data.restore(&mut self.vm, self.root_owner)?,
+                        code: aside_vm::FaultCode::core(*kind),
+                        cause: None,
+                    });
+                }
+                _ => (),
+            }
+        }
         c.push(site, outcome_or_err, None);
         Ok(())
     }
@@ -972,7 +993,12 @@ pub(super) fn chapter_module(path: &str, name: &str) -> bool {
 }
 
 /// Validate the entry and its reachable declarations before starting the chapter.
-fn chapter_function(vm: &mut Vm, name: &str, has_context: bool) -> Result<FunctionId> {
+fn chapter_function(
+    vm: &mut Vm,
+    name: &str,
+    context: Option<FunctionId>,
+    state: &DataDocument,
+) -> Result<FunctionId> {
     let program = vm.program();
     let p = program.package();
     let (path, fn_name) = name.rsplit_once("::").ok_or(MISMATCH)?;
@@ -992,13 +1018,13 @@ fn chapter_function(vm: &mut Vm, name: &str, has_context: bool) -> Result<Functi
     let Some((index, f)) = entries.next() else {
         return Err(AdapterError::Input("unknown chapter function"));
     };
-    let expected_params = if has_context { 2 } else { 1 };
+    let expected_params = if context.is_some() { 2 } else { 1 };
     let signature = &p.signatures[f.signature.index()];
     if entries.next().is_some()
         || signature.parameters.len() != expected_params
         || signature.rest.is_some()
     {
-        return Err(AdapterError::Input(if has_context {
+        return Err(AdapterError::Input(if context.is_some() {
             "chapter requires a unique function taking (state, context)"
         } else {
             "chapter requires a unique function taking one state argument"
@@ -1007,19 +1033,25 @@ fn chapter_function(vm: &mut Vm, name: &str, has_context: bool) -> Result<Functi
     let entry = FunctionId(index as u32);
     let mut seen = std::collections::HashSet::new();
     let mut functions = vec![entry];
-    let mut tables = Vec::new();
+    functions.extend(context);
+    let mut statics = Vec::new();
+    let mut objects = Vec::new();
     let mut visited = std::collections::HashSet::new();
-    let mut inspect = |value: Value, functions: &mut Vec<FunctionId>, tables: &mut Vec<Value>| {
+    let mut inspect = |value: Value, functions: &mut Vec<FunctionId>, objects: &mut Vec<Value>| {
         use aside_vm::ObjectKind::*;
         let heap = vm.heap();
         if value.tag() == aside_vm::ValueTag::Object {
             match heap.info(value)?.kind {
                 String | Bytes | BigInt => (),
-                Class => functions.extend(heap.class_functions(value)?),
+                Class | Instance => {
+                    if visited.insert(heap.handle(value)?) {
+                        objects.push(value);
+                    }
+                }
                 Closure => functions.push(vm.unbound_function(value)?),
                 Dict | Array | Tuple if !heap.is_model_dict(value)? => {
                     if !heap.collection_is_readonly(value)? && visited.insert(heap.handle(value)?) {
-                        tables.push(value);
+                        objects.push(value);
                     }
                 }
                 _ => return Err(AdapterError::Input("chapter requires immutable module data")),
@@ -1027,6 +1059,13 @@ fn chapter_function(vm: &mut Vm, name: &str, has_context: bool) -> Result<Functi
         }
         Ok(())
     };
+    // Calls on data supplied by the caller use dynamic dispatch. The chapter
+    // bytecode need not name the class, even for a direct state.method() call.
+    for class in state.classes() {
+        if let Some(value) = vm.class_by_name(class) {
+            inspect(value, &mut functions, &mut objects)?;
+        }
+    }
     let mut next = 0;
     loop {
         while let Some(id) = functions.pop() {
@@ -1041,28 +1080,59 @@ fn chapter_function(vm: &mut Vm, name: &str, has_context: bool) -> Result<Functi
                                 "chapter cannot access external mutable data",
                             ));
                         }
-                        inspect(vm.global_value(module, global)?, &mut functions, &mut tables)?;
+                        inspect(vm.global_value(module, global)?, &mut functions, &mut objects)?;
                     }
                     bc::Reference::Closure(f) | bc::Reference::Call(f) => functions.push(f),
                 }
             }
         }
-        let Some(&table) = tables.get(next) else { break };
+        let Some(&object) = objects.get(next) else { break };
         next += 1;
-        let info = vm.heap().info(table)?;
+        let info = vm.heap().info(object)?;
+        if info.kind == aside_vm::ObjectKind::Instance {
+            let heap = vm.heap();
+            let (class, fields) = heap.instance_data(object)?;
+            inspect(class, &mut functions, &mut objects)?;
+            for i in 0..fields {
+                if heap.instance_field_contract(object, i)?.mutable {
+                    return Err(AdapterError::Input(
+                        "a shared chapter instance must have immutable fields",
+                    ));
+                }
+                inspect(heap.instance_field_value(object, i)?, &mut functions, &mut objects)?;
+            }
+            continue;
+        }
+        if info.kind == aside_vm::ObjectKind::Class {
+            let heap = vm.heap();
+            heap.class_dependencies(object, &mut functions, &mut statics)?;
+            for cell in statics.drain(..) {
+                if heap.cell_info(cell)?.contract.mutable {
+                    return Err(AdapterError::Input(
+                        "chapter cannot access mutable static fields",
+                    ));
+                }
+                inspect(heap.cell_read(cell)?, &mut functions, &mut objects)?;
+            }
+            continue;
+        }
         for i in 0..info.len {
             let value = if info.kind == aside_vm::ObjectKind::Dict {
-                vm.heap().dict_entry(table, i)?.1
+                vm.heap().dict_entry(object, i)?.1
             } else {
-                vm.heap().sequence_get(table, i)?
+                vm.heap().sequence_get(object, i)?
             };
-            inspect(value, &mut functions, &mut tables)?;
+            inspect(value, &mut functions, &mut objects)?;
         }
     }
     // No alias changes until the reachable graph has passed admission. Frozen
-    // tables are shared directly on later visits, including through cycles.
-    for table in tables {
-        vm.heap_mut().freeze_collection(table)?;
+    // collections are shared directly on later visits, including through cycles.
+    for object in objects {
+        if !matches!(vm.heap().info(object)?.kind,
+            aside_vm::ObjectKind::Class | aside_vm::ObjectKind::Instance)
+        {
+            vm.heap_mut().freeze_collection(object)?;
+        }
     }
     Ok(entry)
 }

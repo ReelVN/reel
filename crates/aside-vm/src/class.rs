@@ -251,16 +251,18 @@ impl Heap {
         Ok(())
     }
 
-    /// Collect all method and field-initializer function IDs belonging to a class hierarchy.
-    pub fn class_functions(
+    /// Append method and field-initializer IDs and the static field cells of a class
+    /// and its bases. The caller keeps the class alive while inspecting the cells.
+    pub fn class_dependencies(
         &self,
         mut class: Value,
-    ) -> Result<Vec<crate::bytecode::FunctionId>, HeapError> {
+        functions: &mut Vec<crate::bytecode::FunctionId>,
+        statics: &mut Vec<Value>,
+    ) -> Result<(), HeapError> {
         let Some(code) = self.code.as_ref() else {
-            return Ok(Vec::new());
+            return Ok(());
         };
         let p = code.package();
-        let mut out = Vec::new();
         while !class.same_bits(Value::NULL) {
             if self.object(self.key(class)?)?.kind != ObjectKind::Class {
                 return Err(HeapError::WrongKind);
@@ -270,18 +272,20 @@ impl Heap {
                 self.get_field(class, ClassSlot::Definition as u32)?.as_int(),
             ) {
                 let desc = &p.functions[function as usize].classes[descriptor as usize];
-                for method in &desc.methods {
-                    out.push(method.function);
-                }
-                for field in &desc.fields {
+                functions.extend(desc.methods.iter().map(|method| method.function));
+                let fields = self.get_field(class, ClassSlot::Statics as u32)?;
+                for (index, field) in desc.fields.iter().enumerate() {
                     if let Some(init) = field.initializer {
-                        out.push(init);
+                        functions.push(init);
+                    }
+                    if field.is_static {
+                        statics.push(self.get_field(fields, index as u32)?);
                     }
                 }
             }
             class = self.get_field(class, ClassSlot::Base as u32)?;
         }
-        Ok(out)
+        Ok(())
     }
 
     /// Read an initialized instance field directly (respecting any active property proposal).
@@ -513,7 +517,8 @@ impl Heap {
         Ok(())
     }
 
-    pub(crate) fn instance_data(&self, instance: Value) -> Result<(Value, u32), HeapError> {
+    /// Return the class and field count of a fully constructed instance.
+    pub fn instance_data(&self, instance: Value) -> Result<(Value, u32), HeapError> {
         let read = self.read_object(instance)?;
         match read.construction_state()? {
             State::Ready => Ok((read.instance_class()?, read.len())),

@@ -313,7 +313,7 @@ pub(super) fn register_game(contracts: &mut Vec<Binding>) {
         /// animations and media keep running, so menus can own their own behavior.
         /// Return the same Reading. Retiring its context releases this pause.
         Kind::Narrative(NarrativeCommand::Pause),
-        Forbidden,
+        Pure,
         native(
             "reel::reading::pause",
             vec![required("reading"), required("paused")],
@@ -982,7 +982,7 @@ pub(super) fn register_reading(contracts: &mut Vec<Binding>) {
         /// within the reading's automatic history window. Retained IDs stay fixed.
         /// The default zero clears this context's history. Return the same Reading.
         Kind::Narrative(NarrativeCommand::ClearHistory),
-        Forbidden,
+        Pure,
         native(
             "reel::reading::clear_history",
             vec![required("reading"), optional("keep_last", Const::Int(0))],
@@ -1001,7 +1001,7 @@ pub(super) fn register_reading(contracts: &mut Vec<Binding>) {
         /// The condition belongs to this context; delay is shared across contexts.
         /// Return the same Reading.
         Kind::Narrative(NarrativeCommand::SetAuto),
-        Forbidden,
+        Pure,
         native(
             "reel::reading::set_auto",
             vec![
@@ -1019,7 +1019,7 @@ pub(super) fn register_reading(contracts: &mut Vec<Binding>) {
         /// `after_choices` keeps skipping after a choice. Both options default to false.
         /// Return the same Reading.
         Kind::Narrative(NarrativeCommand::SetSkip),
-        Forbidden,
+        Pure,
         native(
             "reel::reading::set_skip",
             vec![
