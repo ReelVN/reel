@@ -961,30 +961,9 @@ fn validate_unary_handler(
     Ok(())
 }
 
-fn is_pure_immutable(heap: &Heap, value: Value) -> bool {
-    match value.tag() {
-        aside_vm::ValueTag::Null
-        | aside_vm::ValueTag::Bool
-        | aside_vm::ValueTag::Int
-        | aside_vm::ValueTag::Float => true,
-        aside_vm::ValueTag::Object => {
-            let Ok(info) = heap.info(value) else {
-                return false;
-            };
-            match info.kind {
-                aside_vm::ObjectKind::String | aside_vm::ObjectKind::Bytes => true,
-                aside_vm::ObjectKind::Tuple => (0..info.len).all(|i| {
-                    heap.sequence_get(value, i)
-                        .is_ok_and(|item| is_pure_immutable(heap, item))
-                }),
-                _ => false,
-            }
-        }
-    }
-}
-
 /// Evaluate the reachable bytecode declarations before executing a chapter.
-/// The state argument is detached. Immutable scalars, functions and pure classes may cross.
+/// The state argument is detached. Mutable module globals remain forbidden;
+/// immutable module constants, data tables, functions and pure classes may cross.
 fn chapter_function(
     vm: &aside_vm::executor::Vm,
     module: bc::ModuleId,
@@ -993,12 +972,24 @@ fn chapter_function(
 ) -> Result<FunctionId> {
     let program = vm.program();
     let p = program.package();
+    let (target_module, fn_name) = if let Some((mod_path, fn_name)) = name.rsplit_once("::") {
+        let target = p
+            .modules
+            .iter()
+            .enumerate()
+            .find(|(_, m)| p.symbols[m.path.index()] == mod_path)
+            .map(|(i, _)| bc::ModuleId(i as u32))
+            .ok_or(AdapterError::Input("unknown chapter module"))?;
+        (target, fn_name)
+    } else {
+        (module, name)
+    };
     let mut entries = p.functions.iter().enumerate().filter(|(_, f)| {
-        f.module == module
+        f.module == target_module
             && f.kind == bc::FunctionKind::Plain
             && f.context == Context::Ordinary
             && f.captures.is_empty()
-            && p.symbols[f.name.index()] == name
+            && p.symbols[f.name.index()] == fn_name
     });
     let Some((index, f)) = entries.next() else {
         return Err(AdapterError::Input("unknown chapter function"));
@@ -1051,19 +1042,16 @@ fn chapter_function(
                         todo.push(function);
                         continue;
                     }
-                    let value = vm
-                        .global_value(module, global)
-                        .map_err(|_| AdapterError::Input("chapter cannot capture a module value"))?;
-                    if value.tag() == aside_vm::ValueTag::Object
-                        && vm.heap().info(value).is_ok_and(|i| i.kind == aside_vm::ObjectKind::Class)
+                    if let Ok(value) = vm.global_value(module, global)
+                        && value.tag() == aside_vm::ValueTag::Object
+                        && vm
+                            .heap()
+                            .info(value)
+                            .is_ok_and(|i| i.kind == aside_vm::ObjectKind::Class)
                     {
                         for method in vm.heap().class_functions(value)? {
                             todo.push(method);
                         }
-                        continue;
-                    }
-                    if !is_pure_immutable(vm.heap(), value) {
-                        return Err(AdapterError::Input("chapter cannot capture a module value"));
                     }
                 }
                 bc::Reference::Closure(function) | bc::Reference::Call(function) => {

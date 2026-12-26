@@ -273,6 +273,7 @@ fn rollback_keeps_future_until_selection_and_rejects_missing_events() {
 fn story_configure_loads_from_title_with_live_context_and_resumes() {
     let source = r#"
         let GAME = "demo";
+        let LABELS = { start: "line1", next: "line2" };
         class StoryState {
             let mut n: int = 1;
             let mut label: string = "init";
@@ -288,7 +289,7 @@ fn story_configure_loads_from_title_with_live_context_and_resumes() {
             story.configure(game_id: GAME, context: build_ctx, resume: after_load);
             let mode = choose([{key: "start", label: "Start"}, {key: "load", label: "Load"}]);
             if mode == "start" {
-                story.play("ch1", StoryState());
+                story.play("model::ch1", StoryState());
                 return;
             }
             try {
@@ -300,10 +301,10 @@ fn story_configure_loads_from_title_with_live_context_and_resumes() {
         }
         fn ch1(state: StoryState, ctx) {
             if !(state is StoryState) { throw "lost class type"; }
-            narrator(f"line1:{ctx.pref}");
+            narrator(f"{LABELS.start}:{ctx.pref}");
             state.n += 1;
             state.label = "saved";
-            narrator(f"line2:{ctx.pref}");
+            narrator(f"{LABELS.next}:{ctx.pref}");
             return state;
         }"#;
     let mut recorder = prepared(source);
