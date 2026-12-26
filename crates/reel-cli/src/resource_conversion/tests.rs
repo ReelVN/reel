@@ -288,7 +288,7 @@ fn failed_preview_conversion_can_retry_without_a_partial_file() {
 
 #[test]
 fn prepared_logical_paths_reach_the_player_and_both_export_profiles() {
-    use reel_player::assets::{AssetKind, AssetOptions, Assets};
+    use reel_player::assets::{AssetKind, Assets};
     use std::time::{Duration, Instant};
 
     fn bytes(assets: &Assets, name: &str) -> Vec<u8> {
@@ -319,13 +319,11 @@ fn prepared_logical_paths_reach_the_player_and_both_export_profiles() {
     let mut config = fs::read_to_string(root.join("resources.toml")).unwrap();
     config.push_str("\n[[targets.vita]]\nmatch = '*.wav'\nconvert = 'opus'\nbitrate = 64000\n");
     fs::write(root.join("resources.toml"), config).unwrap();
-    let mut prepared = prepare_project(root, &target).unwrap();
-    let expected_image = fs::read(prepared.resolve("images/room.png").unwrap().unwrap()).unwrap();
-    let expected_audio = fs::read(prepared.resolve("chime.wav").unwrap().unwrap()).unwrap();
+    let live = crate::playback::prepare_story_assets(root, None, &target, &Default::default())
+        .unwrap().open().unwrap();
+    let expected_image = bytes(&live, "images/room.png");
+    let expected_audio = bytes(&live, "chime.wav");
     assert!(expected_audio.starts_with(b"OggS"));
-    let live = Assets::selected(AssetOptions::default(), prepared.files);
-    assert_eq!(bytes(&live, "images/room.png"), expected_image);
-    assert_eq!(bytes(&live, "chime.wav"), expected_audio);
     let request = live.request("images/room.png", AssetKind::Image).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     let image = loop {

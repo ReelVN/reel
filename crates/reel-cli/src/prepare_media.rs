@@ -4,7 +4,10 @@ use std::{
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
-    sync::OnceLock,
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 pub(crate) struct Tools {
@@ -54,7 +57,7 @@ pub(crate) fn command(tool: &Path) -> Command {
 
 // Files prevent malformed media from growing logs or metadata in memory.
 pub(crate) fn run(command: &mut Command, operation: &str) -> io::Result<Vec<u8>> {
-    let stdout = run_to_file(command, operation)?;
+    let stdout = run_to_file(command, operation, None)?;
     if stdout.metadata()?.len() > 1 << 20 {
         return Err(io::Error::other(format!(
             "{operation}: metadata exceeds 1 MiB"
@@ -79,14 +82,33 @@ pub(crate) fn failure(
     )))
 }
 
-pub(crate) fn run_to_file(command: &mut Command, operation: &str) -> io::Result<File> {
+pub(crate) fn run_to_file(
+    command: &mut Command,
+    operation: &str,
+    cancelled: Option<&AtomicBool>,
+) -> io::Result<File> {
     let mut stdout = tempfile::tempfile()?;
     let mut stderr = tempfile::tempfile()?;
-    let status = command
+    let mut child = command
         .stdout(stdout.try_clone()?)
         .stderr(stderr.try_clone()?)
-        .status()
+        .spawn()
         .map_err(|error| io::Error::new(error.kind(), format!("{operation}: {error}")))?;
+    let status = if let Some(cancelled) = cancelled {
+        loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if cancelled.load(Ordering::Acquire) {
+                let _ = child.kill();
+                child.wait()?;
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    } else {
+        child.wait()?
+    };
     if !status.success() {
         return Err(failure(&mut stderr, status, operation)?);
     }

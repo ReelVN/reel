@@ -5,6 +5,61 @@ use std::{
 };
 
 #[test]
+#[cfg(not(target_os = "vita"))]
+fn preview_conversion_yields_the_file_service_to_stream_refills() {
+    use std::sync::atomic::AtomicBool;
+    struct Slow(mpsc::Sender<bool>);
+    impl PrepareFile for Slow {
+        fn pending(&self, name: &str) -> bool {
+            name == "movie"
+        }
+        fn resolve(
+            &self,
+            name: &str,
+            cancelled: &AtomicBool,
+        ) -> std::io::Result<Option<&std::path::Path>> {
+            if !self.pending(name) {
+                return Ok(None);
+            }
+            self.0.send(false).unwrap();
+            while !cancelled.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            self.0.send(true).unwrap();
+            Err(std::io::ErrorKind::Interrupted.into())
+        }
+    }
+    let (send, signal) = mpsc::channel();
+    let assets = Assets::directory_with_prepared(
+        AssetOptions::default(),
+        fixture_directory(),
+        SelectedFiles {
+            prepare: Some(Arc::new(Slow(send))),
+            ..Default::default()
+        },
+    );
+    let (_control, mut playing) = assets.stream("assets/panels.png").unwrap();
+    playing.open().unwrap();
+    let (cancel, mut movie) = assets.stream("movie").unwrap();
+    let worker = std::thread::spawn(move || movie.open());
+    let timeout = Duration::from_secs(5);
+    assert!(!signal.recv_timeout(timeout).unwrap());
+    let (send, bytes) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut data = Vec::new();
+        playing.read_to_end(&mut data).unwrap();
+        send.send(data).unwrap();
+    });
+    let read = bytes.recv_timeout(timeout);
+    cancel.cancel();
+    assert!(signal.recv_timeout(timeout).unwrap());
+    assert_eq!(read.unwrap(), *PANELS);
+    assert!(worker.join().unwrap().is_err());
+    reader.join().unwrap();
+    assets.close();
+}
+
+#[test]
 fn decoder_reads_do_not_wake_an_idle_primary_io_consumer() {
     let assets = Assets::directory(
         AssetOptions {

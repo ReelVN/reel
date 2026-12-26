@@ -11,7 +11,7 @@ use std::{
     fs::{self, File},
     io::{self, Read, Seek},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock, atomic::{AtomicBool, Ordering}},
 };
 
 /// Maximum conversion workspace used by automatic project commands (512 MiB).
@@ -489,9 +489,7 @@ impl Resource {
                     .saturating_mul(16)
                     .saturating_add(characters.len() as u64 * 128 + (16 << 20))
             }),
-            // Streaming codecs keep one mono/stereo packet, the sinc filter and
-            // a pair of Opus buffers. Duration does not affect this reservation.
-            Recipe::Opus { .. } => Ok(8 << 20),
+            Recipe::Opus { .. } => crate::prepare_audio::workspace(&self.source),
             Recipe::Video { .. } | Recipe::Copy => return Ok(None),
         };
         bytes
@@ -512,6 +510,7 @@ impl Resource {
         target: &ResourceTarget,
         output: &mut dyn io::Write,
         memory_bytes: u64,
+        cancelled: Option<&AtomicBool>,
     ) -> io::Result<()> {
         let source = &self.source;
         let vita = target.as_str() == "vita";
@@ -537,9 +536,10 @@ impl Resource {
                     alpha_layout: *alpha_layout,
                 },
                 memory_bytes,
+                cancelled,
             ),
             Recipe::Opus { bitrate, voice } => {
-                crate::prepare_audio::prepare(source, output, *bitrate, *voice, memory_bytes)
+                crate::prepare_audio::prepare(source, output, *bitrate, *voice, memory_bytes, cancelled)
             }
             Recipe::Copy => {
                 self.validate_copy(name, target)?;
@@ -570,29 +570,50 @@ pub(crate) fn prepare_preview(
             )));
         }
         if let Some(ext) = resource.extension() {
-            pending.insert(name, (resource, ext));
+            pending.insert(name, (resource, ext, OnceLock::new()));
         } else {
             resource.validate_copy(&name, target)?;
             prepared.files.insert(name, resource.source);
         }
     }
     if !pending.is_empty() {
-        let directory = preview_directory(&mut prepared)?.to_owned();
-        let target = target.clone();
-        prepared.prepare = Some(Box::new(move |name| {
-            let Some((resource, ext)) = pending.get(name) else {
-                return Ok(None);
-            };
-            let mut temp = tempfile::Builder::new()
-                .suffix(&format!(".{ext}"))
-                .tempfile_in(&directory)?;
-            resource.write(name, &target, temp.as_file_mut(), MEMORY_BYTES)?;
-            let (_, path) = temp.keep().map_err(|error| error.error)?;
-            pending.remove(name);
-            Ok(Some(path))
+        prepared.prepare = Some(Arc::new(Preview {
+            directory: preview_directory(&mut prepared)?.to_owned(),
+            target: target.clone(),
+            files: pending,
         }));
     }
     Ok(prepared)
+}
+
+struct Preview {
+    directory: PathBuf,
+    target: ResourceTarget,
+    files: BTreeMap<String, (Resource, &'static str, OnceLock<PathBuf>)>,
+}
+
+impl reel_player::assets::PrepareFile for Preview {
+    fn pending(&self, name: &str) -> bool {
+        self.files.get(name).is_some_and(|(_, _, path)| path.get().is_none())
+    }
+
+    fn resolve(&self, name: &str, cancelled: &AtomicBool) -> io::Result<Option<&Path>> {
+        let Some((resource, ext, ready)) = self.files.get(name) else {
+            return Ok(None);
+        };
+        if ready.get().is_none() {
+            let mut temp = tempfile::Builder::new()
+                .suffix(&format!(".{ext}"))
+                .tempfile_in(&self.directory)?;
+            resource.write(name, &self.target, temp.as_file_mut(), MEMORY_BYTES, Some(cancelled))?;
+            if cancelled.load(Ordering::Acquire) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let (_, path) = temp.keep().map_err(|error| error.error)?;
+            ready.set(path).expect("one preview conversion worker");
+        }
+        Ok(ready.get().map(PathBuf::as_path))
+    }
 }
 
 pub(crate) fn has_mp4_extension(path: &Path) -> bool {

@@ -329,10 +329,10 @@ fn write_entry<'a>(
         // temporary decode budget. Keep large data directly seekable.
         || fs::metadata(&asset.source)?.len() > reel_player::assets::VITA_DECODE_BYTES / 2
     {
-        writer.stream(name, |out| asset.write(name, target, out, workspace))
+        writer.stream(name, |out| asset.write(name, target, out, workspace, None))
     } else {
         let mut data = Vec::new();
-        asset.write(name, target, &mut data, workspace)?;
+        asset.write(name, target, &mut data, workspace, None)?;
         writer.add_data(name, &data)
     }
 }
@@ -1071,7 +1071,7 @@ fn stage_export(
                 };
                 fs::create_dir_all(path.parent().unwrap())?;
                 let mut file = File::create_new(&path)?;
-                resource.write(name, target, &mut file, MEMORY_BYTES)?;
+                resource.write(name, target, &mut file, MEMORY_BYTES, None)?;
                 asset_bytes += file.metadata()?.len();
                 (options.progress)(n + 1, resources.len());
             }

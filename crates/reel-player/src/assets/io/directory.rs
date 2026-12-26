@@ -47,6 +47,12 @@ impl Source {
     }
 }
 impl Files {
+    #[cfg(not(target_os = "vita"))]
+    pub(super) fn selection(&self) -> &super::SelectedFiles {
+        match &self.source {
+            Source::Directory { prepared, .. } | Source::Selected(prepared) => prepared,
+        }
+    }
     pub(super) fn new(
         directory: ResourceDirectory,
         prepared: super::SelectedFiles,

@@ -1,6 +1,11 @@
 //! Offline audio selection. The player opens the logical name as Ogg Opus.
 use reel_core::budget::BudgetPool;
-use std::{fs::File, io, path::Path, sync::atomic::AtomicBool};
+use std::{
+    fs::File,
+    io::{self, Read},
+    path::Path,
+    sync::atomic::AtomicBool,
+};
 
 pub(crate) fn matches(name: &str) -> bool {
     Path::new(name).extension().is_some_and(|ext| {
@@ -20,12 +25,28 @@ pub(crate) fn voice(name: &str) -> bool {
     })
 }
 
+// The decoder streams packets, but Symphonia reads a full ID3v2 frame
+// and copies its embedded picture. The size uses seven bits per byte.
+pub(crate) fn workspace(source: &Path) -> io::Result<u64> {
+    let mut header = [0; 10];
+    File::open(source)?.read_exact(&mut header)?;
+    let tag = if &header[..3] == b"ID3" {
+        header[6..]
+            .iter()
+            .fold(0u64, |n, byte| (n << 7) | u64::from(byte & 0x7f))
+    } else {
+        0
+    };
+    Ok((8 << 20) + 2 * tag)
+}
+
 pub(crate) fn prepare(
     source: &Path,
     output: impl io::Write,
     bitrate: Option<u32>,
     voice: bool,
     memory_bytes: u64,
+    cancelled: Option<&AtomicBool>,
 ) -> io::Result<u64> {
     let pool = BudgetPool::new(memory_bytes);
     reel_media::encode::opus(
@@ -34,7 +55,7 @@ pub(crate) fn prepare(
         bitrate,
         voice,
         pool.clone(),
-        &AtomicBool::new(false),
+        cancelled.unwrap_or(&AtomicBool::new(false)),
     )
     .map_err(io::Error::other)?;
     Ok(pool.usage().peak_bytes)
@@ -80,8 +101,15 @@ fn authoring_formats_share_one_opus_timeline() {
         )
         .unwrap();
         let path = temp.path().join("voice.opus");
-        let peak = prepare(&source, File::create(&path).unwrap(), None, true, 4 << 20)
-            .unwrap_or_else(|e| panic!("{extension}: {e}"));
+        let peak = prepare(
+            &source,
+            File::create(&path).unwrap(),
+            None,
+            true,
+            4 << 20,
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{extension}: {e}"));
         let bytes = std::fs::read(&path).unwrap();
         let tag = |key: &str| bytes.windows(key.len()).any(|s| s == key.as_bytes());
         assert!(bytes.starts_with(b"OggS") && tag("BITRATE=64000"));
@@ -137,6 +165,7 @@ fn authoring_formats_share_one_opus_timeline() {
                 requested,
                 false,
                 4 << 20,
+                None,
             )
             .unwrap();
             assert!(
@@ -150,6 +179,7 @@ fn authoring_formats_share_one_opus_timeline() {
             Some(96_000),
             false,
             4 << 20,
+            None,
         )
         .unwrap();
         assert!(

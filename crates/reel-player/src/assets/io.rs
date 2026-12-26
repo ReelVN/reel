@@ -9,10 +9,10 @@ pub(crate) mod file;
 #[cfg(target_arch = "wasm32")]
 mod memory;
 mod pack;
-pub use pack::Archives;
 use file::File;
 #[cfg(target_arch = "wasm32")]
 pub(super) use memory::MemoryIo;
+pub use pack::Archives;
 use reel_core::{
     budget::{BudgetPool, Domain, OwnedBytes, QueueLimits},
     identity::{AssetSource, ContentVersion, IoId},
@@ -36,6 +36,15 @@ use std::{
 enum Request {
     Describe(DescribeRequest),
     Read(Reading),
+}
+#[cfg(not(target_os = "vita"))]
+impl Request {
+    fn source(&self) -> (&str, reel_core::identity::Scope) {
+        match self {
+            Self::Describe(r) => (&r.resource.key.0, r.scope),
+            Self::Read(r) => (&r.request.resource.key.0, r.request.scope),
+        }
+    }
 }
 struct Reading {
     request: ReadRequest,
@@ -91,18 +100,28 @@ impl Reading {
         Ok(end == length)
     }
 }
-/// Prepare one missing selection on the file worker. Return None for an unrelated path.
+/// Source preview work published to the file service for one session.
 #[cfg(not(target_os = "vita"))]
-pub type PrepareFile = dyn FnMut(&str) -> std::io::Result<Option<PathBuf>> + Send;
+pub trait PrepareFile: Send + Sync {
+    /// Check whether the path needs conversion. This lookup must never block.
+    fn pending(&self, name: &str) -> bool;
+    /// Prepare a missing file or borrow its published path. Only the primary
+    /// worker can request a pending file. Unrelated names return None.
+    fn resolve(
+        &self,
+        name: &str,
+        cancelled: &AtomicBool,
+    ) -> std::io::Result<Option<&std::path::Path>>;
+}
 
 /// A resource selection and the temporary products that live until its worker retires.
 #[derive(Default)]
 pub struct SelectedFiles {
     /// Logical names mapped to ready physical files.
     pub files: BTreeMap<String, PathBuf>,
-    /// Optional authoring callback. Only successful preparations enter the selection.
+    /// Optional authoring source. Only completed products become readable.
     #[cfg(not(target_os = "vita"))]
-    pub prepare: Option<Box<PrepareFile>>,
+    pub prepare: Option<Arc<dyn PrepareFile>>,
     /// A source preview owns its temporary conversions. Packaged games have none.
     #[cfg(not(target_os = "vita"))]
     pub temporary: Option<tempfile::TempDir>,
@@ -111,20 +130,22 @@ pub struct SelectedFiles {
 impl SelectedFiles {
     /// Resolve one logical name, preparing it once before the first successful read.
     pub fn resolve(&mut self, name: &str) -> std::io::Result<Option<&std::path::Path>> {
-        #[cfg(not(target_os = "vita"))]
-        if let Some(prepare) = &mut self.prepare
-            && !self.files.contains_key(name)
-            && let Some(path) = prepare(name)?
-        {
-            self.files.insert(name.into(), path);
+        if let Some(path) = self.files.get(name) {
+            return Ok(Some(path));
         }
-        Ok(self.files.get(name).map(PathBuf::as_path))
+        #[cfg(not(target_os = "vita"))]
+        if let Some(prepare) = &self.prepare {
+            return prepare.resolve(name, &AtomicBool::new(false));
+        }
+        Ok(None)
     }
 }
 
 impl std::fmt::Debug for SelectedFiles {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SelectedFiles").field("files", &self.files).finish_non_exhaustive()
+        f.debug_struct("SelectedFiles")
+            .field("files", &self.files)
+            .finish_non_exhaustive()
     }
 }
 
@@ -298,61 +319,93 @@ impl FileIo {
             Files::Pack(files) => files.immutable_indexes(),
             _ => None,
         };
+        #[cfg(not(target_os = "vita"))]
+        let preview = match &files {
+            Files::Directory(d) => Some(d),
+            Files::Pack(p) => p.overlay.as_ref(),
+            #[cfg(target_arch = "wasm32")]
+            Files::Memory(_) => None,
+        }
+        .and_then(|d| d.selection().prepare.clone());
+        #[cfg(not(any(target_os = "vita", target_arch = "wasm32")))]
+        let ready = preview.clone();
         let files = Mutex::new(files);
-        Self {
-            worker: Worker::stepped(
-                limits,
-                wake,
-                2,
-                move |(id, request), cancelled| {
-                    let _timing = Scope::new(Phase::Read);
-                    let (scope, result) = match request {
-                        Request::Describe(r) => {
-                            let result = files
-                                .lock()
-                                .unwrap()
-                                .open(&r.resource, None, true, cancelled)
-                                .map(|file| {
-                                    IoPayload::Described(AssetInfo {
-                                        length: Some(file.length),
-                                        range_read: true,
-                                        seekable: true,
-                                        version: Some(file.version),
-                                        media_type: None,
-                                    })
-                                });
-                            (r.scope, result)
-                        }
-                        Request::Read(mut reading) => {
-                            let mut files = files.lock().unwrap();
-                            let result = reading.step(&mut files, cancelled);
-                            drop(files);
-                            if matches!(result, Ok(false)) {
-                                return Step::Continue((id, Request::Read(reading)));
-                            }
-                            let r = reading.request;
-                            let scope = r.scope;
-                            let result = result.map(|_| {
-                                IoPayload::Read(ReadResult {
-                                    bytes: r.output,
-                                    eof: reading.eof,
-                                    version: reading.version.expect("completed read has a version"),
+        let worker = Worker::stepped(
+            limits,
+            wake,
+            2,
+            move |(id, request): (IoId, Request), cancelled| {
+                let _timing = Scope::new(Phase::Read);
+                #[cfg(not(target_os = "vita"))]
+                if let Some(preview) = &preview {
+                    let (name, scope) = request.source();
+                    if !cancelled.load(Ordering::Acquire)
+                        && preview.pending(name)
+                        && let Err(error) = preview.resolve(name, cancelled)
+                    {
+                        return Step::Complete(IoEvent {
+                            id,
+                            scope,
+                            result: Terminal::Failed(io_error(error)),
+                        });
+                    }
+                }
+                let (scope, result) = match request {
+                    Request::Describe(r) => {
+                        let result = files
+                            .lock()
+                            .unwrap()
+                            .open(&r.resource, None, true, cancelled)
+                            .map(|file| {
+                                IoPayload::Described(AssetInfo {
+                                    length: Some(file.length),
+                                    range_read: true,
+                                    seekable: true,
+                                    version: Some(file.version),
+                                    media_type: None,
                                 })
                             });
-                            (scope, result)
+                        (r.scope, result)
+                    }
+                    Request::Read(mut reading) => {
+                        let mut files = files.lock().unwrap();
+                        let result = reading.step(&mut files, cancelled);
+                        drop(files);
+                        if matches!(result, Ok(false)) {
+                            return Step::Continue((id, Request::Read(reading)));
                         }
-                    };
-                    Step::Complete(IoEvent {
-                        id,
-                        scope,
-                        result: match result {
-                            Ok(v) => Terminal::Completed(v),
-                            Err(e) => Terminal::Failed(e),
-                        },
-                    })
-                },
-                |event| event.result = Terminal::Cancelled,
-            ),
+                        let r = reading.request;
+                        let scope = r.scope;
+                        let result = result.map(|_| {
+                            IoPayload::Read(ReadResult {
+                                bytes: r.output,
+                                eof: reading.eof,
+                                version: reading.version.expect("completed read has a version"),
+                            })
+                        });
+                        (scope, result)
+                    }
+                };
+                Step::Complete(IoEvent {
+                    id,
+                    scope,
+                    result: match result {
+                        Ok(v) => Terminal::Completed(v),
+                        Err(e) => Terminal::Failed(e),
+                    },
+                })
+            },
+            |event| event.result = Terminal::Cancelled,
+        );
+        #[cfg(not(any(target_os = "vita", target_arch = "wasm32")))]
+        let worker = match ready {
+            Some(preview) => {
+                worker.with_helper(move |(_, request)| !preview.pending(request.source().0))
+            }
+            None => worker,
+        };
+        Self {
+            worker,
             indexes,
             ids: RequestIds::default(),
             limits,
