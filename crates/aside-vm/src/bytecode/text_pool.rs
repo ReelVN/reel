@@ -111,8 +111,28 @@ pub fn externalize_text(
     }
     let inline = hashbrown::HashSet::<_>::from_iter(package.native_defaults());
     let mut bytes = Vec::new();
-    for (i, constant) in package.constants.iter_mut().enumerate() {
-        if let Const::Utf8(text) = constant
+    // A module can reuse literals first seen in distant story functions.
+    // Pack startup loads together, preserving constant IDs and storing each string once.
+    let startup = package
+        .modules
+        .iter()
+        .filter_map(|module| module.initializer)
+        .filter_map(|id| package.functions.get(id.index()))
+        .flat_map(|init| {
+            let loads = init
+                .code
+                .iter()
+                .filter(|op| op.opcode == super::Opcode::LoadConst as u16)
+                .map(|op| op.operands[1] as usize);
+            let literals = init.descriptors.iter().filter_map(|desc| match desc {
+                super::Descriptor::Literal { keys, values, .. } => Some(keys.iter().chain(values)),
+                _ => None,
+            });
+            loads.chain(literals.flatten().map(|id| id.index()))
+        });
+    for i in startup.chain(0..package.constants.len()) {
+        if let Some(constant) = package.constants.get_mut(i)
+            && let Const::Utf8(text) = constant
             && !inline.contains(&i)
         {
             let offset = bytes.len() as u32;
