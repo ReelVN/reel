@@ -35,7 +35,7 @@ impl ResourceLiteral {
 enum ResourceArgs {
     Source(usize),
     Skin,
-    Fonts,
+    List(usize, &'static str),
 }
 
 impl ResourceArgs {
@@ -43,8 +43,8 @@ impl ResourceArgs {
         match (self, label) {
             (Self::Source(position), None) => index == position,
             (Self::Source(_), Some(name)) => name == "source",
-            (Self::Fonts, None) => index == 3,
-            (Self::Fonts, Some(name)) => name == "fonts",
+            (Self::List(position, _), None) => index == position,
+            (Self::List(_, key), Some(name)) => name == key,
             // The first image_skin argument is the control. All others are states.
             (Self::Skin, None) => (1..=image_skin::STATE_NAMES.len()).contains(&index),
             (Self::Skin, Some(name)) => image_skin::STATE_NAMES.contains(&name),
@@ -52,7 +52,7 @@ impl ResourceArgs {
     }
 }
 
-/// Inspect literal sources, including queued audio, each image skin state and font lists.
+/// Inspect literal sources, including queued audio, skin states, font lists and image strips.
 /// Resolved identities distinguish imports from similarly named author functions.
 /// Dynamic values and atlas crop tuples have no editable path.
 pub fn resource_literals<'a>(
@@ -80,7 +80,8 @@ pub fn resource_literals<'a>(
                 ("reel", "image" | "video") | ("reel::audio", "play") => ResourceArgs::Source(0),
                 ("reel::audio", "queue") => ResourceArgs::Source(1),
                 ("reel", "image_skin") => ResourceArgs::Skin,
-                ("reel::game", "configure") => ResourceArgs::Fonts,
+                ("reel::game", "configure") => ResourceArgs::List(3, "fonts"),
+                ("reel", "image_strip") => ResourceArgs::List(0, "sources"),
                 _ => return None,
             };
             Some((arguments, paths))
@@ -110,7 +111,7 @@ pub fn resource_literals<'a>(
                         (ResourceArgs::Skin, HirKind::Object) => {
                             Some((skin_source(hir, value)?, false))
                         }
-                        (ResourceArgs::Fonts, HirKind::Array | HirKind::Tuple) => {
+                        (ResourceArgs::List(..), HirKind::Array | HirKind::Tuple) => {
                             Some((value, true))
                         }
                         _ => Some((value, false)),

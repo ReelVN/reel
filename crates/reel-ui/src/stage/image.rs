@@ -6,6 +6,19 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
+/// One geometric strip, independent of the number of pages currently loaded.
+#[derive(Debug, PartialEq)]
+pub struct ImageStrip {
+    /// Paths in increasing canvas order.
+    pub sources: Box<[String]>,
+    /// Direction of increasing page index.
+    pub axis: crate::kurbo::Axis,
+    /// Fraction of the strip occupied by each full page. The last ends at one.
+    pub step: f64,
+    /// Author source location used for asset diagnostics.
+    pub origin: Option<Arc<str>>,
+}
+
 /// An asset name, encoded data or immutable decoded resource. Clones share the input.
 #[derive(Clone, Debug)]
 pub struct ImageSource {

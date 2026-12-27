@@ -32,6 +32,9 @@ mod changes;
 mod feedback;
 mod flow;
 mod image_demand;
+mod image_strip;
+pub(crate) use image_strip::ImageViewport;
+use image_strip::StripWindow;
 mod resource_index;
 use resource_index::ResourceIndexCache;
 pub(crate) use resource_index::{ImageRequests, ResourceIndex};
@@ -94,6 +97,7 @@ impl SceneProperties {
 #[derive(Clone, Copy, Default)]
 struct SceneSummary {
     image: bool,
+    strip: bool,
     input: bool,
     virtual_list: bool,
     popup: bool,
@@ -164,6 +168,7 @@ struct SceneImages {
     effect: Option<ResolvedEffect>,
     mask_effect: Option<ResolvedEffect>,
     image_resource: Option<ResourceLease>,
+    strip: Arc<[(usize, ResourceLease)]>,
     mask_images: Arc<[ResourceLease]>,
     layout_size: Option<Size>,
 }
@@ -180,8 +185,15 @@ impl SceneImages {
     }
 
     fn same_resource(&self, other: &Self) -> bool {
+        let pages = |(index, lease): &(usize, ResourceLease)| (*index, lease.handle());
         self.image_resource.as_ref().map(ResourceLease::handle)
             == other.image_resource.as_ref().map(ResourceLease::handle)
+            && (Arc::ptr_eq(&self.strip, &other.strip)
+                || self
+                    .strip
+                    .iter()
+                    .map(pages)
+                    .eq(other.strip.iter().map(pages)))
     }
 
     fn resource_size(&self) -> Option<[u32; 2]> {
@@ -365,6 +377,8 @@ impl StageView {
                     .iter()
                     .fold(SceneSummary::default(), |mut summary, child| {
                         summary.image |= child.image_branch;
+                        summary.strip |= child.children_summary.strip
+                            || matches!(child.node.kind, NodeKind::ImageStrip(_));
                         summary.input |= child.input_branch;
                         summary.virtual_list |= child.virtual_list_branch;
                         summary.popup |= child.popup_branch();
@@ -374,7 +388,10 @@ impl StageView {
                         summary
                     })
             };
-            let has_image = matches!(node.kind, NodeKind::Image { .. } | NodeKind::Particles(_));
+            let has_image = matches!(
+                node.kind,
+                NodeKind::Image { .. } | NodeKind::ImageStrip(_) | NodeKind::Particles(_)
+            );
             let has_resources = has_image
                 || node.props.mask.is_some()
                 || node.props.effect.is_some()
@@ -398,11 +415,12 @@ impl StageView {
                 if !has_image
                     && matches!(
                         old.node.kind,
-                        NodeKind::Image { .. } | NodeKind::Particles(_)
+                        NodeKind::Image { .. } | NodeKind::ImageStrip(_) | NodeKind::Particles(_)
                     )
                 {
                     let resolved = Arc::make_mut(&mut images);
                     resolved.image_resource = None;
+                    resolved.strip = Arc::default();
                     resolved.layout_size = None;
                 }
                 if node.props.mask.is_none() && !images.mask_images.is_empty() {
@@ -517,6 +535,20 @@ impl StageView {
                 for lease in destination.iter().flat_map(ResolvedEffect::leases) {
                     retain(lease);
                 }
+            }
+            if let NodeKind::ImageStrip(art) = &node.node.kind
+                && let Some(window) = images.stage.as_ref().and_then(|s| s.strip(node.node.id))
+                && Arc::ptr_eq(&window.art, art)
+            {
+                resolved.strip = window
+                    .pages
+                    .clone()
+                    .filter_map(|i| {
+                        let lease = images.loaded.get(&art.sources[i])?;
+                        retain(lease);
+                        Some((i, lease.clone()))
+                    })
+                    .collect();
             }
             let mut image = image_resource(&node.node.kind);
             if let Some((source, _)) = image_source(&node.node.kind)

@@ -85,24 +85,17 @@ impl Images {
         self.request_stage_images(view.image_requests(self.shader_format));
     }
     /// Return true when settled whole-image demand and diagnostics are unchanged.
-    pub(crate) fn request_stage_images(&mut self, requests: ImageRequests) -> bool {
+    pub(crate) fn request_stage_images(&mut self, mut requests: ImageRequests) -> bool {
         if self.closed {
             return false;
         }
         let provisional_layout = requests.is_provisional_layout();
-        let same_stage = self.stage.as_ref().is_some_and(|old| {
-            Arc::ptr_eq(&old.index, &requests.index)
-                && old.is_provisional_layout() == provisional_layout
-        });
-        if same_stage
-            && self.failure.is_none()
-            && requests.required().eq(self
-                .wanted
-                .iter()
-                .map(|(source, origin)| (source.as_str(), origin.as_deref())))
+        if self.failure.is_none()
+            && self
+                .stage
+                .as_ref()
+                .is_some_and(|old| requests.update_viewport(old))
         {
-            // Different nodes can request the same path. Keep the new viewport
-            // for virtual-row coverage even when all underlying loads are shared.
             self.stage = Some(requests);
             return self.settled;
         }
@@ -162,6 +155,9 @@ impl Images {
         self.pending.retain(|pending| {
             let source = &pending.source;
             if self.wanted.contains_key(source)
+                || (!self.optional_paused
+                    && self.stage.as_ref().and_then(ImageRequests::adjacent)
+                        == Some(source.as_str()))
                 || self
                     .stage
                     .as_ref()
@@ -221,7 +217,7 @@ impl Images {
         if let Some(failure) = &self.failure {
             return Err(failure.clone());
         }
-        if self.settled {
+        if self.settled && self.pending.is_empty() {
             return Ok(true);
         }
         let mut index = 0;
@@ -233,6 +229,15 @@ impl Images {
             let source = self.pending.remove(index).source;
             let wanted = self.wanted.contains_key(&source);
             match result {
+                Ok(lease)
+                    if !wanted
+                        && !self
+                            .stage
+                            .as_ref()
+                            .is_some_and(|s| s.awaits_viewport(&source)) =>
+                {
+                    self.assets.remember_stage_image(source, lease);
+                }
                 Ok(lease) => {
                     self.loaded.insert(source, lease);
                     if wanted {
@@ -275,7 +280,26 @@ impl Images {
             .wanted
             .keys()
             .all(|source| self.loaded.contains_key(source));
-        self.settled = ready && self.pending.is_empty();
+        // A single adjacent page may use an idle request slot. It can be
+        // promoted in flight, evicted like other recent images, or cancelled.
+        // Its absence and any speculative failure never gate a visible frame.
+        if ready
+            && !self.settled
+            && !self.optional_paused
+            && self.free_slots() > 0
+            && let Some(next) = self.stage.as_ref().and_then(ImageRequests::adjacent)
+            && !self.loaded.contains_key(next)
+            && self.pending_id(next).is_none()
+            && let Ok(id) = self
+                .assets
+                .request_stage_asset(next.to_owned(), AssetKind::Image)
+        {
+            self.pending.push(Pending {
+                source: next.to_owned(),
+                id,
+            });
+        }
+        self.settled = ready;
         Ok(ready)
     }
     fn pending_id(&self, source: &str) -> Option<LoadId> {

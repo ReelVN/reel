@@ -256,6 +256,29 @@ fn clipped_overlay_loads_on_entry_and_keeps_a_mirrored_image_visible() {
 }
 
 #[test]
+fn image_strip_jumps_over_a_missing_page_and_uses_the_short_tail() {
+    let source = r#"fn main() {
+        let strip = image_strip(["assets/panels.png", "missing.png",
+            "assets/sun.jpg", "assets/panels.png"],
+            axis:"horizontal", width:1400, height:200, page_size:400);
+        stage.replace(stack(width:400, height:200, clip:true) { strip });
+        for x in [0, -1000, 0] {
+            strip.x = x;
+            await stage.presented(owner:strip);
+        }
+    }"#;
+    let (mut game, mut bridge, root, wake) =
+        fixture_with_source(source, crate::assets::tests::memory_assets());
+    for (tick, count) in [1, 2, 1].into_iter().enumerate() {
+        drive(&mut game);
+        settle(&mut game, &mut bridge, root, &wake);
+        assert!(!game.images.is_required("missing.png"));
+        let visible = frame(&mut game, &mut bridge, root, 1 + tick as u64);
+        assert_eq!(image_pixel_ids(&visible).len(), count);
+    }
+}
+
+#[test]
 fn releasing_a_button_during_a_cold_skin_load_keeps_the_accepted_gesture() {
     let source = r#"fn main() {
         let control = button("Ready", width: 160, height: 90, on_click: |event| {

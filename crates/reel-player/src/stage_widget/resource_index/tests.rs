@@ -59,7 +59,13 @@ fn viewport_and_animation_share_identities_but_visibility_rebuilds() {
     assert!(layout.intrinsic_sources().next().is_none());
     assert!(layout.index.needs_viewport);
     let outside = vec![nodes[1]];
-    let visible = first.viewport_image_requests(outside, EffectShaderFormat::Wgsl);
+    let visible = first.viewport_image_requests(
+        ImageViewport {
+            outside,
+            ..Default::default()
+        },
+        EffectShaderFormat::Wgsl,
+    );
     assert!(Arc::ptr_eq(&layout.index, &visible.index));
     assert_eq!(
         visible.required().map(|(s, _)| s).collect::<Vec<_>>(),

@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Use `image_strip` to display long credits or panoramas from an ordered list of images. Move the strip with a stage animation or put it inside `scroll` for touch input.
+
 - Vita exports now check the stored dimensions, encoded input and WebP working memory separately. Large scrolling backgrounds can retain their detail without a blanket size cap.
 
 - Chapter loading now preserves shared strings and bytes across edits made during dialogue, restores particle controls, and resumes looping video saved at the end of a clip.

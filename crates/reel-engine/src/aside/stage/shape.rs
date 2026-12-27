@@ -48,6 +48,7 @@ pub(in crate::aside) enum Shape {
     Tooltip,
     CameraPlane,
     LayeredImage,
+    ImageStrip,
 }
 
 pub(in crate::aside) struct Fields {
@@ -92,6 +93,7 @@ impl Shape {
             Self::Text => Fields::of::<appearance::TextField>(),
             Self::TextInput | Self::TextArea => Fields::of::<text_input::TextInputField>(),
             Self::Image | Self::Video => Fields::of::<appearance::ImageField>(),
+            Self::ImageStrip => Fields::of::<image_strip::StripField>(),
             Self::LayeredImage => Fields {
                 names: appearance::ImageField::COLOR_NAMES,
                 properties: appearance::ImageField::COLOR_PROPERTIES,
@@ -198,6 +200,7 @@ impl Shape {
                 };
                 geometry.into_kind(heap, &dict, source, rect, origin.cloned())?
             }
+            Self::ImageStrip => image_strip::kind(heap, fields, origin.cloned())?,
             Self::Particles => {
                 let args = (0..self.prefix() as u32)
                     .map(|index| heap.dict_entry(fields, index).map(|(_, value)| value))
@@ -267,7 +270,12 @@ impl Shape {
             }
             Self::TabBar => super::super::pages::tab_kind(heap, fields)?,
             Self::Cursor => NodeKind::Cursor,
-            Self::Input | Self::Image | Self::Video | Self::Particles | Self::VirtualList => {
+            Self::Input
+            | Self::Image
+            | Self::ImageStrip
+            | Self::Video
+            | Self::Particles
+            | Self::VirtualList => {
                 unreachable!("this node requires a dedicated initial or live projection")
             }
         })
@@ -305,6 +313,7 @@ impl Shape {
                     image::validate_update(h, host, i, v)
                 }
             }),
+            Self::ImageStrip => descriptor!(validate_fields::<image_strip::StripField>),
             Self::LayeredImage => descriptor!(|h, _, i, v| {
                 let count = appearance::ImageField::COLOR_COUNT as u32;
                 if i < count {

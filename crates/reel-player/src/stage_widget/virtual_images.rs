@@ -4,20 +4,22 @@ impl StageWidget {
     /// Inspect composed live geometry before starting raster IO. Fixed images
     /// and independent overlays can participate before their pixels arrive.
     /// The physical tree includes popup placement, camera transforms and scroll clips.
-    pub(crate) fn offscreen_images(
+    pub(crate) fn image_viewport(
         root: &reel_ui::app::RenderRoot,
         root_id: WidgetId,
-    ) -> Vec<NodeId> {
+    ) -> ImageViewport {
         fn visit(
             widget: WidgetRef<'_, dyn Widget>,
             parent_clip: Rect,
             overlay: bool,
-            outside: &mut Vec<NodeId>,
+            mut strips_only: bool,
+            found: &mut ImageViewport,
         ) {
-            if widget.ctx().is_stashed() || widget.is_cursor() {
+            strips_only |= widget.is_cursor();
+            if widget.ctx().is_stashed() {
                 return;
             }
-            let viewport = widget
+            let mut viewport = widget
                 .ctx()
                 .clip_path()
                 .map(|clip| widget.ctx().window_transform().transform_rect_bbox(clip))
@@ -27,15 +29,34 @@ impl StageWidget {
             if let Some(scene) = widget.downcast::<SceneWidget>() {
                 // Virtual lists own their mounted window and partial presentation.
                 // Effects may sample source content at a different position.
-                if !scene.projection.image_branch
-                    || scene.node.props.effect.is_some()
-                    || matches!(scene.node.kind, NodeKind::VirtualList(_))
+                if !scene.projection.image_branch {
+                    return;
+                }
+                let transform = widget.ctx().window_transform();
+                if scene.node.props.effect.is_some() {
+                    strips_only = true;
+                    viewport = transform.transform_rect_bbox(widget.ctx().content_box());
+                }
+                strips_only |= matches!(scene.node.kind, NodeKind::VirtualList(_));
+                if let NodeKind::ImageStrip(art) = &scene.node.kind
+                    && viewport.width() > 0.
+                    && viewport.height() > 0.
+                    && transform.determinant() != 0.
+                    && let Some(window) = StripWindow::visible(
+                        scene.node.id,
+                        art,
+                        scene.strip_content(),
+                        transform.inverse().transform_rect_bbox(viewport),
+                    )
                 {
+                    found.strips.push(window);
+                }
+                if strips_only && !scene.projection.children_summary.strip {
                     return;
                 }
                 stack = scene.projection.fixed_stack();
                 let edge = 1. / widget.ctx().scale_factor();
-                if scene.projection.has_fixed_image_size() {
+                if !strips_only && scene.projection.has_fixed_image_size() {
                     let bounds = widget
                         .ctx()
                         .window_transform()
@@ -43,9 +64,9 @@ impl StageWidget {
                     let bounds = bounds.inflate(edge, edge);
                     let visible = bounds.intersect(viewport);
                     if bounds.is_finite() && (visible.width() <= 0. || visible.height() <= 0.) {
-                        outside.push(scene.node.id);
+                        found.outside.push(scene.node.id);
                     }
-                } else if overlay && scene.projection.needs_intrinsic_image_size() {
+                } else if !strips_only && overlay && scene.projection.needs_intrinsic_image_size() {
                     // The top-left corner and basis are independent of size.
                     // Exclude only when every possible extent points away from
                     // the parent clip. The image's own clip is still unknown.
@@ -58,24 +79,24 @@ impl StageWidget {
                             || (y > clip.y1 && b >= 0. && d >= 0.)
                             || (y < clip.y0 && b <= 0. && d <= 0.)
                         {
-                            outside.push(scene.node.id);
+                            found.outside.push(scene.node.id);
                         }
                     }
                 }
             }
             for child in widget.children() {
-                visit(child, viewport, stack, outside);
+                visit(child, viewport, stack, strips_only, found);
             }
         }
-        let mut outside = Vec::new();
+        let mut found = ImageViewport::default();
         let widget = root.get_widget(root_id).unwrap();
         let viewport = widget
             .ctx()
             .window_transform()
             .transform_rect_bbox(widget.ctx().content_box());
-        visit(widget, viewport, false, &mut outside);
-        outside.sort_unstable();
-        outside
+        visit(widget, viewport, false, false, &mut found);
+        found.outside.sort_unstable();
+        found
     }
 }
 

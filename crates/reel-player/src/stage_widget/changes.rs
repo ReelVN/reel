@@ -164,12 +164,16 @@ pub(super) fn decoration_changed(old: &SceneProperties, new: &SceneProperties) -
                 NodeKind::Button { .. }
                     | NodeKind::Toggle { .. }
                     | NodeKind::Radio { .. }
+                    | NodeKind::ImageStrip(_)
                     | NodeKind::ProgressBar { .. }
             ))
     {
         return true;
     }
     match &new.kind {
+        NodeKind::ImageStrip(strip) => {
+            !matches!(&old.kind,NodeKind::ImageStrip(previous) if std::sync::Arc::ptr_eq(strip,previous))
+        }
         NodeKind::Particles(particles) => {
             !matches!(&old.kind, NodeKind::Particles(previous) if previous == particles)
         }

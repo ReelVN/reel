@@ -77,12 +77,18 @@ impl Session {
                 return Ok(progress);
             }
             StageConstruct(shape) => {
-                let scrollbar = shape == stage::shape::Shape::ScrollBar;
-                let cost = if scrollbar { 5 } else { argument_count };
+                let cost = match shape {
+                    stage::shape::Shape::ScrollBar => 5,
+                    stage::shape::Shape::ImageStrip => {
+                        let sources = self.vm.host_arguments(ticket)?[0];
+                        argument_count.saturating_add(self.vm.heap().info(sources)?.len)
+                    }
+                    _ => argument_count,
+                };
                 return budget.run_atomic(cost, || {
                     let origin = self.stage_origin(ticket);
                     let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
-                    let value = if scrollbar {
+                    let value = if shape == stage::shape::Shape::ScrollBar {
                         self.stage.create_scrollbar(heap, args, origin)?
                     } else {
                         self.stage.create(heap, shape, args, origin)?

@@ -10,6 +10,7 @@ pub(super) mod defaults;
 pub(super) mod flow;
 pub(in crate::aside) mod image;
 pub(in crate::aside) mod image_skin;
+mod image_strip;
 pub(super) mod input;
 mod interaction;
 pub(in crate::aside) mod interaction_appearance;

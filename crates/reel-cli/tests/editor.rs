@@ -169,6 +169,7 @@ fn main() {
         game.configure(fonts: ["font/bod"]);
         let skin = image_skin(cover, "art/base.png", pressed: "art/pus",
             highlight: {source: "art/sel"});
+        let strip = image_strip(sources: ["art/base.png", "art/str"], width: 256, height: 512);
         let music = audio.play("audio/start.ogg");
         audio.queue(source: "audio/loo", activity: music);
     } else {
@@ -181,6 +182,7 @@ fn main() {
         ("src/main.aside", source),
         ("resources/@vita/art/cover.png", "vita"),
         ("resources/@vita/art/base.png", "base"),
+        ("resources/@vita/art/strip.png", "vita"),
         ("resources/@vita/art/push.png", "vita"),
         ("resources/@vita/art/selected.png", "selected"),
         ("resources/audio/start.ogg", "start"),
@@ -198,7 +200,7 @@ fn main() {
     open(&mut s, &uri, source);
     let warnings = s.diagnostics(&uri, 1);
     let warnings = warnings.as_array().unwrap();
-    assert_eq!(warnings.len(), 5, "{warnings:?}");
+    assert_eq!(warnings.len(), 6, "{warnings:?}");
     assert!(warnings.iter().all(|warning| warning["severity"] == 2));
     for (id, prefix, completion) in [
         (2, "art/cov", Some("art/cover.png")),
@@ -207,6 +209,7 @@ fn main() {
         (5, "art/pus", Some("art/push.png")),
         (6, "art/sel", Some("art/selected.png")),
         (7, "audio/loo", Some("audio/loop.ogg")),
+        (8, "art/str", Some("art/strip.png")),
     ] {
         let items = s.request(
             id,
@@ -242,10 +245,10 @@ fn main() {
     };
     std::fs::write(&asset, "new resource").unwrap();
     let warnings = notify(1);
-    assert_eq!(warnings.as_array().unwrap().len(), 4);
+    assert_eq!(warnings.as_array().unwrap().len(), 5);
     assert!(!warnings.to_string().contains("art/cov") && warnings.to_string().contains("font/bod"));
     std::fs::remove_file(&asset).unwrap();
-    assert_eq!(notify(3).as_array().unwrap().len(), 5);
+    assert_eq!(notify(3).as_array().unwrap().len(), 6);
     s.stop();
 }
 

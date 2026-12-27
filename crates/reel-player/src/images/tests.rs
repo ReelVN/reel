@@ -65,7 +65,11 @@ fn offscreen_images_wait_for_visibility_and_reuse_recent_pixels_on_return() {
     let (mut images, wake) = loader();
     let source = "assets/panels.png";
     let (view, nodes) = fixed_images([source.into()]);
-    let outside = || view.viewport_image_requests(nodes.clone(), EffectShaderFormat::Wgsl);
+    let outside = || {
+        let mut viewport = crate::stage_widget::ImageViewport::default();
+        viewport.outside = nodes.clone();
+        view.viewport_image_requests(viewport, EffectShaderFormat::Wgsl)
+    };
     images.request_stage_images(outside());
     assert!(images.poll().unwrap());
     assert_eq!(images.content_revision, 0);

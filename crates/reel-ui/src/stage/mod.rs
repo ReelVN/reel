@@ -9,7 +9,7 @@ pub use flow::{FlowOptions, GridOptions, Justify};
 mod image;
 mod mask;
 pub use camera::CameraView;
-pub use image::ImageSource;
+pub use image::{ImageSource, ImageStrip};
 pub use mask::{MaskChannel, MaskOp, MaskProgram};
 pub mod particles;
 #[cfg(test)]
@@ -332,6 +332,8 @@ pub enum NodeKind {
         /// Tab controls reuse radio value proposals with an independent navigation group.
         tabs: Option<crate::core::TabNavigation>,
     },
+    /// An ordered strip of ordinary images, drawn in a single layout rectangle.
+    ImageStrip(Arc<ImageStrip>),
     Image {
         source: ImageSource,
         /// Native resource alpha or top-half color with bottom-half encoded red coverage.

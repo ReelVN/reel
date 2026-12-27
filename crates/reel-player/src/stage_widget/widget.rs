@@ -998,6 +998,9 @@ impl Widget for SceneWidget {
         } else {
             self.particle_sampler = Default::default();
         }
+        if let NodeKind::ImageStrip(art) = &self.node.kind {
+            self.paint_strip(art, ctx, painter);
+        }
         self.paint_selection(ctx, painter);
     }
     fn accessibility_role(&self) -> Role {

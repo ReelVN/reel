@@ -565,6 +565,9 @@ impl SceneWidget {
             this.ctx.request_pre_paint();
         }
         let resource_changed = images_changed && !previous_images.same_resource(&view.images);
+        if resource_changed && matches!(view.node.kind, NodeKind::ImageStrip(_)) {
+            this.ctx.request_paint_only();
+        }
         if resource_changed && matches!(view.node.kind, NodeKind::Particles(_)) {
             if previous_images.resource_size() != view.images.resource_size() {
                 this.ctx.request_layout();

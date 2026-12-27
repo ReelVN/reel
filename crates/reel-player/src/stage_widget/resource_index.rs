@@ -35,7 +35,7 @@ struct Usage {
 
 enum Selection {
     Layout,
-    Viewport(Vec<NodeId>),
+    Viewport(ImageViewport),
 }
 
 pub(crate) struct ImageRequests {
@@ -64,6 +64,12 @@ impl StageView {
         }
         let requests = images.stage.as_ref()?;
         let index = &requests.index;
+        if requests
+            .pages()
+            .any(|(path, _)| !images.loaded.contains_key(path))
+        {
+            return None;
+        }
         let mut pending = BTreeSet::new();
         for (source, entry) in &index.entries {
             if images.loaded.contains_key(source) {
@@ -93,17 +99,17 @@ impl StageView {
 
     #[cfg(test)]
     pub fn image_requests(&self, format: EffectShaderFormat) -> ImageRequests {
-        self.viewport_image_requests(Vec::new(), format)
+        self.viewport_image_requests(ImageViewport::default(), format)
     }
     pub(crate) fn layout_image_requests(&self, format: EffectShaderFormat) -> ImageRequests {
         ImageRequests::new(self.resource_index(format), Selection::Layout)
     }
     pub(crate) fn viewport_image_requests(
         &self,
-        outside: Vec<NodeId>,
+        viewport: ImageViewport,
         format: EffectShaderFormat,
     ) -> ImageRequests {
-        ImageRequests::new(self.resource_index(format), Selection::Viewport(outside))
+        ImageRequests::new(self.resource_index(format), Selection::Viewport(viewport))
     }
 }
 
@@ -155,6 +161,7 @@ impl ResourceIndex {
                 };
                 (child, enabled, Some(node.as_ref()), cursor, owner)
             }));
+            needs_viewport |= matches!(node.node.kind, NodeKind::ImageStrip(_));
             let mut add = |source: Cow<'a, str>,
                            origin: Option<&str>,
                            image,
@@ -260,7 +267,9 @@ impl Selection {
     fn includes(&self, usage: &Usage) -> bool {
         match (self, usage.image) {
             (Self::Layout, Some((_, defer))) => !defer,
-            (Self::Viewport(outside), Some((id, _))) => outside.binary_search(&id).is_err(),
+            (Self::Viewport(viewport), Some((id, _))) => {
+                viewport.outside.binary_search(&id).is_err()
+            }
             _ => true,
         }
     }
@@ -280,14 +289,60 @@ impl ImageRequests {
         self.is_provisional_layout() && self.index.entry(source).is_some()
     }
 
-    pub fn required(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
-        self.index.entries.iter().filter_map(|(source, entry)| {
-            entry
-                .uses
+    fn strips(&self) -> &[StripWindow] {
+        match &self.selection {
+            Selection::Viewport(viewport) => &viewport.strips,
+            Selection::Layout => &[],
+        }
+    }
+    pub(super) fn strip(&self, id: NodeId) -> Option<&StripWindow> {
+        self.strips().iter().find(|s| s.id == id)
+    }
+    fn pages(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
+        self.strips().iter().flat_map(|window| {
+            window.art.sources[window.pages.clone()]
                 .iter()
-                .find(|usage| self.selection.includes(usage))
-                .map(|usage| (source.as_str(), usage.origin.as_deref()))
+                .map(|s| (s.as_str(), window.art.origin.as_deref()))
         })
+    }
+    pub(crate) fn adjacent(&self) -> Option<&str> {
+        self.strips().iter().find_map(StripWindow::adjacent)
+    }
+    // Per-frame movement changes the lookahead direction even while every
+    // visible page stays in view. Compare coverage without scanning source paths.
+    pub(crate) fn update_viewport(&mut self, previous: &Self) -> bool {
+        let same_index = Arc::ptr_eq(&self.index, &previous.index);
+        match (&mut self.selection, &previous.selection) {
+            (Selection::Layout, Selection::Layout) => same_index,
+            (Selection::Viewport(view), Selection::Viewport(old)) => {
+                let mut same = same_index
+                    && view.outside == old.outside
+                    && view.strips.len() == old.strips.len();
+                for strip in &mut view.strips {
+                    if let Some(before) = previous.strip(strip.id) {
+                        strip.track(before);
+                        same &= strip.pages == before.pages && Arc::ptr_eq(&strip.art, &before.art);
+                    } else {
+                        same = false;
+                    }
+                }
+                same && self.adjacent() == previous.adjacent()
+            }
+            _ => false,
+        }
+    }
+    pub fn required(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
+        self.index
+            .entries
+            .iter()
+            .filter_map(|(source, entry)| {
+                entry
+                    .uses
+                    .iter()
+                    .find(|usage| self.selection.includes(usage))
+                    .map(|usage| (source.as_str(), usage.origin.as_deref()))
+            })
+            .chain(self.pages())
     }
     /// Only a size-dependent image can block the provisional viewport layout.
     pub fn intrinsic_sources(&self) -> impl Iterator<Item = &str> {
@@ -301,11 +356,19 @@ impl ImageRequests {
     }
     pub fn origin(&self, source: &str) -> Option<Option<&str>> {
         self.index
-            .entry(source)?
-            .uses
-            .iter()
-            .find(|usage| self.selection.includes(usage))
+            .entry(source)
+            .and_then(|entry| {
+                entry
+                    .uses
+                    .iter()
+                    .find(|usage| self.selection.includes(usage))
+            })
             .map(|usage| usage.origin.as_deref())
+            .or_else(|| {
+                self.pages()
+                    .find(|(path, _)| *path == source)
+                    .map(|(_, origin)| origin)
+            })
     }
 }
 
@@ -330,6 +393,8 @@ pub(super) fn same_inputs(a: Option<&Arc<SceneNode>>, b: Option<&Arc<SceneNode>>
                     != matches!(b.node.kind, NodeKind::Popup(_))
                 || matches!(a.node.kind, NodeKind::Cursor)
                     != matches!(b.node.kind, NodeKind::Cursor)
+                || matches!(a.node.kind, NodeKind::ImageStrip(_))
+                    != matches!(b.node.kind, NodeKind::ImageStrip(_))
                 || image_source(&a.node.kind) != image_source(&b.node.kind)
                 || image_resource(&a.node.kind).map(ResourceLease::handle)
                     != image_resource(&b.node.kind).map(ResourceLease::handle)

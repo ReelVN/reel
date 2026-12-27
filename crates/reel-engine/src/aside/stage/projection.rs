@@ -232,6 +232,7 @@ impl StageBinding {
                         .as_mut()
                         .unwrap()
                         .project(heap, value, fields, *multiline, options)?,
+                    NodeKind::ImageStrip(strip) => NodeKind::ImageStrip(strip.clone()),
                     NodeKind::Particles(batch) => {
                         let mut batch = batch.clone();
                         batch.size_scale = nonnegative(heap, heap.dict_entry(fields, 2)?.1)?;

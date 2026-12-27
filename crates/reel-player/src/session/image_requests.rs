@@ -191,8 +191,8 @@ impl Game {
         let mut layout = candidate.clone();
         layout.resolve_layout_images(&self.images);
         self.measure_view(bridge, root_id, &layout);
-        let outside = StageWidget::offscreen_images(bridge.root(), root_id);
-        let requests = candidate.viewport_image_requests(outside, self.images.shader_format);
+        let viewport = StageWidget::image_viewport(bridge.root(), root_id);
+        let requests = candidate.viewport_image_requests(viewport, self.images.shader_format);
         if self.pending_stage.is_none() {
             self.pending_stage = Some(layout);
         }

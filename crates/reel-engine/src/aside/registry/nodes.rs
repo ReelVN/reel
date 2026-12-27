@@ -78,6 +78,19 @@ constructors! {
     /// Create an image node from an asset path or captured image bytes. Fit, slicing,
     /// repetition and corner colors configure its common image presentation.
     "image" => Image("ImageNode", 4),
+    /// Arrange an ordered list of image paths in one rectangle. Set width and
+    /// height to the full strip size. Each image fills its own section. The
+    /// sections scale together if the node changes size. Use an ordinary stage
+    /// animation to move it, or wrap it in scroll for interactive movement.
+    ///
+    /// ```aside
+    /// fn main() {
+    ///     let credits = image_strip(["top.png", "end.png"],
+    ///         width: 960, height: 1600, page_size: 1080);
+    ///     stage.replace(scroll(width: 960, height: 540) { credits });
+    /// }
+    /// ```
+    "image_strip" => ImageStrip("ImageStripNode", 1),
     /// Compose a stable container from an array of image descriptors or null slots.
     /// The array, a slot or an individual image property can be a binding.
     /// Array position identifies the slot. Descriptors use image constructor fields.
@@ -380,7 +393,8 @@ pub(super) fn bindings() -> impl Iterator<Item = Binding> {
         );
         for parameter in &mut parameters {
             match (node.shape, parameter.name.as_str()) {
-                (Shape::PageStack | Shape::TabBar, "items")
+                (Shape::ImageStrip, "sources" | "width" | "height")
+                | (Shape::PageStack | Shape::TabBar, "items")
                 | (Shape::Text, "value")
                 | (Shape::Image | Shape::Video | Shape::Particles, "source") => {
                     parameter.default = None
