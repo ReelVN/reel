@@ -101,7 +101,7 @@ float evaluate(float4 a,float2 uv){
    if(reel_mod(repeat,2.0)>0.5)at.x=frac(at.x);if(repeat>1.5)at.y=frac(at.y);
    float4 texels=u_texels[image],dimensions=u_dimensions[image];float2 half_texel=0.5/dimensions.xy;
    at=clamp(dimensions.zw+at*texels.xy,dimensions.zw+half_texel,dimensions.zw+texels.xy-half_texel);
-float4 color=image_sample(image,at)*trim_weight(at,dimensions.xy);
+   float4 color=image_sample(image,float2(at.x*(1.0-texels.w),at.y))*trim_weight(at,dimensions.xy);
    if(op==2)value=color.a;
    else {float3 rgb=color.a>0.0?clamp(color.rgb/color.a,0.0,1.0):float3(0.0);if(texels.z==0.0)rgb=encoded(rgb);value=dot(rgb,float3(0.2126,0.7152,0.0722));}
   }

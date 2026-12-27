@@ -125,7 +125,7 @@ fn texture_functions(
             binding + usize::from(source_sampler)
         )
         .unwrap();
-        writeln!(source, "float4 reel_texture_{binding}_read(float2 uv){{float4 t=reel_texture_meta[{}];float4 m=reel_texture_meta[{}];float2 h=m.xy,o=m.zw;float2 at=clamp(o+uv*t.xy,o+h,o+t.xy-h);float2 edge=round(saturate(min(at,1.0-at)*0.5/h+0.5)*256.0)/256.0;return tex2Dlod(reel_texture_{binding},float4(at,0.0,0.0))*(edge.x*edge.y);}}", binding*2,binding*2+1).unwrap();
+        writeln!(source, "float4 reel_texture_{binding}_read(float2 uv){{float4 t=reel_texture_meta[{}];float4 m=reel_texture_meta[{}];float2 h=m.xy,o=m.zw;float2 at=clamp(o+uv*t.xy,o+h,o+t.xy-h);float2 edge=round(saturate(min(at,1.0-at)*0.5/h+0.5)*256.0)/256.0;at.x*=1.0-t.w;return tex2Dlod(reel_texture_{binding},float4(at,0.0,0.0))*(edge.x*edge.y);}}", binding*2,binding*2+1).unwrap();
         if usage & 1 != 0 {
             writeln!(source,"float4 reel_texture_{binding}_color(float2 uv){{return reel_texture_{binding}_read(uv);}}").unwrap();
         }

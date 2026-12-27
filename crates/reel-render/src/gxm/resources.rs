@@ -8,6 +8,7 @@ use reel_ui::{
     resources::{ResourcePixels, ResourceWeak},
 };
 use smallvec::SmallVec;
+use std::sync::Arc;
 
 /// The physical planes of one uploaded texture or video picture.
 pub(super) struct Textures {
@@ -17,6 +18,15 @@ pub(super) struct Textures {
     pub planes: SmallVec<[native::Texture; 3]>,
 }
 impl Textures {
+    fn rgba(gpu: &super::ownership::Device, size: [u32; 2], bytes: u64) -> Result<Self, GpuError> {
+        let mut storage = Self::allocate(gpu, bytes)?;
+        storage.planes.push(gpu.create_texture(
+            size,
+            native::TextureFormat::Rgba8,
+            native::TextureMemory::Main,
+        )?);
+        Ok(storage)
+    }
     pub fn allocate(device: &super::ownership::Device, bytes: u64) -> Result<Self, GpuError> {
         device.reserve(Domain::Texture, bytes, "texture storage")?;
         Ok(Self {
@@ -47,17 +57,30 @@ pub(super) struct Image {
     pub source: Option<ResourceWeak>,
 }
 impl Image {
-    /// Metadata for explicit GXM image sampling in masks and effects.
-    pub(super) fn texture_metadata(&self) -> [[f32; 4]; 2] {
-        crate::common::effect_plan::texture_metadata(self.layout, self.encoding)
+    // Keep UVs, trim and repeat arithmetic in source coordinates. Only the
+    // final texture lookup accounts for the extra columns of a strided import.
+    pub(super) fn padding_u(&self) -> f32 {
+        let physical = self.storage.planes[0].size()[0];
+        (physical - self.layout.storage_size[0]) as f32 / physical as f32
     }
+
+    pub(super) fn texture_metadata(&self) -> [[f32; 4]; 2] {
+        let mut metadata = crate::common::effect_plan::texture_metadata(self.layout, self.encoding);
+        metadata[0][3] = self.padding_u();
+        metadata
+    }
+}
+
+enum Raster {
+    Shared(ResourcePixels),
+    Decoded(OwnedBytes),
+    Linear(Arc<OwnedBytes>),
 }
 
 struct Pending {
     owners: UploadOwners,
     source: ResourceLease,
-    pixels: Option<ResourcePixels>,
-    decoded: Option<OwnedBytes>,
+    raster: Option<Raster>,
     image: Rc<Image>,
     plane: usize,
     row: u32,
@@ -243,13 +266,11 @@ impl Images {
         let mut decoded = source.take_decoded_pixels();
         let import = decoded.as_ref().is_some_and(|bytes| {
             pixels::importable(source.image_descriptor().unwrap().layout.storage_size)
-                && pixels::has_private_pages(bytes)
+                && pixels::has_private_pages(
+                    bytes,
+                    source.image_descriptor().unwrap().layout.storage_size,
+                )
         });
-        let pixels = if decoded.is_none() && source.pixel_byte_len().is_some() {
-            Some(crate::common::image_plan::required_pixels(source)?)
-        } else {
-            None
-        };
         let at = item.at;
         let native_import = import
             || matches!(source.view(), reel_ui::resources::ResourceView::Yuv420(image) if native_frame(image).is_some());
@@ -309,8 +330,8 @@ impl Images {
             (image.storage, image.reuse_count.saturating_add(1))
         } else {
             self.make_room(&gpu.pool, bytes);
-            let mut storage = Textures::allocate(gpu, bytes)?;
-            if let Some(picture) = yuv {
+            let storage = if let Some(picture) = yuv {
+                let mut storage = Textures::allocate(gpu, bytes)?;
                 if let Some(shared) = native_frame(picture) {
                     storage.planes.extend(gpu.import_nv12(shared)?);
                 } else {
@@ -322,13 +343,10 @@ impl Images {
                         )?);
                     }
                 }
+                storage
             } else {
-                storage.planes.push(gpu.create_texture(
-                    layout.storage_size,
-                    native::TextureFormat::Rgba8,
-                    native::TextureMemory::Main,
-                )?);
-            }
+                Textures::rgba(gpu, layout.storage_size, bytes)?
+            };
             (storage, 0)
         };
         let image = Rc::new(Image {
@@ -348,8 +366,13 @@ impl Images {
         Ok(Pending {
             owners: UploadOwners::new(request),
             source: source.clone(),
-            pixels,
-            decoded,
+            raster: match decoded {
+                Some(bytes) => Some(Raster::Decoded(bytes)),
+                None if source.pixel_byte_len().is_some() => Some(Raster::Shared(
+                    crate::common::image_plan::required_pixels(source)?,
+                )),
+                None => None,
+            },
             image,
             plane: 0,
             row: 0,
@@ -429,8 +452,11 @@ impl Images {
                     return Err(error);
                 }
             };
-            // A partially converted import has no device storage or readers yet.
-            if !pending.image.storage.planes.is_empty() {
+            // Imported RGBA needs no upload fence. Its first native read is
+            // owned by the drawing that actually samples it.
+            if pending.image.storage.device.is_some()
+                && (complete || pending.row != 0 || pending.plane != 0)
+            {
                 touched.push(UploadImage {
                     image: pending.image.clone(),
                     complete,
@@ -442,8 +468,7 @@ impl Images {
                     .insert(source.handle(), ResidentImage::new(pending.image.clone()));
                 // upload() copies the source into texture or staging storage
                 // before returning. The flight retains that storage independently.
-                drop(pending.pixels);
-                drop(pending.decoded);
+                drop(pending.raster);
                 self.complete_upload(&pending.image);
                 output.insert(source.handle(), pending.image);
             } else {
@@ -533,22 +558,44 @@ impl Pending {
         quota: &mut u64,
         scratch: &mut Vec<u8>,
     ) -> Result<bool, GpuError> {
-        let Some(bytes) = &mut self.decoded else {
+        let Some(Raster::Decoded(bytes)) = &mut self.raster else {
             return progress(gpu, self, quota, scratch);
         };
         let descriptor = self.source.image_descriptor().unwrap();
         let [width, height] = descriptor.layout.storage_size;
         let start = self.row;
-        let done = pixels::convert(bytes, descriptor, &mut self.row, quota);
+        let done = pixels::convert(
+            bytes,
+            descriptor,
+            self.image.native_import,
+            &mut self.row,
+            quota,
+        );
         if self.image.native_import {
             if done {
-                let pages = self.decoded.take().unwrap();
-                let texture = pixels::import(gpu, pages, [width, height])?;
-                Rc::get_mut(&mut self.image)
-                    .unwrap()
-                    .storage
-                    .planes
-                    .push(texture);
+                let Some(Raster::Decoded(bytes)) = self.raster.take() else {
+                    unreachable!()
+                };
+                let pages = Arc::new(bytes);
+                let size = [width, height];
+                let image = Rc::get_mut(&mut self.image).unwrap();
+                match pixels::import(gpu, &pages, size) {
+                    Ok(texture) => image.storage.planes.push(texture),
+                    // No command was submitted. If mapping was refused, feed
+                    // these immutable linear rows to the ordinary upload.
+                    Err(native::Error::Sdk(..)) => {
+                        gpu.refresh();
+                        gpu.check()?;
+                        let bytes =
+                            super::super::texture_bytes(size, native::TextureFormat::Rgba8)?;
+                        image.storage = Textures::rgba(gpu, size, bytes)?;
+                        image.native_import = false;
+                        self.raster = Some(Raster::Linear(pages));
+                        self.row = 0;
+                        return Ok(false);
+                    }
+                    Err(error) => return Err(error.into()),
+                }
             }
         } else {
             let stride = width as usize * 4;
@@ -576,11 +623,21 @@ fn progress(
     loop {
         let (size, stride, pixels, convert, alpha) =
             if let Some(image) = pending.source.image_descriptor() {
+                let [width, height] = image.layout.storage_size;
+                let (bytes, stride, convert) = match pending.raster.as_ref().unwrap() {
+                    Raster::Shared(reader) => (reader.bytes(), width as usize * 4, true),
+                    Raster::Linear(pages) => (
+                        pages.as_slice(),
+                        pages.as_slice().len() / height as usize,
+                        false,
+                    ),
+                    Raster::Decoded(_) => unreachable!(),
+                };
                 (
                     image.layout.storage_size,
-                    image.layout.storage_size[0] as usize * 4,
-                    pending.pixels.as_ref().expect("image pixel reader").bytes(),
-                    true,
+                    stride,
+                    bytes,
+                    convert,
                     image.alpha_type,
                 )
             } else if let reel_ui::resources::ResourceView::Yuv420(image) = pending.source.view() {

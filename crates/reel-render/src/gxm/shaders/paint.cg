@@ -27,7 +27,9 @@ float3 linear_srgb(float3 x){return lerp(pow((x+0.055)/1.055,float3(2.4)),x/12.9
 float3 encoded_srgb(float3 x){return lerp(1.055*pow(max(x,float3(0.0)),float3(1.0/2.4))-0.055,12.92*x,step(x,float3(0.0031308)));}
 float2 flip_uv(float2 uv){if(u_image_flip>0.5)uv.y=1.0-uv.y;return uv;}
 float4 artwork(float2 uv){
-    float4 p=tex2Dlod(u_image,float4(flip_uv(uv),0.0,0.0));
+    float2 at=flip_uv(uv);
+    at.x*=1.0-u_appearance[8].z;
+    float4 p=tex2Dlod(u_image,float4(at,0.0,0.0));
     if(u_appearance[9].z==0.0)return p;
     if(u_appearance[8].w==1.0)return all(uv>=float2(0.0))&&all(uv<float2(1.0))?p:float4(0.0);
     // Match the subtexel weights used by the desktop path.

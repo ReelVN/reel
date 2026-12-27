@@ -33,7 +33,7 @@ impl<'a> Paint<'a> {
         values[8] = [
             image.layout.scaled_size[0] as f32 / image.layout.storage_size[0] as f32,
             image.layout.scaled_size[1] as f32 / image.layout.storage_size[1] as f32,
-            0.,
+            image.padding_u(),
             f32::from(quality == ImageQuality::Low),
         ];
         if values[4][3] == 3. && image.kind == 0. && image.encoding == ColorEncoding::Linear {

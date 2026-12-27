@@ -1,8 +1,6 @@
 //! Offline artwork conversion. The player sees only the geometry prefix and WebP.
 use super::invalid;
-use image::{
-    DynamicImage, ImageDecoder, ImageReader, RgbaImage, codecs::webp::WebPEncoder, imageops,
-};
+use image::{DynamicImage, ImageDecoder, ImageReader, RgbaImage, codecs::webp::WebPEncoder, imageops};
 use reel_core::texture::ImageLayout;
 use reel_player::assets::{WEBP_HEADER_BYTES, check_vita_webp};
 use std::{
@@ -76,12 +74,7 @@ pub(super) fn prepare(
         storage_size: scaled_size,
     };
     if trim {
-        let (x, y, width, h) = bounds(&pixels);
-        let (x, w) = if vita {
-            reel_render::vita_artwork::trim_span(pixels.width(), x, width, h)
-        } else {
-            (x, width)
-        };
+        let (x, y, w, h) = bounds(&pixels);
         layout.trim = [x, y];
         layout.storage_size = [w, h];
         if layout.storage_size != scaled_size {

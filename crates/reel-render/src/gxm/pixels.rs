@@ -6,38 +6,11 @@ use reel_ui::resources::ImageDescriptor;
 #[cfg(all(feature = "gxm", target_os = "vita"))]
 use vita_native::graphics as native;
 
-const PAGE: usize = 4096;
-
-// vita-native f5b7243 allocates payloads at least half an arena in dedicated
-// MAIN blocks. Keep smaller sprites in the shared heap and texture arenas.
-fn dedicated([width, height]: [u32; 2]) -> bool {
-    u64::from(width) * u64::from(height) >= (512 << 10) / 4
-}
-
-pub(crate) fn importable(size: [u32; 2]) -> bool {
-    size[0].is_multiple_of(4) && dedicated(size)
-}
-
-/// Keep up to three transparent columns for a 16-byte stride. The rectangle
-/// stays inside the scaled canvas and never loses a visible pixel.
-pub fn trim_span(canvas: u32, left: u32, width: u32, height: u32) -> (u32, u32) {
-    let aligned = width.next_multiple_of(4);
-    if dedicated([width, height]) && aligned <= canvas && aligned <= 4096 {
-        (left.min(canvas - aligned), aligned)
-    } else {
-        (left, width)
-    }
-}
-
-/// Physical allocation for an admitted RGBA texture, including any alignment slack.
-pub fn artwork_capacity(size: [u32; 2]) -> usize {
-    let bytes = size[0] as usize * size[1] as usize * 4;
-    if importable(size) {
-        bytes.next_multiple_of(PAGE) + PAGE - 1
-    } else {
-        bytes
-    }
-}
+#[path = "artwork_layout.rs"]
+mod layout;
+use layout::PAGE;
+pub(crate) use layout::importable;
+pub use layout::artwork_capacity;
 
 /// Initialize the reserved allocation and expose only the packed image to the decoder.
 pub fn artwork_output(mut output: OwnedBytes, size: [u32; 2]) -> OwnedBytes {
@@ -53,10 +26,10 @@ pub fn artwork_output(mut output: OwnedBytes, size: [u32; 2]) -> OwnedBytes {
 }
 
 #[cfg(any(all(feature = "gxm", target_os = "vita"), all(test, feature = "wgpu")))]
-pub(crate) fn has_private_pages(bytes: &OwnedBytes) -> bool {
+pub(crate) fn has_private_pages(bytes: &OwnedBytes, size: [u32; 2]) -> bool {
     let data = bytes.as_slice();
     data.as_ptr().align_offset(PAGE) == 0
-        && data.len().next_multiple_of(PAGE) - data.len() <= bytes.remaining()
+        && layout::mapped_bytes(size) <= data.len() + bytes.remaining()
 }
 
 /// Apply the same transfer function as the ordinary upload without allocating
@@ -65,23 +38,42 @@ pub(crate) fn has_private_pages(bytes: &OwnedBytes) -> bool {
 pub(crate) fn convert(
     pixels: &mut OwnedBytes,
     descriptor: ImageDescriptor,
+    mapped: bool,
     row: &mut u32,
     quota: &mut u64,
 ) -> bool {
     let [width, height] = descriptor.layout.storage_size;
-    let pitch = width as usize * 4;
-    let rows = quota.div_ceil(pitch as u64).min(u64::from(height - *row)) as u32;
+    let packed = width as usize * 4;
+    let pitch = if mapped { layout::pitch(width) } else { packed };
+    let rows = (*quota / pitch as u64).max(1).min(u64::from(height - *row)) as u32;
     let end = *row + rows;
-    let bytes = &mut pixels.as_mut_slice()[*row as usize * pitch..end as usize * pitch];
-    for pixel in bytes.as_chunks_mut::<4>().0 {
+    let linear = |pixel: &mut [u8; 4]| {
         *pixel = crate::common::resources::rgba8(
             pixel,
             descriptor.encoding,
             descriptor.alpha_type,
             false,
         );
+    };
+    if pitch == packed {
+        let bytes = &mut pixels.as_mut_slice()[*row as usize * pitch..end as usize * pitch];
+        bytes.as_chunks_mut::<4>().0.iter_mut().for_each(linear);
+    } else {
+        // Grow rows backwards in their own reservation. Padding repeats the
+        // edge so linear filtering sees the same clamp as a tight texture.
+        if *row == 0 {
+            pixels.append_zeroed((pitch - packed) * height as usize);
+        }
+        let bytes = pixels.as_mut_slice();
+        for y in ((height - end) as usize..(height - *row) as usize).rev() {
+            bytes.copy_within(y * packed..(y + 1) * packed, y * pitch);
+            let row = bytes[y * pitch..(y + 1) * pitch].as_chunks_mut::<4>().0;
+            let (visible, padding) = row.split_at_mut(width as usize);
+            visible.iter_mut().for_each(linear);
+            padding.fill(visible[width as usize - 1]);
+        }
     }
-    *quota = quota.saturating_sub(bytes.len() as u64);
+    *quota = quota.saturating_sub(rows as u64 * pitch as u64);
     *row = end;
     end == height
 }
@@ -89,12 +81,10 @@ pub(crate) fn convert(
 #[cfg(all(feature = "gxm", target_os = "vita"))]
 pub(crate) fn import(
     device: &native::Context,
-    pixels: OwnedBytes,
+    owner: &std::sync::Arc<OwnedBytes>,
     size: [u32; 2],
 ) -> Result<native::Texture, native::Error> {
-    use std::sync::Arc;
-    assert!(has_private_pages(&pixels));
-    let owner = Arc::new(pixels);
+    assert!(has_private_pages(owner, size));
     let rgba = owner.as_slice();
     let capacity = rgba.len().next_multiple_of(PAGE);
     // SAFETY: the process allocator uses ordinary MAIN. The transferred, private
@@ -109,7 +99,7 @@ pub(crate) fn import(
             Box::new(owner.clone()),
         )?
     };
-    device.import_rgba(&memory, rgba, size)
+    device.import_rgba(&memory, rgba, [size[0].next_multiple_of(4), size[1]])
 }
 
 #[cfg(all(test, feature = "wgpu"))]
@@ -124,9 +114,7 @@ fn large_image_moves_once_and_recovery_preserves_the_source() {
 
     assert!(importable([960, 540]));
     assert!(!importable([32, 32]));
-    assert_eq!(trim_span(960, 7, 953, 540), (4, 956));
-    assert_eq!(trim_span(953, 0, 953, 540), (0, 953));
-    let size = [1028, 513];
+    let size = [1025, 513];
     let capacity = artwork_capacity(size);
     let cpu = BudgetPool::new(capacity as u64);
     let gpu = BudgetPool::new(capacity as u64);
@@ -144,7 +132,10 @@ fn large_image_moves_once_and_recovery_preserves_the_source() {
             OwnedBytes::with_capacity(capacity, &cpu, Domain::Image).unwrap(),
             size,
         );
-        output.as_mut_slice().fill(128);
+        for (y, row) in output.as_mut_slice().chunks_exact_mut(1025 * 4).enumerate() {
+            row.fill(128);
+            row[1024 * 4..].copy_from_slice(&[255, 0, 0, y as u8]);
+        }
         let image = ResourceLease::from_decoded(version.clone(), descriptor, output).unwrap();
         image.permit_pixel_reload();
         image
@@ -155,21 +146,32 @@ fn large_image_moves_once_and_recovery_preserves_the_source() {
     assert!(image.take_decoded_pixels().is_none());
     drop(reader);
     let mut pixels = image.take_decoded_pixels().unwrap();
-    assert!(has_private_pages(&pixels));
+    assert!(has_private_pages(&pixels, size));
     pixels.transfer_to(&gpu, Domain::Texture).unwrap();
     assert_eq!(pixels.as_slice().as_ptr(), address);
     assert_eq!(cpu.usage().bytes, 0);
     let mut row = 0;
-    assert!(!convert(&mut pixels, descriptor, &mut row, &mut (2 << 20)));
-    assert!(convert(&mut pixels, descriptor, &mut row, &mut (2 << 20)));
-    assert!(
-        pixels
-            .as_slice()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .all(|p| *p == [28, 28, 28, 128])
-    );
+    assert!(!convert(
+        &mut pixels,
+        descriptor,
+        true,
+        &mut row,
+        &mut (2 << 20)
+    ));
+    assert!(convert(
+        &mut pixels,
+        descriptor,
+        true,
+        &mut row,
+        &mut (2 << 20)
+    ));
+    assert_eq!(pixels.as_slice().as_ptr(), address);
+    assert_eq!(pixels.as_slice().len(), 1028 * 513 * 4);
+    for (y, row) in pixels.as_slice().chunks_exact(1028 * 4).enumerate() {
+        let pixels = row.as_chunks::<4>().0;
+        assert!(pixels[..1024].iter().all(|p| *p == [28, 28, 28, 128]));
+        assert_eq!(pixels[1024..], [[y as u8, 0, 0, y as u8]; 4]);
+    }
     drop(pixels);
     assert_eq!(gpu.usage().bytes, 0);
     image.restore_pixels(&decode()).unwrap();

@@ -54,7 +54,7 @@ fn check_vita_size([w, h]: [u32; 2]) -> Result<(), String> {
 pub fn check_vita_webp(size: [u32; 2], header: &[u8], len: u64) -> Result<(), String> {
     check_vita_size(size)?;
     let limits = crate::assets::AssetOptions::vita();
-    let input = len + ImageLayout::PREFIX as u64;
+    let input = len.saturating_add(ImageLayout::PREFIX as u64);
     let available = limits.ordinary_input_bytes();
     if input > available {
         return Err(format!(
