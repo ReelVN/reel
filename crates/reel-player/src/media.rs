@@ -82,7 +82,9 @@ impl Default for MediaOptions {
             max_items: 64,
             mixer: MixerLimits::default(),
             pcm_bytes: 256 << 20,
-            static_pcm_threshold_bytes: 8 << 20,
+            // At 48 kHz a stereo f32 clip fills 1 MiB in 2.73 seconds.
+            // Keep short cues resident without decoding entire lines before play.
+            static_pcm_threshold_bytes: 1 << 20,
             stream_window_frames: 16_384,
             #[cfg(feature = "video")]
             video: video::VideoLimits::default(),
