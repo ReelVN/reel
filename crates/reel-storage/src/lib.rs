@@ -8,8 +8,6 @@ mod vita;
 use desktop as platform;
 #[cfg(target_os = "vita")]
 use vita as platform;
-#[cfg(target_os = "vita")]
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -33,21 +31,13 @@ pub fn publish(
 }
 
 /// Close a fully synced staging file before its name is published.
+#[cfg(not(target_os = "vita"))]
 fn write_synced(
     path: &Path,
     fill: impl FnOnce(&mut dyn io::Write) -> io::Result<()>,
 ) -> io::Result<()> {
-    #[cfg(target_os = "vita")]
-    let mut file = vita_native::app::fs::File::create_new(path)?;
-    #[cfg(not(target_os = "vita"))]
     let mut file = fs::File::create_new(path)?;
     fill(&mut file)?;
-    #[cfg(target_os = "vita")]
-    {
-        file.sync()?;
-        file.close()
-    }
-    #[cfg(not(target_os = "vita"))]
     file.sync_all()
 }
 
@@ -91,58 +81,6 @@ impl Staging {
     }
     fn close(self) -> io::Result<()> {
         self.0.close()
-    }
-}
-
-#[cfg(target_os = "vita")]
-struct Staging {
-    path: PathBuf,
-    owned: bool,
-}
-#[cfg(target_os = "vita")]
-impl Staging {
-    fn new(parent: &Path) -> io::Result<Self> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        for _ in 0..128 {
-            let path = parent.join(format!(
-                ".reel-stage-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            let builder = fs::DirBuilder::new();
-            #[cfg(unix)]
-            let builder = {
-                use std::os::unix::fs::DirBuilderExt;
-                let mut builder = builder;
-                builder.mode(0o700);
-                builder
-            };
-            match builder.create(&path) {
-                Ok(()) => return Ok(Self { path, owned: true }),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e),
-            }
-        }
-        Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "cannot allocate unique staging directory",
-        ))
-    }
-    fn path(&self) -> &Path {
-        &self.path
-    }
-    fn close(mut self) -> io::Result<()> {
-        fs::remove_dir_all(&self.path)?;
-        self.owned = false;
-        Ok(())
-    }
-}
-#[cfg(target_os = "vita")]
-impl Drop for Staging {
-    fn drop(&mut self) {
-        if self.owned {
-            let _ = fs::remove_dir_all(&self.path);
-        }
     }
 }
 

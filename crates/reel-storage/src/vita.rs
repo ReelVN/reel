@@ -1,11 +1,14 @@
 //! Native Vita rename needs a vacant destination. A replacement temporarily
 //! parks the old file next to its slot. The new name is the commit point.
-use super::{Published, Staging, write_synced};
+use super::Published;
 use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard},
+    sync::{
+        Mutex, MutexGuard,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 
 static COMMIT: Mutex<()> = Mutex::new(());
@@ -17,7 +20,9 @@ fn lock_commit() -> io::Result<MutexGuard<'static, ()>> {
 }
 
 #[cfg(target_os = "vita")]
-use vita_native::app::fs::rename_no_replace;
+use vita_native::app::fs::{File, rename_no_replace};
+#[cfg(not(target_os = "vita"))]
+use std::fs::File;
 
 #[cfg(not(target_os = "vita"))]
 fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
@@ -39,6 +44,38 @@ fn settle(target: &Path) -> io::Result<()> {
     Ok(())
 }
 
+// The exclusive file and the destination live on the same volume. A failed
+// write closes the file before cleanup and never enters the rename sequence.
+fn create_candidate(parent: &Path) -> io::Result<(PathBuf, File)> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    loop {
+        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = parent.join(format!(".reel-stage-{}-{serial}", std::process::id()));
+        match File::create_new(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn write_synced(
+    mut file: File,
+    fill: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut buffer = io::BufWriter::new(&mut file);
+    fill(&mut buffer)?;
+    buffer.flush()?;
+    drop(buffer);
+    #[cfg(target_os = "vita")]
+    {
+        file.sync()?;
+        file.close()
+    }
+    #[cfg(not(target_os = "vita"))]
+    file.sync_all()
+}
+
 pub(super) fn publish(
     target: &Path,
     overwrite: bool,
@@ -50,14 +87,12 @@ pub(super) fn publish(
             "storage target needs a filename",
         )
     })?;
-    let staging = Staging::new(parent)?;
-    let candidate = staging.path().join("data");
-    write_synced(&candidate, fill)?;
-
-    let cleanup_warning = {
+    let (candidate, file) = create_candidate(parent)?;
+    let result = (|| {
+        write_synced(file, fill)?;
         let _commit = lock_commit()?;
         settle(target)?;
-        if overwrite && target.try_exists()? {
+        let cleanup = if overwrite && target.try_exists()? {
             let old = target.with_added_extension("reel-swap");
             rename_no_replace(target, &old)?;
             if let Err(error) = rename_no_replace(&candidate, target) {
@@ -68,14 +103,15 @@ pub(super) fn publish(
         } else {
             rename_no_replace(&candidate, target)?;
             None
-        }
-    };
-    let cleanup = staging.close().err();
-    Ok(Published {
-        cleanup_warning: cleanup_warning
-            .or(cleanup)
-            .map(|e| format!("published file cleanup: {e}")),
-    })
+        };
+        Ok(Published {
+            cleanup_warning: cleanup.map(|e| format!("published file cleanup: {e}")),
+        })
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(candidate);
+    }
+    result
 }
 
 pub(super) fn open(target: &Path) -> io::Result<fs::File> {

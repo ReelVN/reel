@@ -69,22 +69,17 @@ impl SaveCodec {
         &self,
         file: &mut (impl Read + Seek),
     ) -> Result<(SaveSlot, Option<Range<u64>>), StorageError> {
-        let mut magic = [0; 8];
-        file.read_exact(&mut magic)?;
-        if &magic != b"REELSAV2" {
+        let mut header = [0; 16];
+        file.read_exact(&mut header)?;
+        if &header[..8] != b"REELSAV2" {
             return Err("unsupported slot format".into());
         }
-        let mut len = [0; 8];
-        file.read_exact(&mut len)?;
-        let len = u64::from_le_bytes(len);
+        let len = u64::from_le_bytes(header[8..].try_into().unwrap());
         if len > self.max_slot_bytes {
             return Err("slot metadata exceeds storage budget".into());
         }
-        let mut bytes = Vec::new();
-        file.take(len).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 != len {
-            return Err("truncated slot metadata".into());
-        }
+        let mut bytes = vec![0; usize::try_from(len).map_err(|_| "slot metadata too large")?];
+        file.read_exact(&mut bytes)?;
         let ((id, title, saved_at), tail) = postcard::take_from_bytes(&bytes)?;
         if !tail.is_empty() {
             return Err("trailing slot metadata".into());
