@@ -29,6 +29,24 @@ fn rig_video() -> (MediaPlayer, Output) {
 }
 
 #[test]
+fn restoring_loop_at_eof_produces_its_first_frame_while_paused() {
+    let (mut player, _output) = rig_video();
+    let mut request = movie(true);
+    request.source = "crates/reel-media/tests/fixtures/baseline-srgb.mp4".into();
+    let id = player.play_video(request, true).unwrap();
+    player
+        .command(id, MediaCommand::Seek(Duration::from_millis(250)))
+        .unwrap();
+    until(|| {
+        player.maintain(Duration::ZERO);
+        player.take_video_frame(id).is_some()
+    });
+    assert_eq!(player.position(id), Some(Duration::ZERO));
+    player.close();
+    until(|| player.poll_cleanup().unwrap());
+}
+
+#[test]
 fn paused_movie_decodes_single_picture_per_seek() {
     let (mut player, output) = rig_video();
     let id = player.play_video(movie(false), true).unwrap();

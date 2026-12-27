@@ -337,19 +337,44 @@ fn edits_during_dialogue_keep_immutable_class_fields() {
         class State {
             let label: string = "fixed";
             let mut n: int = 0;
+            let mut word: string = "shared";
+            let mut copy: string = "";
         }
         fn opening() { story.play("visit", State()); }
         fn visit(s: State) {
-            let line = narrator(s.label, wait: false);
-            s.n = 3;
-            line.wait();
+            let word = s.word;
+            spawn(|| { await wait(0.05); s.n = 3; });
+            narrator(s.label);
+            s.copy = word;
             narrator(f"{s.label}:{s.n}");
+        }"#);
+    drive(&mut vm, false);
+    activities::advance_clock(&mut vm, 0.1, 32);
+    drive(&mut vm, false);
+    models::advance_dialogue(&mut vm);
+    let save = vm.story_save(&None).unwrap();
+    replay(&mut vm, save).unwrap();
+    assert!(matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "fixed:3"));
+}
+
+#[test]
+fn replay_keeps_the_particle_activity_owned_by_the_restored_scene() {
+    let mut vm = prepared(r#"
+        fn opening() { story.play("rain", {}); }
+        fn rain(state) {
+            let field = particles("drop.png");
+            stage.replace(field);
+            let rain = emit(field, rate: 10, duration: 2);
+            rain.pause();
+            narrator("rain");
+            rain.resume();
+            narrator("resumed");
         }"#);
     drive(&mut vm, false);
     let save = vm.story_save(&None).unwrap();
     replay(&mut vm, save).unwrap();
     models::advance_dialogue(&mut vm);
-    assert!(matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "fixed:3"));
+    assert!(matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "resumed"));
 }
 
 #[test]

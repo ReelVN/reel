@@ -161,14 +161,18 @@ pub(super) fn decode(
             shared.wake.wake();
         }
         if eof && pending.is_none() {
+            let last = audio
+                .as_ref()
+                .map_or(picture_end, |(_, _, pcm_end)| picture_end.max(*pcm_end));
+            let mut state = shared.state.lock().unwrap();
             if source_end.is_none() {
                 // A queued picture may already have been consumed. Include
                 // the final partial PCM packet only after it has been queued.
-                let last = audio
-                    .as_ref()
-                    .map_or(picture_end, |(_, _, pcm_end)| picture_end.max(*pcm_end));
-                let mut state = shared.state.lock().unwrap();
                 state.info.as_mut().expect("opened decoder").duration = Some(last.min(end));
+            }
+            // A seek at EOF has no picture or PCM to unblock a paused draft.
+            if !options.start.is_zero() && last == options.start.as_secs_f64() {
+                state.terminal.get_or_insert(super::VideoTerminal::Completed);
             }
             return Ok(());
         }

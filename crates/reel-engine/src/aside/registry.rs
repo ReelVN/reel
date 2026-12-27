@@ -229,7 +229,7 @@ fn build() -> Vec<Binding> {
         /// the first frame; duration still specifies future emission time after the call.
         /// Prewarming samples only living births and does not replay elapsed frames.
         Kind::Emit,
-        LiveOnly,
+        Pure,
         NativeContract {
             abi_version: 2,
             ..stage_command("reel::emit", super::particles::emission_parameters())

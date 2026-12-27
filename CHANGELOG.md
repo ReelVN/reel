@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Chapter loading now preserves shared strings and bytes across edits made during dialogue, restores particle controls, and resumes looping video saved at the end of a clip.
+
 ## 0.5.1 — 2026-12-26
 
 - Loading a long chapter releases stopped music as replay advances. Playbacks of the same source keep separate positions, and waiting again on an already completed media cue returns its recorded result.

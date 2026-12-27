@@ -133,7 +133,7 @@ impl DataDocument {
                     for (&id, &target) in &restore.existing {
                         let source = heap.sequence_get(heap.root_value(restore.root)?, id)?;
                         match &self.objects[id as usize] {
-                            Object::Tuple(_) => {}
+                            Object::String(_) | Object::Bytes(_) | Object::Tuple(_) => {}
                             Object::Instance { .. } => {
                                 let count = heap.instance_field_count(target)?;
                                 for index in 0..count {
@@ -246,19 +246,9 @@ impl Edit {
         }
         let mut retained = ids
             .into_iter()
-            .filter_map(|(handle, index)| {
-                if matches!(
-                    data.objects[index as usize],
-                    Object::Array(_)
-                        | Object::Tuple(_)
-                        | Object::Dict(_)
-                        | Object::Instance { .. }
-                ) {
-                    Some((index, *original.get(&handle)?))
-                } else {
-                    None
-                }
-            })
+            // Later expressions can reuse even an immutable string or byte buffer.
+            // Preserve all shared references so the next site's graph stays identical.
+            .filter_map(|(handle, index)| Some((index, *original.get(&handle)?)))
             .collect::<Vec<_>>();
         retained.sort_unstable();
         Ok(Some(Self { data, retained }))
@@ -283,7 +273,9 @@ impl Edit {
             let kind = vm.heap().info(value)?.kind;
             if !matches!(
                 (self.data.objects.get(next as usize), kind),
-                (Some(Object::Array(_)), ObjectKind::Array)
+                (Some(Object::String(_)), ObjectKind::String)
+                    | (Some(Object::Bytes(_)), ObjectKind::Bytes)
+                    | (Some(Object::Array(_)), ObjectKind::Array)
                     | (Some(Object::Tuple(_)), ObjectKind::Tuple)
                     | (Some(Object::Dict(_)), ObjectKind::Dict)
                     | (Some(Object::Instance { .. }), ObjectKind::Instance)
