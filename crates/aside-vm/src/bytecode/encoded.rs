@@ -23,7 +23,7 @@ impl EncodedProgram {
         &self.program
     }
 
-    /// B02 directory including content digests for all function blocks.
+    /// B01 directory including content digests for all function blocks.
     pub fn directory(&self) -> &[u8] {
         &self.bytes[..u32::from_le_bytes(self.bytes[68..72].try_into().unwrap()) as usize]
     }

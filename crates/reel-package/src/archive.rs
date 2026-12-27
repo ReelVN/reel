@@ -10,7 +10,7 @@ mod storage;
 pub const MAGIC: [u8; 8] = *b"REELPAK\0";
 /// Fixed seekable prefix including the zero-padded game identity.
 pub const HEADER_LEN: u64 = 32 + crate::distribution::GAME_ID_BYTES as u64;
-const VERSION: u32 = 3;
+const VERSION: u32 = 1;
 const ENTRY_FIXED_LEN: u64 = 60;
 
 /// Encoded directory bytes added by one logical path.

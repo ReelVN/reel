@@ -106,7 +106,7 @@ pub fn archive(
     let mut candidate = tempfile::NamedTempFile::new_in(output)?;
     let mut writer = ArchiveWriter::new(candidate.as_file_mut(), ArchiveKind::Resources)?;
     let mut hash = blake3::Hasher::new();
-    hash.update(b"Reel effect resources v3\0");
+    hash.update(b"Reel effect resources v1\0");
     for (name, path) in prepared {
         let entry = writer.add_data(name, &fs::read(path)?)?;
         hash.update(&(name.len() as u64).to_le_bytes());

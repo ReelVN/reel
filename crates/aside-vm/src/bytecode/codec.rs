@@ -1,4 +1,4 @@
-//! Little-endian B02 directory and independently compressed function blocks.
+//! Little-endian B01 directory and independently compressed function blocks.
 mod blocks;
 pub(super) use blocks::{Block, references};
 pub use blocks::Reference;
@@ -8,7 +8,7 @@ pub(super) use package_reader::{decode_all, directory};
 use std::mem::size_of;
 use std::sync::Arc;
 
-const MAGIC: &[u8; 8] = b"ASIDBC02";
+const MAGIC: &[u8; 8] = b"ASIDBC01";
 pub(super) const HEADER_BYTES: usize = 72;
 
 trait Wire: Sized {

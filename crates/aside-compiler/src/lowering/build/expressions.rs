@@ -550,7 +550,7 @@ impl FunctionBuilder<'_, '_> {
         demand: Demand,
     ) -> Result<bc::Reg, Box<Error>> {
         let span = self.span(n);
-        // Fold two adjacent small integer loads only when the same B02
+        // Fold two adjacent small integer loads only when the same B01
         // immediate represents the result. Errors stay at the operator.
         if !self.preserve_expressions
             && left.index() >= self.def.bindings.len()

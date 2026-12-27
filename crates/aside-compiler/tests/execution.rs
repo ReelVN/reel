@@ -1,4 +1,4 @@
-//! Source -> analysis -> B02 round trip -> real VM acceptance.
+//! Source -> analysis -> B01 round trip -> real VM acceptance.
 use aside_vm::{RootOwner, SessionEpoch, Value, bytecode as bc, executor::*};
 use support::*;
 

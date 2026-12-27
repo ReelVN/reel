@@ -48,7 +48,7 @@ impl std::fmt::Display for SourceError {
 }
 impl std::error::Error for SourceError {}
 
-/// One source analysis and its B02 lowering, shared with author tools.
+/// One source analysis and its B01 lowering, shared with author tools.
 pub struct SourceCompilation {
     pub module: AnalyzedModule,
     pub compilation: lowering::Compilation,

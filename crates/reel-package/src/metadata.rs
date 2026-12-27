@@ -2,7 +2,7 @@ use super::{Error, ErrorKind::Metadata as Invalid, require};
 use aside_vm::bytecode as bc;
 use serde::{Deserialize, Serialize};
 
-/// Function indices into the verified B02 directory.
+/// Function indices into the verified B01 directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Metadata {
     /// Initializer emitted by the project linker.

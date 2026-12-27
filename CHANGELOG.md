@@ -6,9 +6,11 @@ English · [简体中文](CHANGELOG.zh.md)
 
 - Loading a long chapter now reclaims temporary script objects during replay. Loads can pass movies that already ended without opening the decoder or requiring cover art.
 
-- ASB 6 removes the Vita script memory override. Remove `[vita].script_memory_mib` from project settings and rebuild the game with a matching player. Resource volumes and story save formats are unchanged.
+- Re-export games and patches with the matching player. Pre-1.0 builds use version 1 for ASB, Aside bytecode (B01), RPK and RTP, shader payloads and the Web manifest. The CLI reports bytecode limits under `b01`. Existing story saves and persistent data keep their formats.
 
-- Native players decode static WebP artwork directly into the reserved RGBA buffer with libwebp. Existing game packs work unchanged. WebP rules in `resources.toml` accept an optional integer `quality` from 0 to 100 for lossy color with lossless alpha. Omit it for lossless artwork and masks. Vita export and playback now estimate scratch space from stored dimensions. The `check_vita_webp` helper no longer needs a header sample.
+- Remove `[vita].script_memory_mib` from project settings. The player now manages the script heap.
+
+- Native players decode static WebP artwork directly into the reserved RGBA buffer with libwebp. WebP rules in `resources.toml` accept an optional integer `quality` from 0 to 100 for lossy color with lossless alpha. Omit it for lossless artwork and masks. Vita export and playback now estimate scratch space from stored dimensions. The `check_vita_webp` helper no longer needs a header sample.
 
 - Improve Vita frame pacing during video playback, scrolling scenes and image-mask transitions. Games keep their existing assets. The player now supplies packed RGBA rows on every platform, removing the Vita-only `reel_render::vita_artwork` allocation helpers.
 

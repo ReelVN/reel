@@ -1,4 +1,4 @@
-//! ASB 6 containers for verified Aside code, entry points and distribution settings.
+//! ASB 1 containers for verified Aside code, entry points and distribution settings.
 pub mod archive;
 mod codec;
 mod effects;
@@ -78,7 +78,7 @@ pub(crate) fn require(ok: bool, kind: ErrorKind, detail: &str) -> Result<(), Err
     }
 }
 
-/// Constructed only after B02 verification and metadata cross-validation.
+/// Constructed only after B01 verification and metadata cross-validation.
 #[derive(Debug)]
 pub struct CodePackage {
     metadata: Metadata,

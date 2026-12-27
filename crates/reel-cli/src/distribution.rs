@@ -1204,7 +1204,7 @@ fn stage_export(
         let mut asset_bytes = 0;
         let mut index = (web_resources && artifact.profile == BuildProfile::Release).then(|| {
             reel_package::distribution::WebManifest {
-                version: 4,
+                version: reel_package::distribution::WebManifest::VERSION,
                 code: [0; 2],
                 media: BTreeMap::new(),
                 ranges: Vec::new(),

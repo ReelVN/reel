@@ -319,7 +319,7 @@ pub struct VmLimits {
     /// Optional host task quota. Task state is allocated on demand and reused.
     pub max_tasks: u32,
     pub heap: HeapLimits,
-    /// Maximum resident bytes for function bodies loaded from a B02 source.
+    /// Maximum resident bytes for function bodies loaded from a B01 source.
     pub function_cache_bytes: usize,
     /// Maximum live values on each task's script and native call stack.
     pub max_stack_values: u32,

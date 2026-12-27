@@ -348,7 +348,7 @@ impl Vm {
                 };
                 match desc.arguments {
                     Arguments::Window(w) => {
-                        // B02 verifies that names occupy the ordered window
+                        // B01 verifies that names occupy the ordered window
                         // tail; copying each argument needs no name-list scan.
                         let positional = w.len as usize - desc.names.len();
                         let name = (index as usize)

@@ -57,7 +57,7 @@ pub const WEB_MANIFEST: &str = "game.web.json";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WebManifest {
-    /// Format revision, currently 4.
+    /// Format revision written by the exporter.
     pub version: u32,
     /// ASB length and startup prefix length, both in bytes.
     pub code: [u64; 2],
@@ -65,6 +65,11 @@ pub struct WebManifest {
     pub ranges: Vec<[u64; 2]>,
     /// Content-addressed media files outside the RPK volumes.
     pub media: BTreeMap<String, WebAsset>,
+}
+
+impl WebManifest {
+    /// Manifest version shared by the Web exporter and player.
+    pub const VERSION: u32 = 1;
 }
 
 /// One content-addressed media file in a Web export.

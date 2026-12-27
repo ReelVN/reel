@@ -8,7 +8,7 @@ pub fn language(path: &str) -> Option<&str> {
     (!tag.is_empty() && !ext.is_empty() && !path[3..].contains('/')).then_some(tag)
 }
 
-/// Identify a B02 call within its module. The function slot distinguishes closures.
+/// Identify a B01 call within its module. The function slot distinguishes closures.
 pub fn site(program: &VerifiedProgram, id: usize, pc: usize, row: usize) -> String {
     let p = program.package();
     let f = &p.functions[id];

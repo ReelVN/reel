@@ -184,11 +184,11 @@ impl Resources {
             return Err("Web index exceeds its startup limit".into());
         }
         let manifest: WebManifest = serde_json::from_str(json)?;
-        if manifest.version != 4
+        if manifest.version != WebManifest::VERSION
             || manifest.ranges.len() != distribution.volumes.len()
             || indexes.length() as usize != manifest.ranges.len()
         {
-            return Err("Expected Web resource manifest v4 for this ASB".into());
+            return Err("Web resource manifest does not match this ASB".into());
         }
         let mut assets = Vec::with_capacity(manifest.media.len());
         for (key, asset) in manifest.media {

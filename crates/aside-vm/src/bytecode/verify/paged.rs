@@ -17,7 +17,7 @@ impl std::fmt::Debug for Functions {
 }
 
 impl VerifiedProgram {
-    /// Admit a B02 prefix. Reads are relative to byte zero of the same B02 image.
+    /// Admit a B01 prefix. Reads are relative to byte zero of the same B01 image.
     pub fn decode_directory(
         prefix: &[u8],
         total: usize,

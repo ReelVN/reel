@@ -53,7 +53,7 @@ pub struct Block {
     pub terminator: Option<(Terminator, TextRange)>,
 }
 /// Ranges refer to positions in the function's explicit layout sequence.
-/// Emission converts these boundaries to B02 PcRange, without routing cleanup.
+/// Emission converts these boundaries to B01 PcRange, without routing cleanup.
 #[derive(Debug)]
 pub struct Region {
     pub protected: Range<u32>,

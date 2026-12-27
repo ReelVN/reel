@@ -338,7 +338,7 @@ pub fn package_limits_json() -> Value {
     json!({"source_offset_bits": u32::BITS, "asb_bytes": l.max_file_bytes,
         "metadata_bytes": l.max_metadata_bytes, "sections": l.max_sections,
         "effect_records": l.max_effect_records,
-        "b02": {"bytes": l.bytecode.max_bytes, "records": l.bytecode.max_records,
+        "b01": {"bytes": l.bytecode.max_bytes, "records": l.bytecode.max_records,
             "registers": l.bytecode.max_registers,
             "allocation_bytes": l.bytecode.max_allocation_bytes, "work": l.bytecode.max_work}})
 }

@@ -2,8 +2,9 @@ use crate::stage::effect::{EffectDefinitionId, EffectInstance, EffectProgram, Ef
 use std::ops::Range;
 
 /// Interface version shared by exported fragments and production source bindings.
-pub const EFFECT_SHADER_ABI: u32 = 2;
+pub const EFFECT_SHADER_ABI: u32 = 1;
 
+const SHADER_MAGIC: &[u8; 8] = b"REELSHD1";
 const FIXED_HEADER_BYTES: usize = 96;
 
 /// A malformed or over-budget prepared shader envelope.
@@ -134,7 +135,7 @@ impl EffectShaderDescriptor {
             .and_then(|n| n.checked_add(raw.len()))
             .ok_or(EffectShaderPayloadError::Limit)?;
         let mut bytes = Vec::with_capacity(capacity);
-        bytes.extend_from_slice(b"REELSHD3");
+        bytes.extend_from_slice(SHADER_MAGIC);
         bytes.extend_from_slice(&self.abi.to_le_bytes());
         bytes.push(format_byte(self.format));
         bytes.push(type_byte(self.output));
@@ -162,7 +163,7 @@ impl EffectShaderDescriptor {
             return Err(Limit);
         }
         if bytes.len() < FIXED_HEADER_BYTES
-            || &bytes[..8] != b"REELSHD3"
+            || &bytes[..8] != SHADER_MAGIC
             || bytes[14] > 1
             || bytes[15] != 0
         {

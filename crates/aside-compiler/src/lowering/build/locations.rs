@@ -432,7 +432,7 @@ impl FunctionBuilder<'_, '_> {
             } => {
                 self.l.b.span = self.span(node);
                 let out = self.temp()?;
-                // B02 binds class methods only; callable values are not rewritten.
+                // B01 binds class methods only; callable values are not rewritten.
                 self.read_member(out, object, symbol, node)?;
                 Ok(out)
             }

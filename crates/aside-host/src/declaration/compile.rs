@@ -94,7 +94,7 @@ pub fn lower(
 }
 
 /// Lower a source graph using one trusted source/ABI registration, nominal seed
-/// and final B02 verification. Each analyzed module is released after lowering.
+/// and final B01 verification. Each analyzed module is released after lowering.
 pub fn lower_project(
     modules: Vec<aside_compiler::hir::AnalyzedModule>,
     plan: &aside_compiler::semantic::ModulePlan,

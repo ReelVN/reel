@@ -11,7 +11,7 @@ use std::num::NonZeroU32;
 
 /// A host-owned nominal declaration, independent of the bytecode being loaded.
 /// `name` is canonical `module::Type`; bases name other registered host types.
-/// The declaration version identifies the host contract, while B02 Named types
+/// The declaration version identifies the host contract, while B01 Named types
 /// retain the package content version. Register names once before execution.
 #[derive(Clone, Debug)]
 pub struct HostTypeSupport {

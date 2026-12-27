@@ -1,4 +1,4 @@
-# Aside bytecode v2
+# Aside bytecode v1
 
 The compiler and VM share this binary format (rebuild artifacts on format changes). Models and codecs live in [model.rs](model.rs) and [codec.rs](codec.rs), operand specs in [spec.rs](spec.rs), and package verification in [verify.rs](verify.rs). Language semantics are in [aside-language.md](../../../../docs/aside-language.md).
 
@@ -6,7 +6,7 @@ The compiler and VM share this binary format (rebuild artifacts on format change
 
 All integers are little-endian. Vectors and UTF-8 strings use `u32` lengths; `bool` and `Option` tags use `u8` (`0`/`1`); enums use explicit `u8` tags; records pack without padding; registers are `u8` and other IDs are `u32`; wire and runtime PCs address `u32` execution words.
 
-- **72-byte header**: `ASIDBC02` (8 bytes), format/language/host ABI versions (`3×u32`), `content_version` (`u64`), total encoded bytes (`u32`), nine section counts (`9×u32`) and directory length including the header (`u32`).
+- **72-byte header**: `ASIDBC01` (8 bytes), format/language/host ABI versions (`3×u32`, all `1`), `content_version` (`u64`), total encoded bytes (`u32`), nine section counts (`9×u32`) and directory length including the header (`u32`).
 - **Payload prefix**: optional `TextPoolDescriptor` (`u8` presence; when `1`, `u32` byte length + 32-byte BLAKE3 digest).
 - **Sections** (each repeats its `u32` count, matching the header): symbols, types, constants, signatures, natives, modules, functions, capabilities, and sources.
 
@@ -43,7 +43,7 @@ Tuple constants and structural tuple/union/function types reference earlier reco
 
 ## Instructions
 
-B02 uses little-endian 32-bit words. The low seven bits select the opcode. Bit 7 marks a following extension. Only `ExtraArg` has low byte `0xff`. It contributes 24 payload bits and has no standalone PC, source span or control-flow edge. At most one follows any head. Unused fields and unused extension bits must be zero.
+B01 uses little-endian 32-bit words. The low seven bits select the opcode. Bit 7 marks a following extension. Only `ExtraArg` has low byte `0xff`. It contributes 24 payload bits and has no standalone PC, source span or control-flow edge. At most one follows any head. Unused fields and unused extension bits must be zero.
 
 | Form | Bits above the low byte | Use |
 |---|---|---|
@@ -165,7 +165,7 @@ Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b
 - **Unwind cursor**: Consumes each entered `RegionId` and steps strictly up the original PC's ancestors; `EndFinally` requires its matching active record.
 - **Await**: An unsigned nonzero `top` gives the first unused register. Reset the unused tail to null before suspending, including slots left by earlier iterations. Zero keeps the full window. Dispatches Host objects through a unary native adapter, sharing the scheduling and generation-checked cancellation protocol with pending waits.
 
-- `MakeConstTable` and `MakeConstArray` read a flat vector of scalar pool entries incrementally. The table stores a constant ID for each string or integer key in source order. B02 revision 4 retains typed constant IDs for keys. The array omits keys. Each execution owns its mutable container. Dictionary entries keep source order and normal overwrite semantics.
+- `MakeConstTable` and `MakeConstArray` read a flat vector of scalar pool entries incrementally. The table stores a constant ID for each string or integer key in source order. B01 retains typed constant IDs for keys. The array omits keys. Each execution owns its mutable container. Dictionary entries keep source order and normal overwrite semantics.
 ## Literals and collection capture
 
 - **Text pools**. `Text{offset, len}` addresses raw UTF-8 bytes. Binding matches the index identity against the descriptor. Verification bounds the ranges and loading checks UTF-8 on the complete string, including across page boundaries. The VM heap owns the result. Native parameter defaults stay inline.

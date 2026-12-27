@@ -1,4 +1,4 @@
-//! Executable host protocol: source -> B02 codec -> shared VM native wait frames.
+//! Executable host protocol: source -> B01 codec -> shared VM native wait frames.
 use super::support::{compile_source, function_id, run_to_outcome};
 use aside_vm::{
     CauseKind, GcBudget, GcPhase, RootKind, RootOwner, SessionEpoch, Value, bytecode as bc,

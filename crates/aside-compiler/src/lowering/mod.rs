@@ -92,7 +92,7 @@ pub struct NativeLink<'a> {
     pub source_signature: Option<&'a crate::semantic::ExternalSignature>,
 }
 /// The embedder supplies a trusted package with real native signatures,
-/// capabilities, ABI and constant defaults. B02 verification
+/// capabilities, ABI and constant defaults. B01 verification
 /// establishes format validity; trusting a host registration remains the
 /// embedder's responsibility. Borrowed input storage is outside lowering's ledger.
 #[derive(Debug, Default)]

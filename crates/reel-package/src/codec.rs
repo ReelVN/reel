@@ -8,7 +8,8 @@ use std::borrow::Cow;
 use std::io::{self, Read, Seek, SeekFrom};
 
 pub const MAGIC: &[u8; 8] = b"REELASB\0";
-pub const VERSION: u16 = 6;
+/// ASB container major version, independent of the engine release.
+pub const VERSION: u16 = 1;
 const MINOR: u16 = 0;
 pub const HEADER_LEN: usize = 72 + crate::distribution::GAME_ID_BYTES;
 pub const INDEX_ENTRY_LEN: usize = 56;
@@ -18,7 +19,7 @@ const DISTRIBUTION: u32 = 3;
 const EFFECTS: u32 = 4;
 const REQUIRED: u32 = 1;
 
-/// Write the ASB startup directory followed by individually addressed B02 bodies.
+/// Write the ASB startup directory followed by individually addressed B01 bodies.
 /// Reuses the serialization's verified program for metadata validation.
 pub fn encode(
     encoded: &bc::EncodedProgram,
@@ -32,7 +33,7 @@ pub fn encode(
     require(
         encoded.as_bytes().len() <= limits.bytecode.max_bytes,
         ErrorKind::Limit,
-        "B02 byte budget exceeded",
+        "B01 byte budget exceeded",
     )?;
     metadata.validate(encoded.program())?;
     effects.validate(encoded.program(), limits)?;
@@ -409,7 +410,7 @@ fn parse_index(
             require(
                 total - section.start <= limits.bytecode.max_bytes,
                 Limit,
-                "B02 byte budget exceeded",
+                "B01 byte budget exceeded",
             )?;
         } else if matches!(kind, METADATA | DISTRIBUTION | EFFECTS) {
             require(
@@ -424,7 +425,7 @@ fn parse_index(
             digest: entry[24..56].try_into().unwrap(),
         });
     }
-    require(kinds.contains(&BYTECODE), Encoding, "missing B02 section")?;
+    require(kinds.contains(&BYTECODE), Encoding, "missing B01 section")?;
     require(
         kinds.contains(&METADATA),
         Encoding,
@@ -444,7 +445,7 @@ fn parse_index(
     require(
         sections.last().unwrap().kind == BYTECODE,
         Encoding,
-        "B02 must end the directory",
+        "B01 must end the directory",
     )?;
     Ok(Directory {
         game_id: std::str::from_utf8(&header[72..HEADER_LEN])

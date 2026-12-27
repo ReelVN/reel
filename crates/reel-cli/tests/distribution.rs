@@ -472,7 +472,7 @@ fn web_release_separates_player_game_and_save_identity() {
     let first = publish();
     let index: reel_package::distribution::WebManifest =
         serde_json::from_slice(&fs::read(output.join("game.web.json")).unwrap()).unwrap();
-    assert_eq!(index.version, 4);
+    assert_eq!(index.version, 1);
     let [total, end] = index.code.map(|n| n as usize);
     let code = fs::read(output.join("game.asb")).unwrap();
     assert_eq!(total, code.len());

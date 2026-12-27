@@ -1,4 +1,4 @@
-//! Source-order calls using B02 windows or a private ordered argument builder.
+//! Source-order calls using B01 windows or a private ordered argument builder.
 use super::*;
 
 impl FunctionBuilder<'_, '_> {

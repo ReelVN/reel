@@ -1,4 +1,4 @@
-//! Source/B02/VM sorting contracts, including suspended work and ordinary callbacks.
+//! Source/B01/VM sorting contracts, including suspended work and ordinary callbacks.
 use super::*;
 use aside_vm::RootKind;
 

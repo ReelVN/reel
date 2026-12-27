@@ -25,7 +25,7 @@ indices!(
     Pc
 );
 
-/// Maximum number of registers in one B02 function.
+/// Maximum number of registers in one B01 function.
 pub const MAX_REGISTERS: u32 = u8::MAX as u32;
 
 /// Register within a verified function. The exclusive end is valid for an empty window.
@@ -55,7 +55,7 @@ impl Reg {
     }
 }
 
-pub const FORMAT_VERSION: u32 = 4;
+pub const FORMAT_VERSION: u32 = 1;
 pub const LANGUAGE_VERSION: u32 = 1;
 pub const HOST_ABI_VERSION: u32 = 1;
 
