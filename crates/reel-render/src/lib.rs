@@ -16,9 +16,6 @@ pub mod gpu;
 pub mod gxm;
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
-/// Vita raster allocation shared by the decoder and native texture adapter.
-#[path = "gxm/pixels.rs"]
-pub mod vita_artwork;
 use reel_core::identity::{FrameId, SurfaceEpoch};
 use reel_ui::bridge::{PresentationNotice, PresentationOutcome};
 use reel_ui::core::WidgetId;

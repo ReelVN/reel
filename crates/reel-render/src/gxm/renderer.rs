@@ -68,7 +68,6 @@ pub struct Backend {
     flights: VecDeque<Flight>,
     readbacks: crate::common::resources::Readbacks,
     events: VecDeque<RenderEvent<GpuError>>,
-    wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     failed_work: Vec<replay::Work>,
     failed_prepared: Vec<Rc<replay::Prepared>>,
     failed_images: Vec<UploadImage>,
@@ -83,7 +82,7 @@ impl Backend {
         options: Options,
         wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     ) -> Result<Self, GpuError> {
-        let context = super::create_context(&options, wake.clone()).map_err(native_error)?;
+        let context = super::create_context(&options, wake).map_err(native_error)?;
         if options.limits.max_inflight == 0 || options.limits.image_upload_bytes_per_prepare == 0 {
             return Err(GpuError::InvalidSize);
         }
@@ -116,7 +115,6 @@ impl Backend {
             flights: VecDeque::new(),
             readbacks: Default::default(),
             events: VecDeque::new(),
-            wake,
             failed_work: Vec::new(),
             failed_prepared: Vec::new(),
             failed_images: Vec::new(),
@@ -255,21 +253,6 @@ impl Backend {
                 return Err(error);
             }
         };
-        if !ready && touched.is_empty() {
-            // A slice of in-place conversion submitted no device work. Yield to
-            // input, but never wait for an unrelated display fence or timer.
-            if !self
-                .events
-                .iter()
-                .any(|event| matches!(event, RenderEvent::ResourcesAvailable))
-            {
-                self.events.push_back(RenderEvent::ResourcesAvailable);
-                if let Some(wake) = &self.wake {
-                    wake();
-                }
-            }
-            return Err(GpuError::Busy);
-        }
         if !ready || (matches!(request, FrameRequest::Stage) && !touched.is_empty()) {
             let fence = match self.context.fence() {
                 Ok(fence) => Rc::new(fence),
@@ -418,7 +401,7 @@ impl Backend {
                     record: "mask graph exceeds the device interpreter capacity",
                 });
             }
-            if mask.definition.images.len() > 4 || caps.max_texture_units < 5 {
+            if mask.definition.images.len() > 4 || caps.max_texture_units < 6 {
                 return Err(GpuError::Unsupported {
                     at: mask.at,
                     record: "mask exceeds device texture-unit capacity",

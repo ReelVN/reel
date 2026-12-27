@@ -85,14 +85,7 @@ pub(crate) struct Artwork {
 }
 
 pub(crate) fn output_bytes(size: [u32; 2]) -> u64 {
-    #[cfg(all(feature = "vita", target_os = "vita"))]
-    {
-        reel_render::vita_artwork::artwork_capacity(size) as u64
-    }
-    #[cfg(not(all(feature = "vita", target_os = "vita")))]
-    {
-        u64::from(size[0]) * u64::from(size[1]) * 4
-    }
+    u64::from(size[0]) * u64::from(size[1]) * 4
 }
 
 impl Artwork {
@@ -138,17 +131,8 @@ impl Artwork {
         }))
     }
 
-    pub fn decode(self, output: OwnedBytes) -> Result<DecodedImage, String> {
-        #[cfg(all(feature = "vita", target_os = "vita"))]
-        let mut output =
-            reel_render::vita_artwork::artwork_output(output, self.layout.storage_size);
-        #[cfg(not(all(feature = "vita", target_os = "vita")))]
-        let mut output = {
-            let mut output = output;
-            output.append_zeroed(self.output as usize);
-            output
-        };
-        let pixels = output.as_mut_slice();
+    pub fn decode(self, mut output: OwnedBytes) -> Result<DecodedImage, String> {
+        let pixels = output.append_zeroed(self.output as usize);
         let n = self.decoder.total_bytes() as usize;
         self.decoder
             .read_image(&mut pixels[..n])

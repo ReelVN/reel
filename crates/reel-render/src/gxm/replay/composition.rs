@@ -95,27 +95,13 @@ impl Context<'_> {
             CompositeOperation::AlphaMask => (1., 0.),
             CompositeOperation::LuminanceMask => (2., 0.),
             CompositeOperation::Transition(p) => (3., p),
-            CompositeOperation::MaskedTransition(p) => (4., p),
         };
         let plain = mode == 0. && invert == 0. && blend == 0 && expression.is_none();
         let coverage = mode == 1. && invert == 0. && blend == 0 && expression.is_none();
-        let replacing = matches!(
-            operation,
-            CompositeOperation::Transition(_) | CompositeOperation::MaskedTransition(_)
-        ) || blend != 0;
-        let shader = if invert == 0.
-            && blend == 0
-            && matches!(
-                operation,
-                CompositeOperation::Transition(_) | CompositeOperation::MaskedTransition(_)
-            )
-            && (!matches!(operation, CompositeOperation::MaskedTransition(_))
-                || expression.is_some())
-        {
-            self.programs.transition(
-                self.gpu,
-                matches!(operation, CompositeOperation::MaskedTransition(_)),
-            )?
+        let transition = matches!(operation, CompositeOperation::Transition(_));
+        let replacing = transition || blend != 0;
+        let shader = if transition {
+            &self.programs.transition
         } else if plain {
             &self.programs.source_over
         } else if coverage {
@@ -348,7 +334,7 @@ impl ChildOutput for Context<'_> {
                 target,
                 definition,
                 transform,
-                Some((source, composite.alpha)),
+                mask::Output::Over(source, composite.alpha),
             );
         }
         let expression = if let Some((definition, transform)) = image_mask {
@@ -404,38 +390,26 @@ impl ChildOutput for Context<'_> {
         transition: &SceneTransition,
         outer: Affine,
     ) -> Result<(), GpuError> {
-        let expression = if let Some(definition) = transition
+        if let Some(definition) = transition
             .mask
             .as_ref()
             .filter(|_| transition.progress > 0. && transition.progress < 1.)
         {
-            Some(self.mask_expression(definition, outer * transition.mask_to_window)?)
-        } else {
-            None
-        };
-        let operation = if expression.is_some() {
-            CompositeOperation::MaskedTransition(transition.progress)
-        } else {
-            CompositeOperation::Transition(transition.progress)
-        };
-        self.composition(
-            target,
-            Composition {
-                source: old,
-                mask: new,
-                backdrop: old,
-                backdrop_origin: [0; 2],
-                alpha: 1.,
-                invert: 0.,
-                operation,
-                blend: 0,
-                expression: expression.as_ref(),
-                source_origin: [0; 2],
-            },
-        )?;
-        if let Some(expression) = expression {
-            self.recycle_target(expression)?;
+            self.flush_draws()?;
+            return self.draw_mask(
+                target,
+                definition,
+                outer * transition.mask_to_window,
+                mask::Output::Transition(old, new),
+            );
         }
-        Ok(())
+        self.combine(
+            target,
+            old,
+            new,
+            1.,
+            0.,
+            CompositeOperation::Transition(transition.progress),
+        )
     }
 }

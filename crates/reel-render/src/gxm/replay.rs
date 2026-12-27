@@ -17,7 +17,6 @@ pub(super) enum CompositeOperation {
     AlphaMask,
     LuminanceMask,
     Transition(f32),
-    MaskedTransition(f32),
 }
 struct Composition<'a> {
     source: &'a Target,

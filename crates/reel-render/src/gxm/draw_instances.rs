@@ -16,44 +16,50 @@ impl<'a> Paint<'a> {
         }
         let mut values = appearance.map(appearance_uniform).unwrap_or([[0.; 4]; 10]);
         values[9] = crate::common::appearance::view_bounds(image.layout, repeat);
-        // Strided imports clamp in hardware. Reuse the trimmed-image shader's
-        // signed view for repeated axes, including bilinear edge blending.
-        if image.kind == 0.
-            && image.storage.planes[0].is_read_only()
-            && repeat.contains(&true)
-            && values[9] == [0.; 4]
-        {
-            values[9] = [
-                0.,
-                0.,
-                if repeat[0] { -1. } else { 1. },
-                if repeat[1] { -1. } else { 1. },
-            ];
-        }
         values[8] = [
             image.layout.scaled_size[0] as f32 / image.layout.storage_size[0] as f32,
             image.layout.scaled_size[1] as f32 / image.layout.storage_size[1] as f32,
-            image.padding_u(),
+            0.,
             f32::from(quality == ImageQuality::Low),
         ];
         if values[4][3] == 3. && image.kind == 0. && image.encoding == ColorEncoding::Linear {
             values[4][3] = 4.;
         }
         Some(Self {
-            texture: &image.storage.planes[0],
+            texture: Some(image.texture()),
             planes: &image.storage.planes[1..],
             kind: image.kind,
             video: &image.video,
             dimensions: image.layout.storage_size,
             appearance: values,
             repeat,
-            coverage: image.coverage,
+            opaque: image.opaque.get(),
+            coverage: false,
             quality,
         })
     }
-    pub(super) fn state(self, scissor: crate::common::scissor::Scissor) -> PaintState {
+    pub(super) fn state(
+        self,
+        scissor: crate::common::scissor::Scissor,
+        windowed: bool,
+        opaque_vertices: impl FnOnce() -> bool,
+    ) -> PaintState {
+        use super::super::programs::PaintKind;
+        let shader = self.shader_kind(windowed);
+        // Only these unstyled materials preserve alpha over the entire primitive.
+        let blend = if self.opaque
+            && matches!(
+                shader,
+                PaintKind::Rgba | PaintKind::Video | PaintKind::Solid
+            )
+            && opaque_vertices()
+        {
+            native::Blend::Replace
+        } else {
+            native::Blend::Premultiplied
+        };
         PaintState {
-            texture: self.texture.clone(),
+            texture: self.texture.cloned(),
             planes: self.planes.iter().cloned().collect(),
             kind: self.kind,
             video: *self.video,
@@ -61,20 +67,20 @@ impl<'a> Paint<'a> {
             appearance: self.appearance,
             repeat: self.repeat,
             quality: self.quality,
-            coverage: self.coverage,
+            shader,
+            blend,
             scissor,
         }
     }
-}
-impl PaintState {
-    pub(super) fn shader_kind(&self) -> super::super::programs::PaintKind {
+    fn shader_kind(&self, windowed: bool) -> super::super::programs::PaintKind {
         use super::super::programs::PaintKind;
         let styled = self.appearance[5][3] != 0. || self.appearance[7][3] != 0.;
+        let wrapped = self.repeat.contains(&true);
         if self.kind > 0. {
-            if styled {
-                PaintKind::VideoAppearance
-            } else {
+            if self.kind == 2. && !styled && !wrapped && !windowed && self.appearance[4][3] != 3. {
                 PaintKind::Video
+            } else {
+                PaintKind::VideoAppearance
             }
         } else if self.coverage {
             if self.appearance[4][3] == 2. {
@@ -86,8 +92,12 @@ impl PaintState {
             PaintKind::Packed
         } else if self.appearance[4][3] == 2. {
             PaintKind::Gradient
-        } else if styled {
+        } else if self.texture.is_none() {
+            PaintKind::Solid
+        } else if styled || wrapped {
             PaintKind::Appearance
+        } else if windowed || self.appearance[9] != [0.; 4] {
+            PaintKind::Region
         } else {
             PaintKind::Rgba
         }
@@ -122,7 +132,11 @@ impl Context<'_> {
         {
             return self.paint_mesh(target, geometry.mesh()?, paint);
         }
-        let state = paint.state(self.state.scissor);
+        let state = paint.state(
+            self.state.scissor,
+            geometry.template.vertices[0].window != [0.; 4],
+            || geometry.instances.iter().all(|i| i.color[3] == 1.),
+        );
         self.flush_draws()?;
         self.ensure_target(target)?;
         let storage =
@@ -131,7 +145,7 @@ impl Context<'_> {
         let storage = &self.buffers.last().unwrap().storage;
         let shader = self.programs.paint.get(
             self.gpu,
-            state.shader_kind(),
+            state.shader,
             !state.scissor.tile_exact(32, target.view.size()),
             true,
         )?;
@@ -154,7 +168,7 @@ impl Context<'_> {
                     range: 0..6,
                     textures: &textures,
                     uniforms: &values,
-                    blend: native::Blend::Premultiplied,
+                    blend: state.blend,
                     scissor: Some([
                         state.scissor.x,
                         state.scissor.y,
@@ -164,7 +178,7 @@ impl Context<'_> {
                 },
                 state.filter(),
                 #[cfg(feature = "profiling")]
-                state.shader_kind().diagnostic_label(),
+                state.shader.diagnostic_label(),
             )?;
         }
         Ok(())

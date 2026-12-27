@@ -1,5 +1,5 @@
 use super::{Gpu, GpuError};
-use crate::common::resources::rgba8;
+use crate::common::resources::prepare_rgba8;
 use reel_core::budget::{BudgetPool, Domain};
 use reel_core::texture::ImageLayout;
 use reel_ui::frame::RecordLocation;
@@ -102,9 +102,8 @@ pub(super) fn image_rows(
             let mut start = y * row as usize;
             for chunk in src.as_chunks::<4>().0.chunks(scratch.len()) {
                 let block = &mut scratch[..chunk.len()];
-                for (pixel, rgba) in block.iter_mut().zip(chunk) {
-                    *pixel = rgba8(rgba, image.encoding, image.alpha_type);
-                }
+                block.copy_from_slice(chunk);
+                prepare_rgba8(block, image.encoding, image.alpha_type);
                 let data = bytemuck::cast_slice(block);
                 output
                     .slice(start..start + data.len())

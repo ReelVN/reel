@@ -20,7 +20,7 @@ use std::{cell::RefCell, rc::Weak};
 mod instances;
 
 struct Paint<'a> {
-    texture: &'a native::Texture,
+    texture: Option<&'a native::Texture>,
     planes: &'a [native::Texture],
     kind: f32,
     video: &'a [[f32; 4]; 4],
@@ -28,6 +28,7 @@ struct Paint<'a> {
     appearance: [[f32; 4]; 10],
     repeat: [bool; 2],
     coverage: bool,
+    opaque: bool,
     quality: ImageQuality,
 }
 
@@ -37,7 +38,7 @@ pub(super) struct PaintBatch {
 }
 #[derive(PartialEq)]
 struct PaintState {
-    texture: native::Texture,
+    texture: Option<native::Texture>,
     planes: smallvec::SmallVec<[native::Texture; 2]>,
     kind: f32,
     video: [[f32; 4]; 4],
@@ -45,7 +46,8 @@ struct PaintState {
     appearance: [[f32; 4]; 10],
     repeat: [bool; 2],
     quality: ImageQuality,
-    coverage: bool,
+    shader: programs::PaintKind,
+    blend: native::Blend,
     scissor: crate::common::scissor::Scissor,
 }
 
@@ -64,9 +66,12 @@ impl PaintState {
         } else {
             self.repeat
         };
-        gpu.set_repeat(&self.texture, repeat)?;
-        let mut textures = smallvec::smallvec![&self.texture];
-        values.extend(shader.int("u_image", 0));
+        let mut textures = smallvec::SmallVec::new();
+        if let Some(texture) = &self.texture {
+            gpu.set_repeat(texture, repeat)?;
+            textures.push(texture);
+            values.extend(shader.int("u_image", 0));
+        }
         if let Some(u) = self.planes.first() {
             for plane in &self.planes {
                 gpu.set_repeat(plane, self.repeat)?;
@@ -348,13 +353,14 @@ impl Context<'_> {
             target,
             mesh,
             Paint {
-                texture: &source.view,
+                texture: Some(&source.view),
                 planes: &[],
                 kind: 0.,
                 video: &[[0.; 4]; 4],
                 dimensions: source.view.size(),
                 appearance: [[0.; 4]; 10],
                 repeat: [false; 2],
+                opaque: false,
                 coverage: false,
                 quality: ImageQuality::Medium,
             },
@@ -385,18 +391,18 @@ impl Context<'_> {
         mesh: impl Into<crate::common::recording_cache::Reference>,
         paint: Option<crate::common::gradient::Uniform>,
     ) -> Result<(), GpuError> {
-        let white = self.white()?;
         self.paint_mesh(
             target,
             mesh,
             Paint {
-                texture: &white.storage.planes[0],
+                texture: None,
                 planes: &[],
                 kind: 0.,
                 video: &[[0.; 4]; 4],
                 dimensions: [1, 1],
                 appearance: paint.unwrap_or_default(),
                 repeat: [false; 2],
+                opaque: true,
                 coverage: false,
                 quality: ImageQuality::Medium,
             },
@@ -494,13 +500,14 @@ impl Context<'_> {
             target,
             mesh,
             Paint {
-                texture: &page.storage.planes[0],
+                texture: Some(&page.storage.planes[0]),
                 planes: &[],
                 kind: 0.,
                 video: &[[0.; 4]; 4],
                 dimensions: page.size,
                 appearance: paint.unwrap_or([[0.; 4]; 10]),
                 repeat: [false; 2],
+                opaque: false,
                 coverage: true,
                 quality: ImageQuality::Medium,
             },
@@ -542,7 +549,20 @@ impl Context<'_> {
         if mesh.indices.is_empty() {
             return Ok(());
         }
-        let state = paint.state(self.state.scissor);
+        // A batched draw can mix atlas rectangles, but its sampling program
+        // must agree for the whole range. Each mesh has one source window.
+        let windowed = mesh.vertices[0].source_window != [0.; 4];
+        let mut scissor = self.state.scissor;
+        let size = target.view.size();
+        if self.state.size == size
+            && !scissor.tile_exact(32, size)
+            && scissor.covers(size, mesh.vertices.iter().map(|v| v.position))
+        {
+            scissor = crate::common::scissor::Scissor::full(size);
+        }
+        let state = paint.state(scissor, windowed, || {
+            mesh.vertices.iter().all(|v| v.color[3] == 1.)
+        });
         self.queue_mesh(target, mesh, state)
     }
     fn queue_mesh(
@@ -589,7 +609,7 @@ impl Context<'_> {
             if scissor.empty() {
                 continue;
             }
-            let program = state.shader_kind();
+            let program = state.shader;
             let shader = self.programs.paint.get(
                 self.gpu,
                 program,
@@ -610,7 +630,7 @@ impl Context<'_> {
                     range: entry.range.clone(),
                     textures: &textures,
                     uniforms: &values,
-                    blend: native::Blend::Premultiplied,
+                    blend: state.blend,
                     scissor: Some([scissor.x, scissor.y, scissor.width, scissor.height]),
                 },
                 state.filter(),

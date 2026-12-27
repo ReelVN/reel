@@ -31,6 +31,29 @@ impl Scissor {
             && (self.x + self.width == storage[0] || (self.x + self.width).is_multiple_of(tile))
             && (self.y + self.height == storage[1] || (self.y + self.height).is_multiple_of(tile))
     }
+    /// On single-sample targets a rectangle cannot cut a triangle whose
+    /// vertices are all inside it. Leave a quarter pixel before the first
+    /// excluded sample. The viewport already clips physical surface edges.
+    #[cfg(any(feature = "gxm", test))]
+    pub fn covers(self, size: [u32; 2], positions: impl Iterator<Item = [f32; 2]>) -> bool {
+        let edges = |lo: u32, len: u32, extent: u32| {
+            let min = if lo == 0 {
+                f32::NEG_INFINITY
+            } else {
+                (lo as f32 - 0.25) * 2. / extent as f32 - 1.
+            };
+            let max = if lo + len == extent {
+                f32::INFINITY
+            } else {
+                ((lo + len) as f32 + 0.25) * 2. / extent as f32 - 1.
+            };
+            min..=max
+        };
+        let x = edges(self.x, self.width, size[0]);
+        let y = edges(self.y, self.height, size[1]);
+        let mut positions = positions;
+        positions.all(|[u, v]| x.contains(&u) && y.contains(&-v))
+    }
     pub fn intersect(self, other: Self) -> Self {
         let x = self.x.max(other.x);
         let y = self.y.max(other.y);
@@ -188,6 +211,29 @@ mod tests {
             }
             .tile_exact(32, size)
         );
+    }
+
+    #[test]
+    fn letterbox_keeps_clipping_only_for_pixels_outside_the_stage() {
+        let size = [960, 544];
+        let clip = Scissor {
+            x: 0,
+            y: 2,
+            width: 960,
+            height: 540,
+        };
+        let edge = 1. - 4. / 544.;
+        assert!(clip.covers(size, [[-2., edge], [2., -edge]].into_iter()));
+        assert!(!clip.covers(size, [[0., 1.]].into_iter()));
+        assert!(!clip.covers(size, [[0., -1. + 3. / 544.]].into_iter()));
+        let corner = Scissor {
+            x: 32,
+            y: 2,
+            width: 928,
+            height: 542,
+        };
+        assert!(!corner.covers(size, [[-1., -1.]].into_iter()));
+        assert!(corner.covers(size, [[0., -1.]].into_iter()));
     }
 
     fn group(ink_bounds: InkBounds) -> FrameGroup {

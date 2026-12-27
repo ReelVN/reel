@@ -27,11 +27,6 @@ void main(){
  // GXM transition inputs are UNORM; FrameBuild validates progress in [0,1].
  half4 s=tex2D(u_source,v_source_uv),m=tex2D(u_mask,v_mask_uv);
  reel_output=lerp(s,m,half(u_params.z));}
-#elif defined(REEL_MASKED_TRANSITION_ONLY)
-void main(){
- half4 s=tex2D(u_source,v_source_uv),m=tex2D(u_mask,v_mask_uv);
- half expression=tex2D(u_expression,v_expression_uv).r;
- reel_output=u_params.z<=0.0?s:(u_params.z>=1.0?m:lerp(s,m,clamp(expression,half(0.0),half(1.0))));}
 #else
 #ifdef REEL_EXTENDED_BLEND
 // W3C separable blend functions on straight linear RGB; linear burn extends this set.
@@ -73,9 +68,10 @@ void main(){
  float4 s=sample_source(),m=tex2D(u_mask,v_mask_uv);
  if(u_invert!=0.0&&s.a>0.0){float3 encoded=encode(clamp(s.rgb/s.a,0.0,1.0));s.rgb=linear(lerp(encoded,1.0-encoded,u_invert))*s.a;}
  float expression=u_has_expression>0.5?tex2D(u_expression,v_expression_uv).r:1.0;
- if(u_params.y==3.0)s=lerp(s,m,u_params.z);
- else if(u_params.y==4.0)s=u_params.z<=0.0?s:(u_params.z>=1.0?m:lerp(s,m,clamp(expression,0.0,1.0)));
- else {float coverage=1.0;if(u_params.y==1.0)coverage=clamp(m.a,0.0,1.0);if(u_params.y==2.0)coverage=clamp(dot(m.rgb,float3(0.2126,0.7152,0.0722)),0.0,1.0);s*=coverage*u_params.x*expression;}
+ float coverage=1.0;
+ if(u_params.y==1.0)coverage=clamp(m.a,0.0,1.0);
+ if(u_params.y==2.0)coverage=clamp(dot(m.rgb,float3(0.2126,0.7152,0.0722)),0.0,1.0);
+ s*=coverage*u_params.x*expression;
 #ifndef REEL_EXTENDED_BLEND
  if(u_blend==0.0){reel_output=s;return;}
 #endif

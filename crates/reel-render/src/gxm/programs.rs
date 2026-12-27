@@ -54,6 +54,7 @@ gxm_uniforms! {
     Invert => "u_invert",
     Blend => "u_blend",
     HasExpression => "u_has_expression",
+    Mapping => "u_mapping",
     Ops => "u_ops[0]",
     TexelsArray => "u_texels[0]",
     DimensionsArray => "u_dimensions[0]",
@@ -84,10 +85,7 @@ impl Shader {
     ) -> Result<Self, GpuError> {
         Self::with_clipping(context, shader_code!("composite_vertex"), fragment, false)
     }
-    fn new(context: &super::ownership::Device, fragment: ShaderCode<'_>) -> Result<Self, GpuError> {
-        Self::with_vertex(context, shader_code!("vertex"), fragment)
-    }
-    fn with_vertex(
+    fn coverage(
         context: &super::ownership::Device,
         vertex: ShaderCode<'_>,
         fragment: ShaderCode<'_>,
@@ -98,7 +96,7 @@ impl Shader {
             context,
             vertex,
             fragment,
-            true,
+            false,
             false,
             native::FragmentOutput::Patched,
         )?;
@@ -245,14 +243,22 @@ fn create_program_with_output(
     )?;
     Ok(program)
 }
+#[derive(Clone, Copy)]
+pub(super) enum MaskKind {
+    Image,
+    Region,
+    Ops8,
+    Ops16,
+    Ops32,
+}
 pub(super) struct Programs {
     pub paint: paint::PaintPrograms,
     pub composite: Shader,
     pub extended_blend: Shader,
-    transition: [std::cell::OnceCell<Shader>; 2],
+    pub transition: Shader,
     pub source_over: Shader,
     pub alpha_mask: Shader,
-    pub masks: [[Shader; 2]; 3],
+    masks: [[std::cell::OnceCell<Box<Shader>>; 2]; 5],
     pub present: Shader,
     pub vertices: VertexBuffer,
     pub indices: IndexBuffer,
@@ -273,26 +279,13 @@ impl Programs {
             source_window: [0.; 4],
         });
         Ok(Self {
-            transition: std::array::from_fn(|_| std::cell::OnceCell::new()),
+            transition: Shader::composite(context, shader_code!("transition"))?,
             paint: paint::PaintPrograms::new(),
             composite: Shader::composite(context, shader_code!("composite"))?,
             extended_blend: Shader::composite(context, shader_code!("extended_blend"))?,
             source_over: Shader::composite(context, shader_code!("source_over"))?,
             alpha_mask: Shader::composite(context, shader_code!("alpha_mask"))?,
-            masks: [
-                [
-                    Shader::new(context, shader_code!("mask_8"))?,
-                    Shader::composite(context, shader_code!("mask_8_composite"))?,
-                ],
-                [
-                    Shader::new(context, shader_code!("mask_16"))?,
-                    Shader::composite(context, shader_code!("mask_16_composite"))?,
-                ],
-                [
-                    Shader::new(context, shader_code!("mask_32"))?,
-                    Shader::composite(context, shader_code!("mask_32_composite"))?,
-                ],
-            ],
+            masks: Default::default(),
             // The final quad covers the viewport with no narrower scissor.
             // Omitting discard lets GXM schedule the texture fetch independently.
             present: Shader::presentation(context)?,
@@ -300,25 +293,38 @@ impl Programs {
             indices: context.index_buffer_u16(&[0, 1, 2, 0, 2, 3])?,
         })
     }
-    pub fn transition(
+    pub(super) fn mask(
         &self,
-        context: &super::ownership::Device,
-        masked: bool,
+        device: &super::ownership::Device,
+        kind: MaskKind,
+        composite: bool,
     ) -> Result<&Shader, GpuError> {
-        let slot = &self.transition[usize::from(masked)];
+        let slot = &self.masks[kind as usize][usize::from(composite)];
         if slot.get().is_none() {
-            let shader = Shader::composite(
-                context,
-                if masked {
-                    shader_code!("masked_transition")
-                } else {
-                    shader_code!("transition")
-                },
-            )?;
-            assert!(slot.set(shader).is_ok(), "single-threaded program creation");
+            macro_rules! code {
+                ($v:literal, $f:literal, $blend:literal) => {{
+                    if composite {
+                        Shader::with_clipping(device, shader_code!($v), shader_code!($blend), false)
+                    } else {
+                        Shader::coverage(device, shader_code!($v), shader_code!($f))
+                    }
+                }};
+            }
+            let shader = match kind {
+                MaskKind::Image => code!("mask_vertex", "mask_image", "mask_image_composite"),
+                MaskKind::Region => code!("mask_vertex", "mask_region", "mask_region_composite"),
+                MaskKind::Ops8 => code!("composite_vertex", "mask_8", "mask_8_composite"),
+                MaskKind::Ops16 => code!("composite_vertex", "mask_16", "mask_16_composite"),
+                MaskKind::Ops32 => code!("composite_vertex", "mask_32", "mask_32_composite"),
+            }?;
+            assert!(
+                slot.set(Box::new(shader)).is_ok(),
+                "single-threaded program creation"
+            );
         }
         Ok(slot.get().unwrap())
     }
+
     pub fn quad(&self, context: &super::ownership::Device, quad: Quad<'_>) -> Result<(), GpuError> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Draw);
         let Quad {

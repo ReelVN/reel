@@ -33,6 +33,12 @@ pub fn sources_at(root: &std::path::Path) -> Vec<Shader> {
     ] {
         add(name, true, &read(name), "");
     }
+    add(
+        "mask_vertex",
+        true,
+        &read("composite_vertex"),
+        "#define REEL_MASK_IMAGE",
+    );
     let composite = read("composite");
     for (name, define) in [
         ("composite", ""),
@@ -40,7 +46,6 @@ pub fn sources_at(root: &std::path::Path) -> Vec<Shader> {
         ("alpha_mask", "REEL_ALPHA_MASK_ONLY"),
         ("extended_blend", "REEL_EXTENDED_BLEND"),
         ("transition", "REEL_TRANSITION_ONLY"),
-        ("masked_transition", "REEL_MASKED_TRANSITION_ONLY"),
     ] {
         add(
             name,
@@ -54,8 +59,12 @@ pub fn sources_at(root: &std::path::Path) -> Vec<Shader> {
         );
     }
     let mask = read("mask");
-    for capacity in [8, 16, 32] {
-        let nodes = format!("#define REEL_MASK_NODES {capacity}");
+    for capacity in ["image", "region", "8", "16", "32"] {
+        let nodes = match capacity {
+            "image" => "#define REEL_MASK_IMAGE".to_owned(),
+            "region" => "#define REEL_MASK_IMAGE\n#define REEL_MASK_REGION".to_owned(),
+            _ => format!("#define REEL_MASK_NODES {capacity}"),
+        };
         add(&format!("mask_{capacity}"), false, &mask, &nodes);
         add(
             &format!("mask_{capacity}_composite"),
@@ -66,7 +75,9 @@ pub fn sources_at(root: &std::path::Path) -> Vec<Shader> {
     }
     let paint = read("paint");
     for (name, kind, style) in [
+        ("paint_solid", 4, 0),
         ("paint_rgba", 0, 0),
+        ("paint_region", 0, 3),
         ("paint_coverage", 1, 0),
         ("paint_gradient", 0, 2),
         ("paint_glyph_gradient", 1, 2),

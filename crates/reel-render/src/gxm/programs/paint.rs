@@ -4,7 +4,7 @@ use std::cell::OnceCell;
 
 macro_rules! paint_kinds {
     ($($kind:ident => $name:literal),* $(,)?) => {
-        #[derive(Clone, Copy, Debug)]
+        #[derive(Clone, Copy, Debug,PartialEq,Eq)]
         pub(crate) enum Kind { $($kind),* }
         const COUNT: usize = [$(stringify!($kind)),*].len();
         impl Kind {
@@ -23,7 +23,9 @@ macro_rules! paint_kinds {
     }
 }
 paint_kinds! {
+    Solid=>"paint_solid",
     Rgba=>"paint_rgba",
+    Region=>"paint_region",
     Coverage=>"paint_coverage",
     Gradient=>"paint_gradient",
     GlyphGradient=>"paint_glyph_gradient",

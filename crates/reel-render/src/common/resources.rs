@@ -1,17 +1,13 @@
 use super::GpuError;
-#[cfg(any(feature = "wgpu", test))]
 use reel_core::budget::{BudgetPool, Domain};
 use reel_ui::resources::ResourceHandle;
-#[cfg(any(feature = "wgpu", test))]
 use std::collections::HashMap;
 
-#[cfg(any(feature = "wgpu", test))]
 pub(crate) struct CachedImages<T> {
     entries: HashMap<ResourceHandle, (u64, T)>,
     frame: u64,
 }
 
-#[cfg(any(feature = "wgpu", test))]
 impl<T> Default for CachedImages<T> {
     fn default() -> Self {
         Self {
@@ -21,7 +17,6 @@ impl<T> Default for CachedImages<T> {
     }
 }
 
-#[cfg(any(feature = "wgpu", test))]
 impl<T> CachedImages<T> {
     pub(crate) fn submitted(&mut self) {
         self.frame += 1;
@@ -343,7 +338,6 @@ impl<T> RetiredImages<T> {
         }
     }
 
-    #[cfg(any(feature = "wgpu", test))]
     pub(crate) fn reclaim(&mut self, pool: &BudgetPool, cost: u64, idle: impl Fn(&T) -> bool) {
         while cost > pool.available(Domain::Texture) {
             let Some((index, _)) = self
@@ -416,17 +410,48 @@ use reel_ui::{
 // Indexed by alpha then channel. The sampler decodes RGB, never alpha.
 static PREMUL_SRGB: &[u8; 65536] = include_bytes!(concat!(env!("OUT_DIR"), "/premul_srgb.bin"));
 
-/// Store premultiplied linear light in the source's transfer function.
-#[inline]
-pub(crate) fn rgba8(
-    rgba: &[u8; 4],
+/// Prepare packed RGBA for both renderers, skipping opaque spans.
+/// Return whether every pixel in this slice is opaque.
+pub(crate) fn prepare_rgba8(
+    pixels: &mut [[u8; 4]],
     encoding: ColorEncoding,
     alpha_type: ImageAlphaType,
-) -> [u8; 4] {
-    let [r, g, b, a] = *rgba;
-    if a == 255 {
-        return *rgba;
+) -> bool {
+    let mut opaque = true;
+    const ALPHA: u32 = u32::from_ne_bytes([0, 0, 0, 255]);
+    for block in pixels.chunks_mut(128) {
+        // Whole words let the compiler reduce many pixels at once. Black
+        // masks are already premultiplied, whatever their alpha values.
+        if let Ok(words) = bytemuck::try_cast_slice::<_, u32>(block) {
+            let (all, any) = words
+                .iter()
+                .fold((u32::MAX, 0u32), |(all, any), &p| (all & p, any | p));
+            if all & ALPHA == ALPHA {
+                continue;
+            }
+            opaque = false;
+            if any & !ALPHA == 0 {
+                continue;
+            }
+            if any & ALPHA == 0 {
+                block.fill([0; 4]);
+                continue;
+            }
+        }
+        for pixel in block {
+            if pixel[3] != 255 {
+                opaque = false;
+                *pixel = rgba8(pixel, encoding, alpha_type);
+            }
+        }
     }
+    opaque
+}
+
+/// Store premultiplied linear light in the source's transfer function.
+#[inline]
+fn rgba8(rgba: &[u8; 4], encoding: ColorEncoding, alpha_type: ImageAlphaType) -> [u8; 4] {
+    let [r, g, b, a] = *rgba;
     if a == 0 {
         return [0; 4];
     }

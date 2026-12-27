@@ -136,7 +136,7 @@ impl GroupEffects for Context<'_> {
                     .as_ref()
                     .map(|u| native::UniformValue::Int(u, images.len() as i32)),
             );
-            images.push(&image.storage.planes[0]);
+            images.push(image.texture());
             metadata.extend(image.texture_metadata());
         }
         values.extend(
