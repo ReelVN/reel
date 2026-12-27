@@ -17,7 +17,8 @@ use jump::Jump;
 
 type Data = Arc<DataDocument>;
 type Result<T> = std::result::Result<T, AdapterError>;
-const MISMATCH: AdapterError = AdapterError::Input("story event, state or version mismatch");
+const STORY_FORMAT: u16 = 2;
+const MISMATCH: AdapterError = AdapterError::Input("story event or state mismatch");
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Site {
@@ -143,7 +144,7 @@ impl StorySave {
         bytes: &[u8],
     ) -> std::result::Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let (save, tail): (Self, _) = postcard::take_from_bytes(bytes)?;
-        if save.format_ver != 2 || !tail.is_empty() {
+        if save.format_ver != STORY_FORMAT || !tail.is_empty() {
             return Err("invalid story save format".into());
         }
         Ok(save)
@@ -500,7 +501,7 @@ impl Chapter {
             pending_edits,
             chapter_start: self.chapter_start,
             game_id: self.play.game_id.clone(),
-            format_ver: 2,
+            format_ver: STORY_FORMAT,
             story_ver: self.play.story_ver,
             chapter_id: self.play.chapter_id.clone(),
             entry_state: self.entry.clone(),

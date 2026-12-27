@@ -511,8 +511,8 @@ fn story_configure_loads_from_title_with_live_context_and_resumes() {
                 return;
             }
             try {
-                await saves.load("missing");
-                throw "missing slot should fail";
+                await saves.load("incompatible");
+                throw "incompatible slot should fail";
             } catch _err {}
             await saves.load("slot1");
             throw "old title task should not resume after load";
@@ -553,8 +553,12 @@ fn story_configure_loads_from_title_with_live_context_and_resumes() {
     select(&mut vm.reading, "load");
     drive(&mut vm, false);
     let req1 = vm.take_save_request().unwrap();
+    let mut incompatible = save.clone();
+    incompatible.story_ver += 1;
+    let reason = vm.begin_jump(&mut None, incompatible).unwrap_err().to_string();
+    assert!(reason.contains("story version"));
     assert!(
-        vm.complete_save_request(req1.id, SaveResult::Failed("not found".into()))
+        vm.complete_save_request(req1.id, SaveResult::Failed(reason))
             .unwrap()
     );
     drive(&mut vm, false);

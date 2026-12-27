@@ -93,43 +93,46 @@ impl Session {
     /// checks precede allocation, and live tasks retain their original waits.
     pub fn begin_jump(&mut self, devices: &mut MediaOutput, mut save: StorySave) -> Result<()> {
         self.live()?;
-        if self.jumping() || save.format_ver != 2 {
-            return Err(MISMATCH);
+        if self.jumping() {
+            return Err(AdapterError::Input("a story jump is already in progress"));
         }
-        let play = if let Some(old) = self.story.active.as_ref() {
-            if old.setup_task.is_some()
-                || old.recording.is_some()
-                || old.play.game_id != save.game_id
-                || old.play.story_ver != save.story_ver
-            {
-                return Err(MISMATCH);
+        if save.format_ver != STORY_FORMAT {
+            return Err(AdapterError::Input("unsupported story save format"));
+        }
+        let (parent, context, game_id, story_ver) = if let Some(chapter) = &self.story.active {
+            if chapter.setup_task.is_some() {
+                return Err(AdapterError::Input("cannot load during chapter setup"));
             }
-            let function =
-                chapter_function(&mut self.vm, &save.chapter_id, old.play.context, &save.entry_state)?;
-            Play {
-                function,
-                chapter_id: save.chapter_id.clone(),
-                ..old.play.clone()
+            if chapter.recording.is_some() {
+                return Err(AdapterError::Input("cannot load during story.record"));
             }
-        } else if let Some(cfg) = self.story.config.as_ref() {
-            let Some(resume_fn) = cfg.resume else {
-                return Err(MISMATCH);
-            };
-            if cfg.game_id != save.game_id || cfg.story_ver != save.story_ver {
-                return Err(MISMATCH);
-            }
-            let function =
-                chapter_function(&mut self.vm, &save.chapter_id, cfg.context, &save.entry_state)?;
-            Play {
-                parent: Parent::Resume(resume_fn),
-                function,
-                context: cfg.context,
-                game_id: cfg.game_id.clone(),
-                chapter_id: save.chapter_id.clone(),
-                story_ver: cfg.story_ver,
-            }
+            let play = &chapter.play;
+            (play.parent.clone(), play.context, &play.game_id, play.story_ver)
         } else {
-            return Err(MISMATCH);
+            let cfg = self.story.config.as_ref().ok_or(AdapterError::Input(
+                "loading outside a chapter requires story.configure",
+            ))?;
+            let resume = cfg.resume.ok_or(AdapterError::Input(
+                "loading outside a chapter requires a resume function",
+            ))?;
+            (Parent::Resume(resume), cfg.context, &cfg.game_id, cfg.story_ver)
+        };
+        if game_id != &save.game_id {
+            return Err(AdapterError::Input("save belongs to a different game"));
+        }
+        if story_ver != save.story_ver {
+            return Err(AdapterError::Replay(format!(
+                "save uses story version {}, this game uses {story_ver}",
+                save.story_ver
+            )));
+        }
+        let play = Play {
+            function: chapter_function(&mut self.vm, &save.chapter_id, context, &save.entry_state)?,
+            parent,
+            context,
+            game_id: save.game_id.clone(),
+            chapter_id: save.chapter_id.clone(),
+            story_ver,
         };
         let stage = self.stage.fresh(self.vm.heap())?;
         let owner = self.reading.create_owner()?;
