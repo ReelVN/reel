@@ -512,7 +512,6 @@ pub struct Vm {
 mod body_operations;
 mod call_plans;
 mod completion;
-use call_plans::InstructionPlan;
 mod instructions;
 mod loading;
 mod meter;

@@ -35,6 +35,7 @@ const OP_LT_INT_IMM: u8 = Opcode::LtIntImm as u8;
 const OP_MUL_INT_IMM: u8 = Opcode::MulIntImm as u8;
 const OP_REM_INT_IMM: u8 = Opcode::RemIntImm as u8;
 const OP_SUB_INT_IMM: u8 = Opcode::SubIntImm as u8;
+const OP_IS: u8 = Opcode::Is as u8;
 const OP_CHECK_TYPE: u8 = Opcode::CheckType as u8;
 const OP_MOVE: u8 = Opcode::Move as u8;
 const OP_LOAD_UNINIT: u8 = Opcode::LoadUninit as u8;
@@ -586,6 +587,44 @@ impl Vm {
                 }
             }
             first_step = false;
+            if op_u8 == OP_IS {
+                let ty = TypeId(word.index_c());
+                let value = self.read(frame.regs, Reg(b as u8));
+                // A match arm only pays to inspect payload bytes after the
+                // string kind and length match. The heap is borrowed until commit.
+                let literal = match &self.program.package().types[ty.index()] {
+                    TypeDef::StringLiteral(text) => {
+                        let bytes = value.ok().and_then(|v| {
+                            types::matching_string(&self.heap, v, text.len()).ok().flatten()
+                        });
+                        Some((text.as_bytes(), bytes))
+                    }
+                    _ => None,
+                };
+                let work = match literal {
+                    Some((_, bytes)) => 2 + bytes.map_or(0, |s| s.len() as u64),
+                    None => 1 + self.type_checks.extra(ty),
+                };
+                if !meter.take(1, work, 0) {
+                    sync_frame_pc!(Some(word.instruction(pc)), next_pc, None);
+                    return Ok(false);
+                }
+                let value = match value {
+                    Ok(value) => value,
+                    Err(kind) => {
+                        sync_frame_pc!(None, next_pc, None);
+                        return self.finish_fault(kind);
+                    }
+                };
+                let accepted = match literal {
+                    Some((expected, bytes)) => bytes == Some(expected),
+                    None => self.check_type(ty, value).is_ok(),
+                };
+                write_val(&mut self.active.stack, reg_base, a, Value::bool(accepted));
+                pc = next_pc;
+                fuel = compute_fuel(meter, false);
+                continue;
+            }
             if matches!(
                 op_u8,
                 OP_GET_FIELD_IC | OP_SET_FIELD_IC | OP_INDEX_GET | OP_INDEX_SET | OP_ITER_ADVANCE

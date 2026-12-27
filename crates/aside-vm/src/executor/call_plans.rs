@@ -1,12 +1,6 @@
 //! One admission and publication point for all call instructions.
 use super::*;
 
-pub(super) enum InstructionPlan {
-    None,
-    Constant(constants::ConstantLoad),
-    StringLiteral(Result<Option<Value>, FaultKind>),
-}
-
 #[derive(Clone, Copy)]
 enum Target {
     Function(FunctionId, Option<Value>, Option<Value>),

@@ -13,7 +13,7 @@ impl Vm {
         let top = self.active.frames.data.len() - 1;
         let [a, b, c] = s.instruction.expect("fetched by the body loop").operands;
         let next = s.instruction_end;
-        let mut plan = InstructionPlan::None;
+        let mut plan = None;
         let (work, allocation) = match self.instruction_cost(s, op, a, b, c, &mut plan) {
             Ok(cost) => cost,
             Err(error) => {
@@ -44,27 +44,12 @@ impl Vm {
             self.publish_body_frame(top, s);
             return Ok(false);
         }
-        if let InstructionPlan::Constant(load) = plan {
-            plan = InstructionPlan::Constant(load.fetch(self)?);
-        }
+        let load = plan.map(|load| load.fetch(self)).transpose()?;
         m.commit(1, work, allocation);
         s.instruction = None;
-        let step = match plan {
-            InstructionPlan::Constant(load) => {
-                self.execute_constant(s, Reg(a as u8), ConstId(b), load, next)
-            }
-            InstructionPlan::StringLiteral(subject) => subject.and_then(|subject| {
-                let TypeDef::StringLiteral(text) = &self.program.package().types[c as usize] else {
-                    unreachable!("planned literal type check")
-                };
-                let accepted = subject.is_some_and(|value| {
-                    types::string_equal_bytes(&self.heap, value, text).unwrap_or(false)
-                });
-                self.write(s.regs, Reg(a as u8), Value::bool(accepted))?;
-                s.pc = next;
-                Ok(false)
-            }),
-            InstructionPlan::None => self.execute(s, op, a, b, c, next),
+        let step = match load {
+            Some(load) => self.execute_constant(s, Reg(a as u8), ConstId(b), load, next),
+            None => self.execute(s, op, a, b, c, next),
         };
         match step {
             Ok(true) => {

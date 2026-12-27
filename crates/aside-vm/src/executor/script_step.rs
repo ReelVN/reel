@@ -191,14 +191,14 @@ impl Vm {
         _a: u32,
         b: u32,
         c: u32,
-        plan: &mut InstructionPlan,
+        plan: &mut Option<constants::ConstantLoad>,
     ) -> Result<(u64, u64), VmError> {
         let f = &self.program.package().functions[s.code.function.index()];
         Ok(match op {
             Opcode::LoadConst => {
                 let load = self.plan_constant(ConstId(b));
                 let bytes = load.allocation_bytes(&self.heap);
-                *plan = InstructionPlan::Constant(load);
+                *plan = Some(load);
                 (1, bytes)
             }
             Opcode::CellWrite => {
@@ -208,25 +208,6 @@ impl Vm {
                     0,
                 )
             }
-            Opcode::Is => match &self.program.package().types[c as usize] {
-                TypeDef::StringLiteral(text) => {
-                    // Only equal-length strings can inspect payload bytes.
-                    // No collector or script runs between this check and execution.
-                    let subject = self.read(s.regs, Reg(b as u8)).map(|value| {
-                        types::string_matches_length(&self.heap, value, text.len())
-                            .unwrap_or(false)
-                            .then_some(value)
-                    });
-                    let bytes = if matches!(subject, Ok(Some(_))) {
-                        text.len() as u64
-                    } else {
-                        0
-                    };
-                    *plan = InstructionPlan::StringLiteral(subject);
-                    (2 + bytes, 0)
-                }
-                _ => (1 + self.type_checks.extra(TypeId(c)), 0),
-            },
             Opcode::Await => {
                 let cost = self
                     .heap

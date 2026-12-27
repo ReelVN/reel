@@ -335,41 +335,21 @@ impl TypeChecks {
 }
 
 pub(super) fn string_equal(heap: &Heap, value: Value, expected: &str) -> Result<bool, HeapError> {
-    if !string_matches_length(heap, value, expected.len())? {
-        return Ok(false);
-    }
-    string_equal_bytes(heap, value, expected)
+    Ok(matching_string(heap, value, expected.len())? == Some(expected.as_bytes()))
 }
 
-pub(super) fn string_matches_length(
+pub(super) fn matching_string(
     heap: &Heap,
     value: Value,
     len: usize,
-) -> Result<bool, HeapError> {
-    if value.tag() != crate::ValueTag::Object {
-        return Ok(false);
-    }
-    let object = heap.read_object(value)?;
-    Ok(object.kind() == crate::ObjectKind::String && object.len() as usize == len)
-}
-
-/// Compare the payload after checking both the string kind and length.
-pub(super) fn string_equal_bytes(
-    heap: &Heap,
-    value: Value,
-    expected: &str,
-) -> Result<bool, HeapError> {
-    let mut remaining = expected.as_bytes();
-    let mut offset = 0;
-    while !remaining.is_empty() {
-        let segment = heap.byte_segment(value, offset)?;
-        if !remaining.starts_with(segment) {
-            return Ok(false);
+) -> Result<Option<&[u8]>, HeapError> {
+    if value.tag() == crate::ValueTag::Object {
+        let object = heap.read_object(value)?;
+        if object.kind() == crate::ObjectKind::String && object.len() as usize == len {
+            return heap.byte_slice(value).map(Some);
         }
-        remaining = &remaining[segment.len()..];
-        offset += segment.len() as u32;
     }
-    Ok(true)
+    Ok(None)
 }
 
 pub(super) fn record_field(
