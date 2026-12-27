@@ -851,7 +851,10 @@ impl Session {
                     || (matches!(op, Some(Kind::AudioGroupVolume))
                         && !args[1].same_bits(Value::NULL)))
             {
-                return Err(AdapterError::Input("operation forbidden during story setup"));
+                return Err(AdapterError::Replay(format!(
+                    "{}: {symbol} is forbidden during story setup",
+                    self.location_text(ticket.location)
+                )));
             }
             return Ok(false);
         }
@@ -861,9 +864,10 @@ impl Session {
         match binding.replay {
             ReplayPolicy::Pure => return Ok(false),
             ReplayPolicy::Forbidden if is_seeking => {
-                return Err(AdapterError::Input(
-                    "operation forbidden during story replay",
-                ));
+                return Err(AdapterError::Replay(format!(
+                    "{}: {symbol} is forbidden during story replay",
+                    self.location_text(ticket.location)
+                )));
             }
             ReplayPolicy::LiveOnly if is_seeking => {
                 let value = match op {
