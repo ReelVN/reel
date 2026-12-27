@@ -3,7 +3,7 @@ use image::{ImageDecoder, codecs::webp::WebPDecoder};
 use reel_core::{budget::OwnedBytes, texture::ImageLayout};
 use reel_ui::{
     peniko::ImageAlphaType,
-    resources::{ColorEncoding, ImageDescriptor, ResourceData},
+    resources::{ColorEncoding, ImageDescriptor},
 };
 use std::io::Cursor;
 
@@ -71,6 +71,11 @@ pub fn check_vita_webp(size: [u32; 2], header: &[u8], len: u64) -> Result<(), St
     Ok(())
 }
 
+pub(crate) struct DecodedImage {
+    pub descriptor: ImageDescriptor,
+    pub pixels: OwnedBytes,
+}
+
 pub(crate) struct Artwork {
     decoder: WebPDecoder<Cursor<OwnedBytes>>,
     pub layout: ImageLayout,
@@ -111,6 +116,9 @@ impl Artwork {
         } else {
             ImageLayout::identity(size)
         };
+        #[cfg(all(feature = "vita", target_os = "vita"))]
+        let output = reel_render::vita_artwork::artwork_capacity(size) as u64;
+        #[cfg(not(all(feature = "vita", target_os = "vita")))]
         let output = u64::from(width) * u64::from(height) * 4;
         let temporary = webp_workspace(size, input, direct);
         Ok(Box::new(Self {
@@ -122,8 +130,17 @@ impl Artwork {
         }))
     }
 
-    pub fn decode(self, mut output: OwnedBytes) -> Result<ResourceData, String> {
-        let pixels = output.append_zeroed(self.output as usize);
+    pub fn decode(self, output: OwnedBytes) -> Result<DecodedImage, String> {
+        #[cfg(all(feature = "vita", target_os = "vita"))]
+        let mut output =
+            reel_render::vita_artwork::artwork_output(output, self.layout.storage_size);
+        #[cfg(not(all(feature = "vita", target_os = "vita")))]
+        let mut output = {
+            let mut output = output;
+            output.append_zeroed(self.output as usize);
+            output
+        };
+        let pixels = output.as_mut_slice();
         let n = self.decoder.total_bytes() as usize;
         self.decoder
             .read_image(&mut pixels[..n])
@@ -134,14 +151,14 @@ impl Artwork {
                 pixels[i * 4 + 3] = 255;
             }
         }
-        Ok(ResourceData::image(
-            ImageDescriptor {
+        Ok(DecodedImage {
+            descriptor: ImageDescriptor {
                 layout: self.layout,
                 alpha_type: ImageAlphaType::Alpha,
                 encoding: ColorEncoding::Srgb,
             },
-            output,
-        ))
+            pixels: output,
+        })
     }
 }
 

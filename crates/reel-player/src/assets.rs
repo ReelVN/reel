@@ -140,8 +140,6 @@ enum Phase {
     Input(OwnedBytes),
     Image(Box<Artwork>),
     Decoding(WorkId, [u32; 2]),
-    /// The consumer must still confirm that this version is needed.
-    Reloaded(ResourceData),
     Done(Result<ResourceLease, String>),
     Bytes(OwnedBytes),
 }
@@ -165,7 +163,7 @@ impl Phase {
     }
 
     fn resource_ready(&self) -> bool {
-        matches!(self, Self::Done(_) | Self::Reloaded(_))
+        matches!(self, Self::Done(_))
     }
 }
 
@@ -564,7 +562,6 @@ impl Assets {
         };
         match load.phase {
             Phase::Done(result) => result.map(Some),
-            Phase::Reloaded(_) => Err("a reload requires an existing image lease".into()),
             _ => unreachable!(),
         }
     }
@@ -575,24 +572,12 @@ impl Assets {
         id: LoadId,
         target: &ResourceLease,
     ) -> Result<bool, String> {
-        let Some(load) = self.take_resource(id)? else {
+        let Some(lease) = self.take_ready(id)? else {
             return Ok(false);
         };
-        let restored = match load.phase {
-            Phase::Done(result) => target.restore_pixels(&result?),
-            Phase::Reloaded(resource) => {
-                let version = ResourceVersion {
-                    key: load.source.key,
-                    version: load
-                        .source
-                        .version
-                        .expect("pixel reload has a fixed version"),
-                };
-                target.restore_owned_pixels(&version, resource)
-            }
-            _ => unreachable!(),
-        };
-        restored.map_err(|error| format!("restore pixels: {error:?}"))?;
+        target
+            .restore_pixels(&lease)
+            .map_err(|error| format!("restore pixels: {error:?}"))?;
         Ok(true)
     }
 

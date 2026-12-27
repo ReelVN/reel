@@ -16,9 +16,10 @@ pub mod gpu;
 pub mod gxm;
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
-use reel_core::{
-    identity::{FrameId, SurfaceEpoch},
-};
+/// Vita texture layout shared by the host packager and device adapter.
+#[path = "gxm/pixels.rs"]
+pub mod vita_artwork;
+use reel_core::identity::{FrameId, SurfaceEpoch};
 use reel_ui::bridge::{PresentationNotice, PresentationOutcome};
 use reel_ui::frame::RenderFrame;
 use reel_ui::resources::{ColorEncoding, ResourceHandle, ResourceLease};

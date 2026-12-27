@@ -76,7 +76,12 @@ pub(super) fn prepare(
         storage_size: scaled_size,
     };
     if trim {
-        let (x, y, w, h) = bounds(&pixels);
+        let (x, y, width, h) = bounds(&pixels);
+        let (x, w) = if vita {
+            reel_render::vita_artwork::trim_span(pixels.width(), x, width, h)
+        } else {
+            (x, width)
+        };
         layout.trim = [x, y];
         layout.storage_size = [w, h];
         if layout.storage_size != scaled_size {

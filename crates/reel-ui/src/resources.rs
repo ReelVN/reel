@@ -127,6 +127,8 @@ struct PixelState {
     storage: Weak<PixelStorage>,
     // Restored identities share a single Blob. Its strong count counts CPU readers.
     resident: Option<Arc<Blob<u8>>>,
+    // Only uniquely owned decoder allocations can move to another memory domain.
+    decoded: Weak<OwnedBytes>,
     reloadable: bool,
 }
 impl PixelState {
@@ -135,6 +137,7 @@ impl PixelState {
         Self {
             storage: Arc::downgrade(&storage),
             resident: Some(Arc::new(blob)),
+            decoded: Weak::new(),
             reloadable: false,
         }
     }
@@ -434,17 +437,17 @@ impl ResourceLease {
         if self.reload_target()?.resident.is_some() {
             return Ok(());
         }
-        let replacement = source
+        let state = source
             .0
             .pixels
             .as_ref()
             .ok_or(ResourceError::InvalidData)?
             .lock()
-            .expect("image pixels poisoned")
-            .resident
-            .clone()
-            .ok_or(ResourceError::InvalidData)?;
-        self.install_pixels(replacement)
+            .expect("image pixels poisoned");
+        let replacement = state.resident.clone().ok_or(ResourceError::InvalidData)?;
+        let decoded = state.decoded.clone();
+        drop(state);
+        self.install_pixels(replacement, decoded)
     }
 
     fn reload_target(&self) -> Result<std::sync::MutexGuard<'_, PixelState>, ResourceError> {
@@ -458,11 +461,16 @@ impl ResourceLease {
         Ok(state)
     }
 
-    fn install_pixels(&self, replacement: Arc<Blob<u8>>) -> Result<(), ResourceError> {
+    fn install_pixels(
+        &self,
+        replacement: Arc<Blob<u8>>,
+        decoded: Weak<OwnedBytes>,
+    ) -> Result<(), ResourceError> {
         let mut state = self.reload_target()?;
         if state.resident.is_none() {
             let (backing, _) = replacement.as_ref().clone().into_raw_parts();
             state.storage = Arc::downgrade(&backing);
+            state.decoded = decoded;
             state.resident = Some(replacement);
             self.0.pixel_discard_pending.store(true, Ordering::Release);
         }

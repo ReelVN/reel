@@ -312,11 +312,16 @@ impl Load {
     fn accept_work(&self, event: ImageEvent, storage: &mut AssetStorage) -> Result<Phase, String> {
         match (&self.phase, event.result) {
             (Phase::Decoding(id, _), Terminal::Completed(resource)) if *id == event.id => {
-                if self.image_use == ImageUse::Reload {
-                    Ok(Phase::Reloaded(resource))
-                } else {
-                    Ok(Phase::Done(Ok(storage.origins.publish(self, resource)?)))
+                let lease = ResourceLease::from_decoded(
+                    self.version(),
+                    resource.descriptor,
+                    resource.pixels,
+                )
+                .map_err(|error| format!("decoded image: {error:?}"))?;
+                if self.reloadable && self.image_use != ImageUse::Reload {
+                    storage.origins.remember(self.kind, &lease);
                 }
+                Ok(Phase::Done(Ok(lease)))
             }
             (_, Terminal::Failed(error)) => Err(error),
             (_, Terminal::Cancelled) => Err("asset decode cancelled".into()),

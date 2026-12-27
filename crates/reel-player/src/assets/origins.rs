@@ -180,7 +180,7 @@ impl Origins {
             .filter_map(|entry| entry.weak.upgrade())
             .find(|lease| lease.version().key.0 == key && accepts(lease))
     }
-    fn remember(&mut self, asset_kind: AssetKind, lease: &ResourceLease) {
+    pub(super) fn remember(&mut self, asset_kind: AssetKind, lease: &ResourceLease) {
         let kind = kind(asset_kind).expect("raw bytes have no resource identity");
         if kind == RetainedAssetKind::Image {
             lease.permit_pixel_reload();

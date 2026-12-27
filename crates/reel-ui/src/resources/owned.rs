@@ -7,13 +7,17 @@ use super::*;
 impl ResourceData {
     /// Keep the original decoded allocation alive through all CPU readers.
     pub fn image(descriptor: ImageDescriptor, pixels: OwnedBytes) -> Self {
+        Self::rgba(descriptor, Arc::new(pixels))
+    }
+
+    fn rgba(descriptor: ImageDescriptor, pixels: Arc<OwnedBytes>) -> Self {
         Self::Image {
             image: ImageData {
                 width: descriptor.layout.storage_size[0],
                 height: descriptor.layout.storage_size[1],
                 format: ImageFormat::Rgba8,
                 alpha_type: descriptor.alpha_type,
-                data: Blob::new(Arc::new(pixels)),
+                data: Blob::new(pixels),
             },
             layout: descriptor.layout,
             encoding: descriptor.encoding,
@@ -79,7 +83,46 @@ impl ResourceLease {
         let (data, pixels) = resource.into_stored();
         let pixels = pixels.ok_or(ResourceError::InvalidData)?;
         self.check_pixel_source(version, &data, Some(pixels.len()))?;
-        self.install_pixels(Arc::new(pixels))
+        self.install_pixels(Arc::new(pixels), Weak::new())
+    }
+
+    /// Publish a decoder allocation that can be handed to a renderer after
+    /// its fixed source version is marked reloadable.
+    pub fn from_decoded(
+        version: ResourceVersion,
+        descriptor: ImageDescriptor,
+        pixels: OwnedBytes,
+    ) -> Result<Self, ResourceError> {
+        let pixels = Arc::new(pixels);
+        let decoded = Arc::downgrade(&pixels);
+        let lease = Self::from_owned(version, ResourceData::rgba(descriptor, pixels))?;
+        lease.0.pixels.as_ref().unwrap().lock().unwrap().decoded = decoded;
+        Ok(lease)
+    }
+
+    /// Move a reconstructible raster to a device. An existing CPU reader or
+    /// a second identity sharing its pixels prevents the transfer. Aborting
+    /// the upload leaves the same version eligible for ordinary recovery.
+    pub fn take_decoded_pixels(&self) -> Option<OwnedBytes> {
+        let mut state = self.reload_target().ok()?;
+        let resident = state.resident.as_ref()?;
+        if Arc::strong_count(resident) != 1 || resident.strong_count() != 1 {
+            return None;
+        }
+        let allocation = state.decoded.upgrade()?;
+        let id = resident.id();
+        state.resident = None;
+        match Arc::try_unwrap(allocation) {
+            Ok(pixels) => {
+                self.0.pixel_discard_pending.store(false, Ordering::Release);
+                Some(pixels)
+            }
+            Err(aliased) => {
+                // A weak Blob reader acquired the allocation during handoff.
+                state.resident = Some(Arc::new(Blob::from_raw_parts(aliased, id)));
+                None
+            }
+        }
     }
 
     /// Publish one immutable resource without a version registry. Each call creates

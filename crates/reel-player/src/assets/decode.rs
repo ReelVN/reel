@@ -1,5 +1,6 @@
 //! Bounded WebP work shared by all asset readers.
 use super::Artwork;
+use crate::artwork::DecodedImage;
 use crate::worker::Worker;
 use reel_core::{
     budget::{BudgetPool, Domain, OwnedBytes, QueueLimits, checked_bytes},
@@ -8,7 +9,6 @@ use reel_core::{
     result::{Rejected, Terminal},
     wake::WakeSignal,
 };
-use reel_ui::resources::ResourceData;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) fn host_threads() -> usize {
@@ -38,7 +38,7 @@ impl Drop for ImageJob {
 
 pub(super) struct ImageEvent {
     pub(super) id: WorkId,
-    pub(super) result: Terminal<ResourceData, String>,
+    pub(super) result: Terminal<DecodedImage, String>,
 }
 
 pub(super) struct ImageDecoder {

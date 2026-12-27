@@ -16,6 +16,20 @@ impl<'a> Paint<'a> {
         }
         let mut values = appearance.map(appearance_uniform).unwrap_or([[0.; 4]; 10]);
         values[9] = crate::common::appearance::view_bounds(image.layout, repeat);
+        // Strided imports clamp in hardware. Reuse the trimmed-image shader's
+        // signed view for repeated axes, including bilinear edge blending.
+        if image.kind == 0.
+            && image.storage.planes[0].is_read_only()
+            && repeat.contains(&true)
+            && values[9] == [0.; 4]
+        {
+            values[9] = [
+                0.,
+                0.,
+                if repeat[0] { -1. } else { 1. },
+                if repeat[1] { -1. } else { 1. },
+            ];
+        }
         values[8] = [
             image.layout.scaled_size[0] as f32 / image.layout.storage_size[0] as f32,
             image.layout.scaled_size[1] as f32 / image.layout.storage_size[1] as f32,
