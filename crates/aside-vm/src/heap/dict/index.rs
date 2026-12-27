@@ -192,7 +192,8 @@ impl Heap {
         })
     }
 
-    /// A plain dictionary with a scalar or byte key needs no equality cursor.
+    /// Only reactive reads and observable writes need a property commit
+    /// when the key can be resolved without an equality cursor.
     /// Return its resolved position and value, or the insertion position on a miss.
     #[inline]
     pub(crate) fn dict_point(
@@ -201,9 +202,10 @@ impl Heap {
         key: Value,
         name: Option<&str>,
         cached: Option<u32>,
+        write: bool,
     ) -> Option<(u32, Option<Value>)> {
         let object = read.object;
-        if object.observable(&self.changes) || self.reactive_evaluating() {
+        if self.reactive_evaluating() || (write && object.observable(&self.changes)) {
             return None;
         }
         let Payload::Dict(dict) = &object.payload else {

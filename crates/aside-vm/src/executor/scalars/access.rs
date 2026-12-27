@@ -253,7 +253,7 @@ impl Vm {
                 trusted.then_some(entry)
             });
             if let Some((position, current)) =
-                self.heap.dict_point(read, index, name, cached)
+                self.heap.dict_point(read, index, name, cached, write)
             {
                 if cached.is_none()
                     && let Some(v) = version
