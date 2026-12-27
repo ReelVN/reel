@@ -1,4 +1,4 @@
-//! ASB 5 containers for verified Aside code, entry points and distribution settings.
+//! ASB 6 containers for verified Aside code, entry points and distribution settings.
 pub mod archive;
 mod codec;
 mod effects;

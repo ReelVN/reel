@@ -12,7 +12,6 @@ use std::{
     collections::BTreeMap,
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
-    num::NonZeroU32,
     path::{Path, PathBuf},
 };
 
@@ -132,7 +131,6 @@ pub fn build_manifest(
         text: None,
         resources: Vec::new(),
         loose: None,
-        vita_script_memory_mib: None,
     };
     if let Some(path) = previous
         && path.try_exists()?
@@ -724,7 +722,6 @@ fn volume_limit_uses_the_encoded_payload_and_complete_index() {
         text: None,
         resources: vec![],
         loose: None,
-        vita_script_memory_mib: None,
     };
     volumes
         .pack(&mut manifest, &files, &mut None, &|_, _| {})
@@ -969,10 +966,6 @@ pub fn export(
                 runtime.path(),
             );
         }
-        ("vita", None) => StageOptions {
-            vita_script_memory_mib: vita::script_memory_mib(&loaded.project_root)?,
-            ..Default::default()
-        },
         // A data-only Web release still needs range-addressable resources.
         ("web", None) => StageOptions {
             web_resources: true,
@@ -1130,7 +1123,6 @@ fn export_application(
 #[derive(Default)]
 struct StageOptions {
     web_resources: bool,
-    vita_script_memory_mib: Option<NonZeroU32>,
     previous: Option<PathBuf>,
     volume_cap: Option<u64>,
 }
@@ -1175,7 +1167,6 @@ fn stage_export(
 ) -> io::Result<Exported> {
     let StageOptions {
         web_resources,
-        vita_script_memory_mib,
         previous,
         volume_cap,
     } = stage;
@@ -1209,7 +1200,6 @@ fn stage_export(
             text: None,
             resources: vec![],
             loose: None,
-            vita_script_memory_mib,
         };
         let mut asset_bytes = 0;
         let mut index = (web_resources && artifact.profile == BuildProfile::Release).then(|| {

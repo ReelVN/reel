@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- ASB 6 移除 Vita 脚本内存配置。请从项目配置中删除 `[vita].script_memory_mib`，重新构建游戏并使用配套播放器。资源卷和剧情存档格式保持不变。
+
 - 原生播放器使用 libwebp 将静态 WebP 图片直接解码到预留的 RGBA 缓冲区，现有资源包可直接使用。`resources.toml` 的 WebP 规则可用 0 到 100 的整数 `quality` 指定有损颜色质量，透明度始终无损。图片和遮罩省略此项即为无损。Vita 导出和播放根据存储尺寸估算临时内存，`check_vita_webp` 不再需要文件头样本。
 
 - 改善 Vita 播放视频、滚动场景和图片遮罩转场时的流畅度，游戏资源无需重打包。播放器在各平台统一提供紧密排列的 RGBA 行，移除 Vita 专用的 `reel_render::vita_artwork` 分配函数。

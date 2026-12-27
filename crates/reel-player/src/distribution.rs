@@ -297,7 +297,6 @@ pub(crate) fn load_from(
             text: None,
             resources: vec![],
             loose: None,
-            vita_script_memory_mib: None,
         });
     let ids = std::mem::take(&mut manifest.volumes);
     let has_text = manifest.text.is_some();

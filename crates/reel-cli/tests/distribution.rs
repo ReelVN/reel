@@ -579,13 +579,7 @@ fn release_cli_routes_vita_and_foreign_desktop_runtimes() {
         String::from_utf8_lossy(&vita.stderr)
     );
     let vita_output = root.join("dist/vita/release");
-    let vita_package = vita_output.join("game.asb");
-    assert_eq!(
-        reel_player::distribution::read_manifest(&vita_package)
-            .unwrap()
-            .vita_script_memory_mib,
-        None
-    );
+    assert!(vita_output.join("game.asb").is_file());
     assert!(
         !vita_output
             .join(distribution::exported_player_name())
@@ -619,34 +613,7 @@ fn release_cli_routes_vita_and_foreign_desktop_runtimes() {
     let metadata = root.join("distribution.toml");
     let vita_metadata =
         "[vita]\ntitle_id = \"REELPROBE\"\ntitle = \"Release probe\"\nversion = \"01.00\"\n";
-    fs::write(&metadata, format!("{vita_metadata}script_memory_mib = 0\n")).unwrap();
-    let invalid_budget = export("vita", &["--data-only", "--overwrite"]);
-    assert!(!invalid_budget.status.success());
-    assert!(String::from_utf8_lossy(&invalid_budget.stderr).contains("script_memory_mib"));
-    assert_eq!(
-        reel_player::distribution::read_manifest(&vita_package)
-            .unwrap()
-            .vita_script_memory_mib,
-        None
-    );
-    fs::write(
-        &metadata,
-        format!("{vita_metadata}script_memory_mib = 96\n"),
-    )
-    .unwrap();
-    let configured = export("vita", &["--data-only", "--overwrite"]);
-    assert!(
-        configured.status.success(),
-        "{}",
-        String::from_utf8_lossy(&configured.stderr)
-    );
-    assert_eq!(
-        reel_player::distribution::read_manifest(&vita_package)
-            .unwrap()
-            .vita_script_memory_mib
-            .map(std::num::NonZeroU32::get),
-        Some(96)
-    );
+    fs::write(&metadata, vita_metadata).unwrap();
     let missing_eboot = export("vita", &["--runtime", "runtime"]);
     assert!(!missing_eboot.status.success());
     assert!(String::from_utf8_lossy(&missing_eboot.stderr).contains("eboot.bin"));

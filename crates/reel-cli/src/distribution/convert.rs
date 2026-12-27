@@ -107,7 +107,6 @@ fn converted_entries_preserve_bytes_and_exact_volume_limits() {
             text: None,
             resources: vec![],
             loose: None,
-            vita_script_memory_mib: None,
         };
         let seen = Cell::new(0);
         let (_, hits) = volumes.pack(&mut manifest, &files, &mut None, &|done, total| {

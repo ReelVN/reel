@@ -1,6 +1,6 @@
 //! Relocatable build output embedded in ASB. Paths are relative to the ASB directory.
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, num::NonZeroU32};
+use std::collections::BTreeMap;
 
 /// Conventional code-package filename placed beside an exported platform player.
 pub const MAIN_PACKAGE: &str = "game.asb";
@@ -121,9 +121,6 @@ pub struct Distribution {
     pub resources: Vec<String>,
     /// None means package-only resolution, without loose-file probing.
     pub loose: Option<LooseResources>,
-    /// Requested Vita startup VM limit in MiB. The host allows space for code
-    /// and VM startup and bounds increases by available device memory.
-    pub vita_script_memory_mib: Option<NonZeroU32>,
 }
 
 /// Loose assets resolved relative to the ASB.

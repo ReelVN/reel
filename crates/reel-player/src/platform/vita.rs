@@ -12,7 +12,7 @@
 //! by `REEL_PSP2CGC` or `SCE_PSP2_SDK_DIR`.
 //! `cargo-vita` builds the executable reused by the standalone game distributor.
 //! Graphics uses the system GXM API.
-use super::{vita_memory::script_memory_limit, vita_signals::Signals};
+use super::vita_signals::Signals;
 use crate::{
     distribution::FileStory,
     hal::{DisplayMetrics, Host, PlatformHost, WindowControl},
@@ -27,7 +27,7 @@ use reel_core::{
 use reel_package::resource_target::ResourceTarget;
 use reel_render::gxm::{GxmBackend, GxmOptions};
 use reel_ui::app::RenderRootSignal;
-use std::{num::NonZeroU32, path::Path, rc::Rc, sync::Arc, time::Duration};
+use std::{path::Path, rc::Rc, sync::Arc, time::Duration};
 use vita_native::app::{
     self as native,
     power::{PowerEvents, PowerKind},
@@ -231,7 +231,7 @@ impl Runtime {
     pub fn run_story(&mut self, launch: FileStory) -> Result<(), Error> {
         self.backend.reset_session()?;
         self.native.begin_session(&self.backend);
-        let result = run_story_on(launch, None, &mut self.native, &mut self.backend);
+        let result = run_story_on(launch, &mut self.native, &mut self.backend);
         reset_after_session(&mut self.backend, &result)?;
         result
     }
@@ -244,10 +244,6 @@ fn run_package_on(
     backend: &mut GxmBackend,
 ) -> Result<(), Error> {
     let loaded = crate::distribution::load(package, None)?;
-    let script_memory_mib = loaded
-        .package
-        .distribution()
-        .and_then(|config| config.vita_script_memory_mib);
     let mut launch = loaded.into_file_story(ResourceTarget::parse("vita")?)?;
     launch.files.options = crate::assets::AssetOptions::vita();
     let options = &mut launch.options;
@@ -266,12 +262,11 @@ fn run_package_on(
     options.media.video_decoder = Some(Arc::new(
         reel_media::video::VitaVideoDecoderFactory::default(),
     ));
-    run_story_on(launch, script_memory_mib, native, backend)
+    run_story_on(launch, native, backend)
 }
 
 fn run_story_on(
     launch: FileStory,
-    script_memory_mib: Option<NonZeroU32>,
     native: &mut NativeLoop,
     backend: &mut GxmBackend,
 ) -> Result<(), Error> {
@@ -310,38 +305,6 @@ fn run_story_on(
     let code_bytes = story.program.execution_capacity_bytes() as u64;
     let mut limits = VmLimits::default();
     limits.heap.max_bytes = (80u64 << 20).max(code_bytes.saturating_add(24 << 20));
-    if let Some(request) = script_memory_mib {
-        let requested_bytes = u64::from(request.get()) << 20;
-        let default_bytes = limits.heap.max_bytes;
-        let (resident_program, available_main) = if requested_bytes > default_bytes {
-            let ledger = vita_native::allocator::main_usage();
-            let kernel_free = native::memory::free_memory().map_or(0, |free| free.main_bytes);
-            (
-                story.program.stats().owned_capacity_bytes as u64,
-                ledger.available_bytes().min(kernel_free),
-            )
-        } else {
-            (0, 0)
-        };
-        limits.heap.max_bytes = script_memory_limit(
-            default_bytes,
-            requested_bytes,
-            code_bytes.saturating_add(1 << 20),
-            resident_program,
-            available_main,
-        );
-        if limits.heap.max_bytes < requested_bytes {
-            eprintln!(
-                "Vita script memory: requested {} MiB, limited to {} bytes by available MAIN",
-                request, limits.heap.max_bytes
-            );
-        } else if limits.heap.max_bytes > requested_bytes {
-            eprintln!(
-                "Vita script memory: requested {} MiB, raised to {} bytes for code and VM startup",
-                request, limits.heap.max_bytes
-            );
-        }
-    }
     limits.max_stack_values = 65_536;
     limits.max_tasks = 256;
     let driver = crate::session::Game::from_compiled(

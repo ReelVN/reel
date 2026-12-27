@@ -10,19 +10,9 @@ use std::{
     env,
     fs::{self, OpenOptions},
     io::{self, Read},
-    num::NonZeroU32,
     path::{Path, PathBuf},
     process::Command,
 };
-
-pub(super) fn script_memory_mib(project: &Path) -> io::Result<Option<NonZeroU32>> {
-    #[derive(Deserialize)]
-    struct ScriptMemory {
-        script_memory_mib: Option<NonZeroU32>,
-    }
-
-    Ok(read_section::<ScriptMemory>(project, "vita")?.and_then(|config| config.script_memory_mib))
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -31,8 +21,6 @@ struct Vita {
     title: String,
     version: String,
     assets: Option<String>,
-    /// Requested script memory limit in MiB, applied at game startup.
-    script_memory_mib: Option<NonZeroU32>,
 }
 
 impl Vita {
@@ -161,7 +149,6 @@ pub(super) fn export(
         &staging.join(&data),
         StageOptions {
             previous: Some(output.join(data)),
-            vita_script_memory_mib: metadata.script_memory_mib,
             ..Default::default()
         },
     )?;

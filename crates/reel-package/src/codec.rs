@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::io::{self, Read, Seek, SeekFrom};
 
 pub const MAGIC: &[u8; 8] = b"REELASB\0";
-pub const VERSION: u16 = 5;
+pub const VERSION: u16 = 6;
 const MINOR: u16 = 0;
 pub const HEADER_LEN: usize = 72 + crate::distribution::GAME_ID_BYTES;
 pub const INDEX_ENTRY_LEN: usize = 56;

@@ -1,11 +1,11 @@
-# Reel ASB v5
+# Reel ASB v6
 
-ASB packages verified Aside bytecode, entry indices, and optional distribution configuration (format version `5.0`). Model and validation implementations live in [src/lib.rs](src/lib.rs), [distribution.rs](src/distribution.rs), and [codec.rs](src/codec.rs).
+ASB packages verified Aside bytecode, entry indices, and optional distribution configuration (format version `6.0`). Model and validation implementations live in [src/lib.rs](src/lib.rs), [distribution.rs](src/distribution.rs), and [codec.rs](src/codec.rs).
 
 ## Container layout
 
 The fixed header, index and effect records use little-endian integers. Kinds 2 and 3 use postcard in declaration order.
-- The 200-byte header contains `REELASB\0`, `major:u16` (5), `minor:u16` (0), `volume_count:u32`, `total_len:u64`, `index_offset:u64` (200), `index_len:u64`, a 32-byte BLAKE3 digest and `game_id` in 128 zero-padded UTF-8 bytes. The digest covers `game_id` and both tables that follow. An ASB without a distribution uses an empty ID.
+- The 200-byte header contains `REELASB\0`, `major:u16` (6), `minor:u16` (0), `volume_count:u32`, `total_len:u64`, `index_offset:u64` (200), `index_len:u64`, a 32-byte BLAKE3 digest and `game_id` in 128 zero-padded UTF-8 bytes. The digest covers `game_id` and both tables that follow. An ASB without a distribution uses an empty ID.
 - The index begins with `volume_count` records of 41 bytes each. Each stores `kind:u8` (2 for RTP, 1 for RPK), `byte_len:u64` and the 32-byte BLAKE3 digest of the archive’s padded game ID and on-disk index. The optional text volume comes first, then the resource volumes in manifest order. Mounting rejects mismatches before playback.
 - **56-byte index records**: `kind:u32`, `flags:u32`, `offset:u64` (file-relative), `length:u64`, and 32-byte BLAKE3 payload digest.
 
@@ -22,7 +22,7 @@ Kind 1 is the last indexed section. Its digest covers the [B02 directory](../asi
 
 Kind 2 identifies the synthetic `aside::project` initializer and optional ordinary, capture-free story function with no required arguments. Both indices refer to B02. The directory digest covers the linked program. The metadata omits source, binding and declaration tables.
 
-`Distribution` holds optional `text`, ordered `resources`, optional `loose` (`Project` or `Directory(path)`), and optional positive `vita_script_memory_mib`. Paths resolve relative to the ASB directory.
+`Distribution` holds optional `text`, ordered `resources` and optional `loose` (`Project` or `Directory(path)`). Paths resolve relative to the ASB directory.
 
 ## Effect products (Section 4)
 
