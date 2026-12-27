@@ -267,16 +267,16 @@ impl ArchiveIndex {
                 .checked_add(parsing_bytes.max(game_id.len() as u64))
                 .ok_or_else(|| invalid("archive index capacity overflow"))?,
         )?;
-        let input = open(index_offset)?;
-        let mut input = BufReader::with_capacity(parsing_bytes as usize, input.take(remaining));
+        let mut hash = blake3::Hasher::new();
+        hash.update(&header[32..]);
+        let input = IndexReader(open(index_offset)?.take(remaining), &mut hash);
+        let mut input = BufReader::with_capacity(parsing_bytes as usize, input);
         let mut paths = Vec::new();
         paths
             .try_reserve_exact(path_bytes)
             .map_err(io::Error::other)?;
         paths.resize(path_bytes, 0);
-        let mut hash = blake3::Hasher::new();
-        hash.update(&header[32..]);
-        let entries = read_records(&mut input, index_offset, count, &mut paths, &mut hash, kind)?;
+        let entries = read_records(&mut input, index_offset, count, &mut paths, kind)?;
         drop(input);
         let index = Self {
             game_id: game_id.into(),
@@ -290,12 +290,22 @@ impl ArchiveIndex {
     }
 }
 
+// Hash each buffer refill in wire order, before records are split into fields.
+struct IndexReader<'a, R>(R, &'a mut blake3::Hasher);
+
+impl<R: Read> Read for IndexReader<'_, R> {
+    fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+        let n = self.0.read(dst)?;
+        self.1.update(&dst[..n]);
+        Ok(n)
+    }
+}
+
 fn read_records(
     input: &mut impl Read,
     index_offset: u64,
     count: usize,
     paths: &mut [u8],
-    hash: &mut blake3::Hasher,
     kind: ArchiveKind,
 ) -> io::Result<Vec<IndexRecord>> {
     let mut entries = Vec::new();
@@ -311,7 +321,6 @@ fn read_records(
             .filter(|end| *end <= paths.len())
             .ok_or_else(|| invalid("archive path exceeds index length"))?;
         input.read_exact(&mut paths[start..path_end])?;
-        hash.update(&fixed).update(&paths[start..path_end]);
         let path = std::str::from_utf8(&paths[start..path_end])
             .map_err(|_| invalid("archive path is not UTF-8"))?;
         validate_path(path)?;
@@ -535,11 +544,11 @@ impl<W: Write + Seek> ArchiveWriter<W> {
 
 /// Portable, case-sensitive logical names; never absolute filesystem paths.
 pub fn validate_path(path: &str) -> io::Result<()> {
-    if path.is_empty()
-        || path.contains(['\\', ':', '\0'])
-        || path
-            .split('/')
-            .any(|part| part.is_empty() || part == "." || part == "..")
+    let bytes = path.as_bytes();
+    if bytes.iter().any(|b| matches!(b, b'\\' | b':' | 0))
+        || bytes
+            .split(|&b| b == b'/')
+            .any(|part| matches!(part, b"" | b"." | b".."))
     {
         return Err(invalid(format!("invalid archive logical path: {path:?}")));
     }
