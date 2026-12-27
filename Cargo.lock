@@ -3372,6 +3372,7 @@ name = "reel-render"
 version = "0.5.1"
 dependencies = [
  "bytemuck",
+ "color",
  "guillotiere",
  "half",
  "hashbrown 0.17.2",

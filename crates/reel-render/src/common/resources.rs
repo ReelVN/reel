@@ -413,59 +413,42 @@ use reel_ui::{
     },
     resources::ColorEncoding,
 };
-use std::sync::LazyLock;
-static SRGB_TO_LINEAR: LazyLock<[f32; 256]> = LazyLock::new(|| {
-    std::array::from_fn(|i| {
-        AlphaColor::<Srgb>::new([i as f32 / 255., 0., 0., 1.])
-            .convert::<LinearSrgb>()
-            .components[0]
-    })
-});
+// Indexed by alpha then channel. The sampler decodes RGB, never alpha.
+static PREMUL_SRGB: &[u8; 65536] = include_bytes!(concat!(env!("OUT_DIR"), "/premul_srgb.bin"));
 
-/// Store premultiplied linear light, with optional sRGB hardware decoding.
+/// Store premultiplied linear light in the source's transfer function.
+#[inline]
 pub(crate) fn rgba8(
     rgba: &[u8; 4],
     encoding: ColorEncoding,
     alpha_type: ImageAlphaType,
-    srgb_storage: bool,
 ) -> [u8; 4] {
-    if rgba[3] == 0 {
-        return [0; 4];
-    }
-    if rgba[3] == 255 && (encoding == ColorEncoding::Srgb) == srgb_storage {
+    let [r, g, b, a] = *rgba;
+    if a == 255 {
         return *rgba;
     }
-    let components = std::array::from_fn(|i| f32::from(rgba[i]) / 255.);
-    let linear = match (encoding, alpha_type) {
+    if a == 0 {
+        return [0; 4];
+    }
+    match (encoding, alpha_type) {
         (ColorEncoding::Srgb, ImageAlphaType::Alpha) => {
-            let alpha = components[3];
-            [
-                SRGB_TO_LINEAR[rgba[0] as usize] * alpha,
-                SRGB_TO_LINEAR[rgba[1] as usize] * alpha,
-                SRGB_TO_LINEAR[rgba[2] as usize] * alpha,
-                alpha,
-            ]
+            let row = &PREMUL_SRGB.as_chunks::<256>().0[a as usize];
+            [row[r as usize], row[g as usize], row[b as usize], a]
         }
         (ColorEncoding::Srgb, ImageAlphaType::AlphaPremultiplied) => {
-            PremulColor::<Srgb>::new(components)
-                .convert::<LinearSrgb>()
+            let linear =
+                PremulColor::<Srgb>::new(rgba.map(|v| f32::from(v) / 255.)).convert::<LinearSrgb>();
+            AlphaColor::<LinearSrgb>::new(linear.components)
+                .convert::<Srgb>()
                 .components
+                .map(|v| (v * 255.).round() as u8)
         }
         (ColorEncoding::Linear, ImageAlphaType::Alpha) => {
-            AlphaColor::<LinearSrgb>::new(components)
-                .premultiply()
-                .components
+            let scale = |c: u8| ((u16::from(c) * u16::from(a) + 127) / 255) as u8;
+            [scale(r), scale(g), scale(b), a]
         }
-        (ColorEncoding::Linear, ImageAlphaType::AlphaPremultiplied) => components,
-    };
-    let color = if srgb_storage {
-        AlphaColor::<LinearSrgb>::new(linear)
-            .convert::<Srgb>()
-            .components
-    } else {
-        linear
-    };
-    color.map(|v| (v * 255.).round() as u8)
+        (ColorEncoding::Linear, ImageAlphaType::AlphaPremultiplied) => *rgba,
+    }
 }
 
 #[cfg(test)]

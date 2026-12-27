@@ -18,11 +18,19 @@ pub(super) struct Textures {
     pub planes: SmallVec<[native::Texture; 3]>,
 }
 impl Textures {
-    fn rgba(gpu: &super::ownership::Device, size: [u32; 2], bytes: u64) -> Result<Self, GpuError> {
+    fn rgba(
+        gpu: &super::ownership::Device,
+        size: [u32; 2],
+        bytes: u64,
+        encoding: ColorEncoding,
+    ) -> Result<Self, GpuError> {
         let mut storage = Self::allocate(gpu, bytes)?;
         storage.planes.push(gpu.create_texture(
             size,
-            native::TextureFormat::Rgba8,
+            match encoding {
+                ColorEncoding::Srgb => native::TextureFormat::SrgbRgba8,
+                ColorEncoding::Linear => native::TextureFormat::Rgba8,
+            },
             native::TextureMemory::Main,
         )?);
         Ok(storage)
@@ -74,7 +82,7 @@ impl Image {
 enum Raster {
     Shared(ResourcePixels),
     Decoded(OwnedBytes),
-    Linear(Arc<OwnedBytes>),
+    Prepared(Arc<OwnedBytes>),
 }
 
 struct Pending {
@@ -350,7 +358,7 @@ impl Images {
                 }
                 storage
             } else {
-                Textures::rgba(gpu, layout.storage_size, bytes)?
+                Textures::rgba(gpu, layout.storage_size, bytes, encoding)?
             };
             (storage, 0)
         };
@@ -557,7 +565,9 @@ fn recyclable(
         && !image.native_import
         && !matches!(item.source.view(), reel_ui::resources::ResourceView::Yuv420(source) if native_frame(source).is_some())
         && if let Some(source) = item.source.image_descriptor() {
-            image.kind == 0. && image.layout.storage_size == source.layout.storage_size
+            image.kind == 0.
+                && image.encoding == source.encoding
+                && image.layout.storage_size == source.layout.storage_size
         } else if let reel_ui::resources::ResourceView::Yuv420(source) = item.source.view() {
             image.layout.storage_size == source.size()
                 && image.storage.planes.len() == source.plane_count()
@@ -600,18 +610,18 @@ impl Pending {
                 let pages = Arc::new(bytes);
                 let size = [width, height];
                 let image = Rc::get_mut(&mut self.image).unwrap();
-                match pixels::import(gpu, &pages, size) {
+                match pixels::import(gpu, &pages, size, image.encoding) {
                     Ok(texture) => image.storage.planes.push(texture),
                     // No command was submitted. If mapping was refused, feed
-                    // these immutable linear rows to the ordinary upload.
+                    // these prepared rows to the ordinary upload.
                     Err(native::Error::Sdk(..)) => {
                         gpu.refresh();
                         gpu.check()?;
                         let bytes =
                             super::super::texture_bytes(size, native::TextureFormat::Rgba8)?;
-                        image.storage = Textures::rgba(gpu, size, bytes)?;
+                        image.storage = Textures::rgba(gpu, size, bytes, image.encoding)?;
                         image.native_import = false;
-                        self.raster = Some(Raster::Linear(pages));
+                        self.raster = Some(Raster::Prepared(pages));
                         self.row = 0;
                         return Ok(false);
                     }
@@ -647,7 +657,7 @@ fn progress(
                 let [width, height] = image.layout.storage_size;
                 let (bytes, stride, convert) = match pending.raster.as_ref().unwrap() {
                     Raster::Shared(reader) => (reader.bytes(), width as usize * 4, true),
-                    Raster::Linear(pages) => (
+                    Raster::Prepared(pages) => (
                         pages.as_slice(),
                         pages.as_slice().len() / height as usize,
                         false,
@@ -705,8 +715,7 @@ fn progress(
                 .iter()
                 .zip(data.as_chunks_mut::<4>().0.iter_mut())
             {
-                *target =
-                    crate::common::resources::rgba8(source, pending.image.encoding, alpha, false);
+                *target = crate::common::resources::rgba8(source, pending.image.encoding, alpha);
             }
             gpu.upload(texture, [0, pending.row], [size[0], rows], data, row)?;
             pending.row += rows;

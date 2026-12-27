@@ -11,8 +11,8 @@ test-support = []
 gpu-tests = ["wgpu"]
 vita-shader-tests = []
 profiling = ["reel-core/profiling", "vita-native?/profiling"]
-wgpu = ["dep:wgpu", "dep:lru", "dep:lyon_tessellation", "dep:swash", "dep:bytemuck", "dep:half", "dep:guillotiere", "dep:rayon", "dep:wasm-bindgen-futures"]
-gxm = ["dep:vita-native", "vita-native/graphics", "vita-native/video", "dep:lyon_tessellation", "dep:swash", "dep:bytemuck", "dep:half", "dep:guillotiere"]
+wgpu = ["dep:color", "dep:wgpu", "dep:lru", "dep:lyon_tessellation", "dep:swash", "dep:bytemuck", "dep:half", "dep:guillotiere", "dep:rayon", "dep:wasm-bindgen-futures"]
+gxm = ["dep:color", "dep:vita-native", "vita-native/graphics", "vita-native/video", "dep:lyon_tessellation", "dep:swash", "dep:bytemuck", "dep:half", "dep:guillotiere"]
 
 [dependencies]
 reel-ui.workspace = true
@@ -39,6 +39,9 @@ wasm-bindgen-futures = { version = "=0.4.80", optional = true }
 
 [lints.rust]
 unsafe_code = "deny"
+
+[build-dependencies]
+color = { version = "=0.3.3", optional = true }
 
 [dev-dependencies]
 pollster = "=1.0.3"

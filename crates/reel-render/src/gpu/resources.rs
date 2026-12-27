@@ -85,7 +85,6 @@ pub(super) fn image_rows(
     let size = target.size;
     let row = row_bytes(size[0]) as u32;
     let height = rows.end - rows.start;
-    let srgb = image.encoding == ColorEncoding::Srgb;
     {
         let packed = size[0] as usize * 4;
         let first = rows.start as usize * packed;
@@ -104,7 +103,7 @@ pub(super) fn image_rows(
             for chunk in src.as_chunks::<4>().0.chunks(scratch.len()) {
                 let block = &mut scratch[..chunk.len()];
                 for (pixel, rgba) in block.iter_mut().zip(chunk) {
-                    *pixel = rgba8(rgba, image.encoding, image.alpha_type, srgb);
+                    *pixel = rgba8(rgba, image.encoding, image.alpha_type);
                 }
                 let data = bytemuck::cast_slice(block);
                 output

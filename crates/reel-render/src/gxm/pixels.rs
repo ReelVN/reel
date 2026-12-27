@@ -48,12 +48,7 @@ pub(crate) fn convert(
     let rows = (*quota / pitch as u64).max(1).min(u64::from(height - *row)) as u32;
     let end = *row + rows;
     let linear = |pixel: &mut [u8; 4]| {
-        *pixel = crate::common::resources::rgba8(
-            pixel,
-            descriptor.encoding,
-            descriptor.alpha_type,
-            false,
-        );
+        *pixel = crate::common::resources::rgba8(pixel, descriptor.encoding, descriptor.alpha_type);
     };
     if pitch == packed {
         let bytes = &mut pixels.as_mut_slice()[*row as usize * pitch..end as usize * pitch];
@@ -83,6 +78,7 @@ pub(crate) fn import(
     device: &native::Context,
     owner: &std::sync::Arc<OwnedBytes>,
     size: [u32; 2],
+    encoding: reel_ui::resources::ColorEncoding,
 ) -> Result<native::Texture, native::Error> {
     assert!(has_private_pages(owner, size));
     let rgba = owner.as_slice();
@@ -99,7 +95,11 @@ pub(crate) fn import(
             Box::new(owner.clone()),
         )?
     };
-    device.import_rgba(&memory, rgba, [size[0].next_multiple_of(4), size[1]])
+    let texture = device.import_rgba(&memory, rgba, [size[0].next_multiple_of(4), size[1]])?;
+    match encoding {
+        reel_ui::resources::ColorEncoding::Srgb => device.srgb_texture_view(&texture),
+        reel_ui::resources::ColorEncoding::Linear => Ok(texture),
+    }
 }
 
 #[cfg(all(test, feature = "wgpu"))]
@@ -169,8 +169,13 @@ fn large_image_moves_once_and_recovery_preserves_the_source() {
     assert_eq!(pixels.as_slice().len(), 1028 * 513 * 4);
     for (y, row) in pixels.as_slice().chunks_exact(1028 * 4).enumerate() {
         let pixels = row.as_chunks::<4>().0;
-        assert!(pixels[..1024].iter().all(|p| *p == [28, 28, 28, 128]));
-        assert_eq!(pixels[1024..], [[y as u8, 0, 0, y as u8]; 4]);
+        assert!(pixels[..1024].iter().all(|p| *p == [93, 93, 93, 128]));
+        let edge = crate::common::resources::rgba8(
+            &[255, 0, 0, y as u8],
+            descriptor.encoding,
+            descriptor.alpha_type,
+        );
+        assert_eq!(pixels[1024..], [edge; 4]);
     }
     drop(pixels);
     assert_eq!(gpu.usage().bytes, 0);
