@@ -928,17 +928,10 @@ impl Vm {
                     let mut frame = *s;
                     self.resume_script(&mut frame, m)?
                 }
-                Some(Frame::Script(_)) => match self.run_body_loop(m, now)? {
-                    scalars::ScalarStep::Done => true,
-                    scalars::ScalarStep::Budget => false,
-                    scalars::ScalarStep::Body(opcode) => {
-                        let Frame::Script(mut frame) = *self.active.frames.data.last().unwrap()
-                        else {
-                            unreachable!()
-                        };
-                        self.script_body_decoded_step(&mut frame, m, opcode)?
-                    }
-                },
+                Some(Frame::Script(s)) => {
+                    let mut frame = s.body();
+                    self.run_body_loop(&mut frame, m, now)?
+                }
                 Some(Frame::Native(n)) => {
                     let frame = *n;
                     self.track_capacity_step(m, |vm, m| vm.run_native(frame, m))?

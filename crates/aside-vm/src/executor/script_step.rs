@@ -23,6 +23,12 @@ impl Vm {
                             | Pending::Literal { .. }
                             | Pending::Equality { .. }
                             | Pending::Spread(_)
+                            | Pending::Builtin(_)
+                            | Pending::Bulk(_)
+                            | Pending::TextBuiltin(_)
+                            | Pending::TextPush { .. }
+                            | Pending::TextFinish { .. }
+                            | Pending::Concat { .. }
                     )
                 )
                 || !m.next_short_step()

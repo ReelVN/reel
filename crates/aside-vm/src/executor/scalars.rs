@@ -4,11 +4,27 @@ use super::*;
 mod access;
 use access::Exit;
 
-#[derive(Clone, Copy)]
-pub(super) enum ScalarStep {
-    Done,
-    Body(Opcode),
-    Budget,
+impl ScriptFrame {
+    // A running body has no suspended work. Only its cursor and stack
+    // descriptors need to cross calls, not the large continuation payloads.
+    #[inline]
+    pub(super) fn body(&self) -> Self {
+        debug_assert!(self.pending.is_none() && self.dict_work.is_none());
+        Self {
+            pending: None,
+            dict_work: None,
+            ..*self
+        }
+    }
+
+    #[inline]
+    fn decode(&mut self, pc: u32, end: u32, instruction: Instruction) {
+        self.pc = Pc(pc);
+        self.instruction_pc = Pc(pc);
+        self.instruction = Some(instruction);
+        self.instruction_end = Pc(end);
+        self.member_symbol = None;
+    }
 }
 
 // Opcode byte constants for single jump-table dispatch.
@@ -90,12 +106,10 @@ impl Vm {
     #[allow(unused_assignments)]
     pub(super) fn run_body_loop(
         &mut self,
+        frame: &mut ScriptFrame,
         meter: &mut Meter,
         now: &mut dyn FnMut() -> u64,
-    ) -> Result<ScalarStep, VmError> {
-        let Some(Frame::Script(mut frame)) = self.active.frames.data.last().copied() else {
-            unreachable!()
-        };
+    ) -> Result<bool, VmError> {
         let mut func_idx = frame.code.function.index();
         let mut code = self.functions.code(func_idx);
         let mut pc = frame.pc.0;
@@ -182,7 +196,7 @@ impl Vm {
                 if has_deadline && !first_step && meter.clock_steps == 0 {
                     sync_frame_pc!(None, pc, None);
                     if meter.deadline_reached(now) {
-                        return Ok(ScalarStep::Budget);
+                        return Ok(false);
                     }
                     first_step = true;
                     fuel = compute_fuel(meter, true);
@@ -206,7 +220,7 @@ impl Vm {
                     flush_fuel!();
                     if !meter.take(1, 1, self.heap.object_allocation_bytes(1)) {
                         sync_frame_pc!(Some(word.instruction(pc)), next_pc, None);
-                        return Ok(ScalarStep::Budget);
+                        return Ok(false);
                     }
                     meter.clock_steps = 0;
                     first_step = false;
@@ -273,7 +287,7 @@ impl Vm {
                         let instruction = word.instruction(pc);
                         meter.admits(1, self.local_work(op_u8, func_idx, instruction.operands), 0);
                         sync_frame_pc!(Some(instruction), next_pc, None);
-                        return Ok(ScalarStep::Budget);
+                        return Ok(false);
                     }
                 }
                 OP_BIND_INIT | OP_BIND_WRITE | OP_CAPTURE_READ | OP_GLOBAL_READ | OP_CHECK_TYPE => {
@@ -284,7 +298,7 @@ impl Vm {
                         flush_fuel!();
                         meter.admits(1, work, 0);
                         sync_frame_pc!(Some(instruction), next_pc, None);
-                        return Ok(ScalarStep::Budget);
+                        return Ok(false);
                     }
                     meter.usage.work += work - 1;
                     fuel = fuel.saturating_sub(work);
@@ -300,13 +314,13 @@ impl Vm {
                             } else {
                                 Opcode::BindWrite
                             };
-                            self.bind_local(&frame, op, a, b).map_err(Exit::Fault)
+                            self.bind_local(frame, op, a, b).map_err(Exit::Fault)
                         }
                         _ => {
                             let value = if op_u8 == OP_CAPTURE_READ {
-                                self.capture_read(&frame, b)
+                                self.capture_read(frame, b)
                             } else {
-                                self.read_global(&frame, b)
+                                self.read_global(frame, b)
                             };
                             value
                                 .and_then(|v| self.write(frame.regs, Reg(a as u8), v))
@@ -331,8 +345,8 @@ impl Vm {
                         }
                         Err(Exit::Suspend) => {
                             flush_fuel!();
-                            self.publish_script_frame(self.active.frames.data.len() - 1, &frame);
-                            return Ok(ScalarStep::Done);
+                            self.publish_script_frame(self.active.frames.data.len() - 1, frame);
+                            return Ok(true);
                         }
                         Err(Exit::Budget) => unreachable!("already admitted"),
                     }
@@ -477,8 +491,8 @@ impl Vm {
                         {
                             // String concatenation owns a resumable builder.
                             flush_fuel!();
-                            sync_frame_pc!(Some(word.instruction(pc)), next_pc, None);
-                            return Ok(ScalarStep::Body(Opcode::Add));
+                            frame.decode(pc, next_pc, word.instruction(pc));
+                            return self.script_body_decoded_step(frame, meter, Opcode::Add);
                         } else {
                             binary(&self.heap, op_u8, left, right)
                         }
@@ -529,8 +543,8 @@ impl Vm {
                             dest: Reg(a as u8),
                             negated: op_u8 == OP_NE,
                         });
-                        self.publish_script_frame(self.active.frames.data.len() - 1, &frame);
-                        return Ok(ScalarStep::Done);
+                        self.publish_script_frame(self.active.frames.data.len() - 1, frame);
+                        return Ok(true);
                     }
                     let equal = scalar_eq(&self.heap, left, right);
                     write_val(
@@ -568,7 +582,7 @@ impl Vm {
             if has_deadline && !first_step && !meter.next_short_step() {
                 sync_frame_pc!(Some(word.instruction(pc)), next_pc, None);
                 if meter.deadline_reached(now) {
-                    return Ok(ScalarStep::Budget);
+                    return Ok(false);
                 }
             }
             first_step = false;
@@ -585,7 +599,7 @@ impl Vm {
                 frame.member_symbol =
                     matches!(op_u8, OP_GET_FIELD_IC | OP_SET_FIELD_IC).then_some(SymbolId(c));
                 let before = meter.usage.instructions;
-                let step = self.access(&mut frame, meter, op_u8, [a, b, c]);
+                let step = self.access(frame, meter, op_u8, [a, b, c]);
                 match step {
                     Ok(()) => {
                         pc = next_pc;
@@ -594,8 +608,8 @@ impl Vm {
                         continue;
                     }
                     Err(Exit::Suspend) => {
-                        self.publish_body_frame(top, &frame);
-                        return Ok(ScalarStep::Done);
+                        self.publish_body_frame(top, frame);
+                        return Ok(true);
                     }
                     Err(Exit::Fault(kind)) => {
                         // Reading an operand or resolving a name may fail before
@@ -608,36 +622,32 @@ impl Vm {
                     Err(Exit::Budget) => {}
                 }
                 sync_frame_pc!(Some(word.instruction(pc)), next_pc, frame.member_symbol);
-                return Ok(ScalarStep::Budget);
+                return Ok(false);
             }
             let instruction = word.instruction(pc);
             let a = instruction.operands[0];
             let op = instruction_spec(instruction.opcode).unwrap().opcode;
+            frame.decode(pc, next_pc, instruction);
             if op.is_call() || op_u8 == OP_RETURN {
-                frame.pc = Pc(pc);
-                frame.instruction_pc = Pc(pc);
-                frame.instruction = Some(instruction);
-                frame.instruction_end = Pc(next_pc);
-                frame.member_symbol = None;
                 let capacity = self.active.stack.capacity();
                 let progressed = if op == Opcode::Return {
-                    self.return_step(&mut frame, Reg(a as u8), meter)?
+                    self.return_step(frame, Reg(a as u8), meter)?
                 } else {
-                    self.call_step(&mut frame, meter, op)?
+                    self.call_step(frame, meter, op)?
                 };
                 if !progressed {
-                    return Ok(ScalarStep::Budget);
+                    return Ok(false);
                 }
                 if capacity != self.active.stack.capacity() {
                     meter.clock_steps = 0;
                 }
                 let Some(Frame::Script(top)) = self.active.frames.data.last() else {
-                    return Ok(ScalarStep::Done);
+                    return Ok(true);
                 };
                 if top.pending.is_some() || self.active.blocked.is_some() {
-                    return Ok(ScalarStep::Done);
+                    return Ok(true);
                 }
-                frame = *top;
+                *frame = top.body();
                 if self.functions.paged() && frame.code.function.index() != func_idx {
                     self.functions
                         .select(frame.code.function, &self.active, &self.tasks.data)?;
@@ -649,20 +659,19 @@ impl Vm {
                 fuel = compute_fuel(meter, false);
                 continue;
             }
-            sync_frame_pc!(Some(instruction), next_pc, None);
-            return Ok(ScalarStep::Body(op));
+            return self.script_body_decoded_step(frame, meter, op);
         }
     }
 
     #[inline(never)]
-    fn finish_fault(&mut self, kind: FaultKind) -> Result<ScalarStep, VmError> {
+    fn finish_fault(&mut self, kind: FaultKind) -> Result<bool, VmError> {
         let Frame::Script(mut frame) = *self.active.frames.data.last().unwrap() else {
             unreachable!()
         };
         self.collection_fault(&mut frame, kind)?;
         let top = self.active.frames.data.len() - 1;
         self.publish_script_frame(top, &frame);
-        Ok(ScalarStep::Done)
+        Ok(true)
     }
 }
 
