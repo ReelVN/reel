@@ -369,11 +369,11 @@ impl Vm {
         key: Value,
         action: DictAction,
     ) -> Result<(), FaultKind> {
-        if !self.is_text(dict, ObjectKind::Dict) {
+        let info = self.heap.info(dict).map_err(|_| FaultKind::Type)?;
+        if info.kind != ObjectKind::Dict {
             return Err(FaultKind::Type);
         }
-        self.heap.dict_len(dict).map_err(heap_fault)?;
-        let version = self.dict_version(dict, action).map_err(vm_fault)?;
+        let version = Self::dict_stamp(info, action);
         self.start_dict_at_version(s, dict, key, action, version)
     }
 
@@ -465,11 +465,6 @@ impl Vm {
             _ => unreachable!(),
         }
     }
-    fn dict_version(&self, dict: Value, action: DictAction) -> Result<u64, VmError> {
-        let info = self.heap.info(dict)?;
-        Ok(Self::dict_stamp(info, action))
-    }
-
     fn dict_stamp(info: ObjectInfo, action: DictAction) -> u64 {
         // Point lookups commit against the current slot after comparing stable
         // keys. Value overwrites cannot invalidate that scan. Bulk operations
@@ -532,6 +527,14 @@ impl Vm {
             self.collection_fault(s, FaultKind::ConcurrentModification)?;
             return Ok(true);
         }
+        // A key can only be probed once its complete tuple tree is valid.
+        if !self.active.equality_cursors.data.is_empty() {
+            if !meter.take(0, 1, 0) {
+                return Ok(false);
+            }
+            self.validate_key_step(s)?;
+            return Ok(true);
+        }
         let len = info.len;
         // Source keys are unique. Entries appended by this spread cannot
         // match a later source key, so only scan the original destination.
@@ -539,8 +542,7 @@ impl Vm {
             DictAction::Spread(spread) => spread.prefix_len,
             _ => len,
         };
-        let scan = self.active.equality_cursors.data.is_empty();
-        let hint = if scan && !work.matched && work.entry == 0 {
+        let hint = if !work.matched && work.entry == 0 {
             s.member_symbol.and_then(|symbol| {
                 let (entry, trusted) =
                     self.member_hints
@@ -553,7 +555,7 @@ impl Vm {
         } else {
             None
         };
-        if scan && !work.matched && hint.is_none() && work.entry == 0 && scan_len != 0 {
+        if !work.matched && hint.is_none() && work.entry == 0 && scan_len != 0 {
             // The heap compares keys during lookup, including short dictionaries.
             // Keep the resumable scan for compound keys and small work slices.
             let key = self.value(s.env, 2)?;
@@ -567,8 +569,7 @@ impl Vm {
                 s.dict_work = Some(work);
             }
         }
-        let store = scan
-            && (work.matched || work.entry == scan_len)
+        let store = (work.matched || work.entry == scan_len)
             && !matches!(
                 work.action,
                 DictAction::Get(_)
@@ -580,8 +581,7 @@ impl Vm {
                     | DictAction::EntryOrInsert { filled: false, .. }
                     | DictAction::Remove(_)
             );
-        let fallback = scan
-            && work.entry == len
+        let fallback = work.entry == len
             && !work.matched
             && matches!(work.action, DictAction::GetFieldIC { symbol, .. } if Builtin::lookup(ObjectKind::Dict, &self.program.package().symbols[symbol.index()]).is_some());
         let extra = if (work.matched
@@ -609,8 +609,7 @@ impl Vm {
         }
         let mut host_method = None;
         let mut host_lookup_work = 0;
-        if scan
-            && !work.matched
+        if !work.matched
             && work.entry == len
             && let DictAction::GetHost { object, .. } | DictAction::SetHost { object, .. } =
                 work.action
@@ -648,7 +647,7 @@ impl Vm {
                 cost.0 += binding_work;
             }
         }
-        let property = if scan && work.matched {
+        let property = if work.matched {
             match work.action {
                 DictAction::GetHost { object, .. } => Some(crate::PropertyId {
                     host: self.value(s.regs, object.operand())?,
@@ -682,8 +681,7 @@ impl Vm {
                 }
             }
         } else {
-            if scan
-                && (work.matched || work.entry == scan_len)
+            if (work.matched || work.entry == scan_len)
                 && (matches!(work.action, DictAction::HasOwn(_))
                     || !work.matched
                         && matches!(
@@ -729,9 +727,7 @@ impl Vm {
             self.collection_fault(s, FaultKind::Effect)?;
             return Ok(true);
         }
-        if !scan {
-            self.validate_key_step(s)?;
-        } else if store || work.matched || work.entry == scan_len {
+        if store || work.matched || work.entry == scan_len {
             self.dict_commit(s, host_method)?;
         } else {
             let key = self.value(s.env, 2)?;
