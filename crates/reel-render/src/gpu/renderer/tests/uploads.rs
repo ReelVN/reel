@@ -299,6 +299,24 @@ fn submitted_cached_images_release_and_restore_before_reupload() {
     lease.restore_owned_pixels(&version, pixels()).unwrap();
     assert_eq!(lease.handle(), handle);
     assert_eq!(pool.usage().bytes, before);
+    // Stage upload releases the raster before the remaining sources arrive.
+    // The real frame must then reuse the texture without another decode.
+    loop {
+        let upload =
+            renderer.prepare_images(frame.geometry().root_id(), std::slice::from_ref(&lease));
+        if upload.is_ok() {
+            assert_eq!(pool.usage().bytes, before - released);
+            break;
+        }
+        assert!(matches!(upload, Err(GpuError::Preparing)));
+        assert!(lease.pixels_resident());
+        renderer
+            .gpu
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        renderer.poll().unwrap();
+    }
     let prepared = prepare_full(&mut renderer, &frame, &lease);
     renderer.submit(prepared).unwrap();
     renderer

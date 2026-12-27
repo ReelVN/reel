@@ -1,7 +1,6 @@
 use super::GpuError;
 #[cfg(any(feature = "wgpu", test))]
 use reel_core::budget::{BudgetPool, Domain};
-#[cfg(any(feature = "wgpu", test))]
 use reel_ui::resources::ResourceHandle;
 #[cfg(any(feature = "wgpu", test))]
 use std::collections::HashMap;
@@ -32,7 +31,6 @@ impl<T> CachedImages<T> {
         self.entries.values().map(|(_, image)| image)
     }
 
-    #[cfg(test)]
     pub(crate) fn get(&self, handle: &ResourceHandle) -> Option<&T> {
         self.entries.get(handle).map(|(_, image)| image)
     }
@@ -174,27 +172,41 @@ impl Readbacks {
     }
 }
 
-/// A screenshot can prepare the accepted frame while the window advances.
-/// Both users share one physical upload per image. Only their interest in
-/// unfinished rows is independent; submitted copies belong to their fences.
+/// A loading stage, a window and a screenshot share one physical upload.
+/// They own unfinished rows independently. Submitted copies belong to their fences.
 #[derive(Clone, Copy)]
 pub(crate) enum FrameRequest<'a> {
+    Stage,
+    Transition(&'a reel_ui::frame::RenderFrame),
     Window(&'a reel_ui::frame::RenderFrame),
     Capture(&'a reel_ui::frame::RenderFrame),
 }
 
 impl<'a> FrameRequest<'a> {
-    pub(crate) fn new(frame: &'a reel_ui::frame::RenderFrame, capture: bool) -> Self {
+    pub(crate) fn new(
+        frame: &'a reel_ui::frame::RenderFrame,
+        capture: bool,
+        warming: bool,
+    ) -> Self {
         if capture {
             Self::Capture(frame)
+        } else if warming {
+            Self::Transition(frame)
         } else {
             Self::Window(frame)
         }
+    }
+
+    /// A cold transition first prepares only the old side. Adopt unfinished
+    /// uploads from the full candidate even if that pass cannot use them yet.
+    pub(crate) fn holds(self, handle: ResourceHandle) -> bool {
+        matches!(self, Self::Transition(frame) if frame.resources().lease(handle).is_some())
     }
 }
 
 #[derive(Default)]
 pub(crate) struct UploadOwners {
+    stage: bool,
     window: Option<reel_ui::bridge::CandidateKey>,
     capture: Option<reel_ui::bridge::CandidateKey>,
 }
@@ -207,6 +219,7 @@ impl UploadOwners {
     }
 
     pub(crate) fn clear_window(&mut self) -> bool {
+        self.stage = false;
         self.window = None;
         self.capture.is_some()
     }
@@ -214,20 +227,27 @@ impl UploadOwners {
     /// A new plan replaces this user's previous demand, even across frames.
     pub(crate) fn update(&mut self, request: FrameRequest<'_>, needed: bool) -> bool {
         match request {
-            FrameRequest::Window(frame) => self.window = needed.then(|| frame.key()),
+            FrameRequest::Stage => self.stage = needed,
+            FrameRequest::Window(frame) | FrameRequest::Transition(frame) => {
+                self.stage = false;
+                self.window = needed.then(|| frame.key());
+            }
             FrameRequest::Capture(frame) => self.capture = needed.then(|| frame.key()),
         }
-        self.window.is_some() || self.capture.is_some()
+        self.stage || self.window.is_some() || self.capture.is_some()
     }
 
     /// Cancellation can arrive after a replacement has claimed this upload.
     pub(crate) fn cancel(&mut self, request: FrameRequest<'_>) -> bool {
         let (owner, frame) = match request {
-            FrameRequest::Window(frame) => (&mut self.window, frame),
+            FrameRequest::Stage => return self.update(request, false),
+            FrameRequest::Window(frame) | FrameRequest::Transition(frame) => {
+                (&mut self.window, frame)
+            }
             FrameRequest::Capture(frame) => (&mut self.capture, frame),
         };
         owner.take_if(|key| *key == frame.key());
-        self.window.is_some() || self.capture.is_some()
+        self.stage || self.window.is_some() || self.capture.is_some()
     }
 }
 

@@ -83,6 +83,9 @@ impl Transitions {
             .as_ref()
             .is_none_or(|masks| masks.ready.is_some())
     }
+    pub fn mask_images(&mut self) -> Option<&mut crate::images::Images> {
+        self.masks.as_mut().map(|masks| &mut masks.images)
+    }
     pub fn resources(&self) -> &[ResourceLease] {
         self.masks
             .as_ref()

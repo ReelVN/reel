@@ -1,5 +1,5 @@
 //! CPU-only image and mask demand for the commands that a preparation replays.
-use super::{GpuError};
+use super::GpuError;
 use reel_core::budget::Domain;
 use reel_ui::{
     frame::{FrameDraw, FrameImageMask, FrameOp, RecordLocation, RenderFrame},
@@ -21,6 +21,30 @@ pub(crate) struct Mask<'a> {
 pub(crate) struct Plan<'a> {
     pub(crate) images: Vec<Required<'a>>,
     pub(crate) masks: Vec<Mask<'a>>,
+}
+
+/// Only the eventual frame has authoritative command locations. Skip sources
+/// that need a reload or a size diagnostic until that plan is known.
+pub(crate) fn stage(
+    root: reel_ui::core::WidgetId,
+    sources: &[ResourceLease],
+    max_dimension: u32,
+    prepared: impl Fn(ResourceHandle) -> bool,
+) -> impl Iterator<Item = Required<'_>> {
+    let at = RecordLocation {
+        fragment: 0,
+        command: 0,
+        mask_depth: 0,
+        owner: root,
+    };
+    let mut seen = HashSet::with_capacity(sources.len());
+    sources.iter().filter_map(move |source| {
+        let size = source.image_descriptor()?.layout.storage_size;
+        (size.iter().all(|&n| n > 0 && n <= max_dimension)
+            && seen.insert(source.handle())
+            && (source.pixel_discard_pending() || prepared(source.handle())))
+        .then_some(Required { source, at })
+    })
 }
 
 pub(crate) fn collect<'a>(

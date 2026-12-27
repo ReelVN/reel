@@ -228,7 +228,10 @@ impl Adapters {
         let len = usize::try_from(plan.output).map_err(|_| "image size overflow")?;
         let output = match OwnedBytes::with_capacity(len, &storage.output, Domain::Image) {
             Ok(output) => output,
-            Err(err) if err.code == RejectCode::Busy && !self.image_jobs.is_empty() => {
+            Err(err)
+                if err.code == RejectCode::Busy
+                    && (!self.image_jobs.is_empty() || storage.upload_pending) =>
+            {
                 return Ok(Phase::Image(image));
             }
             Err(error) => {

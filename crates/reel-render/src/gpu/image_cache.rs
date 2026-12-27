@@ -175,6 +175,20 @@ impl ImageCache {
         retired.prune_cold(reusable);
     }
 
+    pub(super) fn stage<'a>(
+        &self,
+        root: reel_ui::core::WidgetId,
+        sources: &'a [reel_ui::resources::ResourceLease],
+        max_dimension: u32,
+    ) -> Vec<image_plan::Required<'a>> {
+        let cache = self.images.lock().unwrap();
+        crate::common::image_plan::stage(root, sources, max_dimension, |handle| {
+            cache.get(&handle).is_some()
+        })
+        .map(image_plan::requirement)
+        .collect()
+    }
+
     pub(super) fn clear_window(&mut self) {
         self.uploads
             .get_mut()
@@ -212,7 +226,8 @@ impl ImageCache {
         partial.retain(|handle, image| {
             image.owners.update(
                 request,
-                required.iter().any(|item| item.source.handle() == *handle),
+                request.holds(*handle)
+                    || required.iter().any(|item| item.source.handle() == *handle),
             )
         });
         let mut images = HashMap::with_capacity(required.len());
@@ -232,7 +247,7 @@ impl ImageCache {
         if images.len() == required.len() {
             return Ok(images);
         }
-        if let Some(demand) = crate::common::image_plan::missing_pixels(
+        let mut missing = crate::common::image_plan::missing_pixels(
             required
                 .iter()
                 .filter(|item| {
@@ -240,7 +255,10 @@ impl ImageCache {
                         && !partial.contains_key(&item.source.handle())
                 })
                 .map(|item| item.source),
-        ) {
+        );
+        if let Some(demand) =
+            missing.take_if(|d| images.len() + d.resources().len() == required.len())
+        {
             return Err(GpuError::PixelsNeeded(demand));
         }
         let limit = gpu.limits.resource_bytes;
@@ -273,7 +291,8 @@ impl ImageCache {
         let mut converted = 0;
         for item in required {
             let handle = item.source.handle();
-            if images.contains_key(&handle) {
+            if images.contains_key(&handle) || missing.as_ref().is_some_and(|d| d.contains(handle))
+            {
                 continue;
             }
             let row = item.format.map(|_| item.minimum_staging);
@@ -409,6 +428,10 @@ impl ImageCache {
                         copy.next_row = None;
                     }
                     cache.insert(handle, ResidentImage::new(copy.image.clone()));
+                    if matches!(request, FrameRequest::Stage) || missing.is_some() {
+                        // The submitted staging buffer owns every row independently.
+                        Self::complete_upload(&mut cache, &handle, &copy.image);
+                    }
                 }
             }
             let signal = done.clone();
@@ -431,7 +454,9 @@ impl ImageCache {
                 );
             }
         }
-        deferred.map_or(Ok(images), Err)
+        deferred
+            .or_else(|| missing.map(GpuError::PixelsNeeded))
+            .map_or(Ok(images), Err)
     }
 
     pub(super) fn discard_uploaded_pixels(&self, submitted: &HashMap<ResourceHandle, Arc<Image>>) {

@@ -21,7 +21,7 @@ mod target_encoding;
 #[path = "targets.rs"]
 mod targets;
 use super::{Options, native, native_error};
-use crate::common::GpuError;
+use crate::common::{GpuError, resources::FrameRequest};
 use crate::*;
 use reel_core::budget::{Domain, BudgetPool, OwnedBytes};
 use resources::{Image, Images, UploadImage};
@@ -38,6 +38,7 @@ struct CacheRetry {
 enum FlightWork {
     Upload(Vec<UploadImage>),
     Replay {
+        frame: RenderFrame,
         prepared: Rc<replay::Prepared>,
         presentation: Option<SubmissionId>,
     },
@@ -45,7 +46,6 @@ enum FlightWork {
 
 struct Flight {
     fence: Rc<native::Fence>,
-    frame: RenderFrame,
     work: FlightWork,
 }
 /// The renderer owns its native context; the host supplies only portable lifecycle
@@ -68,6 +68,7 @@ pub struct Backend {
     flights: VecDeque<Flight>,
     readbacks: crate::common::resources::Readbacks,
     events: VecDeque<RenderEvent<GpuError>>,
+    wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     failed_work: Vec<replay::Work>,
     failed_prepared: Vec<Rc<replay::Prepared>>,
     failed_images: Vec<UploadImage>,
@@ -82,7 +83,7 @@ impl Backend {
         options: Options,
         wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     ) -> Result<Self, GpuError> {
-        let context = super::create_context(&options, wake).map_err(native_error)?;
+        let context = super::create_context(&options, wake.clone()).map_err(native_error)?;
         if options.limits.max_inflight == 0 || options.limits.image_upload_bytes_per_prepare == 0 {
             return Err(GpuError::InvalidSize);
         }
@@ -115,6 +116,7 @@ impl Backend {
             flights: VecDeque::new(),
             readbacks: Default::default(),
             events: VecDeque::new(),
+            wake,
             failed_work: Vec::new(),
             failed_prepared: Vec::new(),
             failed_images: Vec::new(),
@@ -210,6 +212,95 @@ impl Backend {
         self.drain_failed |= result.is_err();
         result
     }
+    fn check_preparation(&self) -> Result<(), GpuError> {
+        self.check_native()?;
+        if self.drain_failed {
+            return Err(GpuError::NativeDeviceLost(
+                "GPU failure could not be drained".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn upload_images(
+        &mut self,
+        request: FrameRequest<'_>,
+        required: &[crate::common::image_plan::Required<'_>],
+        images: &mut HashMap<ResourceHandle, Rc<Image>>,
+    ) -> Result<Vec<UploadImage>, GpuError> {
+        let mut touched = Vec::new();
+        let mut quota = self.limits.image_upload_bytes_per_prepare;
+        let upload = {
+            let _uploading = reel_core::profile::Scope::new(reel_core::profile::Phase::Upload);
+            self.images.prepare(
+                &self.context,
+                request,
+                required,
+                &mut quota,
+                images,
+                &mut touched,
+            )
+        };
+        let ready = match upload {
+            Ok(ready) => ready,
+            // Finish submitted copies before asking for the next reload batch.
+            Err(error @ GpuError::PixelsNeeded(_)) if touched.is_empty() => return Err(error),
+            Err(GpuError::PixelsNeeded(_)) => false,
+            Err(error) => {
+                self.images.release_idle();
+                if let Err(fault) = self.drain_error() {
+                    self.failed_images.extend(touched);
+                    return Err(fault);
+                }
+                return Err(error);
+            }
+        };
+        if !ready && touched.is_empty() {
+            // A slice of in-place conversion submitted no device work. Yield to
+            // input, but never wait for an unrelated display fence or timer.
+            if !self
+                .events
+                .iter()
+                .any(|event| matches!(event, RenderEvent::ResourcesAvailable))
+            {
+                self.events.push_back(RenderEvent::ResourcesAvailable);
+                if let Some(wake) = &self.wake {
+                    wake();
+                }
+            }
+            return Err(GpuError::Busy);
+        }
+        if !ready || (matches!(request, FrameRequest::Stage) && !touched.is_empty()) {
+            let fence = match self.context.fence() {
+                Ok(fence) => Rc::new(fence),
+                Err(error) => {
+                    if let Err(fault) = self.drain_error() {
+                        self.failed_images.extend(touched);
+                        return Err(fault);
+                    }
+                    return Err(error.into());
+                }
+            };
+            if let Err(error) = self.context.flush() {
+                if let Err(fault) = self.drain_error() {
+                    self.failed_images.extend(touched);
+                    return Err(fault);
+                }
+                return Err(error.into());
+            }
+            self.flights.push_back(Flight {
+                fence,
+                work: FlightWork::Upload(touched),
+            });
+            return if ready {
+                Ok(Vec::new())
+            } else {
+                Err(GpuError::Busy)
+            };
+        }
+        Ok(touched)
+    }
+
     fn prepare(
         &mut self,
         frame: &RenderFrame,
@@ -251,7 +342,7 @@ impl Backend {
         .map_err(|error| {
             self.readbacks.resolve_pressure(
                 error,
-                crate::common::resources::FrameRequest::new(frame, capture),
+                FrameRequest::new(frame, capture, false),
                 !self.flights.is_empty(),
             )
         })
@@ -264,13 +355,8 @@ impl Backend {
         capture: bool,
         retry: Option<CacheRetry>,
     ) -> Result<replay::Prepared, GpuError> {
-        self.check_native()?;
+        self.check_preparation()?;
         self.feedback.prune();
-        if self.drain_failed {
-            return Err(GpuError::NativeDeviceLost(
-                "GPU failure could not be drained".into(),
-            ));
-        }
         let limits = self.limits;
         if !capture && self.retained.pending(&frame.key()) {
             return Err(GpuError::Preparing);
@@ -354,59 +440,12 @@ impl Backend {
             }
         }
         let mut images = HashMap::new();
-        let mut touched = Vec::new();
-        let mut quota = limits.image_upload_bytes_per_prepare;
-        let upload = {
-            let _uploading = reel_core::profile::Scope::new(reel_core::profile::Phase::Upload);
-            self.images.prepare(
-                &self.context,
-                crate::common::resources::FrameRequest::new(frame, capture),
-                &plan.images,
-                &mut quota,
-                &mut images,
-                &mut touched,
-            )
-        };
+        let touched = self.upload_images(
+            FrameRequest::new(frame, capture, selection.warm.is_some()),
+            &plan.images,
+            &mut images,
+        )?;
         drop(plan);
-        let ready = match upload {
-            Ok(ready) => ready,
-            Err(error) => {
-                if matches!(error, GpuError::PixelsNeeded(_)) && touched.is_empty() {
-                    return Err(error);
-                }
-                self.images.release_idle();
-                if let Err(fault) = self.drain_error() {
-                    self.failed_images.extend(touched);
-                    return Err(fault);
-                }
-                return Err(error);
-            }
-        };
-        if !ready {
-            let fence = match self.context.fence() {
-                Ok(fence) => Rc::new(fence),
-                Err(error) => {
-                    if let Err(fault) = self.drain_error() {
-                        self.failed_images.extend(touched);
-                        return Err(fault);
-                    }
-                    return Err(error.into());
-                }
-            };
-            if let Err(error) = self.context.flush() {
-                if let Err(fault) = self.drain_error() {
-                    self.failed_images.extend(touched);
-                    return Err(fault);
-                }
-                return Err(error.into());
-            }
-            self.flights.push_back(Flight {
-                fence,
-                frame: frame.clone(),
-                work: FlightWork::Upload(touched),
-            });
-            return Err(GpuError::Busy);
-        }
         // Captures retain their output until readback, independently of later frames.
         let mut capture_targets = TargetPool::default();
         self.check_native()?;
@@ -474,7 +513,6 @@ impl Backend {
                             // needed for pressure reclamation and another attempt.
                             self.flights.push_back(Flight {
                                 fence: Rc::new(fence),
-                                frame: frame.clone(),
                                 work: FlightWork::Upload(touched),
                             });
                         }
@@ -527,8 +565,8 @@ impl Backend {
         drop(fence_timing);
         self.flights.push_back(Flight {
             fence: fence.clone(),
-            frame: queued_frame,
             work: FlightWork::Replay {
+                frame: queued_frame,
                 prepared: prepared.clone(),
                 presentation: None,
             },
@@ -592,6 +630,35 @@ impl RenderBackend for Backend {
         self.suspended = false;
         Ok(())
     }
+    fn prepare_images(
+        &mut self,
+        root: WidgetId,
+        images: &[ResourceLease],
+    ) -> Result<(), Self::Error> {
+        if self.suspended || images.is_empty() {
+            self.images.cancel(FrameRequest::Stage);
+            return Ok(());
+        }
+        self.check_preparation()?;
+        if self.flights.len() >= self.limits.max_inflight {
+            return Err(GpuError::Busy);
+        }
+        self.images.prune();
+        let plan: Vec<_> = crate::common::image_plan::stage(
+            root,
+            images,
+            self.context.capabilities().max_texture_size,
+            |handle| self.images.prepared(handle),
+        )
+        .collect();
+        let growth = self.images.validate(&plan, self.limits.resource_bytes)?;
+        if growth > self.context.pool.available(Domain::Texture) {
+            self.images.release_idle();
+        }
+        self.upload_images(FrameRequest::Stage, &plan, &mut HashMap::new())?;
+        Ok(())
+    }
+
     fn render_present(
         &mut self,
         frame: &RenderFrame,
@@ -676,6 +743,7 @@ impl RenderBackend for Backend {
                     RenderEvent::ResourcesAvailable
                 }
                 FlightWork::Replay {
+                    frame,
                     prepared,
                     presentation,
                 } => {
@@ -689,7 +757,7 @@ impl RenderBackend for Backend {
                     match presentation {
                         Some(id) => RenderEvent::RenderFinished {
                             id: *id,
-                            frame: flight.frame.frame_id(),
+                            frame: frame.frame_id(),
                         },
                         None => RenderEvent::ResourcesAvailable,
                     }

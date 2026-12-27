@@ -25,6 +25,7 @@ pub(crate) struct Images {
     pub(crate) shader_format: EffectShaderFormat,
     /// Advances when newly prepared content can affect the current projection.
     pub(crate) content_revision: u64,
+    pub(crate) upload_dirty: bool,
     displayed: BTreeSet<String>,
     pending: Vec<Pending>,
     failure: Option<String>,
@@ -48,6 +49,7 @@ impl Images {
             },
             displayed: BTreeSet::new(),
             content_revision: 0,
+            upload_dirty: false,
             pending: Vec::new(),
             failure: None,
             closed: false,
@@ -172,7 +174,14 @@ impl Images {
         });
     }
 
+    pub(crate) fn upload_sources(&self) -> impl Iterator<Item = &ResourceLease> {
+        self.requested_paths()
+            .filter_map(|key| self.loaded.get(key))
+            .filter(|source| source.image_descriptor().is_some())
+    }
+
     fn reconcile_requests(&mut self) {
+        self.upload_dirty = true;
         self.settled = false;
         // Reuse completed CPU work before requesting IO. Uploaded textures keep
         // their source addressable through the ordinary asset lookup.
@@ -227,6 +236,7 @@ impl Images {
                 Ok(lease) => {
                     self.loaded.insert(source, lease);
                     if wanted {
+                        self.upload_dirty = true;
                         self.content_revision = self.content_revision.wrapping_add(1);
                     }
                 }

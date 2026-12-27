@@ -120,6 +120,17 @@ impl RenderBackend for WgpuBackend {
         self.info = Some(info);
         Ok(())
     }
+    fn prepare_images(
+        &mut self,
+        root: WidgetId,
+        images: &[ResourceLease],
+    ) -> Result<(), Self::Error> {
+        if self.surface.is_none() {
+            return Ok(());
+        }
+        self.renderer.prepare_images(root, images)
+    }
+
     fn render_present(
         &mut self,
         frame: &RenderFrame,

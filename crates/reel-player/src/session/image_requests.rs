@@ -27,6 +27,33 @@ impl ImagePreparation {
 }
 
 impl Game {
+    /// Prepare only when demand or decoded pixels changed, or a previous
+    /// upload needs another slice. Stage and transition masks share the pool.
+    pub(crate) fn decoded_stage_images(
+        &mut self,
+    ) -> Option<Vec<reel_ui::resources::ResourceLease>> {
+        if !self.images_block_presentation() && self.transitions.ready() {
+            return None;
+        }
+        let mut masks = self.transitions.mask_images();
+        let stage_changed = std::mem::take(&mut self.images.upload_dirty);
+        let masks_changed = masks
+            .as_mut()
+            .is_some_and(|m| std::mem::take(&mut m.upload_dirty));
+        (stage_changed || masks_changed).then(|| {
+            self.images
+                .upload_sources()
+                .chain(masks.into_iter().flat_map(|m| m.upload_sources()))
+                .cloned()
+                .collect()
+        })
+    }
+
+    pub(crate) fn wait_for_upload(&mut self) {
+        self.images.upload_dirty = true;
+        self.images.assets.wait_for_upload();
+    }
+
     pub(super) fn sync_images(
         &mut self,
         bridge: &mut PresentationBridge,

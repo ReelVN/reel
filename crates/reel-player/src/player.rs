@@ -9,7 +9,9 @@ use reel_core::{
     clock::MonoTime,
     identity::{FrameId, SurfaceEpoch},
 };
-use reel_render::{RenderBackend, RenderEvent, SurfaceInfo, capture::CaptureBackend};
+use reel_render::{
+    BackendError, FailureKind, RenderBackend, RenderEvent, SurfaceInfo, capture::CaptureBackend,
+};
 use reel_ui::{
     bridge::PresentationBridge,
     core::pointer::PointerButtons,
@@ -429,8 +431,8 @@ where
     fn tick_for_frame(&mut self, host: &mut impl Host) -> Result<(), Error> {
         self.publish_pointer_info()?;
         self.maintain_window_requests(host)?;
-        self.maintain_captures()?;
-        self.maintain_pixel_recovery()?;
+        self.maintain_captures(host)?;
+        self.maintain_pixel_recovery(host)?;
         let production = self.frame_production();
         self.request_ui_frame(host);
         let Some(ui) = self.content.as_deref() else {
@@ -457,12 +459,13 @@ where
         if identity != game.session.reader().identity() || !jumping && game.session.jumping() {
             self.ui_animation.reset();
             self.pixel_recovery.cancel(&game.assets());
+            self.backend.prepare_images(self.root_id, &[])?;
             self.presentation.cancel_preparation(&mut self.backend);
         }
         if !self.closing && game.session.exit_requested() {
             return self.close();
         }
-        self.maintain_captures()?;
+        self.maintain_captures(host)?;
         let settings_changed = if self.closing {
             false
         } else {
@@ -487,6 +490,19 @@ where
                 }
                 return Ok(());
             }
+            // Decoding and upload share the same turn. Release completed rows
+            // before the asset service tries to admit the next raster.
+            if game.can_present()
+                && let Some(images) = game.decoded_stage_images()
+                && let Err(error) = self.backend.prepare_images(self.root_id, &images)
+            {
+                match error.kind() {
+                    FailureKind::Pressure if self.backend.has_pending() => game.wait_for_upload(),
+                    // The complete frame owns pressure retries, reloads and source diagnostics.
+                    FailureKind::Pressure | FailureKind::Refused => {}
+                    _ => return Err(error.into()),
+                }
+            }
             if settings_changed
                 || before != game.projection_stamp()
                 || (!frame_was_ready && game.frame_ready())
@@ -497,7 +513,7 @@ where
         Ok(())
     }
 
-    fn maintain_captures(&mut self) -> Result<(), Error> {
+    fn maintain_captures(&mut self, host: &impl Host) -> Result<(), Error> {
         if let Some(game) = self.content.as_mut()
             && !game.session.jumping()
             && self.captures.drive(
@@ -509,7 +525,7 @@ where
             game.wake_input();
         }
         if let Some((id, key, demand)) = self.captures.take_pixel_demand() {
-            self.request_pixels(Some(id), key, demand)?;
+            self.request_pixels(host, Some(id), key, demand)?;
         }
         Ok(())
     }
@@ -525,16 +541,26 @@ where
 
     fn request_pixels(
         &mut self,
+        host: &impl Host,
         capture_id: Option<reel_engine::aside::capture::CaptureId>,
         key: reel_ui::bridge::CandidateKey,
         demand: reel_render::PixelDemand,
     ) -> Result<(), Error> {
+        let game = self
+            .content
+            .as_ref()
+            .ok_or("pixel recovery requires an asset source")?;
+        let available = game
+            .assets()
+            .output_pool()
+            .available(reel_core::budget::Domain::Image);
+        let demand = pixel_recovery::reload_batch(demand, available);
         self.pixel_recovery
             .request(capture_id, key, self.backend.device_generation(), demand);
-        self.maintain_pixel_recovery()
+        self.maintain_pixel_recovery(host)
     }
 
-    fn maintain_pixel_recovery(&mut self) -> Result<(), Error> {
+    fn maintain_pixel_recovery(&mut self, host: &impl Host) -> Result<(), Error> {
         if !self.pixel_recovery.active() {
             return Ok(());
         }
@@ -558,6 +584,10 @@ where
                 }
                 if let Some(key) = failure.frame {
                     self.presentation.pixels_failed(&key, &mut self.backend);
+                    if ui.session.jumping() {
+                        self.reject_jump(host, error)?;
+                        return Ok(());
+                    }
                     eprintln!("image restore failed; keeping last accepted view: {error}");
                 }
                 return Ok(());
@@ -709,6 +739,7 @@ where
     /// Stop presentation and begin cancellation and resource retirement.
     pub fn close(&mut self) -> Result<(), Error> {
         self.closing = true;
+        self.backend.prepare_images(self.root_id, &[])?;
         self.presentation.cancel_preparation(&mut self.backend);
         self.captures.cancel(&mut self.backend);
         self.presentation.suspend();
@@ -750,6 +781,7 @@ where
             return Ok(false);
         };
         story.fail_jump(host.monotonic_now().0, message)?;
+        self.backend.prepare_images(self.root_id, &[])?;
         self.presentation.cancel_preparation(&mut self.backend);
         self.invalidate();
         Ok(true)
@@ -792,7 +824,7 @@ where
             Err(error) => return Err(error),
         };
         if let Some((key, demand)) = result.pixels {
-            self.request_pixels(None, key, demand)?;
+            self.request_pixels(host, None, key, demand)?;
             // Render can ask for a restore after the last tick has finished.
             if let Some(ui) = self.content.as_deref() {
                 ui.assets().submit_pending();

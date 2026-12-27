@@ -146,21 +146,26 @@ impl Images {
         let mut additional = 0u64;
         let mut claimed = [false; 64];
         for item in required {
-            let bytes = cost(item)?;
-            resident = resident.checked_add(bytes).ok_or(GpuError::InvalidSize)?;
-            if !self.entries.contains_key(&item.source.handle()) {
-                if !self.pending.contains_key(&item.source.handle()) {
-                    let reusable =
-                        self.retired.iter().enumerate().find(|(index, image)| {
-                            !claimed[*index] && recyclable(image, item, bytes)
-                        });
-                    if let Some((index, _)) = reusable {
-                        claimed[index] = true;
-                    } else {
-                        additional = additional.checked_add(bytes).ok_or(GpuError::InvalidSize)?;
-                    }
+            let handle = item.source.handle();
+            let bytes = if let Some(image) = self.cached(&handle) {
+                image.storage.bytes
+            } else if let Some(pending) = self.pending.get(&handle) {
+                pending.image.storage.bytes
+            } else {
+                let bytes = cost(item)?;
+                let reusable = self
+                    .retired
+                    .iter()
+                    .enumerate()
+                    .find(|(index, image)| !claimed[*index] && recyclable(image, item, bytes));
+                if let Some((index, _)) = reusable {
+                    claimed[index] = true;
+                } else {
+                    additional = additional.checked_add(bytes).ok_or(GpuError::InvalidSize)?;
                 }
-            }
+                bytes
+            };
+            resident = resident.checked_add(bytes).ok_or(GpuError::InvalidSize)?;
         }
         crate::common::image_plan::check_residency(resident, limit)?;
         Ok(additional)
@@ -378,6 +383,9 @@ impl Images {
             row: 0,
         })
     }
+    pub(super) fn prepared(&self, handle: ResourceHandle) -> bool {
+        self.entries.contains_key(&handle) || self.pending.contains_key(&handle)
+    }
     pub(super) fn clear_window(&mut self) {
         self.pending.retain(|_, image| image.owners.clear_window());
     }
@@ -401,7 +409,8 @@ impl Images {
         self.pending.retain(|handle, image| {
             image.owners.update(
                 request,
-                required.iter().any(|item| item.source.handle() == *handle),
+                request.holds(*handle)
+                    || required.iter().any(|item| item.source.handle() == *handle),
             )
         });
         // Pin all demanded cached textures before an allocation evicts idle entries.
@@ -414,7 +423,7 @@ impl Images {
                 output.insert(source.handle(), image.clone());
             }
         }
-        if let Some(demand) = crate::common::image_plan::missing_pixels(
+        let missing = crate::common::image_plan::missing_pixels(
             required
                 .iter()
                 .filter(|item| {
@@ -422,12 +431,14 @@ impl Images {
                         && !self.pending.contains_key(&item.source.handle())
                 })
                 .map(|item| item.source),
-        ) {
-            return Err(GpuError::PixelsNeeded(demand));
-        }
+        );
         for item in required {
             let source = item.source;
-            if output.contains_key(&source.handle()) {
+            if output.contains_key(&source.handle())
+                || missing
+                    .as_ref()
+                    .is_some_and(|d| d.contains(source.handle()))
+            {
                 continue;
             }
             if *quota == 0 {
@@ -435,6 +446,13 @@ impl Images {
                 continue;
             }
             if !self.pending.contains_key(&source.handle()) {
+                // Only a complete drawing may evict older textures. Keep
+                // advancing existing conversions even when a new one won't fit.
+                if matches!(request, FrameRequest::Stage)
+                    && cost(item)? > gpu.pool.available(Domain::Texture)
+                {
+                    continue;
+                }
                 let pending = self.allocate(request, gpu, item)?;
                 self.pending.insert(source.handle(), pending);
             }
@@ -474,6 +492,9 @@ impl Images {
             } else {
                 ready = false;
             }
+        }
+        if ready && let Some(demand) = missing {
+            return Err(GpuError::PixelsNeeded(demand));
         }
         Ok(ready)
     }

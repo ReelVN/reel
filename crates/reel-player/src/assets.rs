@@ -224,6 +224,7 @@ type Notify = Arc<Mutex<Arc<dyn Fn() + Send + Sync>>>;
 /// and streams can still return their reservations after the service closes.
 struct AssetStorage {
     prefixed_images: bool,
+    upload_pending: bool,
     options: AssetOptions,
     input: BudgetPool,
     stream_input: BudgetPool,
@@ -331,6 +332,7 @@ impl Assets {
         let decoder = decode::ImageDecoder::new(limits, wake.clone(), threads);
         let storage = AssetStorage {
             prefixed_images: true,
+            upload_pending: false,
             input: BudgetPool::new(options.ordinary_input_bytes()),
             stream_input: BudgetPool::new(options.stream_input_bytes()),
             output,
@@ -365,6 +367,12 @@ impl Assets {
         let mut service = self.0.borrow_mut();
         service.collect();
         service.submit();
+    }
+
+    /// A submitted upload can still free decoded pixels before the next
+    /// admission. Only the renderer can renew this wait on the next turn.
+    pub(crate) fn wait_for_upload(&self) {
+        self.0.borrow_mut().storage.upload_pending = true;
     }
 
     /// The outer host owns one maintenance turn. Consumers inspect completed
@@ -683,6 +691,9 @@ impl Service {
     }
 
     fn collect(&mut self) {
+        if std::mem::take(&mut self.storage.upload_pending) {
+            self.loads.retry();
+        }
         let Some(adapters) = &mut self.adapters else {
             return;
         };

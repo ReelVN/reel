@@ -287,6 +287,36 @@ impl Renderer {
         }
         Ok(resources_available)
     }
+    /// Queue decoded stage images without preparing a frame or changing input.
+    pub fn prepare_images(
+        &self,
+        root: reel_ui::core::WidgetId,
+        sources: &[reel_ui::resources::ResourceLease],
+    ) -> Result<(), GpuError> {
+        use crate::common::resources::FrameRequest;
+        if sources.is_empty() {
+            self.images.cancel(FrameRequest::Stage);
+            return Ok(());
+        }
+        self.gpu.check()?;
+        self.images.prune();
+        let mut plan = self.images.stage(
+            root,
+            sources,
+            self.gpu.device.limits().max_texture_dimension_2d,
+        );
+        let _upload = reel_core::profile::Scope::new(reel_core::profile::Phase::Upload);
+        self.images.prepare(
+            &self.gpu,
+            FrameRequest::Stage,
+            &mut plan,
+            &self.budgets,
+            &self.owner,
+            &self.glyphs,
+        )?;
+        Ok(())
+    }
+
     /// Prepare an immutable candidate. `Preparing` means internal GPU dependencies
     /// were submitted; poll completions and retry this same candidate. Cancellation
     /// releases cache ownership while submitted owners remain until their fence.
@@ -498,7 +528,7 @@ impl Renderer {
         let upload = reel_core::profile::Scope::new(reel_core::profile::Phase::Upload);
         let images = self.images.prepare(
             &self.gpu,
-            crate::common::resources::FrameRequest::new(frame, capture),
+            crate::common::resources::FrameRequest::new(frame, capture, selection.warm.is_some()),
             &mut plan.images,
             &self.budgets,
             &self.owner,

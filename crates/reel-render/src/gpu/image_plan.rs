@@ -25,38 +25,35 @@ pub(super) fn collect<'a>(
     selection: &crate::common::retained::Plan,
 ) -> Result<Plan<'a>, GpuError> {
     let plan = image_plan::collect(frames, max_dimension, capture, selection)?;
-    let images = plan
-        .images
-        .into_iter()
-        .map(|item| {
-            let mut format = None;
-            let (resident, staging, minimum_staging) =
-                if let Some(image) = item.source.image_descriptor() {
-                    format = Some(match image.encoding {
-                        ColorEncoding::Srgb => wgpu::TextureFormat::Rgba8UnormSrgb,
-                        ColorEncoding::Linear => wgpu::TextureFormat::Rgba8Unorm,
-                    });
-                    let [w, h] = image.layout.storage_size;
-                    let row = resources::row_bytes(w);
-                    (u64::from(w) * u64::from(h) * 4, row * u64::from(h), row)
-                } else if let ResourceView::Yuv420(image) = item.source.view() {
-                    let (resident, staging) = super::video::costs(image);
-                    (resident, staging, staging)
-                } else {
-                    unreachable!("common image demand validates resource kinds")
-                };
-            Required {
-                source: item.source,
-                at: item.at,
-                resident,
-                staging,
-                minimum_staging,
-                format,
-            }
-        })
-        .collect();
+    let images = plan.images.into_iter().map(requirement).collect();
     Ok(Plan {
         images,
         masks: plan.masks,
     })
+}
+
+pub(super) fn requirement(item: image_plan::Required<'_>) -> Required<'_> {
+    let mut format = None;
+    let (resident, staging, minimum_staging) = if let Some(image) = item.source.image_descriptor() {
+        format = Some(match image.encoding {
+            ColorEncoding::Srgb => wgpu::TextureFormat::Rgba8UnormSrgb,
+            ColorEncoding::Linear => wgpu::TextureFormat::Rgba8Unorm,
+        });
+        let [w, h] = image.layout.storage_size;
+        let row = resources::row_bytes(w);
+        (u64::from(w) * u64::from(h) * 4, row * u64::from(h), row)
+    } else if let ResourceView::Yuv420(image) = item.source.view() {
+        let (resident, staging) = super::video::costs(image);
+        (resident, staging, staging)
+    } else {
+        unreachable!("common image demand validates resource kinds")
+    };
+    Required {
+        source: item.source,
+        at: item.at,
+        resident,
+        staging,
+        minimum_staging,
+        format,
+    }
 }

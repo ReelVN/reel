@@ -16,11 +16,12 @@ pub mod gpu;
 pub mod gxm;
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
-/// Vita texture layout shared by the host packager and device adapter.
+/// Vita raster allocation shared by the decoder and native texture adapter.
 #[path = "gxm/pixels.rs"]
 pub mod vita_artwork;
 use reel_core::identity::{FrameId, SurfaceEpoch};
 use reel_ui::bridge::{PresentationNotice, PresentationOutcome};
+use reel_ui::core::WidgetId;
 use reel_ui::frame::RenderFrame;
 use reel_ui::resources::{ColorEncoding, ResourceHandle, ResourceLease};
 #[cfg(any(test, feature = "test-support"))]
@@ -187,6 +188,16 @@ pub trait RenderBackend {
     type Error: BackendError + 'static;
     fn capabilities(&self) -> RenderCaps;
     fn configure(&mut self, info: SurfaceInfo) -> Result<(), Self::Error>;
+    /// Spend one upload slice on the latest set of decoded stage images while
+    /// other required sources load. This never presents or accepts a frame.
+    /// An empty set cancels only this demand. The next window takes it over.
+    fn prepare_images(
+        &mut self,
+        _root: WidgetId,
+        _images: &[ResourceLease],
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
     /// Call before_present only after successful submission, immediately before present.
     fn render_present(
         &mut self,
@@ -221,6 +232,13 @@ impl<B: RenderBackend + ?Sized> RenderBackend for &mut B {
     }
     fn configure(&mut self, info: SurfaceInfo) -> Result<(), Self::Error> {
         (**self).configure(info)
+    }
+    fn prepare_images(
+        &mut self,
+        root: WidgetId,
+        images: &[ResourceLease],
+    ) -> Result<(), Self::Error> {
+        (**self).prepare_images(root, images)
     }
     fn render_present(
         &mut self,

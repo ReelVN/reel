@@ -84,6 +84,17 @@ pub(crate) struct Artwork {
     pub temporary: u64,
 }
 
+pub(crate) fn output_bytes(size: [u32; 2]) -> u64 {
+    #[cfg(all(feature = "vita", target_os = "vita"))]
+    {
+        reel_render::vita_artwork::artwork_capacity(size) as u64
+    }
+    #[cfg(not(all(feature = "vita", target_os = "vita")))]
+    {
+        u64::from(size[0]) * u64::from(size[1]) * 4
+    }
+}
+
 impl Artwork {
     pub fn open(bytes: OwnedBytes, packaged: bool) -> Result<Box<Self>, String> {
         let input = bytes.capacity() as u64;
@@ -116,10 +127,7 @@ impl Artwork {
         } else {
             ImageLayout::identity(size)
         };
-        #[cfg(all(feature = "vita", target_os = "vita"))]
-        let output = reel_render::vita_artwork::artwork_capacity(size) as u64;
-        #[cfg(not(all(feature = "vita", target_os = "vita")))]
-        let output = u64::from(width) * u64::from(height) * 4;
+        let output = output_bytes(size);
         let temporary = webp_workspace(size, input, direct);
         Ok(Box::new(Self {
             decoder,

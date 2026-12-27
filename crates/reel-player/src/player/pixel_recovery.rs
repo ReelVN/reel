@@ -3,6 +3,39 @@ use crate::assets::{Assets, LoadId};
 use reel_render::PixelDemand;
 use reel_ui::{bridge::CandidateKey, resources::ResourceLease};
 
+/// Restoring a cold device cache must not require every image to fit in
+/// the CPU pool together. The renderer consumes this batch before requesting
+/// the remaining handles. Always let the loader diagnose a single oversized image.
+pub(super) fn reload_batch(demand: PixelDemand, mut available: u64) -> PixelDemand {
+    if demand.resources().len() == 1 {
+        return demand;
+    }
+    let mut versions = std::collections::HashSet::new();
+    for lease in demand.resources() {
+        if versions.contains(lease.version()) {
+            continue;
+        }
+        let bytes = lease.image_descriptor().map_or(0, |image| {
+            crate::artwork::output_bytes(image.layout.storage_size)
+        });
+        if !versions.is_empty() && bytes > available {
+            // Recover every alias from the same read, including handles later in the plan.
+            return PixelDemand::new(
+                demand
+                    .resources()
+                    .iter()
+                    .filter(|r| versions.contains(r.version()))
+                    .cloned()
+                    .collect(),
+            )
+            .unwrap();
+        }
+        versions.insert(lease.version());
+        available = available.saturating_sub(bytes);
+    }
+    demand
+}
+
 struct Entry {
     source: ResourceLease,
     load: Option<LoadId>,
@@ -271,10 +304,8 @@ mod tests {
         assets.set_waker(Arc::new(move || {
             let _ = send.send(());
         }));
-        let load = || {
-            let id = assets
-                .request("assets/panels.png", AssetKind::Image)
-                .unwrap();
+        let load = |path| {
+            let id = assets.request(path, AssetKind::Image).unwrap();
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
                 assets.maintain();
@@ -285,13 +316,15 @@ mod tests {
                 let _ = wake.recv_timeout(Duration::from_millis(50));
             }
         };
-        let abandoned = load();
+        let abandoned = load("assets/panels.png");
         assert!(abandoned.discard_uploaded_pixels());
-        let source = load();
+        let source = load("assets/panels.png");
         let original = source.handle();
         let source_id = source.read_pixels().unwrap().blob().id();
         assert!(source.discard_uploaded_pixels());
-        let alias = load();
+        let other = load("assets/sun.jpg");
+        assert!(other.discard_uploaded_pixels());
+        let alias = load("assets/panels.png");
         let alias_id = alias.read_pixels().unwrap().blob().id();
         assert!(alias.discard_uploaded_pixels());
         assert_ne!(source.handle(), alias.handle());
@@ -325,7 +358,10 @@ mod tests {
             Some(capture_id),
             key.clone(),
             7,
-            demand(vec![source.clone(), alias.clone()]),
+            reload_batch(
+                demand(vec![source.clone(), other, alias.clone()]),
+                source.pixel_byte_len().unwrap() as u64,
+            ),
         );
         recovery.cancel_frame(&assets);
         assert_eq!(recovery.entries.len(), 2);
