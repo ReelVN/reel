@@ -81,7 +81,7 @@ impl Vm {
         let cache_len = program.constant_cache_len();
         let mut constant_cache = ChargedVec::new(&usage, cache_len)?;
         constant_cache.data.resize(cache_len, None);
-        let active = TaskState::allocate(&usage, limits)?;
+        let active = TaskState::allocate(&usage)?;
         let mut tasks = ChargedVec::new(&usage, 1)?;
         tasks.data.push(None);
         let scratch = ChargedVec::new(

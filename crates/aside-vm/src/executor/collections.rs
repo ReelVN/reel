@@ -761,6 +761,14 @@ impl Vm {
                                 self.collection_fault(s, FaultKind::Resource)?;
                                 return Ok(());
                             }
+                            if let Err(error) = self
+                                .active
+                                .equality_cursors
+                                .reserve_slot(self.limits.max_unwinds)
+                            {
+                                self.block_heap(error)?;
+                                return Ok(());
+                            }
                             let child = self.heap.get_field(key, index)?;
                             self.active.equality_cursors.data[depth as usize] += 1;
                             self.key_stack_push(child)?;

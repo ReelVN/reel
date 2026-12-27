@@ -209,6 +209,7 @@ impl Vm {
         if end > u64::from(self.limits.max_stack_values) {
             return Err(HeapError::WindowCapacity.into());
         }
+        self.active.frames.reserve_slot(self.limits.max_frames)?;
         if let Some(closure) = closure
             && self.init_symbol == Some(f.name)
         {

@@ -110,6 +110,14 @@ impl Vm {
                 }
                 let child = (a.field(offset)?, b.field(offset)?);
                 self.active.push_comparison(left, right, offset + 1);
+                if let Err(error) = self
+                    .active
+                    .equality_cursors
+                    .reserve_slot(self.limits.max_unwinds)
+                {
+                    self.active.pop_comparison();
+                    return Ok(Some(Err(heap_fault(error))));
+                }
                 self.active.push_comparison(child.0, child.1, 0);
             }
             _ => return Ok(Some(Ok(left.same_bits(right)))),
@@ -275,6 +283,11 @@ impl Vm {
                             );
                             return Ok(true);
                         }
+                        if let Err(error) = self.active.caught.reserve_slot(self.limits.max_unwinds)
+                        {
+                            self.block_heap(error)?;
+                            return Ok(true);
+                        }
                         let activation = self.serial()?;
                         self.active.caught.data.push(CaughtFault {
                             frame: s.id,
@@ -304,6 +317,10 @@ impl Vm {
                     } else {
                         Value::UNINIT
                     };
+                    if let Err(error) = self.active.unwinds.reserve_slot(self.limits.max_unwinds) {
+                        self.block_heap(error)?;
+                        return Ok(true);
+                    }
                     self.active.unwinds.data.push(Unwind {
                         frame: s.id,
                         origin,

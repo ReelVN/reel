@@ -434,6 +434,7 @@ impl Vm {
         if base as u64 + needed > u64::from(self.limits.max_stack_values) {
             return Err(HeapError::WindowCapacity.into());
         }
+        self.active.frames.reserve_slot(self.limits.max_frames)?;
         let id = FrameId(self.serial()?);
         let mut next = base as u32;
         let mut take = |len| {

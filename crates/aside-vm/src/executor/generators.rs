@@ -478,6 +478,7 @@ impl Vm {
         let parent = self.index(s.id)?;
         let stack_base = self.active.stack.len() as u32;
         let setup: Result<ScriptFrame, VmError> = (|| {
+            self.active.frames.reserve_slot(self.limits.max_frames)?;
             let regs = self.alloc_stack_slice(lengths[0])?;
             let env = self.alloc_stack_slice(lengths[1])?;
             let id = FrameId(self.serial()?);
@@ -601,6 +602,10 @@ impl Vm {
             }
             if self.active.caught.data.len() == self.limits.max_unwinds as usize {
                 self.collection_fault(s, FaultKind::Resource)?;
+                return Ok(true);
+            }
+            if let Err(error) = self.active.caught.reserve_slot(self.limits.max_unwinds) {
+                self.block_heap(error)?;
                 return Ok(true);
             }
             // Catch lookup uses region and activation, independent of record order.

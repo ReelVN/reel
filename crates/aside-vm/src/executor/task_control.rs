@@ -2,11 +2,13 @@
 use super::*;
 
 impl TaskState {
-    pub(super) fn allocate(usage: &HeapBudgetUsage, limits: VmLimits) -> Result<Self, VmError> {
-        let frames = ChargedVec::new(usage, limits.max_frames as usize)?;
-        let unwinds = ChargedVec::new(usage, limits.max_unwinds as usize)?;
-        let caught = ChargedVec::new(usage, limits.max_unwinds as usize)?;
-        let equality_cursors = ChargedVec::new(usage, limits.max_unwinds as usize)?;
+    pub(super) fn allocate(usage: &HeapBudgetUsage) -> Result<Self, VmError> {
+        // One entry frame and one scalar comparison fit before any nesting.
+        // The pool keeps the actual high-water capacity when a task retires.
+        let frames = ChargedVec::new(usage, 1)?;
+        let unwinds = ChargedVec::new(usage, 0)?;
+        let caught = ChargedVec::new(usage, 0)?;
+        let equality_cursors = ChargedVec::new(usage, 1)?;
         Ok(Self {
             stack: Vec::with_capacity(64),
             open: Vec::new(),
@@ -182,21 +184,9 @@ impl Vm {
         if slot >= self.limits.max_tasks as usize {
             return Err(VmError::Limit);
         }
-        let usage = self.heap.budget_usage();
-        let capacity = slot.saturating_mul(2).min(self.limits.max_tasks as usize);
-        // Either allocation can fail independently. Keep a successfully grown
-        // buffer charged for the next attempt and account for old/new overlap.
-        if slot == self.tasks.data.capacity() {
-            let mut next = ChargedVec::new(&usage, capacity)?;
-            next.data.append(&mut self.tasks.data);
-            self.tasks = next;
-        }
-        if slot == self.task_index.data.capacity() {
-            let mut next = ChargedVec::new(&usage, capacity)?;
-            next.data.append(&mut self.task_index.data);
-            self.task_index = next;
-        }
-        let task = TaskState::allocate(&usage, self.limits)?;
+        self.tasks.reserve_slot(self.limits.max_tasks)?;
+        self.task_index.reserve_slot(self.limits.max_tasks)?;
+        let task = TaskState::allocate(&self.heap.budget_usage())?;
         self.tasks.data.push(Some(task));
         Ok(slot)
     }
@@ -476,6 +466,19 @@ mod tests {
             SessionEpoch(17),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn shallow_tasks_share_a_tight_budget_with_deep_call_limits() {
+        let mut limits = VmLimits::default();
+        limits.heap.max_bytes = 4 << 20;
+        limits.max_frames = 4096;
+        limits.max_unwinds = 4096;
+        let mut vm = vm(limits);
+        for _ in 0..128 {
+            vm.start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
+                .unwrap();
+        }
     }
 
     #[test]

@@ -182,7 +182,7 @@ impl Drop for SharedHeapReservation {
 // Field order is intentional: data deallocates before its reservation is refunded.
 pub(crate) struct ChargedVec<T> {
     pub data: Vec<T>,
-    _charge: Reservation,
+    charge: Reservation,
 }
 impl<T> ChargedVec<T> {
     pub fn new(usage: &HeapBudgetUsage, capacity: usize) -> Result<Self, HeapError> {
@@ -199,10 +199,27 @@ impl<T> ChargedVec<T> {
         if data.capacity() != capacity {
             return Err(HeapError::AllocationFailure);
         }
-        Ok(Self {
-            data,
-            _charge: charge,
-        })
+        Ok(Self { data, charge })
+    }
+
+    // Callers check the logical limit before mutating a task. Account for
+    // both allocations during growth and keep the original on failure.
+    #[inline]
+    pub fn reserve_slot(&mut self, limit: u32) -> Result<(), HeapError> {
+        debug_assert!(self.data.len() < limit as usize);
+        if self.data.len() == self.data.capacity() {
+            self.grow(limit as usize)?;
+        }
+        Ok(())
+    }
+
+    #[cold]
+    fn grow(&mut self, limit: usize) -> Result<(), HeapError> {
+        let next = self.data.len().saturating_mul(2).clamp(1, limit);
+        let mut buffer = Self::new(&self.charge.usage, next)?;
+        buffer.data.append(&mut self.data);
+        *self = buffer;
+        Ok(())
     }
 }
 
