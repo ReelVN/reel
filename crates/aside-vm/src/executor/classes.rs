@@ -234,7 +234,7 @@ impl Vm {
             .symbol(self.program.package(), &self.heap, key)
             .map_err(heap_fault)?
             .ok_or(FaultKind::MissingKey)?;
-        let (target, _) = self.class_read_plan(object, name, None)?;
+        let (target, _) = self.class_read_plan(object, name)?;
         match target.storage() {
             FieldStorage::InstanceField {
                 instance, offset, ..
@@ -1057,7 +1057,7 @@ impl Vm {
                 let bound = self
                     .init_symbol
                     .map(|name| {
-                        let (target, _) = self.class_read_plan(instance, name, None)?;
+                        let (target, _) = self.class_read_plan(instance, name)?;
                         let cached = self.cached_method(&target);
                         self.class_value(target, s.effects, cached)
                     })

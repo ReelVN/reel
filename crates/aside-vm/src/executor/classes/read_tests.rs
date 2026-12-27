@@ -138,18 +138,17 @@ fn same_site_rechecks_static_keys_current_cells_and_failed_initialization() {
 }
 
 #[test]
-fn position_guards_reject_other_generations_and_layout_versions_without_owning_them() {
+fn member_cache_is_weak_and_tracks_generations_and_layout_changes() {
     let (mut vm, instance, class, members) = instance();
     assert_eq!(read(&mut vm, instance), Ok(42));
-    let bits = members.object_key().unwrap();
-    vm.class_member_hints.remember(
-        FunctionId(0),
-        Pc(0),
-        0,
-        Value::object(bits ^ (2 << 32)),
-        vm.heap.info(members).unwrap().content_version,
+    let key = class.object_key().unwrap();
+    let version = vm.heap.changes.class_layout_version;
+    assert!(vm.class_members.get(key, version, SymbolId(4)).is_some());
+    assert!(
+        vm.class_members
+            .get(key ^ (2 << 32), version, SymbolId(4))
+            .is_none()
     );
-    assert_eq!(read(&mut vm, instance), Ok(42));
     let two_field_instance = vm.heap.alloc_instance(class, 2, State::Ready).unwrap();
     vm.heap
         .store_instance_field_value(two_field_instance, 0, Value::int(42))
@@ -209,7 +208,7 @@ fn position_guards_reject_other_generations_and_layout_versions_without_owning_t
     }
     assert!(
         vm.heap.info(members).is_err(),
-        "the position hint must not retain its old member array"
+        "the cache must not retain the old member array"
     );
     assert_eq!(read(&mut vm, two_field_instance), Ok(88));
     assert_eq!(read(&mut vm, two_field_instance), Ok(88));

@@ -2,10 +2,10 @@
 //!
 //! Each task owns a single value stack, plus its open captures and pending results.
 //! Host entry and continuation-resume tickets are distinct, single-use identities.
+use crate::budget::{ChargedVec, Reservation};
 use crate::bytecode::*;
 use crate::fault::{CodeLease, FaultData};
 use crate::payload::{Bytes, Values};
-use crate::budget::{ChargedVec, Reservation};
 use crate::*;
 use std::cmp::Ordering;
 use std::rc::Rc;
@@ -487,8 +487,7 @@ pub struct Vm {
     constants: Vec<Value>,
     constant_cache: ChargedVec<Option<(ConstId, crate::slots::ObjRef)>>,
     member_hints: member_hints::MemberHints,
-    class_member_hints: member_hints::MemberHints<{ member_hints::CLASS_SLOTS }>,
-    class_ic: member_hints::ClassIc,
+    class_members: member_hints::ClassMembers,
     call_sites: call_plans::CallSites,
     method_bindings: method_bindings::MethodBindings,
     heap: Heap,

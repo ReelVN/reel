@@ -1,14 +1,7 @@
 //! Read-only class resolution shared by the driver and borrowed Body execution.
 use super::*;
 
-pub(in crate::executor) struct ClassReadContext<'a> {
-    pub(in crate::executor) heap: &'a Heap,
-    pub(in crate::executor) class_member_hints:
-        &'a member_hints::MemberHints<{ member_hints::CLASS_SLOTS }>,
-    pub(in crate::executor) class_ic: &'a member_hints::ClassIc,
-}
-
-impl ClassReadContext<'_> {
+impl Vm {
     pub(super) fn member_find_in(
         &self,
         members: ObjectRead<'_>,
@@ -51,7 +44,6 @@ impl ClassReadContext<'_> {
         object: Value,
         object_read: ObjectRead<'a>,
         name: SymbolId,
-        site: Option<(FunctionId, Pc)>,
     ) -> Result<ReadTarget<'a>, FaultKind> {
         let (receiver, receiver_read, class, is_static) = match object_read.kind() {
             ObjectKind::Instance => (
@@ -83,40 +75,13 @@ impl ClassReadContext<'_> {
         let members_read = self.heap.read_object(members).map_err(heap_fault)?;
         let info = members_read.info();
         let key = i64::from(name.0) * 2 + i64::from(is_static);
-        let cached = site.and_then(|(function, pc)| {
-            let (entry, true) =
-                self.class_member_hints
-                    .get(function, pc, members, info.content_version)?
-            else {
-                return None;
-            };
-            if entry >= info.len {
-                return None;
-            }
-            let member = members_read.field(entry).ok()?;
-            let read = self.heap.read_object(member).ok()?;
-            (read.field(MemberSlot::Key as u32).ok()?.as_int() == Some(key)).then_some(read)
-        });
-        let member_read = if let Some(member) = cached {
-            member
-        } else {
-            let (member, entry) = self
-                .member_find_in(members_read, info.len, key)
-                .map_err(heap_fault)?;
-            if member.same_bits(Value::NULL) {
-                return Err(FaultKind::MissingKey);
-            }
-            if let Some((function, pc)) = site {
-                self.class_member_hints.remember(
-                    function,
-                    pc,
-                    entry,
-                    members,
-                    info.content_version,
-                );
-            }
-            self.heap.read_object(member).map_err(heap_fault)?
-        };
+        let (member, _) = self
+            .member_find_in(members_read, info.len, key)
+            .map_err(heap_fault)?;
+        if member.same_bits(Value::NULL) {
+            return Err(FaultKind::MissingKey);
+        }
+        let member_read = self.heap.read_object(member).map_err(heap_fault)?;
         Ok(ReadTarget {
             receiver,
             receiver_read,
@@ -152,71 +117,50 @@ impl ClassReadContext<'_> {
         object: Value,
         read: ObjectRead<'_>,
         name: SymbolId,
-        site: Option<(FunctionId, Pc)>,
     ) -> Result<(ClassRead, Option<crate::PropertyId>), FaultKind> {
-        // Fast direct-IC path for Instance reads/writes: skips class, members, and member lookups.
-        if read.kind() == ObjectKind::Instance
-            && let Some((function, pc)) = site
+        use member_hints::Binding;
+        let version = self.heap.changes.class_layout_version;
+        let class = if read.kind() == ObjectKind::Instance {
+            Some(read.instance_class().map_err(heap_fault)?)
+        } else {
+            None
+        };
+        if let Some(key) = class.and_then(Value::object_key)
+            && let Some((binding, work)) = self.class_members.get(key, version, name)
         {
             if read.construction_state().map_err(heap_fault)? == State::Failed {
                 return Err(FaultKind::ConstructionFailed);
             }
-            let class = read.instance_class().map_err(heap_fault)?;
-            if let Some(class_raw) = class.object_key()
-                && let Some(hit) = self.class_ic.get(
-                    function,
-                    pc,
-                    class_raw,
-                    self.heap.changes.class_layout_version,
-                    name.0,
-                )
-            {
-                if hit.is_method {
-                    return Ok((
-                        ClassRead {
-                            storage: FieldStorage::Method([
-                                Value::object(hit.closure_raw),
-                                object,
-                                Value::object(hit.owner_raw),
-                            ]),
-                            work: u64::from(hit.work),
-                        },
-                        None,
-                    ));
+            let storage = match binding {
+                Binding::Field { offset, contract } => FieldStorage::InstanceField {
+                    instance: object,
+                    offset,
+                    contract: Some(contract),
+                },
+                Binding::Method { closure, owner } => {
+                    FieldStorage::Method([closure, object, owner])
                 }
-                let property = (self.heap.reactive_evaluating() && read.is_model()).then_some(
-                    crate::PropertyId {
-                        host: object,
-                        field: hit.offset,
-                    },
-                );
-                return Ok((
-                    ClassRead {
-                        storage: FieldStorage::InstanceField {
-                            instance: object,
-                            offset: hit.offset,
-                            contract: Some((hit.mutable, hit.builtin_ty, hit.type_id)),
-                        },
-                        work: u64::from(hit.work),
-                    },
-                    property,
-                ));
-            }
+            };
+            return self.finish_member_read(read, storage, work);
         }
-        let target = self.read_member_target(object, read, name, site)?;
-        let is_method = target
-            .member_read
+
+        let target = self.read_member_target(object, read, name)?;
+        let member = target.member_read;
+        let ready = class.filter(|&class| {
+            self.heap
+                .get_field(class, ClassSlot::State as u32)
+                .ok()
+                .and_then(Value::as_int)
+                == Some(State::Ready as i64)
+        });
+        let storage = if member
             .field(MemberSlot::Method as u32)
             .map_err(heap_fault)?
             .as_bool()
-            == Some(true);
-        if is_method {
-            let owner = target
-                .member_read
-                .field(MemberSlot::Owner as u32)
-                .map_err(heap_fault)?;
-            let index = target
-                .member_read
+            == Some(true)
+        {
+            let owner = member.field(MemberSlot::Owner as u32).map_err(heap_fault)?;
+            let index = member
                 .field(MemberSlot::Index as u32)
                 .map_err(heap_fault)?
                 .as_int()
@@ -231,100 +175,62 @@ impl ClassReadContext<'_> {
             } else {
                 target.receiver
             };
-            if read.kind() == ObjectKind::Instance
-                && let Some((function, pc)) = site
-                && let Ok(class) = read.instance_class()
-                && let Ok(class_read) = self.heap.read_object(class)
-                && class_read
-                    .field(ClassSlot::State as u32)
-                    .ok()
-                    .and_then(Value::as_int)
-                    == Some(State::Ready as i64)
-                && let Some(class_raw) = class.object_key()
-                && let Some(owner_raw) = owner.object_key()
-                && let Some(closure_raw) = closure.object_key()
-            {
-                self.class_ic.remember(member_hints::ClassIcSlot {
-                    function: function.0,
-                    pc: pc.0,
-                    class_raw,
-                    layout_version: self.heap.changes.class_layout_version,
-                    name: name.0,
-                    offset: index,
-                    is_method: true,
-                    mutable: false,
-                    builtin_ty: BuiltinType::Any,
-                    type_id: None,
-                    work: target.work as u32,
-
-                    closure_raw,
-                    owner_raw,
-                });
+            if let Some(key) = ready.and_then(Value::object_key) {
+                self.class_members.remember(
+                    key,
+                    version,
+                    name,
+                    Binding::Method { closure, owner },
+                    target.work,
+                );
             }
-            return Ok((
-                ClassRead {
-                    storage: FieldStorage::Method([closure, receiver, owner]),
-                    work: target.work,
-                },
-                None,
-            ));
-        }
-        let index = target
-            .member_read
-            .field(MemberSlot::Offset as u32)
-            .map_err(heap_fault)?
-            .as_int()
-            .unwrap() as u32;
-        let mut cached_contract = None;
-        if read.kind() == ObjectKind::Instance
-            && let Some((function, pc)) = site
-            && let Ok(class) = read.instance_class()
-            && let Ok(class_read) = self.heap.read_object(class)
-            && class_read
-                .field(ClassSlot::State as u32)
-                .ok()
-                .and_then(Value::as_int)
-                == Some(State::Ready as i64)
-            && let Some(class_raw) = class.object_key()
-            && let Ok(contract) = self.heap.class_field_contract(class, index)
-        {
-            cached_contract = Some((contract.mutable, contract.ty, contract.type_id));
-            self.class_ic.remember(member_hints::ClassIcSlot {
-                function: function.0,
-                pc: pc.0,
-                class_raw,
-                layout_version: self.heap.changes.class_layout_version,
-                name: name.0,
-                offset: index,
-                is_method: false,
-                mutable: contract.mutable,
-                builtin_ty: contract.ty,
-                type_id: contract.type_id,
-                work: target.work as u32,
+            FieldStorage::Method([closure, receiver, owner])
+        } else {
+            let index = member
+                .field(MemberSlot::Offset as u32)
+                .map_err(heap_fault)?
+                .as_int()
+                .unwrap() as u32;
+            let mut storage = self
+                .member_storage_from(target.receiver, target.receiver_read, member, index)
+                .map_err(heap_fault)?;
+            if let Some(class) = ready
+                && let Some(key) = class.object_key()
+                && let Ok(field) = self.heap.class_field_contract(class, index)
+                && let FieldStorage::InstanceField {
+                    ref mut contract, ..
+                } = storage
+            {
+                let ty = (field.mutable, field.ty, field.type_id);
+                *contract = Some(ty);
+                self.class_members.remember(
+                    key,
+                    version,
+                    name,
+                    Binding::Field {
+                        offset: index,
+                        contract: ty,
+                    },
+                    target.work,
+                );
+            }
+            storage
+        };
+        self.finish_member_read(target.receiver_read, storage, target.work)
+    }
 
-                closure_raw: 0,
-                owner_raw: 0,
-            });
-        }
-        let mut storage = self
-            .member_storage_from(
-                target.receiver,
-                target.receiver_read,
-                target.member_read,
-                index,
-            )
-            .map_err(heap_fault)?;
-        if let FieldStorage::InstanceField {
-            ref mut contract, ..
-        } = storage
-        {
-            *contract = cached_contract;
-        }
+    #[inline]
+    fn finish_member_read(
+        &self,
+        receiver: ObjectRead<'_>,
+        storage: FieldStorage,
+        work: u64,
+    ) -> Result<(ClassRead, Option<crate::PropertyId>), FaultKind> {
         let property = if self.heap.reactive_evaluating() {
             match storage {
                 FieldStorage::InstanceField {
                     instance, offset, ..
-                } if target.receiver_read.is_model() => Some(crate::PropertyId {
+                } if receiver.is_model() => Some(crate::PropertyId {
                     host: instance,
                     field: offset,
                 }),
@@ -341,12 +247,6 @@ impl ClassReadContext<'_> {
         } else {
             None
         };
-        Ok((
-            ClassRead {
-                storage,
-                work: target.work,
-            },
-            property,
-        ))
+        Ok((ClassRead { storage, work }, property))
     }
 }

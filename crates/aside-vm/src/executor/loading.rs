@@ -72,7 +72,8 @@ impl Vm {
             .filter(|f| matches!(f.kind, FunctionKind::Native(_)))
             .count();
         heap.vm_owned = true;
-        let control_bytes = std::mem::size_of::<Self>() - std::mem::size_of::<Heap>();
+        let control_bytes = std::mem::size_of::<Self>() - std::mem::size_of::<Heap>()
+            + member_hints::ClassMembers::BYTES;
         let control_charge = Reservation::new(&usage, control_bytes as u64)?;
         let mut native_values = ChargedVec::new(&usage, native_count)?;
         // The cache belongs to this heap, so each weak entry only needs its
@@ -219,8 +220,7 @@ impl Vm {
             constants,
             constant_cache,
             member_hints: member_hints::MemberHints::default(),
-            class_member_hints: member_hints::MemberHints::default(),
-            class_ic: member_hints::ClassIc::default(),
+            class_members: member_hints::ClassMembers::default(),
             call_sites: call_plans::CallSites::default(),
             method_bindings: method_bindings::MethodBindings::default(),
             heap,

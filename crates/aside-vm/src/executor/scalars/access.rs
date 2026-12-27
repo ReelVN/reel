@@ -133,10 +133,7 @@ impl Vm {
                 (name, work)
             };
             let before = meter.usage.instructions;
-            let site = named.then_some((frame.code.function, frame.pc));
-            let result = self
-                .class_read_context()
-                .class_read_from(object, read, name, site);
+            let result = self.class_read_from(object, read, name);
             let result = (|| {
                 let (target, property) = match result {
                     Ok(value) => value,

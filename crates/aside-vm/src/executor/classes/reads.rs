@@ -2,7 +2,6 @@
 use super::*;
 use crate::heap::ObjectRead;
 mod context;
-pub(in crate::executor) use context::ClassReadContext;
 
 #[derive(Clone, Copy)]
 pub(in crate::executor) enum FieldStorage {
@@ -38,30 +37,19 @@ struct ReadTarget<'a> {
 }
 
 impl Vm {
-    pub(in crate::executor) fn class_read_context(&self) -> ClassReadContext<'_> {
-        ClassReadContext {
-            heap: &self.heap,
-            class_member_hints: &self.class_member_hints,
-            class_ic: &self.class_ic,
-        }
-    }
-
     pub(super) fn member_find(&self, class: Value, key: i64) -> Result<(Value, u32), HeapError> {
         let members = self.class_slot(class, ClassSlot::Members)?;
         let read = self.heap.read_object(members)?;
-        self.class_read_context()
-            .member_find_in(read, read.len(), key)
+        self.member_find_in(read, read.len(), key)
     }
 
     pub(in crate::executor) fn class_read_plan(
         &self,
         object: Value,
         name: SymbolId,
-        site: Option<(FunctionId, Pc)>,
     ) -> Result<(ClassRead, Option<crate::PropertyId>), FaultKind> {
         let read = self.heap.read_object(object).map_err(heap_fault)?;
-        self.class_read_context()
-            .class_read_from(object, read, name, site)
+        self.class_read_from(object, read, name)
     }
 
     #[inline]

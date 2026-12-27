@@ -2,9 +2,8 @@
 //! value. A full object generation and structural version can reuse a proven
 //! key position or an absent member at the dictionary's length. Absence requires the
 //! same receiver and structure; other receivers validate existing key positions.
-//! Dictionaries and classes use separate fixed stores: class reads cannot evict dictionary
-//! positions whose hit/miss paths have different budgeted work. Classes guard
-//! the member array's content version and recheck symbol/static keys.
+//! Instance members use the full class identity, symbol and layout version.
+//! Neither table roots objects or changes the work charged for class access.
 use super::*;
 use std::cell::Cell;
 // Mix the object index with the site so alternating shapes can coexist.
@@ -16,83 +15,75 @@ pub(super) fn slot<const N: usize>(function: FunctionId, pc: Pc, identity: u64) 
 }
 
 const SLOTS: usize = 256;
-pub(super) const CLASS_SLOTS: usize = 64;
 const CLASS_IC_SLOTS: usize = 256;
 pub(super) const MAX_KEY_BYTES: usize = 64;
 
+// All reads of a given instance member share the same layout, including
+// calls from different functions. The receiver and field value are never cached.
 #[derive(Clone, Copy)]
-pub(in crate::executor) struct ClassIcSlot {
-    pub function: u32,
-    pub pc: u32,
-    pub class_raw: u64,
-    pub layout_version: u64,
-    pub name: u32,
-    pub offset: u32,
-    pub is_method: bool,
-    pub mutable: bool,
-    pub builtin_ty: BuiltinType,
-    pub type_id: Option<TypeId>,
-    pub work: u32,
-    pub closure_raw: u64,
-    pub owner_raw: u64,
+pub(super) enum Binding {
+    Field {
+        offset: u32,
+        contract: (bool, BuiltinType, Option<TypeId>),
+    },
+    Method {
+        closure: Value,
+        owner: Value,
+    },
 }
 
-impl Default for ClassIcSlot {
+#[derive(Clone, Copy)]
+struct Member {
+    class: u64,
+    version: u64,
+    name: SymbolId,
+    binding: Binding,
+    work: u32,
+}
+
+pub(super) struct ClassMembers {
+    entries: Box<[Cell<Option<Member>>]>,
+}
+impl Default for ClassMembers {
     fn default() -> Self {
         Self {
-            function: u32::MAX,
-            pc: 0,
-            class_raw: 0,
-            layout_version: 0,
-            name: 0,
-            offset: 0,
-            is_method: false,
-            mutable: false,
-            builtin_ty: BuiltinType::Any,
-            type_id: None,
-            work: 0,
-            closure_raw: 0,
-            owner_raw: 0,
+            entries: std::iter::repeat_with(|| Cell::new(None))
+                .take(CLASS_IC_SLOTS)
+                .collect(),
         }
     }
 }
-
-pub(in crate::executor) struct ClassIc {
-    entries: Box<[Cell<ClassIcSlot>; CLASS_IC_SLOTS]>,
-}
-
-impl Default for ClassIc {
-    fn default() -> Self {
-        Self {
-            entries: Box::new(std::array::from_fn(|_| Cell::new(ClassIcSlot::default()))),
-        }
-    }
-}
-
-impl ClassIc {
+impl ClassMembers {
+    pub(super) const BYTES: usize = CLASS_IC_SLOTS * size_of::<Cell<Option<Member>>>();
     #[inline]
-    pub(in crate::executor) fn get(
+    fn slot(&self, class: u64, name: SymbolId) -> &Cell<Option<Member>> {
+        let hash = (class as u32).wrapping_mul(0x9e37_79b9) ^ name.0.wrapping_mul(0x85eb_ca6b);
+        &self.entries[(hash as usize) & (CLASS_IC_SLOTS - 1)]
+    }
+
+    #[inline]
+    pub(super) fn get(&self, class: u64, version: u64, name: SymbolId) -> Option<(Binding, u64)> {
+        let entry = self.slot(class, name).get()?;
+        (entry.class == class && entry.version == version && entry.name == name)
+            .then_some((entry.binding, u64::from(entry.work)))
+    }
+
+    #[inline]
+    pub(super) fn remember(
         &self,
-        function: FunctionId,
-        pc: Pc,
-        class_raw: u64,
-        layout_version: u64,
-        name: u32,
-    ) -> Option<ClassIcSlot> {
-        let entry = self.entries[slot::<CLASS_IC_SLOTS>(function, pc, class_raw)].get();
-        (entry.function == function.0
-            && entry.pc == pc.0
-            && entry.class_raw == class_raw
-            && entry.layout_version == layout_version
-            && entry.name == name)
-            .then_some(entry)
-    }
-
-    #[inline]
-    pub(in crate::executor) fn remember(&self, slot: ClassIcSlot) {
-        let idx =
-            self::slot::<CLASS_IC_SLOTS>(FunctionId(slot.function), Pc(slot.pc), slot.class_raw);
-        self.entries[idx].set(slot);
+        class: u64,
+        version: u64,
+        name: SymbolId,
+        binding: Binding,
+        work: u64,
+    ) {
+        self.slot(class, name).set(Some(Member {
+            class,
+            version,
+            name,
+            binding,
+            work: work as u32,
+        }));
     }
 }
 
@@ -105,13 +96,12 @@ struct Hint {
     version: u64,
 }
 
-pub(super) struct MemberHints<const N: usize = SLOTS> {
-    entries: [Cell<Hint>; N],
+pub(super) struct MemberHints {
+    entries: [Cell<Hint>; SLOTS],
 }
 
-impl<const N: usize> Default for MemberHints<N> {
+impl Default for MemberHints {
     fn default() -> Self {
-        assert!(N.is_power_of_two());
         Self {
             entries: std::array::from_fn(|_| {
                 Cell::new(Hint {
@@ -126,7 +116,7 @@ impl<const N: usize> Default for MemberHints<N> {
     }
 }
 
-impl<const N: usize> MemberHints<N> {
+impl MemberHints {
     pub(super) fn get(
         &self,
         function: FunctionId,
@@ -135,7 +125,7 @@ impl<const N: usize> MemberHints<N> {
         version: u64,
     ) -> Option<(u32, bool)> {
         let identity = dict.object_key()?;
-        let hint = self.entries[slot::<N>(function, pc, identity)].get();
+        let hint = self.entries[slot::<SLOTS>(function, pc, identity)].get();
         let trusted = hint.dict == identity && hint.version == version;
         (hint.function == function.0 && hint.pc == pc.0).then_some((hint.entry, trusted))
     }
@@ -149,7 +139,7 @@ impl<const N: usize> MemberHints<N> {
         version: u64,
     ) {
         let identity = dict.object_key().unwrap();
-        self.entries[slot::<N>(function, pc, identity)].set(Hint {
+        self.entries[slot::<SLOTS>(function, pc, identity)].set(Hint {
             function: function.0,
             pc: pc.0,
             entry,
@@ -182,5 +172,5 @@ impl Vm {
 }
 
 // This fixed storage is included by Vm's existing control-size reservation.
+const _: () = assert!(SLOTS.is_power_of_two() && CLASS_IC_SLOTS.is_power_of_two());
 const _: () = assert!(std::mem::size_of::<[Cell<Hint>; SLOTS]>() == 8_192);
-const _: () = assert!(std::mem::size_of::<[Cell<Hint>; CLASS_SLOTS]>() == 2_048);
