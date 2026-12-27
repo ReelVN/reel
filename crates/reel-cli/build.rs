@@ -32,6 +32,7 @@ fn main() -> io::Result<()> {
     let font = ["crates/reel-cli/src/prepare_font.rs"];
     let webp = [
         "crates/reel-cli/src/resource_conversion/webp.rs",
+        "crates/reel-webp/src/encode.rs",
         "crates/reel-core/src/texture.rs",
     ];
     let mut watched = BTreeSet::new();
@@ -40,7 +41,7 @@ fn main() -> io::Result<()> {
     watched.insert(lock_path);
     let dependencies = locked_dependencies::LockedDependencies::parse(&lock)?;
     for (kind, sources, dependency_roots) in [
-        ("WEBP", webp.as_slice(), ["image"].as_slice()),
+        ("WEBP", webp.as_slice(), ["image", "libwebp-sys"].as_slice()),
         (
             "OPUS",
             opus.as_slice(),

@@ -148,10 +148,10 @@ fn converted_entries_preserve_bytes_and_exact_volume_limits() {
     }
     fs::write(
         root.path().join("resources.toml"),
-        "[[targets.vita]]\nmatch = '04.png'\nconvert = 'webp'\nscale = 0.5\n",
+        "[[targets.vita]]\nmatch = '04.png'\nconvert = 'webp'\nquality = 90\n",
     )
     .unwrap();
     let edited = pack("edited", "merged", 8, u64::MAX).unwrap();
     assert_eq!(edited.1, 7);
-    assert_eq!(edited.0, pack("scaled", "missing", 8, u64::MAX).unwrap().0);
+    assert_eq!(edited.0, pack("lossy", "missing", 8, u64::MAX).unwrap().0);
 }

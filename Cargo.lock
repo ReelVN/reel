@@ -1234,6 +1234,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "glob"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
+
+[[package]]
 name = "globset"
 version = "0.4.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1836,6 +1842,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3c8469b4a23b962c1396b9b451dda50ef5b283e8dd309d69033475fa9b334324"
 dependencies = [
  "libc",
+ "pkg-config",
+]
+
+[[package]]
+name = "libwebp-sys"
+version = "0.14.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e9f5fb44f18054c7f3ceaab5c75ee33077edc79a25de3420eb8d7efda7b3de0e"
+dependencies = [
+ "cc",
+ "glob",
  "pkg-config",
 ]
 
@@ -3223,6 +3240,7 @@ dependencies = [
  "reel-render",
  "reel-storage",
  "reel-ui",
+ "reel-webp",
  "serde",
  "serde_json",
  "skera",
@@ -3354,6 +3372,7 @@ dependencies = [
  "reel-render",
  "reel-storage",
  "reel-ui",
+ "reel-webp",
  "serde",
  "serde_json",
  "smallvec",
@@ -3470,6 +3489,13 @@ dependencies = [
  "web-sys",
  "web-time",
  "wgpu",
+]
+
+[[package]]
+name = "reel-webp"
+version = "0.5.1"
+dependencies = [
+ "libwebp-sys",
 ]
 
 [[package]]

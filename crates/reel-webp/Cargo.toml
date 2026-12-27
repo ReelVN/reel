@@ -1,0 +1,16 @@
+[package]
+name = "reel-webp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+publish = false
+
+[features]
+encode = []
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+libwebp-sys = { version = "=0.14.5", default-features = false, features = ["std"] }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Native players decode static WebP artwork directly into the reserved RGBA buffer with libwebp. Existing game packs work unchanged. WebP rules in `resources.toml` accept an optional integer `quality` from 0 to 100 for lossy color with lossless alpha. Omit it for lossless artwork and masks. Vita export and playback now estimate scratch space from stored dimensions. The `check_vita_webp` helper no longer needs a header sample.
+
 - Improve Vita frame pacing during video playback, scrolling scenes and image-mask transitions. Games keep their existing assets. The player now supplies packed RGBA rows on every platform, removing the Vita-only `reel_render::vita_artwork` allocation helpers.
 
 - Native players now store slots as readable `.save` files and keep settings and unlocks in `saves/system/`. The new layout requires a separate move for existing hash-named saves.

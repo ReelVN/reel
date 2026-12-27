@@ -1,10 +1,10 @@
 //! Offline artwork conversion. The player sees only the geometry prefix and WebP.
 use super::invalid;
-use image::{DynamicImage, ImageDecoder, ImageReader, RgbaImage, codecs::webp::WebPEncoder, imageops};
+use image::{DynamicImage, ImageDecoder, ImageReader, RgbaImage, imageops};
 use reel_core::texture::ImageLayout;
-use reel_player::assets::{WEBP_HEADER_BYTES, check_vita_webp};
+use reel_player::assets::check_vita_webp;
 use std::{
-    io::{self, BufWriter, Write},
+    io::{self, Write},
     path::Path,
 };
 
@@ -18,115 +18,104 @@ pub(crate) fn matches(path: &Path) -> bool {
         })
 }
 
-pub(super) fn prepare(
-    source: &Path,
-    output: &mut dyn Write,
-    memory_bytes: u64,
-    mut scale: f64,
-    max_size: Option<[u32; 2]>,
-    trim: bool,
-    vita: bool,
-) -> io::Result<u64> {
-    let mut reader = ImageReader::open(source)?.with_guessed_format()?;
-    let mut limits = image::Limits::default();
-    limits.max_alloc = Some(memory_bytes);
-    reader.limits(limits);
-    let decoder = reader.into_decoder().map_err(invalid)?;
-    let (width, height) = decoder.dimensions();
-    let logical_size = [width, height];
-    if let Some(bounds) = max_size {
-        for (max, axis) in bounds.into_iter().zip(logical_size) {
-            scale = scale.min(f64::from(max) / f64::from(axis));
-        }
-    }
-    let scaled_size = logical_size.map(|n| (f64::from(n) * scale).round().max(1.) as u32);
-    if scaled_size.iter().any(|&n| n > u32::from(u16::MAX)) {
-        return Err(invalid("scaled canvas exceeds 65535 pixels per axis"));
-    }
-    let [w, h] = scaled_size;
-    let src = u128::from(width) * u128::from(height);
-    let dst = u128::from(w) * u128::from(h);
-    // Decode, vertical float filter, crop and lossless encoding have distinct peaks.
-    let workspace = (src * 12)
-        .max(dst * 24)
-        .max(if logical_size != scaled_size {
-            // f32 RGBA input, vertical pass and horizontal output of the separable filter.
-            (src * 20).max((src + u128::from(width) * u128::from(h) + dst) * 16)
-        } else {
-            0
-        })
-        + (1 << 20);
-    if workspace > u128::from(memory_bytes) {
-        return Err(invalid(format!(
-            "WebP conversion needs {workspace} workspace bytes, limit is {memory_bytes}"
-        )));
-    }
-    let mut pixels = DynamicImage::from_decoder(decoder)
-        .map_err(invalid)?
-        .into_rgba8();
-    if logical_size != scaled_size {
-        pixels = resize(pixels, w, h);
-    }
-    let mut layout = ImageLayout {
-        logical_size,
-        scaled_size,
-        trim: [0; 2],
-        storage_size: scaled_size,
-    };
-    if trim {
-        let (x, y, w, h) = bounds(&pixels);
-        layout.trim = [x, y];
-        layout.storage_size = [w, h];
-        if layout.storage_size != scaled_size {
-            pixels = imageops::crop_imm(&pixels, x, y, w, h).to_image();
-        }
-    }
-    let mut out = BufWriter::new(output);
-    out.write_all(
-        &layout
-            .prefix()
-            .ok_or_else(|| invalid("invalid image size"))?,
-    )?;
-    let mut payload = Payload {
-        out: &mut out,
-        len: 0,
-        header: [0; WEBP_HEADER_BYTES],
-    };
-    WebPEncoder::new_lossless(&mut payload)
-        .encode(
-            pixels.as_raw(),
-            pixels.width(),
-            pixels.height(),
-            image::ExtendedColorType::Rgba8,
-        )
-        .map_err(invalid)?;
-    payload.flush()?;
-    if vita {
-        check_vita_webp(layout.storage_size, &payload.header, payload.len)
-            .map_err(|e| invalid(format!("{e}. Adjust scale or max_size in resources.toml")))?;
-    }
-    Ok(workspace as u64)
+#[derive(Clone, serde::Serialize)]
+pub(super) struct Options {
+    pub scale: f64,
+    pub max_size: Option<[u32; 2]>,
+    pub trim: bool,
+    pub quality: Option<u8>,
 }
 
-struct Payload<'a> {
-    out: &'a mut dyn Write,
-    len: u64,
-    header: [u8; WEBP_HEADER_BYTES],
-}
-
-impl Write for Payload<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let n = self.out.write(bytes)?;
-        if self.len < WEBP_HEADER_BYTES as u64 {
-            let dst = &mut self.header[self.len as usize..];
-            let count = n.min(dst.len());
-            dst[..count].copy_from_slice(&bytes[..count]);
-        }
-        self.len += n as u64;
-        Ok(n)
+impl Options {
+    pub fn workspace(&self, source: &Path) -> io::Result<u64> {
+        let size = ImageReader::open(source)?
+            .with_guessed_format()?
+            .into_dimensions()
+            .map_err(invalid)?;
+        Ok(self.plan(size.into())?.1)
     }
-    fn flush(&mut self) -> io::Result<()> {
-        self.out.flush()
+
+    fn plan(&self, logical_size: [u32; 2]) -> io::Result<([u32; 2], u64)> {
+        let [width, height] = logical_size;
+        let mut scale = self.scale;
+        if let Some(bounds) = self.max_size {
+            for (max, axis) in bounds.into_iter().zip(logical_size) {
+                scale = scale.min(f64::from(max) / f64::from(axis));
+            }
+        }
+        let scaled_size = logical_size.map(|n| (f64::from(n) * scale).round().max(1.) as u32);
+        if scaled_size.iter().any(|&n| n > u32::from(u16::MAX)) {
+            return Err(invalid("scaled canvas exceeds 65535 pixels per axis"));
+        }
+        let [w, h] = scaled_size;
+        let src = u128::from(width) * u128::from(height);
+        let dst = u128::from(w) * u128::from(h);
+        // Decode and the vertical float filter release their storage before encoding.
+        // Allow for libwebp ARGB, match tables, token buffers and compressed output.
+        let workspace = (src * 12)
+            .max(dst * 64 + (8 << 20))
+            .max(if logical_size != scaled_size {
+                // f32 RGBA input, vertical pass and horizontal output of the separable filter.
+                (src * 20).max((src + u128::from(width) * u128::from(h) + dst) * 16)
+            } else {
+                0
+            })
+            + (1 << 20);
+        Ok((scaled_size, u64::try_from(workspace).map_err(invalid)?))
+    }
+
+    pub fn prepare(
+        &self,
+        source: &Path,
+        output: &mut dyn Write,
+        memory_bytes: u64,
+        vita: bool,
+    ) -> io::Result<u64> {
+        let mut reader = ImageReader::open(source)?.with_guessed_format()?;
+        let mut limits = image::Limits::default();
+        limits.max_alloc = Some(memory_bytes);
+        reader.limits(limits);
+        let decoder = reader.into_decoder().map_err(invalid)?;
+        let (width, height) = decoder.dimensions();
+        let logical_size = [width, height];
+        let (scaled_size, workspace) = self.plan(logical_size)?;
+        let [w, h] = scaled_size;
+        if workspace > memory_bytes {
+            return Err(invalid(format!(
+                "WebP conversion needs {workspace} workspace bytes, limit is {memory_bytes}"
+            )));
+        }
+        let mut pixels = DynamicImage::from_decoder(decoder)
+            .map_err(invalid)?
+            .into_rgba8();
+        if logical_size != scaled_size {
+            pixels = resize(pixels, w, h);
+        }
+        let mut layout = ImageLayout {
+            logical_size,
+            scaled_size,
+            trim: [0; 2],
+            storage_size: scaled_size,
+        };
+        if self.trim {
+            let (x, y, w, h) = bounds(&pixels);
+            layout.trim = [x, y];
+            layout.storage_size = [w, h];
+            if layout.storage_size != scaled_size {
+                pixels = imageops::crop_imm(&pixels, x, y, w, h).to_image();
+            }
+        }
+        output.write_all(
+            &layout
+                .prefix()
+                .ok_or_else(|| invalid("invalid image size"))?,
+        )?;
+        let len = reel_webp::encode(pixels.as_raw(), layout.storage_size, self.quality, output)?;
+        if vita {
+            check_vita_webp(layout.storage_size, len)
+                .map_err(|e| invalid(format!("{e}. Adjust scale or max_size in resources.toml")))?;
+        }
+        Ok(workspace)
     }
 }
 

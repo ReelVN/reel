@@ -2,7 +2,7 @@
 mod data;
 mod decode;
 mod driver;
-pub use crate::artwork::{VITA_DECODE_BYTES, WEBP_HEADER_BYTES, check_vita_webp};
+pub use crate::artwork::{VITA_DECODE_BYTES, check_vita_webp};
 pub use data::AssetDataLoader;
 use driver::Adapters;
 mod io;

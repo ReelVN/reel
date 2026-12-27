@@ -54,6 +54,9 @@ arboard = { version = "=3.7.0", default-features = false, features = ["wayland-d
 [target.'cfg(not(any(target_os = "vita", target_arch = "wasm32")))'.dependencies]
 reel-media = { path = "../reel-media", default-features = false, features = ["opus"] }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+reel-webp = { path = "../reel-webp" }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 web-time.workspace = true
 

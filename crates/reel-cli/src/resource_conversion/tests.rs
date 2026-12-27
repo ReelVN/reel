@@ -150,6 +150,29 @@ max_size=[6,5]
     assert_eq!((room.logical_size, room.scaled_size), ([12, 6], [6, 3]));
     assert_eq!(px.get_pixel(0, 0).0, [0, 255, 0, 128]);
     assert_eq!(convert(root, &target, "only.txt").unwrap(), b"target only");
+    let rule = |q| {
+        fs::write(
+            root.join("resources.toml"),
+            format!("[[targets.vita]]\nmatch='images/portrait.png'\nconvert='webp'\nquality={q}\n"),
+        )
+        .unwrap()
+    };
+    rule(90);
+    let (other, lossy) = read("images/portrait.png");
+    assert_eq!(other, layout);
+    assert!(
+        lossy
+            .pixels()
+            .zip(portrait.pixels())
+            .all(|(a, b)| a[3] == b[3])
+    );
+    rule(101);
+    assert!(
+        convert(root, &target, "images/portrait.png")
+            .unwrap_err()
+            .to_string()
+            .contains("quality")
+    );
 }
 
 fn fixture() -> (tempfile::TempDir, ResourceTarget) {

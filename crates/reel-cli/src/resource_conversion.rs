@@ -51,6 +51,7 @@ enum RuleInput {
         scale: Option<f64>,
         max_size: Option<[u32; 2]>,
         trim: Option<bool>,
+        quality: Option<u8>,
     },
     Opus {
         #[serde(rename = "match")]
@@ -79,11 +80,7 @@ enum RuleInput {
 #[serde(tag = "convert", rename_all = "lowercase")]
 enum Recipe {
     Copy,
-    Webp {
-        scale: f64,
-        max_size: Option<[u32; 2]>,
-        trim: bool,
-    },
+    Webp(webp::Options),
     Opus {
         bitrate: Option<u32>,
         voice: bool,
@@ -137,6 +134,7 @@ impl RuleInput {
                 scale,
                 max_size,
                 trim,
+                quality,
                 ..
             } => {
                 let scale = scale.unwrap_or(1.0);
@@ -146,11 +144,15 @@ impl RuleInput {
                 {
                     return Err(invalid("WebP scale and max_size must be positive"));
                 }
-                Recipe::Webp {
+                if quality.is_some_and(|value| value > 100) {
+                    return Err(invalid("WebP quality must be an integer from 0 to 100"));
+                }
+                Recipe::Webp(webp::Options {
                     scale,
                     max_size,
                     trim: trim.unwrap_or(true),
-                }
+                    quality,
+                })
             }
             Self::Font { unicode, text, .. } => Recipe::Font {
                 characters: Arc::new(font_characters(root, unicode, text)?),
@@ -351,11 +353,14 @@ pub(crate) fn select(
             .find(|rule| rule.matcher.is_match(&name))
             .map(|rule| &rule.recipe);
         let recipe = match recipe {
-            Some(Recipe::Copy) | None if webp::matches(Path::new(&name)) => &Recipe::Webp {
-                scale: 1.,
-                max_size: None,
-                trim: true,
-            },
+            Some(Recipe::Copy) | None if webp::matches(Path::new(&name)) => {
+                &Recipe::Webp(webp::Options {
+                    scale: 1.,
+                    max_size: None,
+                    trim: true,
+                    quality: None,
+                })
+            }
             Some(Recipe::Opus { bitrate, .. }) => &Recipe::Opus {
                 bitrate: *bitrate,
                 voice: crate::prepare_audio::voice(&name),
@@ -389,7 +394,7 @@ impl Resource {
     pub fn extension(&self) -> Option<&'static str> {
         match self.recipe {
             Recipe::Copy => None,
-            Recipe::Webp { .. } => Some("webp"),
+            Recipe::Webp(_) => Some("webp"),
             Recipe::Opus { .. } => Some("ogg"),
             Recipe::Video { .. } => Some("mp4"),
             Recipe::Font { .. } => Some("ttf"),
@@ -398,7 +403,7 @@ impl Resource {
 
     pub fn kind(&self) -> &'static str {
         match self.recipe {
-            Recipe::Webp { .. } => "image",
+            Recipe::Webp(_) => "image",
             Recipe::Opus { .. } => "audio",
             Recipe::Video { .. } => "video",
             Recipe::Copy if has_mp4_extension(&self.source) => "video",
@@ -451,26 +456,7 @@ impl Resource {
     /// Raw copies and external video encoders run on the ordered writer.
     pub fn parallel_workspace(&self, name: &str) -> io::Result<Option<u64>> {
         let bytes = match &self.recipe {
-            Recipe::Webp {
-                scale, max_size, ..
-            } => image::ImageReader::open(&self.source)
-                .and_then(|reader| reader.with_guessed_format())
-                .and_then(|reader| reader.into_dimensions().map_err(invalid))
-                .map(|(w, h)| {
-                    // Reserve a whole number of RGBA working surfaces. Scaling
-                    // can hold three float buffers at the larger resolution.
-                    let bytes = if *scale == 1. && max_size.is_none() {
-                        32
-                    } else {
-                        48
-                    };
-                    let factor = scale.max(1.).ceil() as u64;
-                    (u64::from(w) * u64::from(h))
-                        .saturating_mul(factor)
-                        .saturating_mul(factor)
-                        .saturating_mul(bytes)
-                        .saturating_add(1 << 20)
-                }),
+            Recipe::Webp(options) => options.workspace(&self.source),
             Recipe::Font { characters } => self.source.metadata().map(|file| {
                 file.len()
                     .saturating_mul(16)
@@ -501,11 +487,7 @@ impl Resource {
         let source = &self.source;
         let vita = target.as_str() == "vita";
         match &self.recipe {
-            Recipe::Webp {
-                scale,
-                max_size,
-                trim,
-            } => webp::prepare(source, output, memory_bytes, *scale, *max_size, *trim, vita),
+            Recipe::Webp(options) => options.prepare(source, output, memory_bytes, vita),
             Recipe::Font { characters } => {
                 crate::prepare_font::prepare(source, output, characters, memory_bytes)
             }
@@ -559,7 +541,7 @@ fn converter_identity(recipe: &Recipe) -> &'static str {
     use crate::conversion_identity as identity;
     match recipe {
         Recipe::Copy => "copy",
-        Recipe::Webp { .. } => identity::for_kind("webp"),
+        Recipe::Webp(_) => identity::for_kind("webp"),
         Recipe::Opus { .. } => identity::for_kind("opus"),
         Recipe::Video { .. } => identity::for_kind("video"),
         Recipe::Font { .. } => identity::for_kind("font"),

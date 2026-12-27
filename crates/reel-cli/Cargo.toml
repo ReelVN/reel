@@ -45,6 +45,7 @@ reel-render = { path = "../reel-render" }
 reel-ui = { path = "../reel-ui" }
 reel-core = { path = "../reel-core" }
 image = { workspace = true, features = ["png", "jpeg", "webp"] }
+reel-webp = { path = "../reel-webp", features = ["encode"] }
 icns = { version = "=0.5.0", default-features = false, features = ["pngio"] }
 editpe = "=0.2.4"
 reel-player = { path = "../reel-player" }
