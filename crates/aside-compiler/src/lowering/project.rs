@@ -644,6 +644,15 @@ fn initializer(
         let initializer = p.modules[source.index()]
             .initializer
             .ok_or_else(|| b.error(ErrorKind::InvalidIr, "source module has no initializer"))?;
+        // Function-only modules are linked already. Their implicit return
+        // would otherwise page in a separate function body at startup.
+        if let [load, ret] = p.functions[initializer.index()].code.as_slice()
+            && *load == bc::Instruction::new(bc::Opcode::LoadConst, 0, load.operands[1], 0)
+            && p.constants[load.operands[1] as usize] == bc::Const::Null
+            && *ret == bc::Instruction::new(bc::Opcode::Return, 0, 0, 0)
+        {
+            continue;
+        }
         let descriptor = descriptors.len() as u32;
         b.push(
             &mut descriptors,

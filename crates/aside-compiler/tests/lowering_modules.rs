@@ -203,6 +203,9 @@ fn legal_function_cycles_link_before_scc_initializers() {
         })
         .collect::<Vec<_>>();
     assert_eq!(order, ["a", "b", "main"]);
+    // Only the seed in a needs an initializer call. The cycle is linked first.
+    let init = &compilation.program.package().functions[compilation.initializer.index()];
+    assert_eq!(init.descriptors.len(), 1);
     let mut vm = Vm::load(
         compilation.program,
         bc::RuntimeSupport::default(),
