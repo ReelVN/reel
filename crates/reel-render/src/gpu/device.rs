@@ -116,13 +116,17 @@ impl Gpu {
         } else {
             wgpu::MemoryHints::Performance
         };
+        let available = adapter.limits();
+        // Retain mobile binding limits while allowing native-size panoramas.
+        let required_limits = wgpu::Limits {
+            max_texture_dimension_2d: available.max_texture_dimension_2d,
+            ..wgpu::Limits::default().or_worse_values_from(&available)
+        };
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("reel device"),
                 required_features: wgpu::Features::empty(),
-                // Mobile Vulkan adapters may expose 16 KiB uniform bindings.
-                // Effects already check their size against the granted limits.
-                required_limits: wgpu::Limits::default().or_worse_values_from(&adapter.limits()),
+                required_limits,
                 memory_hints,
                 trace: wgpu::Trace::Off,
                 ..Default::default()
