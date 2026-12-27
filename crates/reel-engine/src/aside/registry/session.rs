@@ -866,8 +866,9 @@ pub(super) fn register_media(contracts: &mut Vec<Binding>) {
         /// and nonnegative. `looping` repeats playback; `paused` prepares a paused transport.
         /// The activity updates the supplied video node. Its owner defaults to the current
         /// scope owner; owner retirement cancels playback. Awaiting returns "Completed" or
-        /// "Stopped". An optional pre-rendered `cover` image is presented before
-        /// opening a replacement decoder on replay. A failed start keeps that image.
+        /// "Stopped". Replay skips decoding completed movies. Supply `cover`
+        /// to show a still before opening the target decoder, including when
+        /// replacing a movie on a single-decoder device. A failed start keeps the still.
         Kind::VideoPlay,
         Pure,
         NativeContract {

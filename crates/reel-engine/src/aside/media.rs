@@ -240,7 +240,7 @@ impl Media {
                 let id = backend
                     .play_video(request, paused || seeking)
                     .map_err(AdapterError::Asset)?;
-                if seeking && cover {
+                if seeking {
                     backend.hold_video(id, true);
                 }
                 Ok((
@@ -855,8 +855,6 @@ impl Session {
         if cover {
             self.stage
                 .set_video_frame(target, stage::read_source(self.vm.heap(), args[8])?)?;
-        } else if cfg!(target_os = "vita") && self.jumping() {
-            return Err(AdapterError::Input("video replay needs a cover on Vita"));
         }
         self.start_media(
             devices,

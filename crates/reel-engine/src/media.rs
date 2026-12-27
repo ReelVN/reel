@@ -91,8 +91,8 @@ pub trait MediaBackend {
     fn play_video(&mut self, _request: VideoRequest, _paused: bool) -> Result<MediaId, String> {
         Err("video playback is not installed".into())
     }
-    /// Keep a covered movie dormant until the player accepts its cover frame.
-    /// Backends without exclusive decoders may prepare it while paused.
+    /// Defer decoding during replay. Release an uncovered movie for target
+    /// preparation or a covered movie after the player accepts its cover.
     fn hold_video(&mut self, _id: MediaId, _held: bool) {}
     /// Whether the audio transport accepted its first sealed start command.
     /// Preparation while paused is not startup; this is not a device/PCM clock.

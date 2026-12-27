@@ -180,6 +180,8 @@ impl Media {
                 Transport::Video {
                     target, has_frame, ..
                 } if !*has_frame => {
+                    // Only a movie still visible at the target needs a decoder.
+                    backend.hold_video(live.id, false);
                     if let Some(frame) = backend.take_video_frame(live.id) {
                         stage.set_video_frame(
                             *target,

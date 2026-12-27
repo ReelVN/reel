@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Loading a long chapter now reclaims temporary script objects during replay. Loads can pass movies that already ended without opening the decoder or requiring cover art.
+
 - ASB 6 removes the Vita script memory override. Remove `[vita].script_memory_mib` from project settings and rebuild the game with a matching player. Resource volumes and story save formats are unchanged.
 
 - Native players decode static WebP artwork directly into the reserved RGBA buffer with libwebp. Existing game packs work unchanged. WebP rules in `resources.toml` accept an optional integer `quality` from 0 to 100 for lossy color with lossless alpha. Omit it for lossless artwork and masks. Vita export and playback now estimate scratch space from stored dimensions. The `check_vita_webp` helper no longer needs a header sample.

@@ -183,8 +183,6 @@ impl Vm {
         } else if work.index == work.len {
             let result = if removing_dict {
                 let removed = self.heap.dict_entry(receiver, work.offset)?.1;
-                // Single removals use normal allocation pressure; bulk clear
-                // explicitly requests reclamation in the branch below.
                 self.heap
                     .commit_dict_remove(receiver, buffer, work.offset)
                     .map(|()| removed)
@@ -197,12 +195,7 @@ impl Vm {
                 };
                 self.heap
                     .commit_collection(receiver, buffer)
-                    .map(|()| {
-                        if matches!(work.call.method, Builtin::Clear) && work.original_len != 0 {
-                            self.heap.request_collection();
-                        }
-                        result
-                    })
+                    .map(|()| result)
                     .map_err(heap_fault)
             } else {
                 if self.heap.info(receiver)?.kind == ObjectKind::Tuple {

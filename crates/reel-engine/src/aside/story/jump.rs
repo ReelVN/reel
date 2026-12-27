@@ -62,6 +62,7 @@ impl Foreground {
         self.activities.revoke(heap)?;
         self.stage.retire_nodes(heap)?;
         heap.release_owner_step(self.owner, &mut 0, u32::MAX);
+        heap.request_collection();
         if self.owner.0 != host.owner.owner_id().0 {
             host.reading.revoke_owner(OwnerHandle {
                 identity: host.owner.identity,
@@ -212,9 +213,20 @@ impl Session {
         budget: SliceBudget,
         now: &mut impl FnMut() -> u64,
     ) -> Result<bool> {
-        for _ in 0..4096 {
-            if self.jump_ready() {
+        for turn in 0..4096 {
+            if self.jump_ready()
+                || (turn != 0 && budget.deadline_ns.is_some_and(|end| now() >= end))
+            {
                 break;
+            }
+            // Replay parks the live scheduler. Charge collector slices to the
+            // same turn and deadline as the draft, including capacity retries.
+            if self.vm.heap().collection_due() {
+                self.begin_collection()?;
+            }
+            if self.vm.heap().phase() != aside_vm::GcPhase::Idle {
+                self.gc_step(self.vm.heap().gc_budget())?;
+                continue;
             }
             let at_target = !self.completion_pending()
                 && self
@@ -249,27 +261,37 @@ impl Session {
                 {
                     break;
                 }
+                SessionStep::Vm(RunOutcome::ResourceBlocked(blocked)) => {
+                    if self.begin_collection_for_block(blocked)? == CollectionRetry::Exhausted {
+                        let site = self.replay_location(Some(blocked.task))?;
+                        return Err(AdapterError::Replay(format!(
+                            "{site}: story resource {:?}: used {}, requires {} after garbage collection",
+                            blocked.resource, blocked.current, blocked.required
+                        )));
+                    }
+                }
                 SessionStep::Vm(RunOutcome::Waiting(_)) if self.jump_needs_storage() => break,
                 // A single task yielded. A spawned producer or a pending
                 // completion can still satisfy this wait in the draft.
                 SessionStep::Vm(RunOutcome::Waiting(_))
                     if at_target || self.completion_pending() || self.has_runnable_tasks() => (),
                 SessionStep::Vm(RunOutcome::Waiting(_)) => {
-                    let site = self.task()
-                        .and_then(|task| self.vm.task_location(task).ok().flatten())
-                        .map(|location| self.location_text(location))
-                        .unwrap_or_else(|| self.story.jump.as_ref().unwrap().save.chapter_id.clone());
+                    let site = self.replay_location(self.task())?;
                     return Err(AdapterError::Replay(format!(
                         "{site}: replay blocked before story event {}", self.story.event_index() + 1
                     )));
                 }
                 _ => return Err(MISMATCH),
             }
-            if budget.deadline_ns.is_some_and(|end| now() >= end) {
-                break;
-            }
         }
         Ok(self.jump_ready())
+    }
+
+    fn replay_location(&self, task: Option<TaskId>) -> Result<String> {
+        Ok(match task.map(|id| self.vm.task_location(id)).transpose()?.flatten() {
+            Some(location) => self.location_text(location),
+            None => self.story.jump.as_ref().unwrap().save.chapter_id.clone(),
+        })
     }
 
     fn replay_input(&mut self, devices: &mut MediaOutput) -> Result<()> {

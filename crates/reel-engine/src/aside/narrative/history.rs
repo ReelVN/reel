@@ -42,7 +42,10 @@ fn retain_tail(
             heap.array_push(prepared, value)?;
         }
         heap.commit_collection(array, prepared)?;
-        heap.request_collection();
+        // Rolling a full backlog by one line must not scan the whole heap.
+        if remove >= len - remove {
+            heap.request_collection();
+        }
         Ok(())
     })();
     heap.array_pop(roots)?;

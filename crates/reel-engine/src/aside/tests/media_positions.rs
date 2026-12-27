@@ -12,6 +12,7 @@ struct Entry {
     result: Option<MediaResult>,
     retired: bool,
     started: bool,
+    held: bool,
     duck: f64,
 }
 #[derive(Clone, Default)]
@@ -39,6 +40,7 @@ impl MediaBackend for Host {
         Ok(self.push(Entry {
             position: request.start_position,
             audio: Some(request),
+            held: false,
             retired: false,
             paused,
             duck: 1.,
@@ -51,12 +53,16 @@ impl MediaBackend for Host {
         Ok(self.push(Entry {
             position: request.start_position,
             audio: None,
+            held: false,
             retired: false,
             paused,
             duck: 1.,
             result: None,
             started: false,
         }))
+    }
+    fn hold_video(&mut self, id: MediaId, held: bool) {
+        self.0.borrow_mut()[id.0 as usize - 1].held = held;
     }
     fn started(&self, id: MediaId) -> Result<bool, &'static str> {
         Ok(self.0.borrow()[id.0 as usize - 1].started)
@@ -293,6 +299,35 @@ pub(super) fn dialogue(session: &Reading, expected: &str) {
         Some(crate::InteractionView::Dialogue(d)) if d.text() == expected),
         "expected dialogue {expected}"
     );
+}
+
+#[test]
+fn replay_reclaims_temporaries_and_retires_a_past_movie_without_decoding() {
+    let mut vm = models::prepared(r#"
+        fn opening() { story.play("visit", null); }
+        fn visit(s) {
+            let movie = video("intro");
+            stage.replace(movie);
+            await movie.play();
+            let mut last = [0];
+            for i in 0 .. 2048 { last = [i]; }
+            narrator(f"{last[0]}");
+        }"#);
+    let host = Host::default();
+    let mut devices: MediaOutput = Some(Box::new(host.clone()));
+    flush(&mut vm, &mut devices, 0.);
+    host.set(0, 1., Some(MediaResult::Completed));
+    flush(&mut vm, &mut devices, 1.);
+    let save = vm.story_save(&devices).unwrap();
+    collect(&mut vm);
+    let before = vm.vm.heap().stats().collections;
+    vm.begin_jump(&mut devices, save).unwrap();
+    assert!((0..32).any(|_| vm.advance_jump(&mut devices, "en", SliceBudget::default(), || 0).unwrap()));
+    assert!(vm.vm.heap().stats().collections > before);
+    vm.commit_jump(&mut devices).unwrap();
+    dialogue(&vm.reading, "2047");
+    let entries = host.0.borrow();
+    assert!(entries[1].held && entries[1].retired);
 }
 
 #[test]

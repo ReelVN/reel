@@ -81,6 +81,10 @@ impl Game {
     }
 
     fn poll_saves(&mut self, now_ns: u64) -> Result<bool, Error> {
+        // Finish the live collector before transferring the heap to replay.
+        if self.gc_turn.is_some() {
+            return Ok(false);
+        }
         let mut events = Vec::new();
         if let Some(service) = &mut self.storage {
             service.drain(&mut events, 8);
@@ -117,7 +121,7 @@ impl Game {
                 return Ok(true);
             }
         }
-        if self.storage_busy() || self.gc_turn.is_some() {
+        if self.storage_busy() {
             return Ok(false);
         }
         let Some(request) = self.session.take_save_request() else {
