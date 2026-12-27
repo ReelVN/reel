@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Native players now store slots as readable `.save` files and keep settings and unlocks in `saves/system/`. The new layout requires a separate move for existing hash-named saves.
+
 - Fix Vita startup when a game has no optional `patches/` directory.
 
 - Vita now samples artwork in sRGB like the other players. This preserves more shadow detail when displaying dark scenes.

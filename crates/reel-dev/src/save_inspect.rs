@@ -48,9 +48,7 @@ pub fn report(options: &Options) -> Result<()> {
         {
             continue;
         }
-        // Match DirectorySaves' logical-key mapping only to stat the file. All
-        // metadata, compressed data and event decoding stay in that reader.
-        let file = root.join(format!("{}.save", reel_package::digest(slot.id.as_bytes())));
+        let file = storage.slot_path(&slot.id);
         let file_bytes = fs::metadata(&file)
             .with_context(|| format!("stat {}", file.display()))?
             .len();

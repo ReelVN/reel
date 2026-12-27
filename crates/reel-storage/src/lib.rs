@@ -3,11 +3,11 @@
 #[cfg(not(target_os = "vita"))]
 mod desktop;
 #[cfg(any(target_os = "vita", test))]
-mod generation;
+mod vita;
 #[cfg(not(target_os = "vita"))]
 use desktop as platform;
 #[cfg(target_os = "vita")]
-use generation as platform;
+use vita as platform;
 #[cfg(target_os = "vita")]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{

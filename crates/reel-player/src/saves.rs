@@ -331,27 +331,55 @@ impl DirectorySaves {
             codec: SaveCodec::new(max_slot_bytes),
         }
     }
-    fn path(&self, slot: &str) -> PathBuf {
-        // Slot names are logical keys, including Unicode and slashes. They never
-        // become paths supplied by script or escape the host-selected directory.
-        self.root
-            .join(format!("{}.save", blake3::hash(slot.as_bytes()).to_hex()))
+    /// Logical slot path on disk. Slashes in the identifier never create folders.
+    pub fn slot_path(&self, slot: &str) -> PathBuf {
+        self.root.join(format!("{}.save", file_stem(slot)))
     }
+
     fn data_path(&self, key: &str) -> PathBuf {
         self.root
-            .join(format!("{}.data", blake3::hash(key.as_bytes()).to_hex()))
+            .join("system")
+            .join(format!("{}.data", file_stem(key)))
     }
+}
+
+// Keep common keys readable and distinct even on case-insensitive filesystems.
+// A slash separates groups, a literal hyphen separates words. All other
+// spellings outside this alphabet get an unambiguous, bounded basename.
+fn file_stem(key: &str) -> String {
+    let portable = !key.is_empty()
+        && key.len() <= 80
+        && !key.starts_with(['.', '-'])
+        && !key.ends_with(['.', '-'])
+        && key
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_.-/".contains(&c));
+    let device = key.split('.').next().unwrap_or_default().as_bytes();
+    if portable
+        && !matches!(
+            device,
+            b"con"
+                | b"prn"
+                | b"aux"
+                | b"nul"
+                | [b'c', b'o', b'm', b'0'..=b'9']
+                | [b'l', b'p', b't', b'0'..=b'9']
+        )
+    {
+        return key.replace('-', " ").replace('/', "-");
+    }
+    format!("~{}", &blake3::hash(key.as_bytes()).to_hex()[..32])
 }
 
 impl SaveStorage for DirectorySaves {
     fn copy(&self, source: &str, destination: &str) -> Result<(), StorageError> {
-        let mut input = reel_storage::open(&self.path(source))?;
+        let mut input = reel_storage::open(&self.slot_path(source))?;
         if source == destination {
             return self
                 .codec
                 .copy(&mut input, &mut io::sink(), source, destination);
         }
-        let published = reel_storage::publish(&self.path(destination), true, |output| {
+        let published = reel_storage::publish(&self.slot_path(destination), true, |output| {
             self.codec
                 .copy(&mut input, output, source, destination)
                 .map_err(io::Error::other)
@@ -361,7 +389,7 @@ impl SaveStorage for DirectorySaves {
     }
 
     fn write_data(&self, key: &str, data: &DataDocument) -> Result<(), StorageError> {
-        fs::create_dir_all(&self.root)?;
+        fs::create_dir_all(self.root.join("system"))?;
         let published = reel_storage::publish(&self.data_path(key), true, |file| {
             self.codec.write_data(file, data)
         })?;
@@ -394,22 +422,22 @@ impl SaveStorage for DirectorySaves {
         thumbnail: Option<&[u8]>,
     ) -> Result<(), StorageError> {
         fs::create_dir_all(&self.root)?;
-        let published = reel_storage::publish(&self.path(&slot.id), true, |file| {
+        let published = reel_storage::publish(&self.slot_path(&slot.id), true, |file| {
             self.codec.write(file, &slot, record, thumbnail)
         })?;
         publication_warnings(published);
         Ok(())
     }
     fn thumbnail(&self, slot: &str) -> Result<Option<Vec<u8>>, StorageError> {
-        let mut file = reel_storage::open(&self.path(slot))?;
+        let mut file = reel_storage::open(&self.slot_path(slot))?;
         self.codec.thumbnail(&mut file, slot)
     }
     fn read(&self, slot: &str) -> Result<StorySave, StorageError> {
-        let mut file = reel_storage::open(&self.path(slot))?;
+        let mut file = reel_storage::open(&self.slot_path(slot))?;
         self.codec.read(&mut file, slot)
     }
     fn delete(&self, slot: &str) -> Result<(), StorageError> {
-        match reel_storage::remove(&self.path(slot)) {
+        match reel_storage::remove(&self.slot_path(slot)) {
             Ok(published) => {
                 publication_warnings(published);
                 Ok(())
@@ -689,6 +717,37 @@ mod tests {
     }
 
     #[test]
+    fn file_names_keep_logical_keys_distinct_and_local() {
+        let storage = DirectorySaves::new("saves", 1024);
+        assert_eq!(storage.slot_path("slot/1"), Path::new("saves/slot-1.save"));
+        assert_eq!(storage.slot_path("quick"), Path::new("saves/quick.save"));
+        assert_eq!(
+            storage.data_path("parfait.settings"),
+            Path::new("saves/system/parfait.settings.data")
+        );
+        let keys = [
+            "slot/1",
+            "slot-1",
+            "slot 1",
+            "../slot/1",
+            "slot/一",
+            "Slot/1",
+            "con",
+            "con.data",
+            "",
+        ];
+        let names = keys.map(|key| {
+            let path = storage.slot_path(key);
+            assert_eq!(path.parent(), Some(Path::new("saves")));
+            path
+        });
+        assert_eq!(
+            names.iter().collect::<std::collections::HashSet<_>>().len(),
+            keys.len()
+        );
+    }
+
+    #[test]
     fn oversized_slot_metadata_preserves_the_committed_save() {
         let record = record();
         let expected_record = encoded(&record);
@@ -744,9 +803,9 @@ mod tests {
                 None,
             )
             .unwrap();
-        let original = fs::read(storage.path(&source.id)).unwrap();
+        let original = fs::read(storage.slot_path(&source.id)).unwrap();
         storage.copy(&source.id, "backup").unwrap();
-        assert_eq!(fs::read(storage.path(&source.id)).unwrap(), original);
+        assert_eq!(fs::read(storage.slot_path(&source.id)).unwrap(), original);
         assert_eq!(encoded(&storage.read("backup").unwrap()), encoded(&record));
         assert_eq!(
             storage.thumbnail("backup").unwrap().as_deref(),
@@ -756,8 +815,8 @@ mod tests {
         expected.id = "backup".into();
         assert_eq!(storage.list().unwrap(), [expected, source.clone()]);
 
-        let mut input = fs::File::open(storage.path(&source.id)).unwrap();
-        let mut output = fs::File::open(storage.path("backup")).unwrap();
+        let mut input = fs::File::open(storage.slot_path(&source.id)).unwrap();
+        let mut output = fs::File::open(storage.slot_path("backup")).unwrap();
         storage.codec.slot(&mut input).unwrap();
         storage.codec.slot(&mut output).unwrap();
         let mut source_payload = Vec::new();
@@ -766,31 +825,31 @@ mod tests {
         output.read_to_end(&mut copied_payload).unwrap();
         assert_eq!(copied_payload, source_payload);
 
-        let copied = fs::read(storage.path("backup")).unwrap();
+        let copied = fs::read(storage.slot_path("backup")).unwrap();
         storage.copy("backup", "backup").unwrap();
-        assert_eq!(fs::read(storage.path("backup")).unwrap(), copied);
+        assert_eq!(fs::read(storage.slot_path("backup")).unwrap(), copied);
         assert!(storage.copy("missing", "backup").is_err());
         assert!(storage.copy("missing", "missing").is_err());
-        assert_eq!(fs::read(storage.path("backup")).unwrap(), copied);
-        fs::write(storage.path("corrupt"), b"invalid slot").unwrap();
+        assert_eq!(fs::read(storage.slot_path("backup")).unwrap(), copied);
+        fs::write(storage.slot_path("corrupt"), b"invalid slot").unwrap();
         assert!(storage.copy("corrupt", "backup").is_err());
-        assert_eq!(fs::read(storage.path("backup")).unwrap(), copied);
+        assert_eq!(fs::read(storage.slot_path("backup")).unwrap(), copied);
 
         // A readable slot header alone cannot establish that the record
         // survived a truncated write. Neither copy path may report success.
         let mut damaged = original;
         damaged.truncate(damaged.len() - webp.len() - 16 - 1);
-        fs::write(storage.path(&source.id), &damaged).unwrap();
+        fs::write(storage.slot_path(&source.id), &damaged).unwrap();
         assert!(storage.copy(&source.id, "backup").is_err());
         assert!(storage.copy(&source.id, &source.id).is_err());
-        assert_eq!(fs::read(storage.path("backup")).unwrap(), copied);
-        assert_eq!(fs::read(storage.path(&source.id)).unwrap(), damaged);
+        assert_eq!(fs::read(storage.slot_path("backup")).unwrap(), copied);
+        assert_eq!(fs::read(storage.slot_path(&source.id)).unwrap(), damaged);
 
         let destination = "x".repeat(128);
         storage.copy("backup", &destination).unwrap();
-        let original = fs::read(storage.path(&destination)).unwrap();
+        let original = fs::read(storage.slot_path(&destination)).unwrap();
         let constrained = DirectorySaves::new(root.path(), 64);
         assert!(constrained.copy("backup", &destination).is_err());
-        assert_eq!(fs::read(storage.path(&destination)).unwrap(), original);
+        assert_eq!(fs::read(storage.slot_path(&destination)).unwrap(), original);
     }
 }
