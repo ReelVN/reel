@@ -281,58 +281,83 @@ impl Session {
         }
 
         let mut work = Work::load(self.vm.host_continuation(ticket)?);
-        match ticket.continuation.unwrap().stage {
-            phase if phase == Phase::Source as u64 => budget.run_atomic(1, || {
-                let input = self.vm.host_arguments(ticket)?[0];
-                work.source = observed(self.vm.heap_mut(), input)?;
-                let info = self.vm.heap().info(work.source)?;
-                if info.kind != ObjectKind::Array {
-                    return Err(AdapterError::Input(
-                        "layered_image expects an array of image descriptors",
-                    ));
-                }
-                work.version = info.content_version;
-                self.vm.heap_mut().observe_read(work.source, None)?;
-                self.continue_at(ticket, Phase::Read as u64, &work.values())
-            }),
-            phase if phase == Phase::Read as u64 => {
-                if self.vm.heap().info(work.source)?.content_version != work.version {
-                    return Err(HeapError::ConcurrentModification.into());
-                }
+        let mut phase = match ticket.continuation.unwrap().stage {
+            n if n == Phase::Source as u64 => Phase::Source,
+            n if n == Phase::Read as u64 => Phase::Read,
+            n if n == Phase::Apply as u64 => Phase::Apply,
+            _ => return Err(AdapterError::Input("layered image continuation")),
+        };
+        let mut batch = Batch {
+            remaining: budget,
+            used: 0,
+        };
+        if matches!(phase, Phase::Source) {
+            if !batch.take(1) {
+                return Ok(NativeDispatch::need_work(1));
+            }
+            let input = self.vm.host_arguments(ticket)?[0];
+            work.source = observed(self.vm.heap_mut(), input)?;
+            let info = self.vm.heap().info(work.source)?;
+            if info.kind != ObjectKind::Array {
+                return Err(AdapterError::Input(
+                    "layered_image expects an array of image descriptors",
+                ));
+            }
+            work.version = info.content_version;
+            self.vm.heap_mut().observe_read(work.source, None)?;
+            phase = Phase::Read;
+        }
+        if matches!(phase, Phase::Read)
+            && self.vm.heap().info(work.source)?.content_version != work.version
+        {
+            return Err(HeapError::ConcurrentModification.into());
+        }
+        let required = loop {
+            if matches!(phase, Phase::Read) {
                 if work.index < self.vm.heap().sequence_len(work.source)? {
-                    return self.read_image_slot(ticket, work, budget);
-                }
-                budget.run_atomic(1, || {
+                    if let Some(cost) = self.read_image_slot(&mut work, &mut batch)? {
+                        break cost;
+                    }
+                } else {
+                    if !batch.take(1) {
+                        break 1;
+                    }
                     let node = work.state(self.vm.heap(), State::Node)?;
                     self.vm.heap_mut().commit_derived(work.output, node)?;
                     self.vm.heap_mut().begin_untracked(work.output)?;
                     work.index = 0;
-                    self.continue_at(ticket, Phase::Apply as u64, &work.values())
-                })
-            }
-            phase if phase == Phase::Apply as u64 => {
-                if work.index < self.vm.heap().sequence_len(work.descriptions)? {
-                    return self.apply_image_slot(ticket, work, budget);
+                    phase = Phase::Apply;
                 }
+            } else if work.index < self.vm.heap().sequence_len(work.descriptions)? {
+                if let Some(cost) = self.apply_image_slot(ticket, &mut work, &mut batch)? {
+                    break cost;
+                }
+            } else {
                 let cost = 1 + self.vm.heap().sequence_len(work.children)?;
-                budget.run_atomic(cost, || {
-                    let node = work.state(self.vm.heap(), State::Node)?;
-                    self.stage
-                        .reconcile_list(self.vm.heap_mut(), node, work.children)?;
-                    self.vm
-                        .heap_mut()
-                        .set_field(work.state, State::Slots as u32, work.slots)?;
-                    self.vm.heap_mut().set_field(
-                        work.state,
-                        State::Descriptions as u32,
-                        work.descriptions,
-                    )?;
-                    self.vm.heap_mut().end_derived(work.output)?;
-                    self.respond_ready(ticket, node)
-                })
+                if !batch.take(cost) {
+                    break cost;
+                }
+                let node = work.state(self.vm.heap(), State::Node)?;
+                self.stage
+                    .reconcile_list(self.vm.heap_mut(), node, work.children)?;
+                self.vm
+                    .heap_mut()
+                    .set_field(work.state, State::Slots as u32, work.slots)?;
+                self.vm.heap_mut().set_field(
+                    work.state,
+                    State::Descriptions as u32,
+                    work.descriptions,
+                )?;
+                self.vm.heap_mut().end_derived(work.output)?;
+                self.respond_ready(ticket, node)?;
+                return Ok(NativeDispatch::Ready { work: batch.used });
             }
-            _ => Err(AdapterError::Input("layered image continuation")),
+        };
+        if batch.used == 0 {
+            return Ok(NativeDispatch::need_work(required));
         }
+        self.continue_at(ticket, phase as u64, &work.values())?;
+        Ok(NativeDispatch::Ready { work: batch.used })
     }
 
     fn begin_layers(
@@ -379,10 +404,9 @@ impl Session {
 
     fn read_image_slot(
         &mut self,
-        ticket: HostTicket,
-        mut work: Work,
-        budget: NativeBudget,
-    ) -> Result<NativeDispatch, AdapterError> {
+        work: &mut Work,
+        batch: &mut Batch,
+    ) -> Result<Option<u32>, AdapterError> {
         let heap = self.vm.heap();
         let raw = heap.sequence_get(work.source, work.index)?;
         let part = heap.property_argument(raw)?;
@@ -393,22 +417,23 @@ impl Session {
             Value::NULL
         };
         let (description, cost) = Description::prepare(heap, part, previous)?;
-        budget.run_atomic(cost, || {
-            let heap = self.vm.heap_mut();
-            observe_binding(heap, raw)?;
-            let args = description.resolve(heap, part)?;
-            heap.array_push(work.descriptions, args)?;
-            work.index += 1;
-            self.continue_at(ticket, Phase::Read as u64, &work.values())
-        })
+        if !batch.take(cost) {
+            return Ok(Some(cost));
+        }
+        let heap = self.vm.heap_mut();
+        observe_binding(heap, raw)?;
+        let args = description.resolve(heap, part)?;
+        heap.array_push(work.descriptions, args)?;
+        work.index += 1;
+        Ok(None)
     }
 
     fn apply_image_slot(
         &mut self,
         ticket: HostTicket,
-        mut work: Work,
-        budget: NativeBudget,
-    ) -> Result<NativeDispatch, AdapterError> {
+        work: &mut Work,
+        batch: &mut Batch,
+    ) -> Result<Option<u32>, AdapterError> {
         let old = work.state(self.vm.heap(), State::Slots)?;
         // Store the field revision alongside the node. Script and animation writes
         // invalidate the fast path even when the descriptor itself did not change.
@@ -435,8 +460,8 @@ impl Session {
             None
         };
         let cost = 3 + update.map_or(0, |(_, count)| count);
-        if budget.with_minimum(cost) < cost {
-            return Ok(NativeDispatch::need_work(cost));
+        if !batch.take(cost) {
+            return Ok(Some(cost));
         }
         if args.tag() == ValueTag::Null {
             if node.tag() != ValueTag::Null {
@@ -508,7 +533,23 @@ impl Session {
             self.vm.heap_mut().array_push(work.children, node)?;
         }
         work.index += 1;
-        self.continue_at(ticket, Phase::Apply as u64, &work.values())?;
-        Ok(NativeDispatch::Ready { work: cost })
+        Ok(None)
+    }
+}
+
+// Only the first step can use a retry grant. Later slots share the remainder.
+struct Batch {
+    remaining: NativeBudget,
+    used: u32,
+}
+
+impl Batch {
+    fn take(&mut self, cost: u32) -> bool {
+        let Some(left) = self.remaining.with_minimum(cost).checked_sub(cost) else {
+            return false;
+        };
+        self.remaining = NativeBudget::Exact(left);
+        self.used += cost;
+        true
     }
 }
