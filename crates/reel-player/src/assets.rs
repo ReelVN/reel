@@ -306,12 +306,12 @@ impl Assets {
             &BudgetPool,
         ) -> Result<Box<dyn AssetIo>, E>,
     ) -> Result<Self, E> {
-        Self::open(options, decode::host_threads(), open_io)
+        Self::open(options, decode::image_workers(), open_io)
     }
 
     fn open<E>(
         options: AssetOptions,
-        threads: usize,
+        image_workers: usize,
         open_io: impl FnOnce(
             QueueLimits,
             WakeSignal,
@@ -329,7 +329,7 @@ impl Assets {
         let temporary = BudgetPool::new(options.decode_bytes);
         let (metadata, output) = options.resident_pools(cfg!(target_os = "vita"));
         let io = open_io(limits, wake.clone(), &temporary, &metadata)?;
-        let decoder = decode::ImageDecoder::new(limits, wake.clone(), threads);
+        let decoder = decode::ImageDecoder::new(limits, wake.clone(), image_workers);
         let storage = AssetStorage {
             prefixed_images: true,
             upload_pending: false,

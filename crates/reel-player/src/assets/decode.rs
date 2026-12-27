@@ -11,14 +11,18 @@ use reel_core::{
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub(super) fn host_threads() -> usize {
-    if cfg!(any(
+/// Worker ceiling. The shared decode and output budgets admit each job.
+pub(super) fn image_workers() -> usize {
+    if cfg!(target_os = "vita") {
+        // Two independent images can overlap while leaving a core for playback.
+        2
+    } else if cfg!(any(
         target_os = "windows",
         target_os = "linux",
         target_os = "macos",
         target_os = "android"
     )) {
-        std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+        std::thread::available_parallelism().map_or(1, |n| n.get() / 2)
     } else {
         1
     }
@@ -48,10 +52,8 @@ pub(super) struct ImageDecoder {
 }
 
 impl ImageDecoder {
-    pub(super) fn new(limits: QueueLimits, wake: WakeSignal, threads: usize) -> Self {
-        // Leave half the reported CPU capacity to presentation, IO and
-        // audio. Workers start only for admitted jobs.
-        let parallelism = (threads / 2).min(limits.max_requests as usize).max(1);
+    pub(super) fn new(limits: QueueLimits, wake: WakeSignal, workers: usize) -> Self {
+        let parallelism = workers.min(limits.max_requests as usize).max(1);
         let worker = Worker::new(limits, wake, ImageJob::run, |event| {
             event.result = Terminal::Cancelled
         })

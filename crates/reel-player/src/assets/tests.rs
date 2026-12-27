@@ -156,9 +156,9 @@ pub(crate) fn prepared_effect_assets(
     })
 }
 
-fn image_service(options: AssetOptions, threads: usize) -> Assets {
+fn image_service(options: AssetOptions) -> Assets {
     let directory = ResourceTarget::default().directory(".".into());
-    Assets::open(options, threads, |limits, wake, _, _| {
+    Assets::open(options, 2, |limits, wake, _, _| {
         Ok::<_, std::convert::Infallible>(Box::new(DirectoryIo::new(directory, limits, wake)))
     })
     .unwrap()
@@ -177,7 +177,7 @@ fn encoded_webp_uses_bounded_workers_and_expands_rgb() {
     let expected = image::load_from_memory_with_format(VP8, image::ImageFormat::WebP)
         .unwrap()
         .into_rgba8();
-    let assets = image_service(AssetOptions::default(), 4);
+    let assets = image_service(AssetOptions::default());
     let first = assets.request_encoded("first".into(), VP8).unwrap();
     let second = assets.request_encoded("second".into(), VP8).unwrap();
     assets.maintain();
