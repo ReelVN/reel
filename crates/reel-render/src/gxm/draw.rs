@@ -1,6 +1,6 @@
 use super::*;
 use super::{
-    programs::{Target, Values},
+    programs::{Shader, Target, Values},
     replay::Context,
 };
 use crate::common::{
@@ -47,6 +47,51 @@ struct PaintState {
     quality: ImageQuality,
     coverage: bool,
     scissor: crate::common::scissor::Scissor,
+}
+
+impl PaintState {
+    // Only video shaders read chroma. NV12 shares its interleaved plane
+    // between the two declared chroma slots. RGBA and glyphs use slot 0.
+    fn bind<'a>(
+        &'a self,
+        gpu: &super::ownership::Device,
+        shader: &'a Shader,
+        size: [u32; 2],
+        values: &mut Values<'a>,
+    ) -> Result<smallvec::SmallVec<[&'a native::Texture; 3]>, GpuError> {
+        let repeat = if self.appearance[9] != [0.; 4] {
+            [false; 2]
+        } else {
+            self.repeat
+        };
+        gpu.set_repeat(&self.texture, repeat)?;
+        let mut textures = smallvec::smallvec![&self.texture];
+        values.extend(shader.int("u_image", 0));
+        if let Some(u) = self.planes.first() {
+            for plane in &self.planes {
+                gpu.set_repeat(plane, self.repeat)?;
+            }
+            textures.push(u);
+            textures.push(self.planes.get(1).unwrap_or(u));
+            values.extend(shader.int("u_chroma_u", 1));
+            values.extend(shader.int("u_chroma_v", 2));
+            values.extend(shader.array("u_video[0]", &self.video));
+            values.extend(shader.float("u_video_kind", self.kind));
+        }
+        values.extend(shader.vec2("u_dimensions", self.dimensions.map(|n| n as f32)));
+        values.extend(shader.vec2("u_output_size", size.map(|n| n as f32)));
+        values.extend(shader.vec2("u_repeat", self.repeat.map(f32::from)));
+        values.extend(shader.array("u_appearance[0]", &self.appearance));
+        Ok(textures)
+    }
+
+    fn filter(&self) -> native::TextureFilter {
+        if self.quality == ImageQuality::Low {
+            native::TextureFilter::Nearest
+        } else {
+            native::TextureFilter::Linear
+        }
+    }
 }
 
 pub(super) struct Page {
@@ -539,33 +584,12 @@ impl Context<'_> {
         let vertices = &storage.vertices;
         let indices = &storage.indices;
         for entry in batch.geometry.entries {
-            let program = entry.state.shader_kind();
-            let PaintState {
-                texture,
-                planes,
-                kind,
-                video,
-                dimensions,
-                appearance,
-                repeat,
-                quality,
-                coverage,
-                scissor,
-            } = entry.state;
-            {
-                let physical_repeat = if appearance[9] != [0.; 4] {
-                    [false; 2]
-                } else {
-                    repeat
-                };
-                self.gpu.set_repeat(&texture, physical_repeat)?;
-                for plane in &planes {
-                    self.gpu.set_repeat(plane, repeat)?;
-                }
-            }
+            let state = entry.state;
+            let scissor = state.scissor;
             if scissor.empty() {
                 continue;
             }
+            let program = state.shader_kind();
             let shader = self.programs.paint.get(
                 self.gpu,
                 program,
@@ -573,17 +597,7 @@ impl Context<'_> {
                 false,
             )?;
             let mut values = Values::new();
-            for (name, unit) in [("u_image", 0), ("u_chroma_u", 1), ("u_chroma_v", 2)] {
-                values.extend(shader.int(name, unit));
-            }
-            values.extend(shader.vec2("u_dimensions", dimensions.map(|n| n as f32)));
-            values.extend(shader.vec2("u_output_size", self.state.size.map(|n| n as f32)));
-            values.extend(shader.vec2("u_repeat", repeat.map(f32::from)));
-            values.extend(shader.array("u_appearance[0]", &appearance));
-            values.extend(shader.array("u_video[0]", &video));
-            values.extend(shader.float("u_video_kind", kind));
-            values.extend(shader.float("u_image_flip", 0.));
-            values.extend(shader.float("u_coverage", f32::from(coverage)));
+            let textures = state.bind(self.gpu, shader, self.state.size, &mut values)?;
             let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Draw);
             self.gpu.draw_filtered(
                 native::Draw {
@@ -594,20 +608,12 @@ impl Context<'_> {
                     instances: None,
                     indices: Some(indices),
                     range: entry.range.clone(),
-                    textures: &[
-                        &texture,
-                        planes.first().unwrap_or(&texture),
-                        planes.get(1).or(planes.first()).unwrap_or(&texture),
-                    ],
+                    textures: &textures,
                     uniforms: &values,
                     blend: native::Blend::Premultiplied,
                     scissor: Some([scissor.x, scissor.y, scissor.width, scissor.height]),
                 },
-                if quality == ImageQuality::Low {
-                    native::TextureFilter::Nearest
-                } else {
-                    native::TextureFilter::Linear
-                },
+                state.filter(),
                 #[cfg(feature = "profiling")]
                 program.diagnostic_label(),
             )?;

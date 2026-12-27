@@ -18,16 +18,18 @@ varying float2 v_uv : TEXCOORD0;
 varying float4 v_color : TEXCOORD1;
 varying float4 v_window : TEXCOORD2;
 uniform sampler2D u_image : TEXUNIT0;
+#if REEL_SOURCE_KIND == 2
 uniform sampler2D u_chroma_u : TEXUNIT1;
 uniform sampler2D u_chroma_v : TEXUNIT2;
+uniform float4 u_video[4];
+uniform float u_video_kind;
+#endif
 uniform float2 u_dimensions,u_output_size,u_repeat;
-uniform float4 u_appearance[10],u_video[4];
-uniform float u_video_kind,u_image_flip,u_coverage;
+uniform float4 u_appearance[10];
 float3 linear_srgb(float3 x){return lerp(pow((x+0.055)/1.055,float3(2.4)),x/12.92,step(x,float3(0.04045)));}
 float3 encoded_srgb(float3 x){return lerp(1.055*pow(max(x,float3(0.0)),float3(1.0/2.4))-0.055,12.92*x,step(x,float3(0.0031308)));}
-float2 flip_uv(float2 uv){if(u_image_flip>0.5)uv.y=1.0-uv.y;return uv;}
 float4 artwork(float2 uv){
-    float2 at=flip_uv(uv);
+    float2 at=uv;
     at.x*=1.0-u_appearance[8].z;
     float4 p=tex2Dlod(u_image,float4(at,0.0,0.0));
     if(u_appearance[9].z==0.0)return p;

@@ -42,8 +42,6 @@ gxm_uniforms! {
     Appearance => "u_appearance[0]",
     Video => "u_video[0]",
     VideoKind => "u_video_kind",
-    ImageFlip => "u_image_flip",
-    Coverage => "u_coverage",
     Source => "u_source",
     SourceUv => "u_source_uv",
     MaskUv => "u_mask_uv",

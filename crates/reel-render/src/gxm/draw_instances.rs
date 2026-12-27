@@ -136,32 +136,7 @@ impl Context<'_> {
             true,
         )?;
         let mut values = Values::new();
-        for (name, unit) in [("u_image", 0), ("u_chroma_u", 1), ("u_chroma_v", 2)] {
-            values.extend(shader.int(name, unit));
-        }
-        values.extend(shader.vec2("u_dimensions", state.dimensions.map(|n| n as f32)));
-        values.extend(shader.vec2("u_output_size", self.state.size.map(|n| n as f32)));
-        values.extend(shader.vec2("u_repeat", state.repeat.map(f32::from)));
-        values.extend(shader.array("u_appearance[0]", &state.appearance));
-        values.extend(shader.array("u_video[0]", &state.video));
-        values.extend(shader.float("u_video_kind", state.kind));
-        values.extend(shader.float("u_image_flip", 0.));
-        values.extend(shader.float("u_coverage", f32::from(state.coverage)));
-        let repeat = if state.appearance[9] != [0.; 4] {
-            [false; 2]
-        } else {
-            state.repeat
-        };
-        self.gpu.set_repeat(&state.texture, repeat)?;
-        let textures = [
-            &state.texture,
-            state.planes.first().unwrap_or(&state.texture),
-            state
-                .planes
-                .get(1)
-                .or(state.planes.first())
-                .unwrap_or(&state.texture),
-        ];
+        let textures = state.bind(self.gpu, shader, self.state.size, &mut values)?;
         for start in (0..geometry.instances.len()).step_by(quad_instances::MAX_INSTANCES) {
             let end = (start + quad_instances::MAX_INSTANCES).min(geometry.instances.len());
             let _draw = reel_core::profile::Scope::new(reel_core::profile::Phase::Draw);
@@ -187,11 +162,7 @@ impl Context<'_> {
                         state.scissor.height,
                     ]),
                 },
-                if state.quality == ImageQuality::Low {
-                    native::TextureFilter::Nearest
-                } else {
-                    native::TextureFilter::Linear
-                },
+                state.filter(),
                 #[cfg(feature = "profiling")]
                 state.shader_kind().diagnostic_label(),
             )?;
