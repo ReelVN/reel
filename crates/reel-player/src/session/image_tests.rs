@@ -229,6 +229,33 @@ fn author_image_pipeline_preserves_atomic_scene_identity_and_final_frame() {
 }
 
 #[test]
+fn clipped_overlay_loads_on_entry_and_keeps_a_mirrored_image_visible() {
+    let source = r#"fn main() {
+        let incoming = image("assets/sun.jpg", x: 800);
+        stage.replace(stack(width: 400, height: 200, clip: true) {
+            image("assets/panels.png", x: 425, scale_x: -1);
+            image("assets/missing.png", y: 500, width: 80);
+            incoming;
+        });
+        await stage.presented();
+        incoming.x = 20;
+        await stage.presented();
+    }"#;
+    let (mut game, mut bridge, root, wake) =
+        fixture_with_source(source, crate::assets::tests::memory_assets());
+    drive(&mut game);
+    settle(&mut game, &mut bridge, root, &wake);
+    assert!(game.images.is_required("assets/panels.png"));
+    assert!(!game.images.is_required("assets/sun.jpg"));
+    let first = frame(&mut game, &mut bridge, root, 1);
+    drive(&mut game);
+    settle(&mut game, &mut bridge, root, &wake);
+    let second = frame(&mut game, &mut bridge, root, 2);
+    assert_eq!(image_pixel_ids(&first).len(), 1);
+    assert_eq!(image_pixel_ids(&second).len(), 2);
+}
+
+#[test]
 fn releasing_a_button_during_a_cold_skin_load_keeps_the_accepted_gesture() {
     let source = r#"fn main() {
         let control = button("Ready", width: 160, height: 90, on_click: |event| {

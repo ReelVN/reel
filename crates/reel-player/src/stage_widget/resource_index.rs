@@ -16,7 +16,7 @@ pub(crate) struct ResourceIndex {
     entries: Vec<(String, Entry)>,
     // Only nested virtual rows need to propagate a missing image to another row.
     row_parents: BTreeMap<NodeId, NodeId>,
-    pub has_fixed_images: bool,
+    pub needs_viewport: bool,
 }
 
 #[derive(Default)]
@@ -107,17 +107,27 @@ impl StageView {
     }
 }
 
+impl SceneNode {
+    // An overlay in this stack can change its own size without moving the
+    // parent or any sibling. Flow and intrinsic containers need layout first.
+    pub(super) fn fixed_stack(&self) -> bool {
+        matches!(self.node.kind, NodeKind::Stack)
+            && self.node.props.width.is_some()
+            && self.node.props.height.is_some()
+    }
+}
+
 impl ResourceIndex {
     fn collect<'a>(root: Option<&'a Arc<SceneNode>>, format: EffectShaderFormat) -> Self {
         let mut entries: BTreeMap<Cow<'a, str>, Entry> = BTreeMap::new();
         let mut row_parents = BTreeMap::new();
-        let mut has_fixed_images = false;
+        let mut needs_viewport = false;
         let mut pending: Vec<_> = root
             .into_iter()
-            .map(|node| (node, true, false, false, None))
+            .map(|node| (node, true, None, false, None))
             .collect();
-        while let Some((node, parent_enabled, has_parent, cursor, row)) = pending.pop() {
-            if !node.image_branch || !node.image_visible(true, parent_enabled, has_parent) {
+        while let Some((node, parent_enabled, parent, cursor, row)) = pending.pop() {
+            if !node.image_branch || !node.image_visible(true, parent_enabled, parent.is_some()) {
                 continue;
             }
             let enabled = parent_enabled
@@ -143,7 +153,7 @@ impl ResourceIndex {
                 } else {
                     row
                 };
-                (child, enabled, true, cursor, owner)
+                (child, enabled, Some(node.as_ref()), cursor, owner)
             }));
             let mut add = |source: Cow<'a, str>,
                            origin: Option<&str>,
@@ -156,7 +166,7 @@ impl ResourceIndex {
                 if encoded.is_some() {
                     entry.encoded = encoded;
                 }
-                has_fixed_images |= matches!(image, Some((_, true)));
+                needs_viewport |= matches!(image, Some((_, true)));
                 entry.uses.push(Usage {
                     origin: origin.map(str::to_owned),
                     image,
@@ -200,11 +210,15 @@ impl ResourceIndex {
                 } else {
                     None
                 };
+                let overlay = !cursor
+                    && row.is_none()
+                    && node.needs_intrinsic_image_size()
+                    && parent.is_some_and(SceneNode::fixed_stack);
                 add(
                     Cow::Borrowed(source),
                     origin,
-                    (!cursor).then_some((node.node.id, node.has_fixed_image_size())),
-                    node.needs_intrinsic_image_size(),
+                    (!cursor).then_some((node.node.id, node.has_fixed_image_size() || overlay)),
+                    node.needs_intrinsic_image_size() && !overlay,
                     false,
                     encoded,
                 );
@@ -221,7 +235,7 @@ impl ResourceIndex {
             }
         }
         Self {
-            has_fixed_images,
+            needs_viewport,
             row_parents,
             entries: entries
                 .into_iter()
@@ -245,7 +259,7 @@ impl ResourceIndex {
 impl Selection {
     fn includes(&self, usage: &Usage) -> bool {
         match (self, usage.image) {
-            (Self::Layout, Some((_, fixed))) => !fixed,
+            (Self::Layout, Some((_, defer))) => !defer,
             (Self::Viewport(outside), Some((id, _))) => outside.binary_search(&id).is_err(),
             _ => true,
         }
@@ -257,7 +271,7 @@ impl ImageRequests {
         Self { index, selection }
     }
     pub(crate) fn is_provisional_layout(&self) -> bool {
-        self.index.has_fixed_images && matches!(self.selection, Selection::Layout)
+        self.index.needs_viewport && matches!(self.selection, Selection::Layout)
     }
 
     /// Keep already admitted work while the candidate measures intrinsic sizes.
@@ -310,6 +324,7 @@ pub(super) fn same_inputs(a: Option<&Arc<SceneNode>>, b: Option<&Arc<SceneNode>>
                 != (bp.visible, bp.enabled, b.has_fixed_image_size())
                 || matches!(a.node.kind, NodeKind::VirtualList(_))
                     != matches!(b.node.kind, NodeKind::VirtualList(_))
+                || a.fixed_stack() != b.fixed_stack()
                 || a.needs_intrinsic_image_size() != b.needs_intrinsic_image_size()
                 || matches!(a.node.kind, NodeKind::Popup(_))
                     != matches!(b.node.kind, NodeKind::Popup(_))

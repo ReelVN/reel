@@ -57,7 +57,7 @@ fn viewport_and_animation_share_identities_but_visibility_rebuilds() {
     let layout = first.layout_image_requests(EffectShaderFormat::Wgsl);
     assert_eq!(layout.required().collect::<Vec<_>>(), [("mask.png", None)]);
     assert!(layout.intrinsic_sources().next().is_none());
-    assert!(layout.index.has_fixed_images);
+    assert!(layout.index.needs_viewport);
     let outside = vec![nodes[1]];
     let visible = first.viewport_image_requests(outside, EffectShaderFormat::Wgsl);
     assert!(Arc::ptr_eq(&layout.index, &visible.index));

@@ -10,7 +10,7 @@ pub(super) enum ImagePreparation {
     Current,
     /// Select requests for the latest tree, shader format and viewport.
     Inspect,
-    /// Intrinsic sizes are needed before we can cull fixed-size images.
+    /// Wait for intrinsic sizes that can change other nodes’ layout.
     Measuring,
     /// Waiting for required images.
     Loading,
@@ -151,8 +151,8 @@ impl Game {
         ))
     }
 
-    /// Fixed image dimensions let the candidate layout decide raster demand
-    /// before IO. Repeated polls of that candidate reuse the same demand.
+    /// Measure the candidate before requesting images that cannot move other
+    /// nodes. Repeated polls of the same viewport reuse its demand.
     fn prepare_image_requests(
         &mut self,
         bridge: &mut PresentationBridge,
@@ -170,7 +170,7 @@ impl Game {
         };
         if self.image_preparation == ImagePreparation::Inspect {
             let requests = candidate.layout_image_requests(self.images.shader_format);
-            if !requests.index.has_fixed_images {
+            if !requests.index.needs_viewport {
                 self.submit_images(requests);
                 return Ok(());
             }

@@ -1,14 +1,19 @@
 use super::*;
 
 impl StageWidget {
-    /// Inspect composed live geometry before starting raster IO. Fixed-size
-    /// images can participate in this layout without an image child or pixels.
+    /// Inspect composed live geometry before starting raster IO. Fixed images
+    /// and independent overlays can participate before their pixels arrive.
     /// The physical tree includes popup placement, camera transforms and scroll clips.
     pub(crate) fn offscreen_images(
         root: &reel_ui::app::RenderRoot,
         root_id: WidgetId,
     ) -> Vec<NodeId> {
-        fn visit(widget: WidgetRef<'_, dyn Widget>, viewport: Rect, outside: &mut Vec<NodeId>) {
+        fn visit(
+            widget: WidgetRef<'_, dyn Widget>,
+            parent_clip: Rect,
+            overlay: bool,
+            outside: &mut Vec<NodeId>,
+        ) {
             if widget.ctx().is_stashed() || widget.is_cursor() {
                 return;
             }
@@ -17,7 +22,8 @@ impl StageWidget {
                 .clip_path()
                 .map(|clip| widget.ctx().window_transform().transform_rect_bbox(clip))
                 .filter(|clip| clip.is_finite())
-                .map_or(viewport, |clip| viewport.intersect(clip));
+                .map_or(parent_clip, |clip| parent_clip.intersect(clip));
+            let mut stack = false;
             if let Some(scene) = widget.downcast::<SceneWidget>() {
                 // Virtual lists own their mounted window and partial presentation.
                 // Effects may sample source content at a different position.
@@ -27,22 +33,38 @@ impl StageWidget {
                 {
                     return;
                 }
+                stack = scene.projection.fixed_stack();
+                let edge = 1. / widget.ctx().scale_factor();
                 if scene.projection.has_fixed_image_size() {
                     let bounds = widget
                         .ctx()
                         .window_transform()
                         .transform_rect_bbox(widget.ctx().content_box());
-                    // Keep one physical pixel for raster edge coverage.
-                    let edge = 1. / widget.ctx().scale_factor();
                     let bounds = bounds.inflate(edge, edge);
                     let visible = bounds.intersect(viewport);
                     if bounds.is_finite() && (visible.width() <= 0. || visible.height() <= 0.) {
                         outside.push(scene.node.id);
                     }
+                } else if overlay && scene.projection.needs_intrinsic_image_size() {
+                    // The top-left corner and basis are independent of size.
+                    // Exclude only when every possible extent points away from
+                    // the parent clip. The image's own clip is still unknown.
+                    let p = &scene.node.props;
+                    if p.align_x == 0. && p.align_y == 0. && p.anchor_x == 0. && p.anchor_y == 0. {
+                        let [a, b, c, d, x, y] = widget.ctx().window_transform().as_coeffs();
+                        let clip = parent_clip.inflate(edge, edge);
+                        if (x > clip.x1 && a >= 0. && c >= 0.)
+                            || (x < clip.x0 && a <= 0. && c <= 0.)
+                            || (y > clip.y1 && b >= 0. && d >= 0.)
+                            || (y < clip.y0 && b <= 0. && d <= 0.)
+                        {
+                            outside.push(scene.node.id);
+                        }
+                    }
                 }
             }
             for child in widget.children() {
-                visit(child, viewport, outside);
+                visit(child, viewport, stack, outside);
             }
         }
         let mut outside = Vec::new();
@@ -51,7 +73,7 @@ impl StageWidget {
             .ctx()
             .window_transform()
             .transform_rect_bbox(widget.ctx().content_box());
-        visit(widget, viewport, &mut outside);
+        visit(widget, viewport, false, &mut outside);
         outside.sort_unstable();
         outside
     }
