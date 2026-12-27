@@ -6,6 +6,10 @@ English · [简体中文](CHANGELOG.zh.md)
 
 - Loading a long chapter now reclaims temporary script objects during replay. Loads can pass movies that already ended without opening the decoder or requiring cover art.
 
+- Loads and history jumps reuse the chapter state digest until the state changes. Script tasks now grow their stacks with call depth. Load errors now distinguish a different game, a story version mismatch and an unavailable chapter entry.
+
+- Desktop players reduce memory use by streaming longer audio clips. Panoramic images can use the full texture dimensions supported by the graphics adapter.
+
 - Re-export games and patches with the matching player. Pre-1.0 builds use version 1 for ASB, Aside bytecode (B01), RPK and RTP, shader payloads and the Web manifest. The CLI reports bytecode limits under `b01`. Existing story saves and persistent data keep their formats.
 
 - Remove `[vita].script_memory_mib` from project settings. The player now manages the script heap.
