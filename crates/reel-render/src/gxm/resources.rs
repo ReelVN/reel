@@ -180,11 +180,16 @@ impl Images {
         self.retired.prune_cold(reusable);
     }
     fn make_room(&mut self, gpu: &super::ownership::Device, cost: u64) {
-        // Leave MAIN to the game and decoder. Above this soft target only
-        // current images and their readers take precedence over free space.
+        // Offscreen targets use CDRAM. Their lifetime must not evict MAIN
+        // artwork during a transition. Shrink idle residency as MAIN fills.
         let budget = &gpu.pool;
-        let target = gpu.memory_state().main.capacity_bytes / 8;
-        let needed = budget.limit().saturating_sub(target).saturating_add(cost);
+        let main = gpu.memory_state().main;
+        let target = (main.capacity_bytes / 8).min(main.available_bytes() / 2);
+        let needed = budget
+            .limit()
+            .saturating_sub(budget.used(Domain::Target))
+            .saturating_sub(target)
+            .saturating_add(cost);
         self.retired.reclaim(budget, needed, reusable);
         self.entries.reclaim(budget, needed, |entry| {
             Rc::strong_count(&entry.image) == 1 && entry.owns_unused_source()
