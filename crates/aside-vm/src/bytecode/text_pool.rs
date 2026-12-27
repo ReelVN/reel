@@ -6,8 +6,10 @@ use std::{
 
 /// An admitted, immutable source. Return the exact range or signal WouldBlock to retry.
 pub type ReadAt = dyn Fn(u64, usize) -> io::Result<Vec<u8>> + Send + Sync;
-const PAGE: usize = 32 * 1024;
-const SLOTS: usize = 4;
+// Story code alternates dialogue with short literals from distant modules.
+// Keep the 128 KiB budget spread over more independently reusable pages.
+const PAGE: usize = 2 * 1024;
+const SLOTS: usize = 64;
 
 struct Pages {
     read: Box<ReadAt>,

@@ -63,12 +63,12 @@ fn text_read_retries_across_a_page_and_the_value_outlives_eviction_until_gc() {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
-    let page = 32 * 1024;
+    let page = 2 * 1024;
     let mut package = package(
         vec![
             Const::Utf8("a".repeat(page - 1).into()),
             Const::Utf8("😀正文".into()),
-            Const::Utf8("x".repeat(page * 6).into()),
+            Const::Utf8("x".repeat(page * 66).into()),
         ],
         1,
     );
@@ -79,7 +79,7 @@ fn text_read_retries_across_a_page_and_the_value_outlives_eviction_until_gc() {
         if count.fetch_add(1, Ordering::Relaxed) == 1 {
             return Err(std::io::ErrorKind::WouldBlock.into());
         }
-        assert!(out <= 32 * 1024);
+        assert!(out <= page);
         Ok(bytes[at as usize..][..out].to_vec())
     });
     let program = verify(package, Limits::default())
@@ -109,7 +109,7 @@ fn text_read_retries_across_a_page_and_the_value_outlives_eviction_until_gc() {
     let delivery = finish(&mut vm, task);
     assert_eq!(reads.load(Ordering::Relaxed), 3);
     let value = vm.delivery_value(delivery).unwrap();
-    for i in 2..7 {
+    for i in 2..67 {
         assert_eq!(pool.text((i * page) as u32, 1).unwrap(), "x");
     }
     assert_eq!(vm.heap.byte_segment(value, 0).unwrap(), "😀正文".as_bytes());
