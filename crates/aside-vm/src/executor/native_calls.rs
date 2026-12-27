@@ -145,6 +145,7 @@ impl Vm {
     pub fn bind_native(&mut self, receiver: Value, function: FunctionId) -> Result<Value, VmError> {
         self.validate_native_receiver(receiver, function)?;
         if let Some(value) = self.cached_native(receiver, function) {
+            self.heap.shade(value);
             self.native_binding_hits += 1;
             return Ok(value);
         }

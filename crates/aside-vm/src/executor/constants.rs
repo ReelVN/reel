@@ -100,7 +100,11 @@ impl Vm {
 
     fn materialize_constant(&mut self, load: ConstantLoad) -> Result<Option<Value>, HeapError> {
         match load {
-            ConstantLoad::Ready(value) => Ok(Some(value)),
+            ConstantLoad::Ready(value) => {
+                // A weak hit can reintroduce a value after the final stack scan.
+                self.heap.shade_value(value);
+                Ok(Some(value))
+            }
             ConstantLoad::BigInt(n) => self.heap.int(n).map(Some),
             ConstantLoad::Text(..) => unreachable!("fetched before committing the step"),
             ConstantLoad::Loaded(id, text) => {

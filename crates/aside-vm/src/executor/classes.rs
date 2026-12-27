@@ -197,6 +197,7 @@ impl Vm {
         cached: Option<Value>,
     ) -> Result<Value, HeapError> {
         if let Some(value) = cached {
+            self.heap.shade(value);
             self.script_binding_hits += 1;
             return Ok(value);
         }

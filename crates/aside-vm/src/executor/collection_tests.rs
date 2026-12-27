@@ -103,6 +103,41 @@ fn sequence(opcode: Opcode, len: u32) -> BytecodePackage {
 }
 
 #[test]
+fn reloading_a_weak_constant_after_the_stack_rescan_keeps_it_alive() {
+    let mut vm = load(package(
+        vec![Const::Utf8("again".into()), Const::Null],
+        vec![
+            op(Opcode::LoadConst, 0, 0, 0),
+            op(Opcode::LoadConst, 0, 1, 0),
+            op(Opcode::LoadConst, 0, 0, 0),
+            op(Opcode::Return, 0, 0, 0),
+        ],
+        vec![],
+        1,
+    ));
+    let task = vm
+        .start(FunctionId(0), &[], RootOwner(9), Context::Ordinary)
+        .unwrap();
+    let run = |vm: &mut Vm, instructions| {
+        let budget = SliceBudget {
+            instructions,
+            ..SliceBudget::default()
+        };
+        assert!(matches!(
+            vm.run_slice(task, budget, || 0).unwrap(),
+            RunOutcome::BudgetYield(_)
+        ));
+    };
+    run(&mut vm, 2);
+    vm.begin_collection().unwrap();
+    while vm.collect_step(GcBudget::default(), true).unwrap().units != 0 {}
+    run(&mut vm, 1);
+    review_tests::collect(&mut vm);
+    let value = returned(&mut vm, task);
+    assert_eq!(vm.heap().info(value).unwrap().len, 5);
+}
+
+#[test]
 fn long_sequences_publish_only_after_budgeted_copy_and_survive_gc() {
     for opcode in [Opcode::MakeTuple, Opcode::MakeArray] {
         let mut vm = load(sequence(opcode, 254));
