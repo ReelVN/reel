@@ -77,16 +77,7 @@ impl DataDocument {
     }
 
     pub(super) fn capture(heap: &Heap, value: Value) -> Result<Arc<Self>, AdapterError> {
-        Ok(Self::indexed(heap, value)?.0)
-    }
-    pub(super) fn indexed(
-        heap: &Heap,
-        value: Value,
-    ) -> Result<(Arc<Self>, ObjectIds), AdapterError> {
-        let mut capture = Capture::new(heap, value)?;
-        while !capture.step(heap, u32::MAX, MAX_TRANSFER_BYTES)?.0 {}
-        let ids = std::mem::take(&mut capture.ids);
-        Ok((capture.finish()?.0, ids))
+        Ok(Capture::complete(heap, value)?.finish()?.0)
     }
     pub(super) fn digest(&self) -> Result<[u8; 32], AdapterError> {
         let mut hash = blake3::Hasher::new();
@@ -225,7 +216,39 @@ impl DataDocument {
     }
 }
 
-pub(super) type ObjectIds = HashMap<RootHandle, u32>;
+/// A chapter owns one fixed state root. Its capture already lists every reachable
+/// object in document order, including shared children. Keep only that list
+/// between sites, so an unchanged graph needs no allocation or serialization.
+pub(super) struct StateIndex {
+    sources: Vec<Source>,
+    pub digest: [u8; 32],
+    _charge: HeapReservation,
+}
+impl StateIndex {
+    pub fn capture(heap: &Heap, root: RootToken) -> Result<Self, AdapterError> {
+        let Capture {
+            document,
+            sources,
+            mut charge,
+            ..
+        } = Capture::complete(heap, heap.root_value(root)?)?;
+        let digest = document.digest()?;
+        drop(document);
+        charge.resize((sources.capacity() * size_of::<Source>()) as u64)?;
+        Ok(Self {
+            sources,
+            digest,
+            _charge: charge,
+        })
+    }
+    pub fn unchanged(&self, heap: &Heap) -> bool {
+        self.sources.iter().all(|s| {
+            heap.info(s.value)
+                .is_ok_and(|o| o.content_version == s.version)
+        })
+    }
+}
+
 /// Map collections retained by an edit to their ordinals before the edit.
 /// No VM object identity is serialized, even when two fields refer to one array.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -237,19 +260,24 @@ impl Edit {
     pub fn capture(
         heap: &Heap,
         root: RootToken,
-        original: &ObjectIds,
+        original: &StateIndex,
         before: [u8; 32],
     ) -> Result<Option<Self>, AdapterError> {
-        let (data, ids) = DataDocument::indexed(heap, heap.root_value(root)?)?;
-        if data.digest()? == before {
+        if original.digest == before && original.unchanged(heap) {
             return Ok(None);
         }
-        let mut retained = ids
-            .into_iter()
-            // Later expressions can reuse even an immutable string or byte buffer.
-            // Preserve all shared references so the next site's graph stays identical.
-            .filter_map(|(handle, index)| Some((index, *original.get(&handle)?)))
+        let capture = Capture::complete(heap, heap.root_value(root)?)?;
+        if capture.document.digest()? == before {
+            return Ok(None);
+        }
+        // Preserve every shared reference, even to an immutable string or byte buffer.
+        // A removed object may already have been collected during the interaction.
+        let mut retained = original
+            .sources
+            .iter()
+            .filter_map(|s| Some((*capture.ids.get(&heap.handle(s.value).ok()?)?, s.object)))
             .collect::<Vec<_>>();
+        let data = capture.finish()?.0;
         retained.sort_unstable();
         Ok(Some(Self { data, retained }))
     }
@@ -260,16 +288,16 @@ impl Edit {
         &self,
         vm: &mut Vm,
         owner: RootOwner,
-        original: &ObjectIds,
+        original: &StateIndex,
         root: RootToken,
     ) -> Result<(), AdapterError> {
-        let before: HashMap<_, _> = original.iter().map(|(&h, &i)| (i, h)).collect();
         let mut existing = HashMap::new();
         for &(next, old) in &self.retained {
-            let Some(&handle) = before.get(&old) else {
-                return Err(AdapterError::Input("missing data reference"));
-            };
-            let value = vm.heap().import_handle(handle)?;
+            let i = original
+                .sources
+                .binary_search_by_key(&old, |s| s.object)
+                .map_err(|_| AdapterError::Input("missing data reference"))?;
+            let value = original.sources[i].value;
             let kind = vm.heap().info(value)?.kind;
             if !matches!(
                 (self.data.objects.get(next as usize), kind),
@@ -308,6 +336,11 @@ pub(super) struct Capture {
     charge: HeapReservation,
 }
 impl Capture {
+    fn complete(heap: &Heap, value: Value) -> Result<Self, AdapterError> {
+        let mut capture = Self::new(heap, value)?;
+        while !capture.step(heap, u32::MAX, MAX_TRANSFER_BYTES)?.0 {}
+        Ok(capture)
+    }
     pub fn new(heap: &Heap, value: Value) -> Result<Self, AdapterError> {
         let mut capture = Self {
             document: DataDocument {

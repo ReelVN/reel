@@ -170,7 +170,7 @@ struct Chapter {
     entry: Data,
     state: RootToken,
     setup_task: Option<TaskId>,
-    original: data::ObjectIds,
+    original: Option<data::StateIndex>,
     events: Vec<StoryEvent>,
     cursor: usize,
     playback_counts: [u32; crate::audio::AudioGroup::ALL.len() + 1],
@@ -396,7 +396,12 @@ impl Chapter {
     }
 
     fn edits(&self, heap: &Heap, site: &Site) -> Result<Option<data::Edit>> {
-        data::Edit::capture(heap, self.state, &self.original, site.state)
+        data::Edit::capture(
+            heap,
+            self.state,
+            self.original.as_ref().ok_or(MISMATCH)?,
+            site.state,
+        )
     }
 
     fn trim(&mut self, session: &Reading) {
@@ -426,14 +431,20 @@ impl Chapter {
             .entry((site_id.clone(), kind.clone()))
             .or_default();
         *count += 1;
-        let (state, ids) = DataDocument::indexed(vm.heap(), vm.heap().root_value(self.state)?)?;
-        self.original = ids;
+        let state = match &self.original {
+            Some(index) if index.unchanged(vm.heap()) => index.digest,
+            _ => {
+                self.original
+                    .insert(data::StateIndex::capture(vm.heap(), self.state)?)
+                    .digest
+            }
+        };
         Ok(Site {
             site_id,
             occurrence: *count,
             kind,
             key_or_guard: key.to_owned(),
-            state: state.digest()?,
+            state,
         })
     }
 
@@ -561,7 +572,7 @@ impl Session {
             entry,
             state,
             setup_task,
-            original: HashMap::new(),
+            original: None,
             events: vec![],
             cursor: 0,
             playback_counts: Default::default(),

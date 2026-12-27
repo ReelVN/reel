@@ -145,17 +145,17 @@ fn shared_chapter_tables_reject_writes_through_aliases() {
 fn chapter_replays_keys_and_rejects_equal_sequence_score_changes() {
     let source = r#"
         fn opening() {
-            let entry = {score: 1};
+            let entry = {player: {score: 1}};
             let result = story.play("travel", entry, story_ver: 7);
-            if result != 4 || entry.score != 1 {throw "entry alias";}
+            if result != 4 || entry.player.score != 1 {throw "entry alias";}
             narrator("returned");
         }
         fn travel(state) {
             story.site("crossroads");
             let way=choose([{key:"north",label:"N"},{key:"west",label:"W"}]);
-            if way=="west" { state.score += 3; }
+            if way=="west" { state.player.score += 3; }
             narrator("home");
-            return state.score;
+            return state.player.score;
         }"#;
     let mut vm = prepared(source);
     let parent = vm.task();

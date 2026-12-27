@@ -307,7 +307,12 @@ impl Session {
             return Err(site.mismatch(c.cursor, Some(expected)));
         }
         if let Some(data) = event.map(|e| &e.edits).unwrap_or(&save.pending_edits) {
-            data.apply(&mut self.vm, self.root_owner, &c.original, c.state)?;
+            data.apply(
+                &mut self.vm,
+                self.root_owner,
+                c.original.as_ref().ok_or(MISMATCH)?,
+                c.state,
+            )?;
         }
         self.media.retire_unowned(devices, self.vm.heap_mut(), &self.stage)?;
         self.media
