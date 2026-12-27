@@ -154,11 +154,14 @@ impl LoadedDistribution {
 
 fn append_patches(root: &Path, packages: &mut Vec<PathBuf>) -> io::Result<()> {
     let base = packages.len();
-    for directory in [root.to_owned(), root.join("patches")] {
-        let entries = match std::fs::read_dir(directory) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            entries => entries?,
-        };
+    let patches = root.join("patches");
+    // Vita's opendir reports ENOTDIR for a missing directory. Check the
+    // optional subdirectory before opening it, as for loose translations.
+    let extra = patches.try_exists()?.then_some(patches.as_path());
+    for directory in std::iter::once(root).chain(extra) {
+        let entries = std::fs::read_dir(directory).map_err(|error| {
+            io::Error::new(error.kind(), format!("{}: {error}", directory.display()))
+        })?;
         for entry in entries {
             let entry = entry?;
             if entry
