@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Vita exports now check the stored dimensions, encoded input and WebP working memory separately. Large scrolling backgrounds can retain their detail without a blanket size cap.
+
 - Chapter loading now preserves shared strings and bytes across edits made during dialogue, restores particle controls, and resumes looping video saved at the end of a clip.
 
 ## 0.5.1 — 2026-12-26

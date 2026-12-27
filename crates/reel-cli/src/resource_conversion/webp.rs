@@ -1,7 +1,10 @@
 //! Offline artwork conversion. The player sees only the geometry prefix and WebP.
 use super::invalid;
-use image::{DynamicImage, ImageDecoder, ImageReader, RgbaImage, codecs::webp::WebPEncoder, imageops};
+use image::{
+    DynamicImage, ImageDecoder, ImageReader, RgbaImage, codecs::webp::WebPEncoder, imageops,
+};
 use reel_core::texture::ImageLayout;
+use reel_player::assets::{WEBP_HEADER_BYTES, check_vita_webp};
 use std::{
     io::{self, BufWriter, Write},
     path::Path,
@@ -80,13 +83,18 @@ pub(super) fn prepare(
             pixels = imageops::crop_imm(&pixels, x, y, w, h).to_image();
         }
     }
-    let mut out = BufWriter::new(Count(output, 0));
+    let mut out = BufWriter::new(output);
     out.write_all(
         &layout
             .prefix()
             .ok_or_else(|| invalid("invalid image size"))?,
     )?;
-    WebPEncoder::new_lossless(&mut out)
+    let mut payload = Payload {
+        out: &mut out,
+        len: 0,
+        header: [0; WEBP_HEADER_BYTES],
+    };
+    WebPEncoder::new_lossless(&mut payload)
         .encode(
             pixels.as_raw(),
             pixels.width(),
@@ -94,28 +102,33 @@ pub(super) fn prepare(
             image::ExtendedColorType::Rgba8,
         )
         .map_err(invalid)?;
-    out.flush()?;
+    payload.flush()?;
     if vita {
-        let bytes = out.get_ref().1;
-        let temporary = reel_player::assets::webp_workspace(layout.storage_size, bytes);
-        if temporary > reel_player::assets::VITA_DECODE_BYTES {
-            return Err(invalid(format!(
-                "WebP needs {temporary} temporary bytes on Vita. Reduce scale or max_size in resources.toml"
-            )));
-        }
+        check_vita_webp(layout.storage_size, &payload.header, payload.len)
+            .map_err(|e| invalid(format!("{e}. Adjust scale or max_size in resources.toml")))?;
     }
     Ok(workspace as u64)
 }
 
-struct Count<'a>(&'a mut dyn Write, u64);
-impl Write for Count<'_> {
+struct Payload<'a> {
+    out: &'a mut dyn Write,
+    len: u64,
+    header: [u8; WEBP_HEADER_BYTES],
+}
+
+impl Write for Payload<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let n = self.0.write(bytes)?;
-        self.1 += n as u64;
+        let n = self.out.write(bytes)?;
+        if self.len < WEBP_HEADER_BYTES as u64 {
+            let dst = &mut self.header[self.len as usize..];
+            let count = n.min(dst.len());
+            dst[..count].copy_from_slice(&bytes[..count]);
+        }
+        self.len += n as u64;
         Ok(n)
     }
     fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
+        self.out.flush()
     }
 }
 

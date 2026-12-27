@@ -249,12 +249,7 @@ fn run_package_on(
         .distribution()
         .and_then(|config| config.vita_script_memory_mib);
     let mut launch = loaded.into_file_story(ResourceTarget::parse("vita")?)?;
-    let assets = &mut launch.files.options;
-    // Font payloads move from input to resident ownership without copying. Keep
-    // complete Unicode fonts viable alongside images and dynamic player input.
-    assets.resident_bytes = 64 << 20;
-    assets.input_bytes = crate::artwork::VITA_INPUT_BYTES;
-    assets.decode_bytes = crate::artwork::VITA_DECODE_BYTES;
+    launch.files.options = crate::assets::AssetOptions::vita();
     let options = &mut launch.options;
     options.capture_bytes = 24 << 20;
     options.save_directory = Some(save_directory.into());

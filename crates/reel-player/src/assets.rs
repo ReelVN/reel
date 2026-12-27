@@ -2,7 +2,7 @@
 mod data;
 mod decode;
 mod driver;
-pub use crate::artwork::{VITA_DECODE_BYTES, webp_workspace};
+pub use crate::artwork::{VITA_DECODE_BYTES, WEBP_HEADER_BYTES, check_vita_webp};
 pub use data::AssetDataLoader;
 use driver::Adapters;
 mod io;
@@ -50,7 +50,7 @@ pub struct AssetOptions {
     /// within this ceiling; ordinary resources must fit the remaining capacity.
     pub input_bytes: u64,
     /// Temporary allowance shared by the archive reader and admitted image decodes.
-    /// Compressed archives retain a fixed workspace; decode jobs share the remainder.
+    /// An archive reserves its LZ4 scratch only while reading a compressed entry.
     pub decode_bytes: u64,
 }
 impl Default for AssetOptions {
@@ -73,6 +73,16 @@ impl Default for AssetOptions {
 }
 impl AssetOptions {
     const MAX_REQUESTS: u32 = 32;
+
+    /// Shared limits for Vita export checks and the native player.
+    pub fn vita() -> Self {
+        Self {
+            resident_bytes: 64 << 20,
+            input_bytes: 24 << 20,
+            decode_bytes: VITA_DECODE_BYTES,
+            ..Self::default()
+        }
+    }
 
     fn stream_input_bytes(&self) -> u64 {
         (128 << 10).min(self.input_bytes / 4)
