@@ -219,7 +219,6 @@ impl Vm {
             constants,
             constant_cache,
             member_hints: member_hints::MemberHints::default(),
-            dict_queries: collections::query_cache::Queries::default(),
             class_member_hints: member_hints::MemberHints::default(),
             class_ic: member_hints::ClassIc::default(),
             call_sites: call_plans::CallSites::default(),

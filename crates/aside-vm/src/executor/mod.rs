@@ -487,7 +487,6 @@ pub struct Vm {
     constants: Vec<Value>,
     constant_cache: ChargedVec<Option<(ConstId, crate::slots::ObjRef)>>,
     member_hints: member_hints::MemberHints,
-    dict_queries: collections::query_cache::Queries,
     class_member_hints: member_hints::MemberHints<{ member_hints::CLASS_SLOTS }>,
     class_ic: member_hints::ClassIc,
     call_sites: call_plans::CallSites,
@@ -927,7 +926,7 @@ impl Vm {
                 }
                 Some(Frame::Script(s)) if s.pending.is_some() => {
                     let mut frame = *s;
-                    self.track_capacity_step(m, |vm, m| vm.resume_script(&mut frame, m))?
+                    self.resume_script(&mut frame, m)?
                 }
                 Some(Frame::Script(_)) => match self.run_body_loop(m, now)? {
                     scalars::ScalarStep::Done => true,

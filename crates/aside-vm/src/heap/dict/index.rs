@@ -164,27 +164,19 @@ impl Heap {
         Ok(())
     }
 
-    /// O(1) candidate lookup for general-path dict operations.
-    /// Returns `Some(pos)` (exact match `>= from` or `len` if absent) for fast keys,
-    /// or `None` for complex/unhashable keys that require general scan/validation.
+    /// Exact index or insertion position. Compound keys require a resumable scan.
     pub(crate) fn dict_index_candidate(
         &self,
         dict_value: Value,
         key: Value,
-        from: u32,
     ) -> Result<Option<u32>, HeapError> {
         let object_key = self.key(dict_value)?;
         let Payload::Dict(dict) = &self.object(object_key)?.payload else {
             return Err(HeapError::WrongKind);
         };
-        let len = dict.len();
-        let Some(found) = self.dict_fast_find(dict, key) else {
-            return Ok(None);
-        };
-        Ok(Some(match found {
-            Some(pos) if pos >= from => pos,
-            _ => len,
-        }))
+        Ok(self
+            .dict_fast_find(dict, key)
+            .map(|pos| pos.unwrap_or(dict.len())))
     }
 
     /// Charge byte keys in blocks before walking the payload for hashing or comparison.

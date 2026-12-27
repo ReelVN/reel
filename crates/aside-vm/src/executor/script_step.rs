@@ -8,7 +8,36 @@ impl Vm {
         m: &mut Meter,
     ) -> Result<bool, VmError> {
         let top = self.active.frames.data.len() - 1;
-        let progressed = match s.pending.unwrap() {
+        // Keep short collection steps in the same local frame. Each step still
+        // admits its own work. A reactive read can push a child and must yield.
+        let progressed = loop {
+            let progressed = self.track_capacity_step(m, |vm, m| vm.resume_step(s, m))?;
+            if !progressed
+                || self.active.frames.data.len() != top + 1
+                || self.active.blocked.is_some()
+                || !matches!(
+                    s.pending,
+                    Some(
+                        Pending::Dictionary
+                            | Pending::DictSpread(_)
+                            | Pending::Literal { .. }
+                            | Pending::Equality { .. }
+                            | Pending::Spread(_)
+                    )
+                )
+                || !m.next_short_step()
+            {
+                break progressed;
+            }
+        };
+        if self.active.frames.data.len() > top {
+            self.publish_script_frame(top, s);
+        }
+        Ok(progressed)
+    }
+
+    fn resume_step(&mut self, s: &mut ScriptFrame, m: &mut Meter) -> Result<bool, VmError> {
+        Ok(match s.pending.unwrap() {
             Pending::Arguments(_) => unreachable!(),
             Pending::Exit {
                 origin,
@@ -80,11 +109,7 @@ impl Vm {
                 offset,
             } => self.concat_step(s, dest, left, right, offset, m)?,
             Pending::Equality { dest, negated } => self.compare_values(s, dest, negated, m)?,
-        };
-        if self.active.frames.data.len() > top {
-            self.publish_script_frame(top, s);
-        }
-        Ok(progressed)
+        })
     }
 
     fn resume_exit(

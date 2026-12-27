@@ -3,8 +3,6 @@
 //! existing frame/return-slot teardown, so partially built values never escape.
 use super::builtins::BuiltinCall;
 use super::*;
-pub(super) mod dict_index;
-pub(super) mod query_cache;
 mod spread;
 pub(super) use spread::{CaptureKind, DictFinish, DictSpread, SpreadCapture};
 
@@ -410,7 +408,7 @@ impl Vm {
     ) -> Result<(), VmError> {
         let dict = self.value(s.env, 1)?;
         s.dict_work = None;
-        let Some(source) = self.dict_source(*s, descriptor, field) else {
+        let Some(source) = self.dict_source(s, descriptor, field) else {
             self.put(s.regs, dest.operand(), dict)?;
             self.clear(s.env, 1)?;
             self.clear(s.env, 2)?;
@@ -457,7 +455,7 @@ impl Vm {
     }
     fn dict_source(
         &self,
-        s: ScriptFrame,
+        s: &ScriptFrame,
         descriptor: DescriptorId,
         field: u32,
     ) -> Option<DictSource> {
@@ -535,16 +533,6 @@ impl Vm {
             return Ok(true);
         }
         let len = info.len;
-        if self.active.equality_cursors.data.is_empty()
-            && !work.matched
-            && work.entry == 0
-            && let Some(key) = self.query_key(s, len)?
-            && let Some(entry) = self.dict_queries.get(&self.heap, dict, key, work.version)
-        {
-            work.entry = entry;
-            work.matched = entry < len;
-            s.dict_work = Some(work);
-        }
         // Source keys are unique. Entries appended by this spread cannot
         // match a later source key, so only scan the original destination.
         let scan_len = match work.action {
@@ -565,14 +553,19 @@ impl Vm {
         } else {
             None
         };
-        if scan
-            && !work.matched
-            && hint.is_none()
-            && work.entry < scan_len
-            && let Some(entry) = self.indexed_dict_candidate(s, dict, len, meter)?
-        {
-            work.entry = entry.min(scan_len);
-            s.dict_work = Some(work);
+        if scan && !work.matched && hint.is_none() && work.entry == 0 && scan_len != 0 {
+            // The heap compares keys during lookup, including short dictionaries.
+            // Keep the resumable scan for compound keys and small work slices.
+            let key = self.value(s.env, 2)?;
+            let lookup = self.heap.dict_key_work(key)? + 1;
+            if meter.admits(0, lookup + 1, 0)
+                && let Some(position) = self.heap.dict_index_candidate(dict, key)?
+            {
+                meter.commit(0, lookup, 0);
+                work.entry = position.min(scan_len);
+                work.matched = position < scan_len;
+                s.dict_work = Some(work);
+            }
         }
         let store = scan
             && (work.matched || work.entry == scan_len)
@@ -806,17 +799,6 @@ impl Vm {
         let work = s.dict_work.unwrap();
         let dict = self.value(s.env, 1)?;
         let key = self.value(s.env, 2)?;
-        if matches!(
-            work.action,
-            DictAction::Get(_)
-                | DictAction::PatternRead { .. }
-                | DictAction::GetDefault { .. }
-                | DictAction::HasOwn(_)
-        ) && self.query_key(s, self.heap.dict_len(dict)?)?.is_some()
-        {
-            self.dict_queries
-                .remember(&self.heap, dict, key, work.version, work.entry);
-        }
         if (work.matched || matches!(work.action, DictAction::GetFieldIC { .. }))
             && let Some(symbol) = s.member_symbol
             && self.program.package().symbols[symbol.index()].len() <= member_hints::MAX_KEY_BYTES
@@ -1035,7 +1017,7 @@ impl Vm {
                 descriptor,
                 field,
             } => {
-                let Some(DictSource::Pair(pair)) = self.dict_source(*s, descriptor, field) else {
+                let Some(DictSource::Pair(pair)) = self.dict_source(s, descriptor, field) else {
                     unreachable!()
                 };
                 let value = match self.read(s.regs, pair[1]) {

@@ -355,7 +355,7 @@ impl Vm {
                     .expect("verified scalar key");
                 let pos = self
                     .heap
-                    .dict_index_candidate(builder, key, 0)?
+                    .dict_index_candidate(builder, key)?
                     .expect("verified key type");
                 self.heap.dict_store(builder, pos, key, value)
             } else {
