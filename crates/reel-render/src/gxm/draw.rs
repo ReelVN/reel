@@ -130,7 +130,6 @@ impl Drop for Glyph {
 pub(super) struct GlyphCache {
     entries: hashbrown::HashMap<RunKey, CachedRun<Rc<Glyph>>>,
     pages: Vec<Weak<Page>>,
-    raster: glyph::Rasterizer,
     staging: Vec<u8>,
     pending_glyphs: Vec<Rc<Glyph>>,
 }
@@ -278,49 +277,62 @@ impl crate::common::glyph_plan::Prepare for Context<'_> {
         measure_ink: bool,
     ) -> Result<InkBounds, GpuError> {
         let key = RunKey::new(run, density);
-        let mut cached_run = self.glyph_cache.entries.get(&key);
         let mut raster = None;
         let mut ink = InkBounds::Empty;
-        for (index, position) in run.glyphs.iter().enumerate() {
-            let glyph = if let Some(glyph) = cached_run.and_then(|run| run.glyphs.get(&position.id))
-            {
-                glyph.clone()
-            } else {
+        for (chunk, positions) in run.glyphs.chunks(32).enumerate() {
+            let cached = self.glyph_cache.entries.get(&key);
+            let mut missing = smallvec::SmallVec::<[usize; 32]>::new();
+            // Pin hits before atlas allocation can evict idle entries.
+            for (offset, position) in positions.iter().enumerate() {
+                if let Some(glyph) = cached.and_then(|c| c.glyphs.get(&position.id)) {
+                    self.glyphs.push(glyph.clone());
+                } else if !missing.iter().any(|&i| run.glyphs[i].id == position.id) {
+                    missing.push(chunk * 32 + offset);
+                }
+            }
+            if !missing.is_empty() {
                 let raster = match &mut raster {
                     Some(raster) => raster,
                     None => raster.insert(glyph::RasterRun::new(frame, run, density, at)?),
                 };
-                let bitmap = raster.glyph(
-                    &mut self.glyph_cache.raster,
-                    index,
-                    self.gpu.capabilities().max_texture_size.saturating_sub(2),
-                )?;
-                let glyph = self
-                    .glyph_cache
-                    .upload(self.gpu, bitmap, &mut self.glyph_uploads)?;
-                let entry = self
-                    .glyph_cache
-                    .entries
-                    .entry_ref(&key)
-                    .or_insert_with(|| CachedRun::new(raster.source.downgrade()));
-                entry.glyphs.insert(position.id, glyph.clone());
-                cached_run = Some(entry);
-                glyph
-            };
-            if measure_ink && let Some(image) = &glyph.image {
-                ink = crate::common::glyph_plan::union(
-                    ink,
-                    InkBounds::Rect(crate::common::glyph_plan::bitmap_bounds(
-                        [position.x, position.y],
-                        image.offset,
-                        image.size,
-                        density,
-                    )),
-                );
+                let limit = self.gpu.capabilities().max_texture_size.saturating_sub(2);
+                let contexts = &self.workers.raster;
+                let prepare = || raster.batch(contexts, &missing, limit);
+                let bitmaps = if missing.len() >= 2 {
+                    self.workers.pool.install(prepare)
+                } else {
+                    prepare()
+                };
+
+                for (&i, bitmap) in missing.iter().zip(bitmaps) {
+                    let glyph =
+                        self.glyph_cache
+                            .upload(self.gpu, bitmap?, &mut self.glyph_uploads)?;
+                    self.glyphs.push(glyph.clone());
+                    self.glyph_cache
+                        .entries
+                        .entry_ref(&key)
+                        .or_insert_with(|| CachedRun::new(raster.source.downgrade()))
+                        .glyphs
+                        .insert(run.glyphs[i].id, glyph);
+                }
             }
-            // Pin the region during all later uploads, including another run's
-            // pressure eviction, and transfer it to the submitted Work object.
-            self.glyphs.push(glyph);
+            if measure_ink {
+                let ready = &self.glyph_cache.entries[&key];
+                for position in positions {
+                    if let Some(image) = &ready.glyphs[&position.id].image {
+                        ink = crate::common::glyph_plan::union(
+                            ink,
+                            InkBounds::Rect(crate::common::glyph_plan::bitmap_bounds(
+                                [position.x, position.y],
+                                image.offset,
+                                image.size,
+                                density,
+                            )),
+                        );
+                    }
+                }
+            }
         }
         Ok(ink)
     }

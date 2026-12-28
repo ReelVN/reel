@@ -11,9 +11,7 @@ use swash::{
 };
 
 mod run;
-pub(crate) use run::RasterRun;
-#[cfg(feature = "wgpu")]
-pub(crate) use run::Rasterizers;
+pub(crate) use run::{RasterRun, Rasterizers};
 #[path = "synthesis.rs"]
 mod synthesis;
 

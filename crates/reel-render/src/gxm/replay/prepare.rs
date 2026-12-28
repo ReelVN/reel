@@ -21,6 +21,7 @@ pub(in crate::gxm) fn prepare(
     let Caches {
         images: image_cache,
         glyphs: glyph_cache,
+        workers,
         effects: effect_cache,
         feedback: feedback_cache,
         targets: target_cache,
@@ -37,6 +38,7 @@ pub(in crate::gxm) fn prepare(
         images,
         image_cache,
         glyph_cache,
+        workers,
         glyphs: Vec::new(),
         glyph_uploads: Default::default(),
         glyph_plan: Default::default(),

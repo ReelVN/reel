@@ -375,7 +375,7 @@ impl Images {
         gpu: &super::ownership::Device,
         request: FrameRequest<'_>,
         required: &[crate::common::image_plan::Required<'_>],
-        quota: &mut u64,
+        slice: &mut UploadSlice<'_>,
         output: &mut HashMap<ResourceHandle, Rc<Image>>,
         touched: &mut Vec<UploadImage>,
     ) -> Result<bool, GpuError> {
@@ -416,7 +416,7 @@ impl Images {
             {
                 continue;
             }
-            if *quota == 0 {
+            if slice.remaining == 0 {
                 ready = false;
                 continue;
             }
@@ -432,7 +432,7 @@ impl Images {
                 self.pending.insert(source.handle(), pending);
             }
             let pending = self.pending.get_mut(&source.handle()).unwrap();
-            let complete = match pending.advance(gpu, quota, &mut self.scratch) {
+            let complete = match pending.advance(gpu, slice, &mut self.scratch) {
                 Ok(done) => done,
                 Err(error) => {
                     // Conversion can change the source in place. Never revisit
@@ -539,7 +539,7 @@ impl Pending {
     fn advance(
         &mut self,
         gpu: &super::ownership::Device,
-        quota: &mut u64,
+        slice: &mut UploadSlice<'_>,
         scratch: &mut Vec<u8>,
     ) -> Result<bool, GpuError> {
         if self.image.native_import {
@@ -548,7 +548,7 @@ impl Pending {
         if let Some(image) = self.source.image_descriptor() {
             let [width, height] = image.layout.storage_size;
             let stride = width as usize * 4;
-            let rows = upload_rows(quota, stride, height - self.row);
+            let rows = slice.rows(stride, height - self.row);
             let start = self.row as usize * stride;
             let length = rows as usize * stride;
             let range = start..start + length;
@@ -562,11 +562,22 @@ impl Pending {
                     scratch.as_mut_slice()
                 }
             };
-            let opaque = crate::common::resources::prepare_rgba8(
-                data.as_chunks_mut::<4>().0,
-                image.encoding,
-                image.alpha_type,
-            );
+            let pixels = data.as_chunks_mut::<4>().0;
+            let convert = |part: &mut [[u8; 4]]| {
+                crate::common::resources::prepare_rgba8(part, image.encoding, image.alpha_type)
+            };
+            let opaque = if pixels.len() >= 32 * 1024 {
+                use rayon::prelude::*;
+                // Every part must be converted, including after the first translucent one.
+                slice.workers.install(|| {
+                    pixels
+                        .par_chunks_mut(16 * 1024)
+                        .map(convert)
+                        .reduce(|| true, |a, b| a & b)
+                })
+            } else {
+                convert(pixels)
+            };
             if !opaque {
                 self.image.opaque.set(false);
             }
@@ -592,11 +603,11 @@ impl Pending {
         let reel_ui::resources::ResourceView::Yuv420(video) = self.source.view() else {
             unreachable!("image demand validates resource kinds")
         };
-        while self.plane < video.plane_count() && *quota > 0 {
+        while self.plane < video.plane_count() && slice.remaining > 0 {
             let [width, height] = video.plane_size(self.plane);
             let stride = video.row_stride(self.plane) as usize;
             let row = video.row_bytes(self.plane) as usize;
-            let rows = upload_rows(quota, row, height - self.row);
+            let rows = slice.rows(row, height - self.row);
             let start = self.row as usize * stride;
             let span = (rows as usize - 1) * stride + row;
             gpu.upload(
@@ -616,10 +627,21 @@ impl Pending {
     }
 }
 
-fn upload_rows(quota: &mut u64, stride: usize, remaining: u32) -> u32 {
-    let rows = (*quota / stride as u64).max(1).min(u64::from(remaining)) as u32;
-    *quota = quota.saturating_sub(u64::from(rows) * stride as u64);
-    rows
+pub(super) struct UploadSlice<'a> {
+    pub workers: &'a rayon::ThreadPool,
+    pub remaining: u64,
+}
+
+impl UploadSlice<'_> {
+    fn rows(&mut self, stride: usize, remaining: u32) -> u32 {
+        let rows = (self.remaining / stride as u64)
+            .max(1)
+            .min(u64::from(remaining)) as u32;
+        self.remaining = self
+            .remaining
+            .saturating_sub(u64::from(rows) * stride as u64);
+        rows
+    }
 }
 
 fn native_frame(image: &reel_core::image::Yuv420Image) -> Option<&vita_native::video::SharedNv12> {

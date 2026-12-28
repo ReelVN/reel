@@ -39,6 +39,7 @@ pub(super) struct Context<'a> {
     pub images: HashMap<ResourceHandle, Rc<Image>>,
     pub image_cache: &'a mut Images,
     pub glyph_cache: &'a mut draw::GlyphCache,
+    pub workers: &'a super::Workers,
     pub glyphs: Vec<Rc<draw::Glyph>>,
     pub glyph_uploads: crate::common::glyph_upload::Batch<Rc<draw::Glyph>>,
     pub glyph_plan: crate::common::glyph_plan::Plan,
@@ -104,6 +105,7 @@ impl Prepared {
 pub(super) struct Caches<'a> {
     pub images: &'a mut Images,
     pub glyphs: &'a mut draw::GlyphCache,
+    pub workers: &'a super::Workers,
     pub effects: &'a mut super::effect::Cache,
     pub feedback: &'a crate::common::feedback::Cache<Target>,
     pub targets: &'a mut TargetPool,

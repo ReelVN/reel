@@ -12,7 +12,7 @@ gpu-tests = ["wgpu"]
 vita-shader-tests = []
 profiling = ["reel-core/profiling", "vita-native?/profiling"]
 wgpu = ["dep:color", "dep:wgpu", "dep:lru", "dep:lyon_tessellation", "dep:swash", "dep:bytemuck", "dep:half", "dep:guillotiere", "dep:rayon", "dep:wasm-bindgen-futures"]
-gxm = ["dep:color", "dep:vita-native", "vita-native/graphics", "vita-native/video", "dep:lyon_tessellation", "dep:swash", "dep:bytemuck", "dep:half", "dep:guillotiere"]
+gxm = ["dep:rayon", "dep:color", "dep:vita-native", "vita-native/graphics", "vita-native/video", "dep:lyon_tessellation", "dep:swash", "dep:bytemuck", "dep:half", "dep:guillotiere"]
 
 [dependencies]
 reel-ui.workspace = true

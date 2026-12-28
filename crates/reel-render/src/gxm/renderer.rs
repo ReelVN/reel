@@ -23,12 +23,34 @@ mod targets;
 use super::{Options, native, native_error};
 use crate::common::{GpuError, resources::FrameRequest};
 use crate::*;
-use reel_core::budget::{Domain, BudgetPool, OwnedBytes};
+use reel_core::budget::{BudgetPool, Domain, OwnedBytes};
 use resources::{Image, Images, UploadImage};
 use std::{
     collections::{HashMap, VecDeque},
     rc::Rc,
 };
+
+/// Only CPU preparation enters the pool. Native owners stay on the renderer thread.
+struct Workers {
+    pool: rayon::ThreadPool,
+    raster: crate::common::glyph::Rasterizers,
+}
+impl Workers {
+    fn new() -> Result<Self, GpuError> {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(3)
+            .stack_size(256 * 1024)
+            .build()
+            .map_err(|e| GpuError::Device(e.to_string()))?;
+        let raster = Self::rasterizers(&pool);
+        Ok(Self { pool, raster })
+    }
+
+    fn rasterizers(pool: &rayon::ThreadPool) -> crate::common::glyph::Rasterizers {
+        // Even a short run can contain several expensive stroked glyphs.
+        crate::common::glyph::Rasterizers::new(pool.current_num_threads(), 1)
+    }
+}
 
 struct CacheRetry {
     cause: GpuError,
@@ -56,6 +78,7 @@ pub struct Backend {
     limits: crate::common::GpuLimits,
     images: Images,
     glyphs: draw::GlyphCache,
+    workers: Workers,
     effects: effect::Cache,
     targets: TargetPool,
     retained: crate::common::retained::Cache<resources::Target, u8>,
@@ -103,6 +126,7 @@ impl Backend {
             limits,
             images: Default::default(),
             glyphs: Default::default(),
+            workers: Workers::new()?,
             effects: Default::default(),
             targets: Default::default(),
             retained: Default::default(),
@@ -175,6 +199,8 @@ impl Backend {
         self.images = Images::default();
         self.check_native()?;
         self.glyphs = draw::GlyphCache::default();
+        // Font handles belong to the departed session. Keep only the threads.
+        self.workers.raster = Workers::rasterizers(&self.workers.pool);
         self.check_native()?;
         self.feedback.clear();
         self.check_native()?;
@@ -227,14 +253,17 @@ impl Backend {
         images: &mut HashMap<ResourceHandle, Rc<Image>>,
     ) -> Result<Vec<UploadImage>, GpuError> {
         let mut touched = Vec::new();
-        let mut quota = self.limits.image_upload_bytes_per_prepare;
+        let mut slice = resources::UploadSlice {
+            workers: &self.workers.pool,
+            remaining: self.limits.image_upload_bytes_per_prepare,
+        };
         let upload = {
             let _uploading = reel_core::profile::Scope::new(reel_core::profile::Phase::Upload);
             self.images.prepare(
                 &self.context,
                 request,
                 required,
-                &mut quota,
+                &mut slice,
                 images,
                 &mut touched,
             )
@@ -444,6 +473,7 @@ impl Backend {
             replay::Caches {
                 images: &mut self.images,
                 glyphs: &mut self.glyphs,
+                workers: &self.workers,
                 effects: &mut self.effects,
                 targets,
                 geometry: &mut self.geometry,

@@ -7,8 +7,11 @@ use reel_ui::{
 
 /// Renderer-owned contexts retain parsed font data across batches and release
 /// their scratch storage with the renderer. Small runs use the first context.
-#[cfg(feature = "wgpu")]
-pub(crate) struct Rasterizers(Box<[std::sync::Mutex<Rasterizer>]>);
+pub(crate) struct Rasterizers {
+    lanes: Box<[std::sync::Mutex<Rasterizer>]>,
+    #[cfg(not(target_arch = "wasm32"))]
+    min_per_lane: usize,
+}
 #[cfg(feature = "wgpu")]
 impl Default for Rasterizers {
     fn default() -> Self {
@@ -16,11 +19,20 @@ impl Default for Rasterizers {
         let lanes = rayon::current_num_threads().min(8);
         #[cfg(target_arch = "wasm32")]
         let lanes = 1;
-        Self(
-            (0..lanes)
+        Self::new(lanes, 4)
+    }
+}
+
+impl Rasterizers {
+    pub(crate) fn new(lanes: usize, min_per_lane: usize) -> Self {
+        debug_assert!(min_per_lane != 0 && lanes != 0);
+        Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            min_per_lane,
+            lanes: (0..lanes)
                 .map(|_| std::sync::Mutex::new(Rasterizer::default()))
                 .collect(),
-        )
+        }
     }
 }
 
@@ -54,7 +66,7 @@ impl<'a> RasterRun<'a> {
         })
     }
 
-    #[cfg(any(feature = "gxm", test))]
+    #[cfg(test)]
     pub fn glyph(
         &self,
         context: &mut Rasterizer,
@@ -103,7 +115,6 @@ impl<'a> RasterRun<'a> {
     }
 
     /// Rasterize distinct missing glyphs, returning results in input order.
-    #[cfg(feature = "wgpu")]
     pub fn batch(
         &self,
         contexts: &Rasterizers,
@@ -112,21 +123,21 @@ impl<'a> RasterRun<'a> {
     ) -> smallvec::SmallVec<[Result<Option<GlyphBitmap>, GpuError>; 32]> {
         let mut results: smallvec::SmallVec<[_; 32]> = indices.iter().map(|_| Ok(None)).collect();
         #[cfg(not(target_arch = "wasm32"))]
-        if indices.len() >= 8 {
+        if indices.len() >= 2 * contexts.min_per_lane {
             use rayon::prelude::*;
-            let lanes = (indices.len() / 4).min(contexts.0.len());
+            let lanes = (indices.len() / contexts.min_per_lane).min(contexts.lanes.len());
             let chunk = indices.len().div_ceil(lanes);
             results
                 .par_chunks_mut(chunk)
                 .zip(indices.par_chunks(chunk))
-                .zip(contexts.0.par_iter())
+                .zip(contexts.lanes.par_iter())
                 .for_each(|((results, indices), context)| {
                     let mut context = context.lock().unwrap();
                     self.rasterize(&mut context, indices, results, max_dimension.clone());
                 });
             return results;
         }
-        let mut context = contexts.0[0].lock().unwrap();
+        let mut context = contexts.lanes[0].lock().unwrap();
         self.rasterize(&mut context, indices, &mut results, max_dimension);
         results
     }
