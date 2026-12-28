@@ -23,10 +23,14 @@ fn history_configuration_controls_live_readings_and_validates_before_changes() {
         reading(|| {
             game.record("nested");
             game.configure(history_limit: 40);
-            if history.len() > 40 { throw "parked history mirror retained old rows"; }
+            if history.len() != 40 { throw "parked history lost its configured suffix"; }
         });
-        if history.len() > 40 || history[history.len() - 1].text != "recorded 499" {
+        if history.len() != 40 || history[0].text != "recorded 460" || history[39].text != "recorded 499" {
             throw "suspended reading did not follow current policy";
+        }
+        game.record("recorded 500");
+        if history.len() != 40 || history[0].text != "recorded 461" {
+            throw "a single new line dropped more than one old line";
         }
         game.configure(history_limit: 0);
         game.record("unretained");

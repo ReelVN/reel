@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Dialogue history now drops only the lines over the configured limit. Loading a save keeps the same recent lines when the byte budget allows.
+
 - Loads and history jumps release stopped sounds between lines so rapid audio changes no longer fill playback slots.
 
 - Loading a long chapter now reclaims temporary script objects during replay. Loads can pass movies that already ended without opening the decoder or requiring cover art.

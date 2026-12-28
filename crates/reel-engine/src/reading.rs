@@ -1,7 +1,7 @@
 //! Reading reading policy and portable read-content progress.
 use crate::{Completion, Interaction, SessionError};
-use std::{collections::HashSet, time::Duration};
 use crate::{DialogueInteraction, DialogueLine};
+use std::{collections::HashSet, time::Duration};
 /// Submitted display rows retain their original text independently of history.
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DisplayPage {
@@ -77,36 +77,7 @@ impl crate::Reading {
     /// Display, input, read progress and previously saved records are independent.
     /// This explicit operation synchronously releases discarded storage.
     pub fn clear_history(&mut self, keep_last: usize) {
-        if keep_last == 0 {
-            self.reading_data.history = HistoryLog::default();
-            return;
-        }
-        let count: usize = self
-            .reading_data
-            .history
-            .iter()
-            .map(|group| group.lines.len())
-            .sum();
-        if keep_last >= count {
-            return;
-        }
-        let mut remaining = keep_last;
-        let mut first = self.reading_data.history.len();
-        while first != 0 {
-            first -= 1;
-            let count = self.reading_data.history[first].lines.len();
-            if count >= remaining {
-                if count > remaining {
-                    self.reading_data.history.edit(first, |group| {
-                        group.lines.drain(..count - remaining);
-                        group.lines.shrink_to_fit();
-                    });
-                }
-                break;
-            }
-            remaining -= count;
-        }
-        self.reading_data.history.retain_from(first);
+        self.reading_data.history.keep_lines(keep_last);
     }
 
     /// Current retention policy, shared by foreground and suspended readings.

@@ -35,28 +35,44 @@ pub struct HistoryLog {
 }
 
 impl HistoryLog {
-    /// Trim in batches, then charge actual page allocations against the byte limit.
-    pub(crate) fn enforce_limits(&mut self, limits: HistoryLimits) {
-        if limits.max_lines == 0 {
+    /// Retain the same suffix regardless of where replay entered the chapter.
+    /// The usual overflow is one line at the front of the first page.
+    pub(super) fn keep_lines(&mut self, limit: usize) {
+        if limit == 0 {
             *self = Self::default();
             return;
         }
         let count: usize = self.pages.iter().map(|page| page.line_count).sum();
-        let bytes = self.retained_bytes();
-        if count <= limits.max_lines && bytes <= limits.max_bytes {
+        if count <= limit {
             return;
         }
-        let keep = if count > limits.max_lines {
-            limits.max_lines - limits.max_lines / 8
-        } else {
-            count
-        };
-        let byte_limit = if bytes > limits.max_bytes {
-            limits.max_bytes - limits.max_bytes / 8
-        } else {
-            bytes
-        };
-        let mut retained_lines = 0;
+        let mut excess = count - limit;
+        let mut first = 0;
+        while excess > 0 {
+            let lines = self[first].lines.len().max(1);
+            if lines > excess {
+                self.edit(first, |group| {
+                    group.lines.drain(..excess);
+                    group.lines.shrink_to_fit();
+                });
+                break;
+            }
+            first += 1;
+            excess -= lines;
+        }
+        if first != 0 {
+            self.retain_from(first);
+        }
+    }
+
+    pub(crate) fn enforce_limits(&mut self, limits: HistoryLimits) {
+        self.keep_lines(limits.max_lines);
+        if self.retained_bytes() <= limits.max_bytes {
+            return;
+        }
+        // Charge actual allocations, including pages shared with a detached save.
+        let byte_limit = limits.max_bytes;
+        let mut retained_any = false;
         let mut retained_bytes = 0;
         let mut first_group = self.len;
         let mut first_line = 0;
@@ -70,12 +86,10 @@ impl HistoryLog {
                 } else {
                     size_of::<HistoryLine>() + line_bytes(&group.lines[line])
                 } + if first { overhead } else { 0 };
-                if retained_lines != 0
-                    && (retained_lines == keep || retained_bytes + added > byte_limit)
-                {
+                if retained_any && retained_bytes + added > byte_limit {
                     break 'groups;
                 }
-                retained_lines += 1;
+                retained_any = true;
                 retained_bytes += added;
                 first_group = index;
                 first_line = line;
