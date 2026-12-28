@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Loads and history jumps release stopped sounds between lines so rapid audio changes no longer fill playback slots.
+
 - Loading a long chapter now reclaims temporary script objects during replay. Loads can pass movies that already ended without opening the decoder or requiring cover art.
 
 - Loads and history jumps reuse the chapter state digest until the state changes. Script tasks now grow their stacks with call depth. Load errors now distinguish a different game, a story version mismatch and an unavailable chapter entry.

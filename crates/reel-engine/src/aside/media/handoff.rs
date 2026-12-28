@@ -11,7 +11,7 @@ pub(in crate::aside) struct MediaPosition {
 }
 
 impl Live {
-    fn collect_draft(&mut self, backend: &mut dyn MediaBackend) -> Result<bool, AdapterError> {
+    pub(super) fn collect_draft(&mut self, backend: &mut dyn MediaBackend) -> Result<bool, AdapterError> {
         let Some(done) = backend.take_result(self.id) else {
             return Ok(false);
         };

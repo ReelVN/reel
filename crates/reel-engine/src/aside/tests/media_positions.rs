@@ -174,11 +174,11 @@ fn replay_releases_stopped_loops_and_only_cues_the_surviving_track() {
     let mut vm = models::prepared(r#"
         fn opening() { story.play("listen", null); }
         fn listen(s) {
-            for i in 0..65 {
+            for i in 0..64 {
                 let previous = audio.play("tone", looping: true);
                 previous.stop();
-                narrator("line");
             }
+            narrator("line");
             audio.play("tone", group: "music", looping: true);
             audio.play("tone");
             narrator("save");
@@ -186,23 +186,21 @@ fn replay_releases_stopped_loops_and_only_cues_the_surviving_track() {
     "#);
     let host = Host::default();
     let mut devices: MediaOutput = Some(Box::new(host.clone()));
-    for _ in 0..65 {
-        flush(&mut vm, &mut devices, 0.);
-        reveal_and_advance(&mut vm.reading);
-    }
+    flush(&mut vm, &mut devices, 0.);
+    reveal_and_advance(&mut vm.reading);
     flush(&mut vm, &mut devices, 0.);
     dialogue(&vm.reading, "save");
-    host.set(65, 4., None);
-    host.set(66, 0.1, Some(MediaResult::Completed));
+    host.set(64, 4., None);
+    host.set(65, 0.1, Some(MediaResult::Completed));
     flush(&mut vm, &mut devices, 0.);
     let save = vm.story_save(&devices).unwrap();
     vm.begin_jump(&mut devices, save).unwrap();
     assert!((0..8).any(|_| vm.advance_jump(&mut devices, "en", SliceBudget::default(), || 0).unwrap()));
     vm.commit_jump(&mut devices).unwrap();
     let entries = host.0.borrow();
-    let held = &entries[67..];
-    assert_eq!(held[65].position, Duration::from_secs(4));
-    assert!(held[65].result.is_none() && held[66].result.is_some());
+    let held = &entries[66..];
+    assert_eq!(held[64].position, Duration::from_secs(4));
+    assert!(held[64].result.is_none() && held[65].result.is_some());
 }
 
 #[test]

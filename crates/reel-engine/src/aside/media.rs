@@ -1026,8 +1026,19 @@ impl Session {
             } else {
                 command
             };
+            let stopping = matches!(command, MediaCommand::Stop | MediaCommand::FadeOut(_));
             if let Err(error) = backend.command(id, command) {
                 return self.media_error(ticket, &error);
+            }
+            // A replay can replace many sounds between inputs. Release each
+            // stopped slot now, but publish its result at the usual sample.
+            if stopping && self.story.jump_in_progress()
+                && let Some(live) = self.media.live.iter_mut().find(|l| l.id == id)
+                && matches!(live.transport, Transport::Audio { .. })
+                && live.collect_draft(backend)?
+            {
+                self.media.pending_terminals += 1;
+                self.media.retire_ducks(devices)?;
             }
             if seek {
                 self.settle_source_cues(value)?;
