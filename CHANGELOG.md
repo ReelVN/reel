@@ -6,162 +6,128 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## 0.5.2 — 2026-12-28
 
-- Vita renders new glyphs in batches and converts large texture uploads in parallel. Saves and persistent data now sync the complete file once before publication.
-
-- Dialogue history now drops only the lines over the configured limit. Loading a save keeps the same recent lines when the byte budget allows.
-
-- Loads and history jumps release stopped sounds between lines so rapid audio changes no longer fill playback slots.
-
-- Loading a long chapter now reclaims temporary script objects during replay. Loads can pass movies that already ended without opening the decoder or requiring cover art.
-
-- Loads and history jumps reuse the chapter state digest until the state changes. Script tasks now grow their stacks with call depth. Load errors now distinguish a different game, a story version mismatch and an unavailable chapter entry.
-
-- Desktop players reduce memory use by streaming longer audio clips. Panoramic images can use the full texture dimensions supported by the graphics adapter.
+### Upgrade steps
 
 - Re-export games and patches with the matching player. Pre-1.0 builds use version 1 for ASB, Aside bytecode (B01), RPK and RTP, shader payloads and the Web manifest. The CLI reports bytecode limits under `b01`. Existing story saves and persistent data keep their formats.
-
 - Remove `[vita].script_memory_mib` from project settings. The player now manages the script heap.
-
-- Native players decode static WebP artwork directly into the reserved RGBA buffer with libwebp. WebP rules in `resources.toml` accept an optional integer `quality` from 0 to 100 for lossy color with lossless alpha. Omit it for lossless artwork and masks. Vita export and playback now estimate scratch space from stored dimensions. The `check_vita_webp` helper no longer needs a header sample.
-
-- Improve Vita frame pacing during video playback, scrolling scenes and image-mask transitions. Games keep their existing assets. The player now supplies packed RGBA rows on every platform, removing the Vita-only `reel_render::vita_artwork` allocation helpers.
-
 - Native players now store slots as readable `.save` files and keep settings and unlocks in `saves/system/`. The new layout requires a separate move for existing hash-named saves.
 
-- Fix Vita startup when a game has no optional `patches/` directory.
+### Chapters and save slots
 
-- Vita now samples artwork in sRGB like the other players. This preserves more shadow detail when displaying dark scenes.
+- Dialogue history now drops only the lines over the configured limit. Loading a save keeps the same recent lines when the byte budget allows.
+- Loads and history jumps reuse the chapter state digest until the state changes. Script tasks now grow their stacks with call depth. Load errors now distinguish a different game, a story version mismatch and an unavailable chapter entry.
+- Loading a long chapter now reclaims temporary script objects during replay. Loads can pass movies that already ended without opening the decoder or requiring cover art.
+- Loads and history jumps release stopped sounds between lines so rapid audio changes no longer fill playback slots.
+- Chapter loading now preserves shared strings and bytes across edits made during dialogue, restores particle controls, and resumes looping video saved at the end of a clip.
+
+### Images and playback
 
 - Use `image_strip` to display long credits or panoramas from an ordered list of images. Move the strip with a stage animation or put it inside `scroll` for touch input.
-
+- Native players decode static WebP artwork directly into the reserved RGBA buffer with libwebp. WebP rules in `resources.toml` accept an optional integer `quality` from 0 to 100 for lossy color with lossless alpha. Omit it for lossless artwork and masks. Vita export and playback now estimate scratch space from stored dimensions. The `check_vita_webp` helper no longer needs a header sample.
+- Desktop players reduce memory use by streaming longer audio clips. Panoramic images can use the full texture dimensions supported by the graphics adapter.
 - Vita exports now check the stored dimensions, encoded input and WebP working memory separately. Large scrolling backgrounds can retain their detail without a blanket size cap.
 
-- Chapter loading now preserves shared strings and bytes across edits made during dialogue, restores particle controls, and resumes looping video saved at the end of a clip.
+### Vita
+
+- Vita renders new glyphs in batches and converts large texture uploads in parallel. Saves and persistent data now sync the complete file once before publication.
+- Improve Vita frame pacing during video playback, scrolling scenes and image-mask transitions. Games keep their existing assets. The player now supplies packed RGBA rows on every platform, removing the Vita-only `reel_render::vita_artwork` allocation helpers.
+- Vita now samples artwork in sRGB like the other players. This preserves more shadow detail when displaying dark scenes.
+- Fix Vita startup when a game has no optional `patches/` directory.
 
 ## 0.5.1 — 2026-12-26
 
-- Loading a long chapter releases stopped music as replay advances. Playbacks of the same source keep separate positions, and waiting again on an already completed media cue returns its recorded result.
+### Project migration
 
-- A standalone `if` without a final `else` can now be followed on the next line by an array or parenthesized expression.
-
-- Loading a scene with a custom effect or shader mask now reuses its compiled definition and rebuilds the saved scene’s parameters.
-
-- The editor and compiler flag a discarded `playback.at(...)` or `playback.started()` result and explain how to wait. Register limit errors report the occupied slots and suggest how to split large functions.
-
-- `audio.duck` can lower music and effects together for one voice. Updating a pair replaces only that pair’s gain. Chapter loads retain ducking for playbacks that continue.
-
-- Chapters can share immutable values such as text gradients from module tables. Assigning a shared table to chapter state keeps it read-only across loads. Errors for unsupported shared data name the module binding.
-
-- Chapter replay lets local tasks finish and preserves the receiver of `Speech.revealed()`. Load errors identify the diverging event or a failing script location.
-
-- Loading persistent data or a chapter restores string and byte keys before building dictionary indexes. Larger progress and settings tables remain searchable.
-
-- Chapters can use `await stage.geometry(...)` to position text cursors and overlays. Loading preserves the measured bounds, transform and carets.
-
-- Fatal script errors now include the source locations of underlying failures inside chapters and live setup.
-
-- Loading a chapter restores the tick count and elapsed time of each recorded clock wait. Background timers no longer interrupt a load.
-
-- Local builds with `--pack` include `resources/tl` tables, including target overlays. JSONL `null` translations display an intentional blank. Empty strings still fall back.
-
-- `game.configure(text_speed: ...)` now works during chapter setup and replay. Failed loads preserve the current reading speed.
-
-- The Windows release player writes fatal runtime errors to `last-error.log` beside the executable and keeps reporting them on stderr.
-
-- Replace `reel dev` with `reel build --pack` followed by `reel run`. Script edits need only `reel build`. Select a different entry with `--entry` and repack after changes to assets or font subsets. Each build target and profile has its own output directory. Playback reads finished resources without conversion.
-
-- `reel check` and the editor flag unknown literal chapters and invalid chapter signatures. Saves resolve local chapter names in their original module even when loaded from another module. Shared `story.record` callbacks also run outside chapters. Inside a chapter, recorded results are independent copies. Loading rejects changes to the live window or language during setup, and chapters reject mutable static fields. A `story.play` caller can catch errors from setup and the chapter. Shared instances with immutable fields can provide data and functions.
-
+- Replace logical VM resumption and `REELCHK2` slots with chapter entry data and recorded decisions. Use ordinary functions with `story.play` and `story.record`. Rebuild game packages. Old saves and `root`, `state`, `flow`, `point` and `run_flow` declarations are unsupported.
 - `story.configure(game_id, story_ver, context, resume)` sets story identity, live setup and the title-screen load continuation. `story.play` accepts module-qualified names such as `"app::chapter"`. Chapter saves preserve plain-data classes and reactive state, including edits made during dialogue. `persistent` reads class fields as dictionaries. Tables shared with chapters become read-only through all aliases. Loading rejects a setup that waits for a draft frame to be presented.
-
-- Standalone Rust hosts using `Game::sync` now wake script work queued by virtual list layout. A pending row can finish in the same frame.
-
-- Renderers now reuse offscreen targets by size and format. GXM uses linear target storage and sRGB output. The tiled experiment and legacy output switch are removed. `reel-dev perf prepare` drops `--cache` and `--source-atlas`. Fixed-frame reports retain completion, serial pass and memory timing without per-target traces.
-
-- Re-export effect and mask assets. REELSHD3 stores one fragment per shader and separates dynamic WGSL uniforms from reusable texture and sampler bindings.
-
-- `reel-dev perf report` summarizes player captures directly. Removed the old `frame-cost`, `render-cost`, `perf verify` and Cargo wrapper commands. `package-size` reports admitted bytecode and archive sizes without traversing paged function bodies. Vita3K uses the storage root configured in its own settings.
-
-- Rust audio hosts pass `scope` directly in `AudioActivityRequest` and queue segments through `Playback`. The activity service no longer issues owner or retirement receipts. PCM usage follows the shared budget pool.
-
+- Replace `reel dev` with `reel build --pack` followed by `reel run`. Script edits need only `reel build`. Select a different entry with `--entry` and repack after changes to assets or font subsets. Each build target and profile has its own output directory. Playback reads finished resources without conversion.
 - Translate a project or release with `reel tl extract` and `tl/<language>.jsonl`. Native players also discover translations in patches. `tr` accepts an optional `id` and named `params`. Inline translation dictionaries, Fluent files and `localization::load` are removed.
+- Local builds with `--pack` include `resources/tl` tables, including target overlays. JSONL `null` translations display an intentional blank. Empty strings still fall back.
+- Use lowercase Aside type names in scripts and host declarations. Rename `Bytes`, `Future`, `Set`, `Range`, `Iterator` and `Binding` to `bytes`, `future`, `set`, `range`, `iterator` and `binding`. Use `text_buffer` and `byte_buffer` for buffers. Completion now lists only runtime types, dropping the unsupported `AsyncIterator` entry.
+- Rebuild compiled Aside programs and ASB packages for B02. The interpreter accepts only the new 32-bit encoding. Each function has a 255-register limit. Rust bytecode producers now use `GetFieldIC` and `SetFieldIC` in place of `MemberGet` and `MemberSet`. The compiler replaces `Clear`, `Clear2` and `Clear3` with `LoadUninit` for loop bindings and `CloseUpvalues` for captured locals. Dead slots receive `null` before suspension at `await`. Array literals append elements in source order and stop on the first failed element check.
 
-- Packing and export reuse unchanged resource volumes and entries. Images, audio and font subsets convert concurrently within a shared workspace limit, including Web media. The audio budget includes ID3v2 cover art. `prepare-resources` and `clean --resources` are removed. `reel clean` clears `build/`.
-
-- Native players load `patch*.rpk` from the game folder and `patches/` in ASCII filename order. Use the game’s `game_id` when exporting replacement resources. A mismatched patch stops loading. Re-export for REELPAK 3 and Web manifest 4. Native archives can compress ordinary data entries with LZ4. Media, translations and text remain directly seekable.
+### Resources and distribution
 
 - Releases group resources by kind in `image.rpk`, `audio.rpk`, `video.rpk` and `data.rpk`. Only platform size limits create numbered volumes. Set `game_id` in `distribution.toml` to keep the same identity when moving a project. The `--pack-bytes` option is removed.
-
-- Packing and export convert standalone audio to Ogg Opus. Re-export games for native players and use a browser with Ogg Opus support for Web playback.
-
+- Packing and export reuse unchanged resource volumes and entries. Images, audio and font subsets convert concurrently within a shared workspace limit, including Web media. The audio budget includes ID3v2 cover art. `prepare-resources` and `clean --resources` are removed. `reel clean` clears `build/`.
 - Re-export artwork for lossless WebP with optional resizing and transparent-edge trimming. Layout uses the original canvas. `ResourceRegistry::register_image` takes RGBA8 pixels and drops the format argument. Image byte sources, `stage.capture` and save thumbnails use plain WebP. Texture, atlas and tile recipes and the `prepare-image` and `prepare-texture` commands have been removed.
-
+- Packing and export convert standalone audio to Ogg Opus. Re-export games for native players and use a browser with Ogg Opus support for Web playback.
+- Native players load `patch*.rpk` from the game folder and `patches/` in ASCII filename order. Use the game’s `game_id` when exporting replacement resources. A mismatched patch stops loading. Re-export for REELPAK 3 and Web manifest 4. Native archives can compress ordinary data entries with LZ4. Media, translations and text remain directly seekable.
+- Re-export effect and mask assets. REELSHD3 stores one fragment per shader and separates dynamic WGSL uniforms from reusable texture and sampler bindings.
 - Re-export games for ASB 5 and B02 revision 4. The package uses postcard for entry indices and distribution settings. The CLI reports the entry function index and drops JSON parsing limits. Native and Web players load function bodies on first use. Class definitions remain available after eviction. Rust hosts load complete images with `VerifiedProgram::decode` and range-backed images with `VerifiedProgram::decode_directory`.
-- Rust hosts use a function-local `Vec<Descriptor>` for editable and verified bytecode. The `SharedDescriptors` and `DescriptorSequence` types have been removed.
 - Players read dialogue from `game.rtp` on demand through a 128 KiB page cache. Re-export packages with the raw text pool.
-- Large dictionaries with literal keys no longer reserve two registers per entry. Integer and string keys keep their types in constant tables.
+- Release dialogue references now use a pair of 32-bit byte counts. Each external UTF-8 pool is limited to 4 GiB minus one byte. Inline text, byte and tuple constants use boxed slices. Verified functions hold their instructions directly. Rust hosts can read instructions without a page cache.
 
+### Chapters and playback
+
+- `reel check` and the editor flag unknown literal chapters and invalid chapter signatures. Saves resolve local chapter names in their original module even when loaded from another module. Shared `story.record` callbacks also run outside chapters. Inside a chapter, recorded results are independent copies. Loading rejects changes to the live window or language during setup, and chapters reject mutable static fields. A `story.play` caller can catch errors from setup and the chapter. Shared instances with immutable fields can provide data and functions.
+- Chapters can share immutable values such as text gradients from module tables. Assigning a shared table to chapter state keeps it read-only across loads. Errors for unsupported shared data name the module binding.
+- Chapter replay lets local tasks finish and preserves the receiver of `Speech.revealed()`. Load errors identify the diverging event or a failing script location.
+- Loading persistent data or a chapter restores string and byte keys before building dictionary indexes. Larger progress and settings tables remain searchable.
+- Chapters can use `await stage.geometry(...)` to position text cursors and overlays. Loading preserves the measured bounds, transform and carets.
+- Fatal script errors now include the source locations of underlying failures inside chapters and live setup.
+- Loading a chapter restores the tick count and elapsed time of each recorded clock wait. Background timers no longer interrupt a load.
+- `game.configure(text_speed: ...)` now works during chapter setup and replay. Failed loads preserve the current reading speed.
+- Loading a long chapter releases stopped music as replay advances. Playbacks of the same source keep separate positions, and waiting again on an already completed media cue returns its recorded result.
+- Loading a scene with a custom effect or shader mask now reuses its compiled definition and rebuilds the saved scene’s parameters.
+- `audio.duck` can lower music and effects together for one voice. Updating a pair replaces only that pair’s gain. Chapter loads retain ducking for playbacks that continue.
 - Story jumps now wait for the requested audio position and queued segments before switching music. Rust hosts can check a held voice with `AudioActivityService::prepared`. Pausing or changing speed during a stream read wakes the next eligible decoder.
+- Fixed a story getting stuck when it awaited the last particle emission to finish, including after the window resumed.
+- Fixed saves that could capture another task’s local variables or crash when a different task was active.
+
+### Aside and editor
+
+- A standalone `if` without a final `else` can now be followed on the next line by an array or parenthesized expression.
+- The editor and compiler flag a discarded `playback.at(...)` or `playback.started()` result and explain how to wait. Register limit errors report the occupied slots and suggest how to split large functions.
+- Large dictionaries with literal keys no longer reserve two registers per entry. Integer and string keys keep their types in constant tables.
+- Report audio and effect errors for the selected target in the editor, including unsaved changes to imported shader functions.
+- Fixed Aside calls that bound named arguments by position when the argument order differed from the parameter order.
+
+### Rendering and diagnostics
+
+- The Windows release player writes fatal runtime errors to `last-error.log` beside the executable and keeps reporting them on stderr.
+- Renderers now reuse offscreen targets by size and format. GXM uses linear target storage and sRGB output. The tiled experiment and legacy output switch are removed. `reel-dev perf prepare` drops `--cache` and `--source-atlas`. Fixed-frame reports retain completion, serial pass and memory timing without per-target traces.
 - A clipped group at the end of a frame no longer crops the whole crossfade. WGPU includes the aligned readback buffer when selecting screenshot quality under a tight target budget.
+- Effect feedback now advances only after a successful presentation or an accepted headless submission. A rejected frame no longer changes the next frame or reports a successful presentation.
+- WGPU now uploads dynamic shader parameters by frame. The profiling field `EffectInputPlans::idle_target_bindings_released` was removed along with the per-effect buffers.
+- Stage updates coalesce repeated field changes and keep shared dependencies in sync. Rust hosts collect `Heap::watched_changes()` into their pending updates and call `accept_changes()` before applying them. Property claims now end on successful script writes. The 512-entry cursor and per-field write versions have been removed.
+- `reel-dev perf report` summarizes player captures directly. Removed the old `frame-cost`, `render-cost`, `perf verify` and Cargo wrapper commands. `package-size` reports admitted bytecode and archive sizes without traversing paged function bodies. Vita3K uses the storage root configured in its own settings.
 - The compiler and `package-size` now include the shared program header in retained memory. VM admission charges it once.
 - Run the compiler and UI measurements directly through Cargo. The `reel-dev compiler-probe` and `reel-dev measure` wrappers have been removed. [Repository tools](crates/reel-dev/README.md) lists the commands.
 - Performance captures retain frame intervals, measured phase times and memory samples. The `--vm-timing` flag, Rust profiling switch, request field `vm_timing` and obsolete interpreter reports have been removed. Regenerate capture requests with `reel-dev`.
+- `reel-dev package-size --resources` now reports capacities from the mounted indexes. The previous Vita layout projection was removed because it modeled the retired loader.
+
+### Rust hosts
+
+- Standalone Rust hosts using `Game::sync` now wake script work queued by virtual list layout. A pending row can finish in the same frame.
+- Rust audio hosts pass `scope` directly in `AudioActivityRequest` and queue segments through `Playback`. The activity service no longer issues owner or retirement receipts. PCM usage follows the shared budget pool.
 - Rust hosts now pass an allocated `OwnedBytes` destination to `ReadRequest`. `BudgetPool` uses `try_reserve(domain, bytes)` and `release(domain, bytes)` for physical storage. The usage report tracks live bytes and their simultaneous peak.
 - `DecodedSound::new` takes ownership of a `Vec<Frame>` and accepts a shared pool. `AudioActivityService::new` takes a slot count. `VideoLimits::budget` covers decoder storage, frames and PCM. Video decoders supply shared YUV storage and return PCM through `AudioFrames::new`.
 - `GpuLimits::resource_bytes` bounds resident textures and `target_bytes` bounds render targets and capture storage. Upload work is limited by `image_upload_bytes_per_prepare`. The `transient_bytes` and `Usage::transient` fields are removed. `PixelDemand::new(resources)` returns `None` for an empty list.
 - `PresentationBridge::new` takes a candidate count and returns the bridge directly. Geometry export, pointer dispatch and input gates no longer need byte budgets. A key alone cannot keep a discarded frame eligible for presentation.
 - `ReadDeadline::default()` creates a shared scheduling hint. Pause clears the deadline. Up to 4096 client asset requests can await collection or cancellation. `DescribeRequest`, `ReadRequest` and `IoEvent` no longer carry completion reservations. Each accepted operation retains its queue slot until the terminal event is drained.
 - `ResourceRegistry::new(max_resources)` bounds resource identities. `register(version, data)` shares the producer's payload. `ResourceData` accepts `OwnedBytes` directly and replaces `OwnedResource` and `PixelReservation`. Image reload keeps the same identity after releasing CPU pixels.
-- Effect feedback now advances only after a successful presentation or an accepted headless submission. A rejected frame no longer changes the next frame or reports a successful presentation.
-- WGPU now uploads dynamic shader parameters by frame. The profiling field `EffectInputPlans::idle_target_bindings_released` was removed along with the per-effect buffers.
 - Rust hosts now call `source.compile(resources, info, transitions)` for live frames, `RetainBuild::new(frame, root)` for retained drawings, `restore_begin()` for archives, and `ResourceSnapshot::capture(leases)` for resources. Retained steps limit commands and work units. `RenderFrame::storage_bytes()` reports storage on demand. The `FrameBuild` stepping API and `PlayerOptions::frame_bytes` are gone. Frame context text uses `String`.
 - Rust renderers read borrowed `Commands` from drawings and masks. Use `at`, `get`, `slice` or `iter` to resolve payloads. External draws are represented by `FrameDraw::External`.
 - The player retains accepted input geometry across refused frames. Hosts can call `Player::set_accessibility_active` to receive accepted AccessKit updates via `RenderRootSignal::Accessibility` and submit requests with `Player::access_event`.
-
-- Stage updates coalesce repeated field changes and keep shared dependencies in sync. Rust hosts collect `Heap::watched_changes()` into their pending updates and call `accept_changes()` before applying them. Property claims now end on successful script writes. The 512-entry cursor and per-field write versions have been removed.
 - Rust `AssetLoader::read` takes the path alone and `poll` delivers `OwnedBytes` directly. Asset reads and captures hand their buffers to the VM in one turn, and capture hosts deliver `OwnedBytes` to `Step::Captured`. The Web player mounts the same on-disk RPK indexes as native hosts.
-- `reel-dev package-size --resources` now reports capacities from the mounted indexes. The previous Vita layout projection was removed because it modeled the retired loader.
-
-- Report audio and effect errors for the selected target in the editor, including unsaved changes to imported shader functions.
-
 - Drive scripts, reading and the stage from one Rust `Session`. The player owns input, presentation and media. The session diagnostic runs an ordinary Aside scene.
-
-- Replace logical VM resumption and `REELCHK2` slots with chapter entry data and recorded decisions. Use ordinary functions with `story.play` and `story.record`. Rebuild game packages. Old saves and `root`, `state`, `flow`, `point` and `run_flow` declarations are unsupported.
-
 - Declare the host replay policy beside each native handler. Rust `NativeBinding<I>` takes the handler type and exports the policy with the signature and documentation. Existing `#[native]` functions default to `Pure`.
 
-- Use lowercase Aside type names in scripts and host declarations. Rename `Bytes`, `Future`, `Set`, `Range`, `Iterator` and `Binding` to `bytes`, `future`, `set`, `range`, `iterator` and `binding`. Use `text_buffer` and `byte_buffer` for buffers. Completion now lists only runtime types, dropping the unsupported `AsyncIterator` entry.
+### VM and memory
 
-- Release dialogue references now use a pair of 32-bit byte counts. Each external UTF-8 pool is limited to 4 GiB minus one byte. Inline text, byte and tuple constants use boxed slices. Verified functions hold their instructions directly. Rust hosts can read instructions without a page cache.
-
-- Rebuild compiled Aside programs and ASB packages for B02. The interpreter accepts only the new 32-bit encoding. Each function has a 255-register limit. Rust bytecode producers now use `GetFieldIC` and `SetFieldIC` in place of `MemberGet` and `MemberSet`. The compiler replaces `Clear`, `Clear2` and `Clear3` with `LoadUninit` for loop bindings and `CloseUpvalues` for captured locals. Dead slots receive `null` before suspension at `await`. Array literals append elements in source order and stop on the first failed element check.
-
+- Rust hosts use a function-local `Vec<Descriptor>` for editable and verified bytecode. The `SharedDescriptors` and `DescriptorSequence` types have been removed.
 - Replaced `Heap::try_write_host_properties` with `Heap::configure_host_properties`. Keep the returned batch rooted across budget yields and resume it with the same writes. `commit_property_batch` takes the batch and the work grant. It uses the values captured during preparation.
-
 - Removed the unused `standard_derived_commit` field from `NativeContract` and `NativeSupport` and the two `compact_derived_*` counters. `derived_starts` and `derived_outputs` count actual work.
-
 - `Heap::derived_is_current` takes only the output. A failed or cancelled `derive` refresh keeps its previous subscriptions. Reading multiple fields of the same object registers the observer once. Detaching the last consumer cancels publication even between dispatch and callback entry.
-
 - `Heap::alloc_record` rejects `Dict` and `Instance`. Build dictionaries with `alloc_dict` or `alloc_ordered_dict`. An instance’s `ObjectInfo::len` counts its inherited and local fields. Use `instance_field_value` and `instance_field_write` for field access.
-
 - The VM uses one value stack per task. Set `VmLimits::max_stack_values` to bound its size. The `FrameSlots` and root range APIs have been removed. Collect a VM through `Vm::gc_step`.
-
 - Aside values now occupy 8 bytes. Hosts use `Heap::int` and `Heap::as_int` for the full signed 64-bit range and `RootHandle` to exchange object identities.
-
 - Removed the exact VM snapshot API and `aside_std::register_snapshots`. `Value` and `RootHandle` no longer implement serde traits. Host validators now use `HostPropertyValidator::new(callback)`. Random streams now use the version 2 `std.random` descriptor with eight bytes of native state.
-
 - Script defaults run at function entry. `ParameterDefault::Inline` replaces function IDs in B02. Native registrations use constant defaults. Recompile bytecode packages.
 - VM slices now account for actual buffer growth and class instance layouts. The heap tracks storage for captured variables and faults. Exceeding the configured stack limit reports `WindowCapacity`. Explicit GC byte limits apply even to the first pending payload. Hosts can use `Heap::gc_budget()` to make progress on larger allocations.
-
-- Fixed a story getting stuck when it awaited the last particle emission to finish, including after the window resumed.
-
 - Heap limits now include spare array and buffer capacity and dictionary index storage. Empty arrays release their backing allocation.
-
-- Fixed saves that could capture another task’s local variables or crash when a different task was active.
-
 - Fixed a task switch during garbage collection that could reclaim values still in use by another script.
-
-- Fixed Aside calls that bound named arguments by position when the argument order differed from the parameter order.
 
 ## 0.5.0 — 2026-12-23
 

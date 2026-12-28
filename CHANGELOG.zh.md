@@ -6,162 +6,128 @@
 
 ## 0.5.2 — 2026-12-28
 
-- Vita 批量绘制新字形，并行处理大纹理上传前的像素转换。存档和系统数据写完后只同步一次，再替换原文件。
-
-- 对白历史超过行数上限时只移除超出的行。在字节预算充足时，读档后保留的最近对白与存档时一致。
-
-- 读档和历史回跳时及时释放已停止的声音，避免两句对白之间连续切换音效占满播放槽位。
-
-- 读取长章节存档时，在重放过程中回收临时脚本对象。经过已经播放完的视频时，无需启动解码器或提供封面。
-
-- 读档和历史回跳时，复用未发生变化的章节状态摘要。脚本任务按调用深度扩充栈空间。读档失败时会区分游戏不符、剧情版本不符和章节入口不可用等原因。
-
-- 桌面播放器减少了长音频一次性解码的内存开销，并按显卡支持的纹理尺寸上限加载全景图。
+### 升级步骤
 
 - 请重新导出游戏和补丁，并使用配套播放器。1.0 发布前，ASB、Aside 字节码（B01）、RPK 和 RTP、着色器载荷及 Web 清单统一使用第 1 版。CLI 在 `b01` 下报告字节码限制。现有剧情存档和系统数据格式不变。
-
 - 请从项目配置中删除 `[vita].script_memory_mib`。脚本堆由播放器管理。
-
-- 原生播放器使用 libwebp 将静态 WebP 图片直接解码到预留的 RGBA 缓冲区。`resources.toml` 的 WebP 规则可用 0 到 100 的整数 `quality` 指定有损颜色质量，透明度始终无损。图片和遮罩省略此项即为无损。Vita 导出和播放根据存储尺寸估算临时内存，`check_vita_webp` 不再需要文件头样本。
-
-- 改善 Vita 播放视频、滚动场景和图片遮罩转场时的流畅度，游戏资源无需重打包。播放器在各平台统一提供紧密排列的 RGBA 行，移除 Vita 专用的 `reel_render::vita_artwork` 分配函数。
-
 - 原生播放器现在按槽位生成易读的 `.save` 文件，设置和解锁进度单独放在 `saves/system/`。已有的哈希名称存档需要单独迁移。
 
-- 修复 Vita 在游戏没有可选的 `patches/` 目录时启动失败的问题。
+### 章节与存读档
 
-- Vita 和其他播放器一样使用 sRGB 纹理采样，暗场图片能保留更多阴影层次。
+- 对白历史超过行数上限时只移除超出的行。在字节预算充足时，读档后保留的最近对白与存档时一致。
+- 读档和历史回跳时，复用未发生变化的章节状态摘要。脚本任务按调用深度扩充栈空间。读档失败时会区分游戏不符、剧情版本不符和章节入口不可用等原因。
+- 读取长章节存档时，在重放过程中回收临时脚本对象。经过已经播放完的视频时，无需启动解码器或提供封面。
+- 读档和历史回跳时及时释放已停止的声音，避免两句对白之间连续切换音效占满播放槽位。
+- 读档时，剧情状态在对白期间发生修改也能保留共享的字符串和字节串，粒子控制句柄会随场景恢复，存到片尾的循环视频可以继续播放。
+
+### 图片与播放
 
 - 新增 `image_strip`，可将一组普通图片横排成全景或竖排成片尾字幕。可以用舞台动画移动卷轴，也可以放在 `scroll` 中供玩家拖动。
-
+- 原生播放器使用 libwebp 将静态 WebP 图片直接解码到预留的 RGBA 缓冲区。`resources.toml` 的 WebP 规则可用 0 到 100 的整数 `quality` 指定有损颜色质量，透明度始终无损。图片和遮罩省略此项即为无损。Vita 导出和播放根据存储尺寸估算临时内存，`check_vita_webp` 不再需要文件头样本。
+- 桌面播放器减少了长音频一次性解码的内存开销，并按显卡支持的纹理尺寸上限加载全景图。
 - Vita 导出会分别检查裁边后尺寸、编码输入和 WebP 解码工作区。横移背景等大图可以保留细节，无需统一限制长边。
 
-- 读档时，剧情状态在对白期间发生修改也能保留共享的字符串和字节串，粒子控制句柄会随场景恢复，存到片尾的循环视频可以继续播放。
+### Vita
+
+- Vita 批量绘制新字形，并行处理大纹理上传前的像素转换。存档和系统数据写完后只同步一次，再替换原文件。
+- 改善 Vita 播放视频、滚动场景和图片遮罩转场时的流畅度，游戏资源无需重打包。播放器在各平台统一提供紧密排列的 RGBA 行，移除 Vita 专用的 `reel_render::vita_artwork` 分配函数。
+- Vita 和其他播放器一样使用 sRGB 纹理采样，暗场图片能保留更多阴影层次。
+- 修复 Vita 在游戏没有可选的 `patches/` 目录时启动失败的问题。
 
 ## 0.5.1 — 2026-12-26
 
-- 长章节读档时会及时释放已经停播的音乐。同一资源的多次播放分别恢复各自的位置，对已完成的媒体等待点再次使用 `await` 会得到原先的结果。
+### 项目迁移
 
-- 没有最终 `else` 分支的独立 `if` 语句后，可以另起一行直接写数组或带括号的表达式。
-
-- 读档时可以复用自定义特效和着色器遮罩的编译结果，并为载入的场景重建参数。
-
-- 编辑器和编译器会指出直接丢弃 `playback.at(...)` 或 `playback.started()` 结果的调用，并提示如何等待。寄存器超限错误会列出槽位占用，并提示如何拆分过大的函数。
-
-- `audio.duck` 支持同一段语音同时压低背景音乐和音效。重复设置只更新对应的播放组合，读档后继续播放的音轨保留压低效果。
-
-- 章节可共享模块表中的文字渐变等不可变值。共享表赋给章节状态后仍保持只读，读档时可继续使用。不支持的共享数据会在报错时标明所属模块变量。
-
-- 读档时可以等待本地任务完成，`Speech.revealed()` 仍会返回原对白句柄，可以继续链式调用。重放出错会指出不一致的事件或出错的剧本位置。
-
-- 持久数据与章节读档会先恢复字符串和字节串键，再建立字典索引。修复较大进度表和设置表读回后按键查不到值的问题。
-
-- 章节可以用 `await stage.geometry(...)` 定位文本光标和浮层。读档会保留测得的边界、变换和光标位置。
-
-- 剧本出现致命错误时，播放器会一并列出章节和实时建场内部出错的源码位置。
-
-- 读档时，已记录的时钟等待会同步恢复刻数和已用时间。后台计时不再中断读档。
-
-- 本地构建使用 `--pack` 时会打包 `resources/tl` 和目标平台对应的译表。JSONL 译文用 `null` 表示刻意留白，空字符串仍会回退。
-
-- 章节建场和重放时可以单独调用 `game.configure(text_speed: ...)` 调整文字速度。读档失败会保留当前速度。
-
-- Windows 发行播放器将运行时致命错误记录到可执行文件同目录的 `last-error.log`，同时保留标准错误输出。
-
-- 移除 `reel dev`。先用 `reel build --pack` 打包，再用 `reel run` 运行。只改剧本时执行 `reel build` 即可。可用 `--entry` 指定入口。素材或字体子集变动后重新打包。不同平台和构建配置分目录输出，播放时直接读取成品资源。
-
-- `reel check` 和编辑器会标出无效的字面量章节名及章节签名。跨模块读档时仍按原始调用模块定位本地章节。`story.record` 回调可以在章节外复用。章节内的录制结果单独复制。读档建场时禁止修改当前窗口或语言，章节内禁止使用可变静态字段。`story.play` 调用方可以捕获建场或章节抛出的错误。只读字段组成的共享实例可以提供数据和函数。
-
+- 存档改用章节入口数据与决策记录，移除 VM 逻辑恢复与 `REELCHK2` 格式。通过 `story.play` 和 `story.record` 运行普通函数。游戏包需要重新构建。旧存档以及 `root`、`state`、`flow`、`point`、`run_flow` 声明不再支持。
 - `story.configure(game_id, story_ver, context, resume)` 配置剧情标识、实时建场和标题读档后的入口。`story.play` 接受 `"app::chapter"` 等带模块路径的章节名。章节存档保留纯数据类及响应式状态，包括对白等待期间的修改。`persistent` 将类字段读回为普通字典。与章节共享的模块表及其别名只读。建场若等待呈现草稿帧，读档会拒绝本次跳转。
-
-- Rust 宿主直接调用 `Game::sync` 时，虚拟列表布局引发的脚本任务会及时唤醒，待构建的行可在当前帧完成。
-
-- 两个渲染后端按尺寸和格式复用离屏目标。GXM 使用线性布局和 sRGB 输出，移除实验性分块布局和旧输出开关。`reel-dev perf prepare` 删除 `--cache` 和 `--source-atlas`。固定帧报告保留完成耗时、串行绘制计时和内存记录，移除逐目标跟踪。
-
-- 特效和遮罩资源需要重新导出。REELSHD3 为每个着色器存储一个片元程序，并将 WGSL 动态 uniform 与可复用的纹理和采样器绑定分组。
-
-- `reel-dev perf report` 直接汇总播放器采集结果。删除旧 `frame-cost`、`render-cost`、`perf verify` 及 Cargo 包装命令。`package-size` 报告加载时的字节码和归档体积，无需遍历分页函数体。Vita3K 使用模拟器设置中指定的存储目录。
-
-- Rust 音频宿主在 `AudioActivityRequest` 中直接传入 `scope`，通过 `Playback` 排入后续片段。活动服务移除所有者注册与回收回执，PCM 占用以共享预算池为准。
-
+- 移除 `reel dev`。先用 `reel build --pack` 打包，再用 `reel run` 运行。只改剧本时执行 `reel build` 即可。可用 `--entry` 指定入口。素材或字体子集变动后重新打包。不同平台和构建配置分目录输出，播放时直接读取成品资源。
 - 使用 `reel tl extract` 和 `tl/<语言>.jsonl` 翻译工程或发行包。原生播放器也会发现补丁里的译表。`tr` 接受可选的 `id` 和命名参数 `params`。移除内联翻译字典、Fluent 文件和 `localization::load`。
+- 本地构建使用 `--pack` 时会打包 `resources/tl` 和目标平台对应的译表。JSONL 译文用 `null` 表示刻意留白，空字符串仍会回退。
+- 脚本与宿主声明统一使用小写 Aside 类型名。`Bytes`、`Future`、`Set`、`Range`、`Iterator` 和 `Binding` 依次改为 `bytes`、`future`、`set`、`range`、`iterator` 和 `binding`。缓冲区用 `text_buffer` 和 `byte_buffer`。编辑器仅补全运行时支持的内置类型，去掉未实现的 `AsyncIterator` 提示。
+- 已编译的 Aside 程序与 ASB 包需要按 B02 重新构建。解释器只接收新的 32 位编码，每个函数最多使用 255 个寄存器。Rust 字节码生成端的 `MemberGet` 和 `MemberSet` 分别更名为 `GetFieldIC` 和 `SetFieldIC`。移除 `Clear`、`Clear2` 和 `Clear3`。循环重绑用 `LoadUninit`，离开作用域时用 `CloseUpvalues` 关闭捕获，`await` 挂起前给已失效的槽写入 `null`。数组字面量按源码顺序逐项追加，元素检查失败时停止求值。
 
-- 打包和导出复用未变资源卷和条目。图片、音频和字体子集在工作区上限内并发转换，覆盖 Web 媒体。音频计入 ID3v2 封面。删除 `prepare-resources` 和 `clean --resources`，`reel clean` 清理 `build/`。
-
-- 原生播放器按文件名 ASCII 升序挂载游戏目录和 `patches/` 下的 `patch*.rpk`。替换资源导出时使用原游戏的 `game_id`，标识不匹配会中止加载。请重新导出 REELPAK 3 与 Web 清单第 4 版。原生卷可对普通数据整项使用 LZ4 压缩，媒体、译表和原文仍可直接定位读取。
+### 资源与发行
 
 - 发行资源按类别写入 `image.rpk`、`audio.rpk`、`video.rpk` 和 `data.rpk`，仅在超过平台硬上限时分卷。可在 `distribution.toml` 设置 `game_id`，保持工程迁移前后的标识一致。删除 `--pack-bytes`。
-
-- 打包和导出统一把独立音频转为 Ogg Opus。原生播放器需要重新导出游戏，Web 播放需要支持 Ogg Opus 的浏览器。
-
+- 打包和导出复用未变资源卷和条目。图片、音频和字体子集在工作区上限内并发转换，覆盖 Web 媒体。音频计入 ID3v2 封面。删除 `prepare-resources` 和 `clean --resources`，`reel clean` 清理 `build/`。
 - 图片统一重新导出为无损 WebP，可配置缩放和透明裁边，布局沿用原图尺寸。`ResourceRegistry::register_image` 直接接收 RGBA8 像素，去掉格式参数。内存图片、`stage.capture` 与存档缩略图使用裸 WebP。移除旧纹理、图集和瓦片配置及 `prepare-image`、`prepare-texture` 命令。
-
+- 打包和导出统一把独立音频转为 Ogg Opus。原生播放器需要重新导出游戏，Web 播放需要支持 Ogg Opus 的浏览器。
+- 原生播放器按文件名 ASCII 升序挂载游戏目录和 `patches/` 下的 `patch*.rpk`。替换资源导出时使用原游戏的 `game_id`，标识不匹配会中止加载。请重新导出 REELPAK 3 与 Web 清单第 4 版。原生卷可对普通数据整项使用 LZ4 压缩，媒体、译表和原文仍可直接定位读取。
+- 特效和遮罩资源需要重新导出。REELSHD3 为每个着色器存储一个片元程序，并将 WGSL 动态 uniform 与可复用的纹理和采样器绑定分组。
 - 请为 ASB 5 和 B02 修订版 4 重新导出游戏。包内入口索引和发行配置采用 postcard，CLI 报告入口函数索引并移除 JSON 解析上限。原生和 Web 播放器首次执行函数时加载函数体，缓存淘汰后仍可访问类定义。Rust 宿主使用 `VerifiedProgram::decode` 加载完整字节码，使用 `VerifiedProgram::decode_directory` 按范围读取。
-- Rust 宿主在可编辑和已验证的字节码中统一使用函数内的 `Vec<Descriptor>`。移除 `SharedDescriptors` 和 `DescriptorSequence` 类型。
 - 播放器通过 128 KiB 页缓存从 `game.rtp` 按需读取对白。请重新导出包含未压缩原文池的游戏包。
-- 使用字面量键的大字典不再为每项预留两个寄存器。常量表保留整数键与字符串键的类型。
+- 发布版对白引用改用两个 32 位字节数。每个外置 UTF-8 文本池上限为 4 GiB 减 1 字节。内联文本、字节串和元组常量使用定长堆切片。已验证的函数直接持有指令，Rust 宿主可直接读取，移除指令页缓存。
 
+### 章节与播放
+
+- `reel check` 和编辑器会标出无效的字面量章节名及章节签名。跨模块读档时仍按原始调用模块定位本地章节。`story.record` 回调可以在章节外复用。章节内的录制结果单独复制。读档建场时禁止修改当前窗口或语言，章节内禁止使用可变静态字段。`story.play` 调用方可以捕获建场或章节抛出的错误。只读字段组成的共享实例可以提供数据和函数。
+- 章节可共享模块表中的文字渐变等不可变值。共享表赋给章节状态后仍保持只读，读档时可继续使用。不支持的共享数据会在报错时标明所属模块变量。
+- 读档时可以等待本地任务完成，`Speech.revealed()` 仍会返回原对白句柄，可以继续链式调用。重放出错会指出不一致的事件或出错的剧本位置。
+- 持久数据与章节读档会先恢复字符串和字节串键，再建立字典索引。修复较大进度表和设置表读回后按键查不到值的问题。
+- 章节可以用 `await stage.geometry(...)` 定位文本光标和浮层。读档会保留测得的边界、变换和光标位置。
+- 剧本出现致命错误时，播放器会一并列出章节和实时建场内部出错的源码位置。
+- 读档时，已记录的时钟等待会同步恢复刻数和已用时间。后台计时不再中断读档。
+- 章节建场和重放时可以单独调用 `game.configure(text_speed: ...)` 调整文字速度。读档失败会保留当前速度。
+- 长章节读档时会及时释放已经停播的音乐。同一资源的多次播放分别恢复各自的位置，对已完成的媒体等待点再次使用 `await` 会得到原先的结果。
+- 读档时可以复用自定义特效和着色器遮罩的编译结果，并为载入的场景重建参数。
+- `audio.duck` 支持同一段语音同时压低背景音乐和音效。重复设置只更新对应的播放组合，读档后继续播放的音轨保留压低效果。
 - 剧情跳转等目标音频位置及后续队列准备好后再切换音乐。Rust 宿主可用 `AudioActivityService::prepared` 查询待播放音轨。流式读取途中暂停或调速，下一条符合条件的音轨会被唤醒。
+- 修复等待最后一批粒子播放完毕时剧情卡住的问题，包括窗口暂停后恢复的情况。
+- 修复多任务下存档可能读取其他任务的局部变量或发生栈越界崩溃的问题。
+
+### Aside 与编辑器
+
+- 没有最终 `else` 分支的独立 `if` 语句后，可以另起一行直接写数组或带括号的表达式。
+- 编辑器和编译器会指出直接丢弃 `playback.at(...)` 或 `playback.started()` 结果的调用，并提示如何等待。寄存器超限错误会列出槽位占用，并提示如何拆分过大的函数。
+- 使用字面量键的大字典不再为每项预留两个寄存器。常量表保留整数键与字符串键的类型。
+- 编辑器按所选目标平台报告音频和效果错误，包括导入的着色器函数中未保存的改动。
+- 修复 Aside 具名实参顺序与形参声明顺序不同时按位置错误绑定的问题。
+
+### 渲染与诊断
+
+- Windows 发行播放器将运行时致命错误记录到可执行文件同目录的 `last-error.log`，同时保留标准错误输出。
+- 两个渲染后端按尺寸和格式复用离屏目标。GXM 使用线性布局和 sRGB 输出，移除实验性分块布局和旧输出开关。`reel-dev perf prepare` 删除 `--cache` 和 `--source-atlas`。固定帧报告保留完成耗时、串行绘制计时和内存记录，移除逐目标跟踪。
 - 帧末绘制组的裁剪范围不再影响整帧淡化。渲染目标预算紧张时，WGPU 选择截图画质会把对齐后的读回缓冲计入用量。
+- 特效反馈只在呈现成功或无窗口提交获接受后更新。拒帧不再影响下一帧，也不会上报呈现成功。
+- WGPU 按帧上传动态着色参数。原来逐特效分配的缓冲及其统计字段 `EffectInputPlans::idle_target_bindings_released` 已移除。
+- 舞台合并同一字段的重复修改，并同步更新共享依赖。Rust 宿主将 `Heap::watched_changes()` 收入待处理更新，在应用前调用 `accept_changes()`。脚本成功写入时解除属性占用。已删除原有 512 项变更游标和逐字段写入版本表。
+- `reel-dev perf report` 直接汇总播放器采集结果。删除旧 `frame-cost`、`render-cost`、`perf verify` 及 Cargo 包装命令。`package-size` 报告加载时的字节码和归档体积，无需遍历分页函数体。Vita3K 使用模拟器设置中指定的存储目录。
 - 编译器和 `package-size` 现在把共享程序头计入常驻内存，VM 加载时只计一次。
 - 编译器和 UI 测量改用 Cargo 直接运行，删除 `reel-dev compiler-probe` 和 `reel-dev measure` 包装命令。具体命令见[仓库工具](crates/reel-dev/README.md)。
 - 性能采集保留帧提交间隔、实测阶段耗时和内存采样。删除 `--vm-timing`、Rust 性能开关、请求字段 `vm_timing` 和过时的解释器报表。旧采集请求需用 `reel-dev` 重新生成。
+- `reel-dev package-size --resources` 直接报告已挂载索引的实际容量。移除了按旧加载器布局推算的 Vita 内存数据。
+
+### Rust 宿主
+
+- Rust 宿主直接调用 `Game::sync` 时，虚拟列表布局引发的脚本任务会及时唤醒，待构建的行可在当前帧完成。
+- Rust 音频宿主在 `AudioActivityRequest` 中直接传入 `scope`，通过 `Playback` 排入后续片段。活动服务移除所有者注册与回收回执，PCM 占用以共享预算池为准。
 - Rust 宿主现在为 `ReadRequest` 提供已分配的 `OwnedBytes` 目标缓冲。`BudgetPool` 通过 `try_reserve(domain, bytes)` 与 `release(domain, bytes)` 管理物理存储，报告当前字节数和同时占用峰值。
 - `DecodedSound::new` 接管 `Vec<Frame>` 并接收共享预算池。`AudioActivityService::new` 接收槽位数。`VideoLimits::budget` 覆盖解码工作区、画面和 PCM。视频解码器提供共享的 YUV 存储，并通过 `AudioFrames::new` 返回 PCM。
 - `GpuLimits::resource_bytes` 限制常驻纹理，`target_bytes` 限制渲染目标和截图读回空间。每轮上传量由 `image_upload_bytes_per_prepare` 控制。移除 `transient_bytes` 和 `Usage::transient` 字段。`PixelDemand::new(resources)` 对空列表返回 `None`。
 - `PresentationBridge::new` 接收候选帧数量上限并直接返回桥接对象。导出几何、分发指针事件和设置输入门控不再需要字节预算。单独保留候选帧标识无法让已丢弃的帧重新获得呈现资格。
 - `ReadDeadline::default()` 创建共享调度提示，暂停时清除期限。至多 4096 个客户端资产请求可以等待取回或取消。`DescribeRequest`、`ReadRequest` 和 `IoEvent` 不再携带完成额度。接纳的操作保留队列位置，直至取出终态事件。
 - `ResourceRegistry::new(max_resources)` 限制资源数量，`register(version, data)` 共享生产方的载荷。`ResourceData` 直接接收 `OwnedBytes`，移除 `OwnedResource` 和 `PixelReservation`。可重载图片释放 CPU 像素后仍保留原身份。
-- 特效反馈只在呈现成功或无窗口提交获接受后更新。拒帧不再影响下一帧，也不会上报呈现成功。
-- WGPU 按帧上传动态着色参数。原来逐特效分配的缓冲及其统计字段 `EffectInputPlans::idle_target_bindings_released` 已移除。
 - Rust 宿主用 `source.compile(resources, info, transitions)` 编译实时帧，用 `RetainBuild::new(frame, root)` 保留绘制，用 `restore_begin()` 恢复归档，用 `ResourceSnapshot::capture(leases)` 建立资源快照。跨帧保留按命令数和工作量分步。`RenderFrame::storage_bytes()` 按需统计存储。移除 `FrameBuild` 分步接口和 `PlayerOptions::frame_bytes`，帧上下文文本改用 `String`。
 - Rust 渲染器从绘图和遮罩借用 `Commands`，用 `at`、`get`、`slice` 或 `iter` 读取载荷。外部绘制改用 `FrameDraw::External`。
 - 拒帧后播放器保留已接受的命中几何。宿主可调用 `Player::set_accessibility_active` 启用无障碍支持，通过 `RenderRootSignal::Accessibility` 接收已接受帧的 AccessKit 更新，并用 `Player::access_event` 提交请求。
-
-- 舞台合并同一字段的重复修改，并同步更新共享依赖。Rust 宿主将 `Heap::watched_changes()` 收入待处理更新，在应用前调用 `accept_changes()`。脚本成功写入时解除属性占用。已删除原有 512 项变更游标和逐字段写入版本表。
 - Rust 的 `AssetLoader::read` 仅接收路径，`poll` 直接返回 `OwnedBytes`。资源读取和截图结果在一轮内将缓冲区交给 VM，截图宿主通过 `Step::Captured` 交付 `OwnedBytes`。Web 播放器与原生宿主读取同一份 RPK 文件索引。
-- `reel-dev package-size --resources` 直接报告已挂载索引的实际容量。移除了按旧加载器布局推算的 Vita 内存数据。
-
-- 编辑器按所选目标平台报告音频和效果错误，包括导入的着色器函数中未保存的改动。
-
 - Rust `Session` 统一推进脚本、阅读与舞台。播放器持有输入、呈现和媒体服务。会话诊断改为运行普通 Aside 场景。
-
-- 存档改用章节入口数据与决策记录，移除 VM 逻辑恢复与 `REELCHK2` 格式。通过 `story.play` 和 `story.record` 运行普通函数。游戏包需要重新构建。旧存档以及 `root`、`state`、`flow`、`point`、`run_flow` 声明不再支持。
-
 - 在原生处理函数旁声明宿主重放策略。Rust `NativeBinding<I>` 接收处理函数类型，导出签名、文档和策略。已有 `#[native]` 函数的默认策略为 `Pure`。
 
-- 脚本与宿主声明统一使用小写 Aside 类型名。`Bytes`、`Future`、`Set`、`Range`、`Iterator` 和 `Binding` 依次改为 `bytes`、`future`、`set`、`range`、`iterator` 和 `binding`。缓冲区用 `text_buffer` 和 `byte_buffer`。编辑器仅补全运行时支持的内置类型，去掉未实现的 `AsyncIterator` 提示。
+### VM 与内存
 
-- 发布版对白引用改用两个 32 位字节数。每个外置 UTF-8 文本池上限为 4 GiB 减 1 字节。内联文本、字节串和元组常量使用定长堆切片。已验证的函数直接持有指令，Rust 宿主可直接读取，移除指令页缓存。
-
-- 已编译的 Aside 程序与 ASB 包需要按 B02 重新构建。解释器只接收新的 32 位编码，每个函数最多使用 255 个寄存器。Rust 字节码生成端的 `MemberGet` 和 `MemberSet` 分别更名为 `GetFieldIC` 和 `SetFieldIC`。移除 `Clear`、`Clear2` 和 `Clear3`。循环重绑用 `LoadUninit`，离开作用域时用 `CloseUpvalues` 关闭捕获，`await` 挂起前给已失效的槽写入 `null`。数组字面量按源码顺序逐项追加，元素检查失败时停止求值。
-
+- Rust 宿主在可编辑和已验证的字节码中统一使用函数内的 `Vec<Descriptor>`。移除 `SharedDescriptors` 和 `DescriptorSequence` 类型。
 - 用 `Heap::configure_host_properties` 替换 `Heap::try_write_host_properties`。预算用尽时，宿主需要保留返回的批次作为 GC 根，并用相同输入继续执行。`commit_property_batch` 只接收批次和工作预算，提交准备阶段已记录的值。
-
 - 删除 `NativeContract` 和 `NativeSupport` 上未生效的 `standard_derived_commit` 字段以及两个 `compact_derived_*` 计数器。`derived_starts` 和 `derived_outputs` 统计实际执行次数。
-
 - `Heap::derived_is_current` 只接收输出。`derive` 刷新失败或取消时保留原订阅。同一对象的多个字段共用一次订阅。若最后一个使用者在任务派发后、回调开始前解绑，刷新结果也将丢弃。
-
 - `Heap::alloc_record` 不再接受 `Dict` 和 `Instance`。字典用 `alloc_dict` 或 `alloc_ordered_dict` 创建。实例的 `ObjectInfo::len` 只统计继承字段和自身字段，通过 `instance_field_value` 和 `instance_field_write` 读写。
-
 - VM 为每个任务使用一个值栈，可用 `VmLimits::max_stack_values` 限制栈大小。删除 `FrameSlots` 和根区间接口。宿主通过 `Vm::gc_step` 推进 VM 回收。
-
 - Aside 值现占 8 字节。宿主通过 `Heap::int` 和 `Heap::as_int` 处理完整的有符号 64 位整数，通过 `RootHandle` 交换对象标识。
-
 - 移除精确 VM 快照接口和 `aside_std::register_snapshots`。`Value` 和 `RootHandle` 不再实现 serde 接口。宿主校验器改用 `HostPropertyValidator::new(callback)`。随机流使用第 2 版 `std.random` 描述符，保存 8 字节原生状态。
-
 - 脚本默认值在函数入口求值。B02 使用 `ParameterDefault::Inline` 替代默认值函数编号。原生注册使用常量默认值。请重新编译字节码包。
 - VM 切片按缓冲区实际扩容和类实例布局计费。堆会统计捕获变量的存储单元和故障对象占用的空间。超过配置的栈上限时报告 `WindowCapacity`。显式 GC 字节上限对首个待释放载荷也生效，宿主可用 `Heap::gc_budget()` 处理较大的分配。
-
-- 修复等待最后一批粒子播放完毕时剧情卡住的问题，包括窗口暂停后恢复的情况。
-
 - 堆配额现计入数组和缓冲区的预留容量以及字典索引占用。弹出最后一个数组元素时释放底层分配。
-
-- 修复多任务下存档可能读取其他任务的局部变量或发生栈越界崩溃的问题。
-
 - 修复增量垃圾回收期间切换任务可能误回收其他脚本仍在使用的值的问题。
-
-- 修复 Aside 具名实参顺序与形参声明顺序不同时按位置错误绑定的问题。
 
 ## 0.5.0 — 2026-12-23
 
