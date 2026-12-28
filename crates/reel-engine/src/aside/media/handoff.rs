@@ -10,19 +10,6 @@ pub(in crate::aside) struct MediaPosition {
     playback: u64,
 }
 
-impl Live {
-    pub(super) fn collect_draft(&mut self, backend: &mut dyn MediaBackend) -> Result<bool, AdapterError> {
-        let Some(done) = backend.take_result(self.id) else {
-            return Ok(false);
-        };
-        if let MediaResult::Failed(message) = done.result {
-            return Err(AdapterError::Asset(message));
-        }
-        self.finish(done);
-        Ok(true)
-    }
-}
-
 impl Media {
     /// Awaiting a completed transport during replay must not start its sound again.
     pub(in crate::aside) fn consumed(
@@ -113,7 +100,7 @@ impl Media {
             return Ok(());
         };
         for live in self.live.iter_mut().filter(|l| !l.ended()) {
-            if live.collect_draft(backend)? {
+            if live.collect(backend, true)? {
                 self.pending_terminals += 1;
                 continue;
             }
@@ -167,7 +154,7 @@ impl Media {
             if live.ended() {
                 continue;
             }
-            if live.collect_draft(backend)? {
+            if live.collect(backend, true)? {
                 self.pending_terminals += 1;
                 continue;
             }

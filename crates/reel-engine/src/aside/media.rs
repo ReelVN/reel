@@ -102,6 +102,19 @@ impl Live {
         }
     }
 
+    // A failed draft invalidates the jump. In live playback its owner
+    // receives the failure at the next sample like any other result.
+    fn collect(&mut self, backend: &mut dyn MediaBackend, draft: bool) -> Result<bool, AdapterError> {
+        let Some(done) = backend.take_result(self.id) else {
+            return Ok(false);
+        };
+        if draft && let MediaResult::Failed(message) = done.result {
+            return Err(AdapterError::Asset(message));
+        }
+        self.finish(done);
+        Ok(true)
+    }
+
     fn finish(&mut self, completion: MediaCompletion) {
         let poster = match self.transport {
             Transport::Video {
@@ -597,8 +610,7 @@ impl Session {
                         }
                     }
                 }
-                if let Some(completion) = backend.take_result(live.id) {
-                    live.finish(completion);
+                if live.collect(backend, false)? {
                     self.media.pending_terminals += 1;
                 } else {
                     live.latest_position = backend
@@ -1030,15 +1042,17 @@ impl Session {
             if let Err(error) = backend.command(id, command) {
                 return self.media_error(ticket, &error);
             }
-            // A replay can replace many sounds between inputs. Release each
-            // stopped slot now, but publish its result at the usual sample.
-            if stopping && self.story.jump_in_progress()
+            // A script can replace many sounds in a single turn. Release a
+            // finished slot now and publish the result at the usual sample.
+            if stopping
                 && let Some(live) = self.media.live.iter_mut().find(|l| l.id == id)
                 && matches!(live.transport, Transport::Audio { .. })
-                && live.collect_draft(backend)?
             {
-                self.media.pending_terminals += 1;
-                self.media.retire_ducks(devices)?;
+                startup::observe(self.vm.heap_mut(), value, backend, id)?;
+                if live.collect(backend, self.story.jump_in_progress())? {
+                    self.media.pending_terminals += 1;
+                    self.media.retire_ducks(devices)?;
+                }
             }
             if seek {
                 self.settle_source_cues(value)?;
