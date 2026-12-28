@@ -4,6 +4,10 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+## 0.5.2 — 2026-12-28
+
+- Vita renders new glyphs in batches and converts large texture uploads in parallel. Saves and persistent data now sync the complete file once before publication.
+
 - Dialogue history now drops only the lines over the configured limit. Loading a save keeps the same recent lines when the byte budget allows.
 
 - Loads and history jumps release stopped sounds between lines so rapid audio changes no longer fill playback slots.
