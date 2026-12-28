@@ -59,11 +59,25 @@ fn create_candidate(parent: &Path) -> io::Result<(PathBuf, File)> {
     }
 }
 
+// A codec can flush before the gzip trailer. The native File maps flush to
+// a device sync, so let BufWriter drain bytes and sync the complete file once.
+struct Staging<'a>(&'a mut File);
+
+impl Write for Staging<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 fn write_synced(
     mut file: File,
     fill: impl FnOnce(&mut dyn Write) -> io::Result<()>,
 ) -> io::Result<()> {
-    let mut buffer = io::BufWriter::new(&mut file);
+    let mut buffer = io::BufWriter::new(Staging(&mut file));
     fill(&mut buffer)?;
     buffer.flush()?;
     drop(buffer);
