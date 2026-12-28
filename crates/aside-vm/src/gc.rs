@@ -115,11 +115,13 @@ impl Heap {
             .max_objects
             .saturating_sub((self.objects.occupied() + self.objects.retired()) as u32);
         let available_bytes = self.usage.remaining_bytes();
-        let object_threshold = u64::from((self.gc.live_objects / 2).max(256))
+        // Allow one live set of growth while room is plentiful. Retain half
+        // the remaining slots and bytes for progress under memory pressure.
+        let object_threshold = u64::from(self.gc.live_objects.max(256))
             .min(u64::from(available_objects / 2))
             .min(available_bytes / (2 * std::mem::size_of::<crate::heap::Object>() as u64))
             .max(1);
-        let byte_threshold = (self.gc.live_payload / 2)
+        let byte_threshold = self.gc.live_payload
             .max(64 * 1024)
             .min(available_bytes / 2)
             .max(1);
