@@ -80,8 +80,13 @@ impl DataDocument {
         Ok(Capture::complete(heap, value)?.finish()?.0)
     }
     pub(super) fn digest(&self) -> Result<[u8; 32], AdapterError> {
-        let mut hash = blake3::Hasher::new();
-        self.write_to(&mut hash)
+        // Postcard emits short writes, often one per byte. Feed the hasher
+        // complete chunks without keeping a second copy of the document.
+        let mut bytes = std::io::BufWriter::with_capacity(1024, blake3::Hasher::new());
+        self.write_to(&mut bytes)
+            .map_err(|_| AdapterError::Input("data is not serializable"))?;
+        let hash = bytes
+            .into_inner()
             .map_err(|_| AdapterError::Input("data is not serializable"))?;
         Ok(*hash.finalize().as_bytes())
     }
