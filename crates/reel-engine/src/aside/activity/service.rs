@@ -71,7 +71,7 @@ impl Activities {
         } else {
             None
         };
-        let results = Self::alloc_terminal_results(heap)?;
+        let results = self.terminal_results(heap, root_owner)?;
         let fields = heap.alloc_dict()?;
         let clock = action::kind(heap, action)? == action::Kind::Clock;
         if clock {
@@ -236,7 +236,11 @@ impl Activities {
         Ok(())
     }
 
-    pub(super) fn alloc_terminal_results(heap: &mut Heap) -> Result<Value, HeapError> {
+    // Activity handles only read these strings. Keep one table per foreground.
+    fn terminal_results(&mut self, heap: &mut Heap, owner: RootOwner) -> Result<Value, HeapError> {
+        if let Some(root) = self.terminal_results {
+            return heap.root_value(root);
+        }
         let results = heap.alloc_array(&[])?;
         for message in [
             "Completed",
@@ -246,6 +250,7 @@ impl Activities {
             let value = heap.alloc_string(message)?;
             heap.array_push(results, value)?;
         }
+        self.terminal_results = Some(heap.add_root(owner, RootKind::Host, results)?);
         Ok(results)
     }
 
@@ -365,6 +370,9 @@ impl Activities {
         }
         while let Some((&serial, _)) = self.live.first_key_value() {
             self.retire(heap, serial, State::Cancelled, None)?;
+        }
+        if let Some(root) = self.terminal_results.take() {
+            heap.release_root(root)?;
         }
         // The media service still samples logical time while draining.
         *self = Self {

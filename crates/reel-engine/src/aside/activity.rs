@@ -489,6 +489,7 @@ pub(super) struct Activities {
     clock_events: usize,
     deadline_cache: std::cell::Cell<Option<(u64, Option<f64>)>>,
     native: Option<NativeWork>,
+    terminal_results: Option<RootToken>,
     round: Option<Round>,
     reconciled_hosts: Option<(u64, u64, u64, Option<ReadingId>)>,
     clock_round: bool,

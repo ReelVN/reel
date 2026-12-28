@@ -375,7 +375,8 @@ impl History {
             .first()
             .and_then(|group| group.lines().first())
             .map(|line| line.id().index());
-        if self.groups != 0 {
+        // Only a trim can change the head while later groups are present.
+        if self.groups != 0 && (group_changed || self.first_line != first_line || self.groups == 1) {
             let group = &session.view().history[0];
             let row = heap.sequence_get(self.value, 0)?;
             let lines = heap.host_property(PropertyId {
