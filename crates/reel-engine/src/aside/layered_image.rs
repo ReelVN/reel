@@ -66,7 +66,7 @@ impl Work {
 }
 
 fn defaults(heap: &mut Heap, container: Value) -> Result<Value, HeapError> {
-    let values = heap.alloc_array(&[])?;
+    let mut values = [Value::NULL; ImageField::PROPERTIES.len() + NodeProperty::PROPERTIES.len()];
     for (index, property) in ImageField::PROPERTIES
         .iter()
         .chain(NodeProperty::PROPERTIES)
@@ -82,7 +82,7 @@ fn defaults(heap: &mut Heap, container: Value) -> Result<Value, HeapError> {
                 },
                 false,
             )?;
-            heap.array_push(values, reference)?;
+            values[index] = reference;
             continue;
         }
         let value = match (property.default)() {
@@ -93,9 +93,9 @@ fn defaults(heap: &mut Heap, container: Value) -> Result<Value, HeapError> {
             Const::Utf8(v) => heap.alloc_string(&v)?,
             _ => unreachable!("scalar image and stage property default"),
         };
-        heap.array_push(values, value)?;
+        values[index] = value;
     }
-    Ok(values)
+    heap.alloc_array(&values)
 }
 
 fn update_slot_field(heap: &mut Heap, property: PropertyId, value: Value) -> Result<(), HeapError> {

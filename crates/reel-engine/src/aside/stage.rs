@@ -404,13 +404,7 @@ impl StageBinding {
         fields: Value,
         shape: shape::Shape,
         offset: u32,
-        enabled: bool,
     ) -> Result<(), AdapterError> {
-        for (i, &name) in interaction::Field::NAMES.iter().enumerate() {
-            let key = self.property_key(heap, name)?;
-            let state = i == interaction::Field::Disabled.index() && !enabled;
-            heap.dict_store(fields, offset + i as u32, key, Value::bool(state))?;
-        }
         heap.observe_host_properties(value, offset, interaction::Field::NAMES.len() as u32)?;
         if matches!(shape, shape::Shape::TextInput | shape::Shape::TextArea) {
             for (i, (name, _)) in text_input::METRICS.into_iter().enumerate() {
@@ -512,7 +506,7 @@ impl StageBinding {
         shape: shape::Shape,
         args: &[Value],
     ) -> Result<NodeFields, AdapterError> {
-        let count = args.len().min(shape.field_count());
+        let count = shape.field_count() + interaction::Field::NAMES.len();
         if self.field_entries.capacity() < count {
             let bytes = size_of::<(Value, Value)>();
             let mut charge = heap.budget_usage().reserve((count * bytes) as u64)?;
@@ -536,6 +530,17 @@ impl StageBinding {
             };
             let key = self.property_key(heap, name)?;
             self.field_entries.push((key, value));
+        }
+        // Include read-only interaction fields in the initial allocation. Appending
+        // them to an exact-sized dictionary would grow every node immediately.
+        let disabled = self.field_entries[shape.prefix() + NodeProperty::Enabled.index()]
+            .1
+            .as_bool()
+            == Some(false);
+        for (i, &name) in interaction::Field::NAMES.iter().enumerate() {
+            let key = self.property_key(heap, name)?;
+            let state = i == interaction::Field::Disabled.index() && disabled;
+            self.field_entries.push((key, Value::bool(state)));
         }
         Ok(NodeFields {
             dict: heap.alloc_ordered_dict(&self.field_entries)?,
@@ -788,14 +793,7 @@ impl StageBinding {
         payload[node_payload::COUNTER as usize] = Value::int(0);
         let value = heap.alloc_composable_host(fields, &payload, Some(shape.validator()))?;
         set_host_type(heap, value, shape.type_name())?;
-        self.initialize_node_properties(
-            heap,
-            value,
-            fields,
-            shape,
-            field_count as u32,
-            props.enabled,
-        )?;
+        self.initialize_node_properties(heap, value, fields, shape, field_count as u32)?;
 
         for field in bindings {
             heap.bind_host_property(PropertyId { host: value, field }, raw_args[field as usize])?;

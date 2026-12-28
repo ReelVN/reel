@@ -139,9 +139,6 @@ impl Selection {
         let dict = heap.dict_read(fields)?;
         let state = |field: Field| -> Result<bool, HeapError> {
             let index = interaction + field.index() as u32;
-            if dict.len() <= index {
-                return Ok(false);
-            }
             Ok(dict.value(index)?.as_bool() == Some(true))
         };
         let enabled = overrides::get(
