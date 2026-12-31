@@ -57,6 +57,7 @@ pub(crate) struct State {
     input: reel_ui::input::NavigationInput,
     input_origin: Instant,
     input_focused: bool,
+    paused_by_focus: bool,
     input_events: Vec<reel_ui::input::NavigationEvent>,
     input_pending: bool,
     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
@@ -81,6 +82,7 @@ impl State {
             input: Default::default(),
             input_origin: Instant::now(),
             input_focused: true,
+            paused_by_focus: false,
             input_events: Vec::with_capacity(6),
             input_pending: false,
             #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
@@ -355,8 +357,31 @@ impl State {
         ))?;
         Some((at, source))
     }
+    // Focus suspension leaves the surface intact. A platform suspension
+    // takes over the clock until its own resume, even if focus changes.
+    fn sync_focus_pause(&mut self) -> Result<(), Error> {
+        if self.is_suspended() {
+            return Ok(());
+        }
+        let pause =
+            !self.input_focused && self.player.window_state.pause_on_blur && !self.player.closing;
+        if pause != self.paused_by_focus {
+            if let Some(game) = &mut self.player.content {
+                let now = self.host.monotonic_now().0;
+                if pause {
+                    game.suspend(now)?;
+                } else {
+                    game.resume(now);
+                }
+            }
+            self.paused_by_focus = pause;
+        }
+        Ok(())
+    }
     pub(crate) fn tick_story(&mut self) -> Result<(), Error> {
-        self.player.tick(&mut self.host)
+        self.sync_focus_pause()?;
+        self.player.tick(&mut self.host)?;
+        self.sync_focus_pause()
     }
     #[cfg(all(
         test,
@@ -431,6 +456,7 @@ impl State {
         self.stop_gamepads();
         self.touch.clear();
         self.input.cancel(|_| {});
+        self.paused_by_focus = false;
         self.player.suspend(&mut self.host)
     }
     pub(crate) fn resume(&mut self) -> Result<(), Error> {
@@ -457,7 +483,9 @@ impl State {
                 self.touch.clear();
             }
         }
-        self.player.text_event(event)
+        let handled = self.player.text_event(event)?;
+        self.sync_focus_pause()?;
+        Ok(handled)
     }
     pub(crate) fn pointer_event(&mut self, kind: PointerKind) -> Result<(), Error> {
         self.player.pointer_event(kind)

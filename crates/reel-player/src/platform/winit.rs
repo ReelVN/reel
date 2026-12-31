@@ -1,5 +1,7 @@
 //! Winit host commands, usable with any RenderBackend.
 use crate::hal::{DisplayMetrics, Host, PlatformHost, WindowControl};
+#[path = "winit_cursor.rs"]
+mod cursor;
 #[path = "winit_display.rs"]
 mod display;
 #[path = "winit_text.rs"]
@@ -28,6 +30,7 @@ pub struct WinitHost {
     exiting: bool,
     text: text::TextInputHost,
     display: display::WindowDisplay,
+    cursor: cursor::Cursor,
     event_wake: Option<WakeSignal>,
 }
 impl WinitHost {
@@ -40,6 +43,7 @@ impl WinitHost {
             exiting: false,
             text: text::TextInputHost::default(),
             display,
+            cursor: Default::default(),
             event_wake: None,
         }
     }
@@ -59,6 +63,10 @@ impl WinitHost {
             )
         }));
     }
+    /// Feed client pointer and focus events before routing them to the UI.
+    pub fn cursor_event(&self, event: &winit::event::WindowEvent) {
+        self.cursor.event(&self.window, event);
+    }
     /// Apply pending commands before returning control to the native event loop.
     pub fn apply(&self, event_loop: &ActiveEventLoop) {
         if self.exiting {
@@ -70,6 +78,9 @@ impl WinitHost {
         event_loop.set_control_flow(
             self.deadline
                 .and_then(|time| self.origin.checked_add(Duration::from_nanos(time.0)))
+                .into_iter()
+                .chain(self.cursor.poll(&self.window))
+                .min()
                 .map(ControlFlow::WaitUntil)
                 .unwrap_or(ControlFlow::Wait),
         );
@@ -77,13 +88,23 @@ impl WinitHost {
 }
 impl WindowControl for WinitHost {
     fn window_info(&mut self) -> reel_core::window::WindowInfo {
-        self.display.info(&self.window)
+        let mut info = self.display.info(&self.window);
+        (info.cursor_visible, info.cursor_hide_after) = self.cursor.policy();
+        info
     }
     fn configure_window(
         &mut self,
         configuration: reel_core::window::WindowConfiguration,
     ) -> Result<bool, String> {
-        self.display.configure(&self.window, configuration)
+        let complete = self.display.configure(&self.window, configuration)?;
+        if configuration.cursor_visible.is_some() || configuration.cursor_hide_after.is_some() {
+            self.cursor.configure(
+                &self.window,
+                configuration.cursor_visible,
+                configuration.cursor_hide_after,
+            );
+        }
+        Ok(complete)
     }
     fn window_resized(&mut self) -> bool {
         self.display.resized(&self.window)

@@ -31,6 +31,7 @@ impl WinitHost {
     pub fn ui_signal_handler(&self) -> impl FnMut(RenderRootSignal) + 'static {
         let window = Arc::downgrade(&self.window);
         let text = self.text.clone();
+        let cursor = self.cursor.clone();
         move |signal| {
             let Some(window) = window.upgrade() else {
                 return;
@@ -55,7 +56,7 @@ impl WinitHost {
                     }
                 }
                 RenderRootSignal::SetCursor(cursor) => window.set_cursor(cursor),
-                RenderRootSignal::SetCursorVisible(visible) => window.set_cursor_visible(visible),
+                RenderRootSignal::SetCursorVisible(visible) => cursor.ui_visible(&window, visible),
                 _ => {}
             }
         }

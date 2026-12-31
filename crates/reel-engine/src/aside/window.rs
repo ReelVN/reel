@@ -80,6 +80,16 @@ fn value(heap: &mut Heap, info: &WindowInfo) -> Result<Value, AdapterError> {
             ("fullscreen", Value::bool(info.capabilities.fullscreen)),
             ("vsync", Value::bool(info.capabilities.vsync)),
             ("pointer_move", Value::bool(info.capabilities.pointer_move)),
+            ("cursor", Value::bool(info.capabilities.cursor)),
+            (
+                "always_on_top",
+                Value::bool(info.capabilities.always_on_top),
+            ),
+            ("minimize", Value::bool(info.capabilities.minimize)),
+            (
+                "pause_on_blur",
+                Value::bool(info.capabilities.pause_on_blur),
+            ),
         ],
     )?;
     let mut resolutions = Vec::with_capacity(info.resolutions.len());
@@ -104,6 +114,10 @@ fn value(heap: &mut Heap, info: &WindowInfo) -> Result<Value, AdapterError> {
             ("scale_factor", Value::float(info.scale_factor)),
             ("fullscreen", Value::bool(info.fullscreen)),
             ("vsync", Value::bool(info.vsync)),
+            ("cursor_visible", Value::bool(info.cursor_visible)),
+            ("cursor_hide_after", Value::float(info.cursor_hide_after)),
+            ("always_on_top", Value::bool(info.always_on_top)),
+            ("pause_on_blur", Value::bool(info.pause_on_blur)),
             (
                 "refresh_rate",
                 info.refresh_rate_millihertz
@@ -260,27 +274,64 @@ impl Session {
                     .ok_or(AdapterError::Input("window flags must be bool"))
             }
         };
-        let configuration = WindowConfiguration {
-            width: dimension(args[0])?,
-            height: dimension(args[1])?,
-            fullscreen: boolean(args[2])?,
-            vsync: boolean(args[3])?,
-        };
         let caps = self.window.info.capabilities;
-        if ((configuration.width.is_some() || configuration.height.is_some()) && !caps.resize)
-            || (configuration.fullscreen.is_some() && !caps.fullscreen)
-            || (configuration.vsync.is_some() && !caps.vsync)
-        {
-            return Err(AdapterError::Input(
-                "requested window configuration is unsupported by this host",
-            ));
-        }
-        if !caps.resize && !caps.fullscreen && !caps.vsync {
-            return Err(AdapterError::Input(
-                "window configuration is unsupported by this host",
-            ));
-        }
-        let owner = self.activity_owner(ticket.task, args[4])?;
+        let (configuration, owner) = if symbol == "reel::window::minimize" {
+            if !caps.minimize {
+                return Err(AdapterError::Input(
+                    "window minimization is unsupported by this host",
+                ));
+            }
+            (
+                WindowConfiguration {
+                    minimize: true,
+                    ..Default::default()
+                },
+                args[0],
+            )
+        } else {
+            let cursor_hide_after = if args[5].tag() == ValueTag::Null {
+                None
+            } else {
+                let duration = stage::number(self.vm.heap(), args[5])?;
+                if std::time::Duration::try_from_secs_f64(duration).is_err() {
+                    return Err(AdapterError::Input(
+                        "cursor_hide_after must be a nonnegative duration in seconds",
+                    ));
+                }
+                Some(duration)
+            };
+            let change = WindowConfiguration {
+                width: dimension(args[0])?,
+                height: dimension(args[1])?,
+                fullscreen: boolean(args[2])?,
+                vsync: boolean(args[3])?,
+                cursor_visible: boolean(args[4])?,
+                cursor_hide_after,
+                always_on_top: boolean(args[6])?,
+                pause_on_blur: boolean(args[7])?,
+                minimize: false,
+            };
+            if ((change.width.is_some() || change.height.is_some()) && !caps.resize)
+                || (change.fullscreen.is_some() && !caps.fullscreen)
+                || (change.vsync.is_some() && !caps.vsync)
+                || ((change.cursor_visible.is_some() || cursor_hide_after.is_some())
+                    && !caps.cursor)
+                || (change.always_on_top.is_some() && !caps.always_on_top)
+                || (change.pause_on_blur.is_some() && !caps.pause_on_blur)
+                || !(caps.resize
+                    || caps.fullscreen
+                    || caps.vsync
+                    || caps.cursor
+                    || caps.always_on_top
+                    || caps.pause_on_blur)
+            {
+                return Err(AdapterError::Input(
+                    "requested window configuration is unsupported by this host",
+                ));
+            }
+            (change, args[8])
+        };
+        let owner = self.activity_owner(ticket.task, owner)?;
         self.submit_window(ticket, WindowCommand::Configure(configuration), owner)
     }
     fn submit_window(
@@ -423,8 +474,17 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
             ("height", nullable(number())),
             ("fullscreen", nullable(TypeHint::Bool)),
             ("vsync", nullable(TypeHint::Bool)),
+            ("cursor_visible", nullable(TypeHint::Bool)),
+            ("cursor_hide_after", nullable(number())),
+            ("always_on_top", nullable(TypeHint::Bool)),
+            ("pause_on_blur", nullable(TypeHint::Bool)),
             ("owner", super::scopes::owner_type()),
         ],
+    );
+    api.refine(
+        "reel::window::minimize",
+        named("reel::types::WindowOperation"),
+        &[("owner", super::scopes::owner_type())],
     );
     api.refine("reel::stage::pointer", nullable(TypeHint::Dict), &[]);
     api.refine(

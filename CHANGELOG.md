@@ -4,6 +4,12 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+## 0.5.3 — 2026-12-31
+
+- Rebuild games and patches with the matching player. The window configuration signature has changed.
+- Desktop games can control client cursor visibility and idle hiding, request an always-on-top level or minimization, and suspend session time and media on focus loss. Check the individual window capabilities before using these controls.
+- Fixed false `chapter state changed` errors during history jumps and save loads when equal strings in chapter state were stored separately on replay.
+
 ## 0.5.2 — 2026-12-28
 
 ### Upgrade steps

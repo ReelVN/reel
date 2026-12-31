@@ -315,6 +315,7 @@ impl ApplicationHandler for App {
         if state.window.id() != id {
             return;
         }
+        state.host.cursor_event(&event);
         let result = match event {
             #[cfg(feature = "diagnostics")]
             WindowEvent::KeyboardInput { event, .. }

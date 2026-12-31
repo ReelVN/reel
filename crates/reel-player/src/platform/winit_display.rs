@@ -19,6 +19,8 @@ pub(super) struct WindowDisplay {
     monitor: Option<MonitorHandle>,
     resolutions: Arc<[WindowSize]>,
     pending: Option<Pending>,
+    always_on_top: bool,
+    pause_on_blur: bool,
 }
 fn size(window: &Window) -> WindowSize {
     let size = window.inner_size();
@@ -57,6 +59,8 @@ impl WindowDisplay {
             monitor: None,
             resolutions: Arc::from([]),
             pending: None,
+            always_on_top: false,
+            pause_on_blur: false,
         }
     }
     pub(super) fn info(&mut self, window: &Window) -> WindowInfo {
@@ -101,12 +105,28 @@ impl WindowDisplay {
             scale_factor: scale,
             fullscreen,
             vsync: true,
+            cursor_visible: true,
+            cursor_hide_after: 0.0,
+            always_on_top: self.always_on_top,
+            pause_on_blur: self.pause_on_blur,
             refresh_rate_millihertz: self
                 .monitor
                 .as_ref()
                 .and_then(MonitorHandle::refresh_rate_millihertz),
             capabilities: WindowCapabilities {
                 resize: desktop,
+                cursor: desktop,
+                minimize: desktop,
+                pause_on_blur: desktop,
+                always_on_top: window.window_handle().is_ok_and(|handle| {
+                    matches!(
+                        handle.as_raw(),
+                        RawWindowHandle::Win32(_)
+                            | RawWindowHandle::AppKit(_)
+                            | RawWindowHandle::Xlib(_)
+                            | RawWindowHandle::Xcb(_)
+                    )
+                }),
                 fullscreen: desktop,
                 vsync: false,
                 // Wayland requires a locked cursor; this API moves an ordinary
@@ -133,6 +153,21 @@ impl WindowDisplay {
             return Err("window configuration is Busy".into());
         }
         let before = self.info(window);
+        if let Some(enabled) = change.always_on_top {
+            use winit::window::WindowLevel;
+            window.set_window_level(if enabled {
+                WindowLevel::AlwaysOnTop
+            } else {
+                WindowLevel::Normal
+            });
+            self.always_on_top = enabled;
+        }
+        if let Some(enabled) = change.pause_on_blur {
+            self.pause_on_blur = enabled;
+        }
+        if change.minimize {
+            window.set_minimized(true);
+        }
         self.windowed = WindowSize {
             width: change.width.unwrap_or(self.windowed.width),
             height: change.height.unwrap_or(self.windowed.height),

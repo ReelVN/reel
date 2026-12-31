@@ -236,7 +236,7 @@ impl StateIndex {
             sources,
             mut charge,
             ..
-        } = Capture::complete(heap, heap.root_value(root)?)?;
+        } = Capture::chapter(heap, root)?;
         let digest = document.digest()?;
         drop(document);
         charge.resize((sources.capacity() * size_of::<Source>()) as u64)?;
@@ -271,11 +271,11 @@ impl Edit {
         if original.digest == before && original.unchanged(heap) {
             return Ok(None);
         }
-        let capture = Capture::complete(heap, heap.root_value(root)?)?;
+        let capture = Capture::chapter(heap, root)?;
         if capture.document.digest()? == before {
             return Ok(None);
         }
-        // Preserve every shared reference, even to an immutable string or byte buffer.
+        // Keep the same object numbering for retained references as for replay sites.
         // A removed object may already have been collected during the interaction.
         let mut retained = original
             .sources
@@ -341,6 +341,101 @@ pub(super) struct Capture {
     charge: HeapReservation,
 }
 impl Capture {
+    // A replay can materialize equal UTF-8 strings separately, even when the
+    // live VM reused a literal. Canonicalize state captures only. Keep the
+    // encounter order and identity of containers, including shared children.
+    fn chapter(heap: &Heap, root: RootToken) -> Result<Self, AdapterError> {
+        let mut capture = Self::complete(heap, heap.root_value(root)?)?;
+        capture.canonicalize_text()?;
+        Ok(capture)
+    }
+
+    fn canonicalize_text(&mut self) -> Result<(), AdapterError> {
+        let objects = &mut self.document.objects;
+        let n = objects.len();
+        let strings = self
+            .sources
+            .iter()
+            .filter(|s| matches!(objects[s.object as usize], Object::String(_)))
+            .count();
+        if strings < 2 {
+            return Ok(());
+        }
+        // The map borrows the document's bytes. Reserve for its buckets and
+        // a dense table from the original ordinal to the first equivalent one.
+        let overhead = n as u64 * size_of::<u32>() as u64
+            + strings as u64 * 3 * (size_of::<(&[u8], u32)>() + 1) as u64;
+        self.charge.resize(self.charge.bytes() + overhead)?;
+        let allocation = |_| AdapterError::Allocation;
+        let mut ids = Vec::new();
+        ids.try_reserve_exact(n).map_err(allocation)?;
+        let mut seen = HashMap::new();
+        seen.try_reserve(strings).map_err(allocation)?;
+        let mut sources = self.sources.iter().peekable();
+        let mut next = 0u32;
+        for (i, object) in objects.iter().enumerate() {
+            // Instance field names are generated from symbols. They have no
+            // source handle and must never be targets of retained edit links.
+            if sources.next_if(|s| s.object as usize == i).is_some()
+                && let Object::String(bytes) = object
+            {
+                let first = *seen.entry(bytes.as_slice()).or_insert(next);
+                if first < next {
+                    ids.push(first);
+                    continue;
+                }
+            }
+            ids.push(next);
+            next += 1;
+        }
+        drop(seen);
+        if next as usize == n {
+            return Ok(());
+        }
+        let remap = |a: &mut Atom| {
+            if let Atom::Object(id) = a {
+                *id = ids[*id as usize];
+            }
+        };
+        remap(&mut self.document.root);
+        let mut old = 0;
+        let mut kept = 0;
+        objects.retain_mut(|obj| {
+            let id = ids[old];
+            old += 1;
+            if id != kept {
+                self.document.payload_bytes -= obj.bytes();
+                return false;
+            }
+            kept += 1;
+            match obj {
+                Object::Array(items) | Object::Tuple(items) => items.iter_mut().for_each(remap),
+                Object::Dict(fields) | Object::Instance { fields, .. } => {
+                    for (key, value) in fields {
+                        remap(key);
+                        remap(value);
+                    }
+                }
+                Object::String(_) | Object::Bytes(_) => {}
+            }
+            true
+        });
+        // The retained-object table uses the very same ordinals as the digest.
+        let mut previous = None;
+        self.sources.retain_mut(|source| {
+            source.object = ids[source.object as usize];
+            if previous.is_some_and(|id| source.object <= id) {
+                return false;
+            }
+            previous = Some(source.object);
+            true
+        });
+        for id in self.ids.values_mut().chain(self.names.values_mut()) {
+            *id = ids[*id as usize];
+        }
+        Ok(())
+    }
+
     fn complete(heap: &Heap, value: Value) -> Result<Self, AdapterError> {
         let mut capture = Self::new(heap, value)?;
         while !capture.step(heap, u32::MAX, MAX_TRANSFER_BYTES)?.0 {}
@@ -766,5 +861,89 @@ impl Restore {
     pub fn release(self, heap: &mut Heap) -> Result<(), AdapterError> {
         heap.release_root(self.root)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aside_vm::{HeapLimits, SessionEpoch};
+
+    fn root(heap: &mut Heap, items: &[Value]) -> RootToken {
+        let state = heap.alloc_array(items).unwrap();
+        heap.add_root(RootOwner(1), RootKind::Host, state).unwrap()
+    }
+
+    #[test]
+    fn chapter_text_sharing_does_not_change_a_site_or_create_an_edit() {
+        for text in ["", "秀明"] {
+            let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
+            let name = heap.alloc_string(text).unwrap();
+            let copy = heap.alloc_string(text).unwrap();
+            assert!(!name.same_bits(copy));
+            let state = root(&mut heap, &[name, name]);
+            let original = StateIndex::capture(&heap, state).unwrap();
+            let array = heap.root_value(state).unwrap();
+            heap.set_field(array, 1, copy).unwrap();
+            assert!(!original.unchanged(&heap));
+            let replay = StateIndex::capture(&heap, state).unwrap();
+            assert_eq!(original.digest, replay.digest);
+            assert!(
+                Edit::capture(&heap, state, &original, original.digest)
+                    .unwrap()
+                    .is_none()
+            );
+
+            let other = heap.alloc_string("和奏").unwrap();
+            heap.set_field(array, 1, other).unwrap();
+            assert_ne!(
+                original.digest,
+                StateIndex::capture(&heap, state).unwrap().digest
+            );
+            assert!(
+                Edit::capture(&heap, state, &original, original.digest)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+    }
+
+    #[test]
+    fn chapter_retains_the_correct_shared_child_after_equal_strings() {
+        let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
+        let a = heap.alloc_string("a").unwrap();
+        let b = heap.alloc_string("a").unwrap();
+        let child = heap.alloc_array(&[a]).unwrap();
+        let other = heap.alloc_array(&[a]).unwrap();
+        let state = root(&mut heap, &[a, b, child, child]);
+        let replay = root(&mut heap, &[a, a, child, child]);
+        let separate = root(&mut heap, &[a, a, child, other]);
+        let before = StateIndex::capture(&heap, state).unwrap();
+        let again = StateIndex::capture(&heap, replay).unwrap();
+        assert_eq!(before.digest, again.digest);
+        assert_ne!(
+            before.digest,
+            StateIndex::capture(&heap, separate).unwrap().digest
+        );
+        heap.set_field(child, 0, Value::NULL).unwrap();
+        assert!(!before.unchanged(&heap));
+        let edit = Edit::capture(&heap, state, &before, before.digest)
+            .unwrap()
+            .unwrap();
+        let &(next, old) = edit
+            .retained
+            .iter()
+            .find(|&&(next, _)| {
+                next != 0 && matches!(edit.data.objects[next as usize], Object::Array(_))
+            })
+            .unwrap();
+        let retained = again.sources.iter().find(|s| s.object == old).unwrap();
+        assert!(retained.value.same_bits(child));
+        let Object::Array(items) = &edit.data.objects[0] else {
+            panic!()
+        };
+        for atom in &items[2..] {
+            assert!(matches!(*atom, Atom::Object(id) if id == next));
+        }
     }
 }

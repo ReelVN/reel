@@ -1,7 +1,7 @@
 //! Reading and author services.
 use super::*;
 use crate::aside::{
-    dialogue::SpeechCommand, narrative::Command as NarrativeCommand, media::PlaybackCall,
+    dialogue::SpeechCommand, media::PlaybackCall, narrative::Command as NarrativeCommand,
 };
 
 pub(super) fn register_window_and_input(contracts: &mut Vec<Binding>) {
@@ -10,7 +10,9 @@ pub(super) fn register_window_and_input(contracts: &mut Vec<Binding>) {
         /// Fields include platform, physical client width/height, remembered windowed dimensions,
         /// scale_factor, fullscreen, vsync, refresh_rate in Hz (null when unknown),
         /// supported resolutions, and capabilities for
-        /// resize, fullscreen, vsync and pointer_move. This reads host state without a request.
+        /// resize, fullscreen, vsync, pointer_move, cursor, always_on_top, minimize and pause_on_blur.
+        /// cursor_visible and cursor_hide_after report the configured policy, before temporary
+        /// suppression. always_on_top and pause_on_blur are the requested desktop policies.
         Kind::Window,
         Recorded,
         native(
@@ -21,23 +23,49 @@ pub(super) fn register_window_and_input(contracts: &mut Vec<Binding>) {
         )
     ));
     contracts.push(declare!(
-        /// Request changes to physical client dimensions, fullscreen or vsync.
-        /// Null fields preserve existing settings; dimensions must be positive and finite.
-        /// Unsupported capabilities and a concurrent pending window request are rejected.
-        /// Window changes are unavailable during chapter replay.
-        /// Returns an awaitable result whose value is the actual host window information,
-        /// rather than a prediction of the requested settings. `owner` defaults to the current
-        /// scope owner; retirement cancels the result. Host application of a claimed native
-        /// request is not reversed by cancelling its result.
+        /// Request physical client dimensions, fullscreen, vsync or desktop window policies.
+        /// Null fields preserve existing settings. Dimensions must be positive and finite.
+        /// cursor_visible explicitly shows or hides the client cursor. cursor_hide_after
+        /// is a finite nonnegative idle delay in seconds (0 disables auto-hide). Mouse
+        /// motion, buttons and wheel input reset it. Leaving or losing focus releases the cursor.
+        /// always_on_top requests the top window level, subject to window manager policy.
+        /// pause_on_blur suspends the session clock and media on desktop focus loss.
+        /// Check window.info().capabilities before requesting changes. Unsupported fields,
+        /// concurrent window requests and chapter replay reject the request.
+        /// Await the resulting host window information. The owner defaults to the current
+        /// scope. Retiring it cancels the result but cannot undo an applied native request.
         Kind::Window,
         Forbidden,
         native(
             "reel::window::configure",
-            ["width", "height", "fullscreen", "vsync", "owner"]
-                .map(nullable)
-                .into(),
+            [
+                "width",
+                "height",
+                "fullscreen",
+                "vsync",
+                "cursor_visible",
+                "cursor_hide_after",
+                "always_on_top",
+                "pause_on_blur",
+                "owner"
+            ]
+            .map(nullable)
+            .into(),
             Any,
             COMMAND,
+        )
+    ));
+    contracts.push(declare!(
+        /// Ask the window manager to minimize this window. Requires capabilities.minimize.
+        /// Await the host window information after submission, without waiting for restoration.
+        /// Uses the same live request slot and owner cancellation rules as window.configure.
+        Kind::Window,
+        Forbidden,
+        native(
+            "reel::window::minimize",
+            vec![nullable("owner")],
+            Any,
+            COMMAND
         )
     ));
     contracts.push(declare!(

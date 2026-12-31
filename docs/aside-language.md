@@ -56,4 +56,6 @@ Hosts register native functions, observable properties, nominal types, and `Awai
 
 `NativeBinding` carries the handler, ABI contract, source signature, documentation and host replay policy. `#[native]` defaults to `ReplayPolicy::Pure`. The host selects and applies the policy independently of bytecode and VM scheduling.
 
+Window changes are live host operations. They cannot run as recorded chapter actions. Keep presentation-only timers that vary with skip mode out of the foreground event stream.
+
 Compilation, semantic analysis, formatting, and `aside-lsp` share one lossless syntax tree (`aside-syntax`) and project model. Bytecode wire details live in [Aside bytecode format](../crates/aside-vm/src/bytecode/FORMAT.md).

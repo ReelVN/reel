@@ -100,6 +100,7 @@ impl WindowControl for VitaHost {
             refresh_rate_millihertz: Some(60_000),
             capabilities: WindowCapabilities::default(),
             resolutions: Arc::from([size]),
+            ..Default::default()
         }
     }
     fn configure_window(&mut self, configuration: WindowConfiguration) -> Result<bool, String> {

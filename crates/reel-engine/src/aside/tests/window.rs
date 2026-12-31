@@ -124,3 +124,85 @@ fn focus_requests_wait_for_acceptance_and_preserve_owned_results() {
     assert!(matches!(vm.reading.view().interaction,
             Some(crate::InteractionView::Dialogue(d)) if d.text() == "focused"));
 }
+
+#[test]
+fn desktop_policies_are_capability_checked_and_owned() {
+    use crate::aside::window::{WindowCommand, WindowReply};
+    let mut vm = models::prepared(
+        r#"fn opening() {
+        let root = stack();
+        stage.replace(root);
+        let mut rejected = false;
+        try { window.configure(cursor_hide_after: 5); } catch e { rejected = true; }
+        if !rejected { throw "unsupported cursor"; }
+        rejected = false;
+        try { window.minimize(); } catch e { rejected = true; }
+        if !rejected { throw "unsupported minimize"; }
+        narrator("attach");
+        rejected = false;
+        try { window.configure(cursor_hide_after: -1); } catch e { rejected = true; }
+        if !rejected { throw "negative idle interval"; }
+        let r = window.configure(cursor_visible: true, cursor_hide_after: 5,
+            always_on_top: true, pause_on_blur: true, owner: root);
+        rejected = false;
+        try { window.minimize(); } catch e { rejected = true; }
+        if !rejected { throw "concurrent window request"; }
+        let info = await r;
+        if !info.capabilities.cursor || !info.capabilities.always_on_top ||
+            !info.capabilities.pause_on_blur || !info.capabilities.minimize ||
+            !info.cursor_visible || info.cursor_hide_after != 5.0 ||
+            !info.always_on_top || !window.info().pause_on_blur { throw "host reply"; }
+        await window.minimize(owner: root);
+        let cancelled = scope(body: |s| window.configure(cursor_visible: false));
+        rejected = false;
+        try { await cancelled; } catch e { rejected = true; }
+        if !rejected { throw "owner retirement"; }
+        narrator("done");
+    }"#,
+    );
+    models::drive(&mut vm, false);
+    let mut info = WindowInfo {
+        capabilities: WindowCapabilities {
+            cursor: true,
+            always_on_top: true,
+            pause_on_blur: true,
+            minimize: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    vm.set_window_info(Arc::new(info.clone()));
+    reveal_and_advance(&mut vm.reading);
+    models::drive(&mut vm, false);
+    let request = vm.take_window_request(true).unwrap().unwrap();
+    let WindowCommand::Configure(change) = request.command else {
+        panic!()
+    };
+    assert_eq!(change.cursor_visible, Some(true));
+    assert_eq!(change.cursor_hide_after, Some(5.0));
+    assert_eq!(change.always_on_top, Some(true));
+    assert_eq!(change.pause_on_blur, Some(true));
+    assert_eq!(change.fullscreen, None);
+    assert!(!change.minimize);
+    info.cursor_visible = true;
+    info.cursor_hide_after = 5.;
+    info.always_on_top = true;
+    info.pause_on_blur = true;
+    let info = Arc::new(info);
+    vm.complete_window_request(request.id, Ok(WindowReply::Configured(info.clone())))
+        .unwrap();
+    models::drive(&mut vm, false);
+    let request = vm.take_window_request(true).unwrap().unwrap();
+    let WindowCommand::Configure(change) = request.command else {
+        panic!()
+    };
+    assert!(change.minimize);
+    assert_eq!(change.cursor_hide_after, None);
+    vm.complete_window_request(request.id, Ok(WindowReply::Configured(info)))
+        .unwrap();
+    models::drive(&mut vm, false);
+    assert!(vm.take_window_request(true).unwrap().is_none());
+    assert!(
+        matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text()=="done")
+    );
+}
