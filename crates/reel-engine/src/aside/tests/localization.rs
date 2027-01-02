@@ -150,6 +150,7 @@ fn deferred_locales_load_lazily_on_demand_with_fallback_and_hash_verification() 
         16,
         Some(*blake3::hash(zh_bytes).as_bytes()),
         make_deferred_reader(zh_bytes, zh_reads.clone()),
+        || panic!("valid translation invalidated"),
     );
     tables.defer(
         "tl/zh-CN.jsonl",
@@ -157,6 +158,7 @@ fn deferred_locales_load_lazily_on_demand_with_fallback_and_hash_verification() 
         16,
         Some(*blake3::hash(zh_cn_bytes).as_bytes()),
         make_deferred_reader(zh_cn_bytes, zh_cn_reads.clone()),
+        || panic!("valid translation invalidated"),
     );
     tables.defer(
         "tl/ja.jsonl",
@@ -164,6 +166,7 @@ fn deferred_locales_load_lazily_on_demand_with_fallback_and_hash_verification() 
         16,
         Some(*blake3::hash(ja_bytes).as_bytes()),
         make_deferred_reader(ja_bytes, ja_reads.clone()),
+        || panic!("valid translation invalidated"),
     );
 
     assert!(crate::localization::matches_locale("zh-CN", "zh-CN"));
@@ -213,7 +216,10 @@ fn deferred_locales_load_lazily_on_demand_with_fallback_and_hash_verification() 
             _ => {}
         }
     }
-    assert!(saw_interaction, "expected narrator pause before locale switch");
+    assert!(
+        saw_interaction,
+        "expected narrator pause before locale switch"
+    );
 
     // Drive remaining script through deferred zh-CN, zh fallback, and explicit ja lookup.
     for _ in 0..200 {
@@ -253,6 +259,8 @@ fn deferred_locale_digest_mismatch_faults_on_lookup() {
 
     let bytes = r#"["hello","こんにちは"]"#.as_bytes();
     let wrong_hash = [0xAAu8; 32];
+    let invalidated = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = invalidated.clone();
     let mut tables = crate::localization::Tables::default();
     tables.defer(
         "tl/ja.jsonl",
@@ -260,6 +268,7 @@ fn deferred_locale_digest_mismatch_faults_on_lookup() {
         1024,
         Some(wrong_hash),
         Arc::new(move |at, len| Ok(bytes[at as usize..at as usize + len].to_vec())),
+        move || flag.store(true, std::sync::atomic::Ordering::Relaxed),
     );
     let mut vm = models::prepared(
         r#"fn opening() {
@@ -275,6 +284,7 @@ fn deferred_locale_digest_mismatch_faults_on_lookup() {
             locale: "en",
         };
         if let Err(err) = vm.step(run, || 0) {
+            assert!(invalidated.load(std::sync::atomic::Ordering::Relaxed));
             let msg = format!("{err:?}");
             assert!(
                 msg.contains("Translation digest mismatch"),

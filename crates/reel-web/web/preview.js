@@ -103,6 +103,10 @@ function rangeLoader(code, lifetime) {
         return globalThis.caches?.open("reel-ranges-v1");
     }
     const storage = openCache().catch(() => null);
+    // Each Response retains up to 1 MiB. Cache persistence is optional, so
+    // skip a write when storage falls behind instead of blocking playback.
+    const maxPendingWrites = 4;
+    let writeCount = 0;
     const pendingWrites = new Map();
     let evicting = false;
     let recheck = false;
@@ -149,8 +153,10 @@ function rangeLoader(code, lifetime) {
                 // A quota error must not discard the bytes already fetched.
             }
         })();
+        writeCount++;
         active.add(write);
         write.finally(() => {
+            writeCount--;
             active.delete(write);
             if (active.size === 0) pendingWrites.delete(hash);
         });
@@ -176,7 +182,7 @@ function rangeLoader(code, lifetime) {
         signal.throwIfAborted();
         const bytes = await downloadRange(code, range, signal);
         signal.throwIfAborted();
-        if (cache && length <= (1 << 20)) {
+        if (cache && writeCount < maxPendingWrites && length <= (1 << 20)) {
             persistChunk(cache, hash, key, new Response(bytes));
         }
         return bytes;

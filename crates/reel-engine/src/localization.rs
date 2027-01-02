@@ -107,6 +107,7 @@ struct DeferredTable {
     expected_hash: Option<[u8; 32]>,
     read: Arc<ReadAt>,
     state: DeferredState,
+    invalidate: Option<Box<dyn FnOnce() + Send + Sync>>,
 }
 
 struct LoadingState {
@@ -155,11 +156,17 @@ impl DeferredTable {
                         };
                         if bytes.len() != size {
                             let msg = "incorrect translation range length".to_owned();
+                            if let Some(invalidate) = self.invalidate.take() {
+                                invalidate();
+                            }
                             self.state = DeferredState::Failed(msg.clone());
                             return Err(io::Error::other(msg));
                         }
                         hash.update(&bytes);
                         if let Err(e) = indexer.feed(table, &bytes) {
+                            if let Some(invalidate) = self.invalidate.take() {
+                                invalidate();
+                            }
                             let msg = e.to_string();
                             self.state = DeferredState::Failed(msg);
                             return Err(e);
@@ -170,6 +177,9 @@ impl DeferredTable {
                         && hash.finalize().as_bytes() != &expected
                     {
                         let msg = "Translation digest mismatch".to_owned();
+                        if let Some(invalidate) = self.invalidate.take() {
+                            invalidate();
+                        }
                         self.state = DeferredState::Failed(msg.clone());
                         return Err(io::Error::other(msg));
                     }
@@ -182,7 +192,11 @@ impl DeferredTable {
 }
 
 #[derive(serde::Deserialize)]
-struct Line(String, Option<String>, #[serde(default)] serde::de::IgnoredAny);
+struct Line(
+    String,
+    Option<String>,
+    #[serde(default)] serde::de::IgnoredAny,
+);
 
 fn hash(key: &str) -> u32 {
     let digest = blake3::hash(key.as_bytes());
@@ -245,6 +259,7 @@ impl Tables {
     }
 
     /// Register a translation file for deferred chunked loading on first lookup.
+    /// On invalid content, invoke the nonblocking cache invalidator once.
     pub fn defer(
         &mut self,
         path: &str,
@@ -252,6 +267,7 @@ impl Tables {
         chunk_size: usize,
         expected_hash: Option<[u8; 32]>,
         read: Arc<ReadAt>,
+        invalidate: impl FnOnce() + Send + Sync + 'static,
     ) {
         let tag = language(path).unwrap_or_default().to_owned();
         let paged_read = (length > 2 << 20).then_some(read.clone());
@@ -262,6 +278,7 @@ impl Tables {
                 chunk_size: chunk_size.max(1),
                 expected_hash,
                 read,
+                invalidate: Some(Box::new(invalidate)),
                 state: DeferredState::Loading(Box::new(LoadingState {
                     offset: 0,
                     hash: blake3::Hasher::new(),

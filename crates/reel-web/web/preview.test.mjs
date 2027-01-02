@@ -280,6 +280,33 @@ test("rangeLoader returns bytes immediately, evicts in parallel in background, a
         const remainingCorrupt = [...mockCache.entries.keys()].filter((k) => k.includes("reel=corrupthash&"));
         assert.equal(remainingCorrupt.length, 0, "invalidate must remove chunk from in-flight cache.put");
 
+        // Hold every write open. Reads beyond the four-slot limit must still succeed.
+        const originalPut = mockCache.cache.put;
+        const gate = Promise.withResolvers();
+        let blocked = 0;
+        mockCache.cache.put = async () => {
+            blocked++;
+            await gate.promise;
+        };
+        const loadChunk = (hash) => capturedLoader.load(
+            { file: "data.rpk", fileOffset: 0, fileSize: 4, hash, assetOffset: 0, length: 4 },
+            new AbortController().signal,
+        );
+        try {
+            for (let i = 0; i < 12; i++) {
+                assert.deepEqual(await loadChunk("burst" + i), chunkBytes);
+            }
+            assert.equal(blocked, 4);
+        } finally {
+            gate.resolve();
+            mockCache.cache.put = originalPut;
+        }
+        await capturedLoader.invalidate("burst0");
+        const beforeRecovery = mockCache.stats().putCalls;
+        await loadChunk("recovered");
+        assert.equal(mockCache.stats().putCalls, beforeRecovery + 1);
+        await mockCache.drain();
+
         // 3. Aborted signal must throw and not schedule a cache write.
         const putsBefore = mockCache.stats().putCalls;
         const ac = new AbortController();

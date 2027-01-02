@@ -286,7 +286,7 @@ impl Resources {
 
         struct InFlightChunk {
             abort: AbortController,
-            promise: Promise,
+            response: JsFuture,
             size: usize,
             completed: bool,
         }
@@ -303,26 +303,42 @@ impl Resources {
             let tag = language(&a.key).unwrap();
             let read = Arc::new(a.clone().reader(self.loader.clone()));
             if !matches_locale(tag, locale) {
-                tables.defer(&a.key, a.length, CHUNK, Some(*a.hash.as_bytes()), read);
+                let loader = self.loader.clone();
+                let digest = a.hash;
+                tables.defer(
+                    &a.key,
+                    a.length,
+                    CHUNK,
+                    Some(*digest.as_bytes()),
+                    read,
+                    move || {
+                        let _ = loader.invalidate(digest.to_hex().as_str());
+                    },
+                );
                 continue;
             }
             let mut index = tables.index(&a.key, a.length, read);
             let mut hash = blake3::Hasher::new();
             let mut in_flight = VecDeque::with_capacity(MAX_IN_FLIGHT);
             let mut next_offset = 0u64;
-            while in_flight.len() < MAX_IN_FLIGHT && next_offset < a.length {
-                let size = (a.length - next_offset).min(CHUNK as u64) as usize;
-                let (abort, promise) = a.download(&self.loader, next_offset, size)?;
-                in_flight.push_back(InFlightChunk {
-                    abort,
-                    promise,
-                    size,
-                    completed: false,
-                });
-                next_offset += size as u64;
-            }
-            while let Some(mut chunk) = in_flight.pop_front() {
-                let bytes = JsFuture::from(chunk.promise.clone())
+            loop {
+                while in_flight.len() < MAX_IN_FLIGHT && next_offset < a.length {
+                    let size = (a.length - next_offset).min(CHUNK as u64) as usize;
+                    let (abort, promise) = a.download(&self.loader, next_offset, size)?;
+                    // Attach both handlers immediately, even if an earlier chunk
+                    // is slow or fails and the remaining requests get aborted.
+                    in_flight.push_back(InFlightChunk {
+                        abort,
+                        response: JsFuture::from(promise),
+                        size,
+                        completed: false,
+                    });
+                    next_offset += size as u64;
+                }
+                let Some(mut chunk) = in_flight.pop_front() else {
+                    break;
+                };
+                let bytes = (&mut chunk.response)
                     .await?
                     .dyn_into::<Uint8Array>()?
                     .to_vec();
@@ -330,19 +346,11 @@ impl Resources {
                 if bytes.len() != chunk.size {
                     return Err("Translation range response has the wrong length".into());
                 }
-                while in_flight.len() < MAX_IN_FLIGHT && next_offset < a.length {
-                    let size = (a.length - next_offset).min(CHUNK as u64) as usize;
-                    let (abort, promise) = a.download(&self.loader, next_offset, size)?;
-                    in_flight.push_back(InFlightChunk {
-                        abort,
-                        promise,
-                        size,
-                        completed: false,
-                    });
-                    next_offset += size as u64;
-                }
                 hash.update(&bytes);
-                index(&bytes).map_err(crate::preview::js_error)?;
+                index(&bytes).map_err(|error| {
+                    let _ = self.loader.invalidate(a.hash.to_hex().as_str());
+                    crate::preview::js_error(error)
+                })?;
             }
             if hash.finalize() != a.hash {
                 let _ = self.loader.invalidate(a.hash.to_hex().as_str());
