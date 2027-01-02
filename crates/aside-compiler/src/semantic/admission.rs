@@ -4,7 +4,7 @@
 //! immediate, actionable diagnostics instead of failing later at bytecode lowering.
 use super::{AnalysisContext, AnalysisLimits, ModuleDiagnostic};
 use crate::{
-    Diagnostic, DiagnosticCode as D, Fix, SyntaxKind as K, TextRange, TextSize,
+    Diagnostic, DiagnosticCode as D, Fix, SyntaxKind as K, TextRange,
     hir::{
         AnalyzedModule, BindingOrigin, ExternalBindingKind, ExternalTarget, Form, FunctionKind,
         Hir, HirKind as H, NodeId,
@@ -472,6 +472,3 @@ fn check_intrinsic_call(
         _ => {}
     }
 }
-
-/// Remove unused import warning helper for TextSize.
-const _: fn(u32) -> TextSize = TextSize::from;
