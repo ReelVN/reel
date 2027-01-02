@@ -110,11 +110,15 @@ impl Vm {
             .iter()
             .position(|f| f.id() == frame)
             .ok_or(VmError::InvalidFault)?;
-        let Frame::Native(mut n) = self.active.frames.data[index] else {
+        let Frame::Native(n) = &self.active.frames.data[index] else {
             return Err(VmError::InvalidFault);
         };
+        let mut n = **n;
         self.retain_native_faults(&mut n, FaultRetention::Replace(ids))?;
-        self.active.frames.data[index] = Frame::Native(n);
+        let Frame::Native(slot) = &mut self.active.frames.data[index] else {
+            unreachable!()
+        };
+        **slot = n;
         Ok(())
     }
     pub fn error_info(&self, task: TaskId) -> Result<Option<FaultInfo>, VmError> {
@@ -148,10 +152,10 @@ impl Vm {
     }
     pub(super) fn seed_cancellation(&mut self) -> Result<(), VmError> {
         let top = self.active.frames.data.len() - 1;
-        match self.active.frames.data[top] {
+        match self.active.frames.data[top].clone() {
             Frame::Script(mut s) => {
                 let preparing = matches!(
-                    s.pending,
+                    s.pending(),
                     Some(
                         Pending::Arguments(_)
                             | Pending::GeneratorCapture { created: true, .. }
@@ -163,14 +167,14 @@ impl Vm {
                     )
                 );
                 self.active.clear_comparison();
-                let explicit = match s.pending {
+                let explicit = match s.pending() {
                     Some(Pending::Exit {
                         reason: ExitReason::Throw(seed),
                         ..
                     }) => seed.fault,
                     _ => None,
                 };
-                s.dict_work = None;
+                s.set_dict_work(None);
                 self.abort_class(&s)?;
                 self.clear(s.env, 3)?;
                 self.put(s.env, 1, Value::NULL)?;
@@ -182,7 +186,7 @@ impl Vm {
                 let reason = ExitReason::Throw(FaultSeed {
                     kind: FaultKind::Cancelled,
                     location: if preparing {
-                        self.binding_location(s)
+                        self.binding_location(&s)
                     } else {
                         self.loc(s.code, s.pc)
                     },
@@ -191,12 +195,12 @@ impl Vm {
                     value_ready: false,
                     awaited: None,
                 });
-                s.pending = Some(Pending::Exit {
+                s.set_pending(Some(Pending::Exit {
                     origin: (!preparing).then_some(s.pc),
                     reason,
                     skip: None,
-                });
-                self.publish_script_frame(top, &s);
+                }));
+                self.publish_script_frame(top, &mut s);
             }
             Frame::Native(mut n) => {
                 let explicit = n.pending_fault.and_then(|s| s.fault);
@@ -215,14 +219,17 @@ impl Vm {
                     awaited: None,
                 });
                 n.action = NativeAction::Return;
-                self.active.frames.data[top] = Frame::Native(n);
+                let Frame::Native(slot) = &mut self.active.frames.data[top] else {
+                    unreachable!()
+                };
+                **slot = *n;
             }
         }
         Ok(())
     }
     pub(super) fn unbuilt_fault(&self) -> Option<(FrameId, FaultSeed)> {
         match self.active.frames.data.last()? {
-            Frame::Script(s) => match s.pending {
+            Frame::Script(s) => match s.pending() {
                 Some(Pending::Exit {
                     reason: ExitReason::Throw(seed),
                     ..
@@ -236,7 +243,7 @@ impl Vm {
         }
     }
     pub(super) fn build_roots(&self, frame: FrameId) -> Result<(StackSlice, u32, u32), VmError> {
-        match self.active.frames.data[self.index(frame)?] {
+        match &self.active.frames.data[self.index(frame)?] {
             Frame::Script(s) => Ok((s.env, 1, 2)),
             Frame::Native(n) => Ok((n.roots, 0, self.native_pending_slot())),
         }
@@ -269,7 +276,7 @@ impl Vm {
         match error {
             HeapError::ObjectCapacity => {
                 let s = self.heap.stats();
-                let current = (s.live_objects + s.pending_objects + s.retired_objects) as u64;
+                let current = (s.live_objects + s.pending_objects) as u64;
                 self.block(BlockedResource::HeapObjects, current, current + 1)
             }
             HeapError::ResourceLimit {
@@ -285,7 +292,7 @@ impl Vm {
     }
     pub(super) fn stack_entry(&self, index: usize) -> StackEntry {
         let version = self.program.package().content_version;
-        match self.active.frames.data[index] {
+        match &self.active.frames.data[index] {
             Frame::Script(s) => {
                 let pc = if let Some(next) = self.active.frames.data.get(index + 1) {
                     let ret = match next {
@@ -439,17 +446,15 @@ impl Vm {
                 self.put(roots, fault_slot, envelope)?;
                 build.seed.fault = Some(id);
                 let top = self.index(build.frame)?;
-                match self.active.frames.data[top] {
-                    Frame::Script(mut s) => {
-                        let Some(Pending::Exit { reason, .. }) = &mut s.pending else {
+                match &mut self.active.frames.data[top] {
+                    Frame::Script(s) => {
+                        let Some(Pending::Exit { reason, .. }) = s.pending_mut() else {
                             return Err(VmError::Contract("fault without script exit"));
                         };
                         *reason = ExitReason::Throw(build.seed);
-                        self.publish_script_frame(top, &s);
                     }
-                    Frame::Native(mut n) => {
+                    Frame::Native(n) => {
                         n.pending_fault = Some(build.seed);
-                        self.active.frames.data[top] = Frame::Native(n);
                     }
                 }
                 self.active.delivery[0] = Value::UNINIT;

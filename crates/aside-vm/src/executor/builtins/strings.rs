@@ -207,7 +207,7 @@ impl Vm {
             let buffer = self.heap.alloc_byte_buffer(&[]).map_err(heap_fault)?;
             self.put(s.env, 2, buffer).map_err(vm_fault)?;
         }
-        s.pending = Some(Pending::TextBuiltin(TextWork { call, mode }));
+        s.set_pending(Some(Pending::TextBuiltin(TextWork { call, mode })));
         Ok(())
     }
 
@@ -491,7 +491,7 @@ impl Vm {
                 }
             }
         };
-        s.pending = Some(Pending::TextBuiltin(work));
+        s.set_pending(Some(Pending::TextBuiltin(work)));
         Ok(true)
     }
 

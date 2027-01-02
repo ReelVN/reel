@@ -60,13 +60,12 @@ impl Vm {
         meter: &mut Meter,
     ) -> Result<bool, VmError> {
         let top = self.active.frames.data.len() - 1;
-        let mut frame = self.active.frames.data[top];
         let result = loop {
-            let step = match self.bind_call(&frame, &mut cursor, meter) {
+            let step = match self.bind_call(top, &mut cursor, meter) {
                 Ok(step) => step,
                 Err(error) => {
                     match &mut self.active.frames.data[top] {
-                        Frame::Script(s) => s.pending = Some(Pending::Arguments(cursor)),
+                        Frame::Script(s) => s.set_pending(Some(Pending::Arguments(cursor))),
                         Frame::Native(n) => n.action = NativeAction::Arguments(cursor),
                     }
                     return Err(error);
@@ -77,47 +76,58 @@ impl Vm {
             }
         };
         let progressed = !matches!(result, ArgumentStep::Blocked);
-        match &mut frame {
+        match &mut self.active.frames.data[top] {
             Frame::Script(s) => {
-                s.pending = Some(Pending::Arguments(cursor));
+                let mut s = s.take_for_resume();
+                s.set_pending(Some(Pending::Arguments(cursor)));
                 match result {
-                    ArgumentStep::Ready(Err(kind)) => self.preparation_fault(s, kind)?,
+                    ArgumentStep::Ready(Err(kind)) => self.preparation_fault(&mut s, kind)?,
                     ArgumentStep::Ready(Ok(())) => {
                         self.active.stack.truncate(s.args.base as usize);
                         s.args = StackSlice::EMPTY;
-                        s.pending = None;
+                        s.set_pending(None);
                     }
                     _ => {}
                 }
+                self.publish_script_frame(top, &mut s);
             }
-            Frame::Native(n) => match result {
-                ArgumentStep::Ready(Err(kind)) => self.native_fault(n, kind)?,
-                ArgumentStep::Ready(Ok(())) => n.action = NativeAction::Invoke(NativeInput::Entry),
-                _ => n.action = NativeAction::Arguments(cursor),
-            },
+            Frame::Native(n) => {
+                let mut n = **n;
+                match result {
+                    ArgumentStep::Ready(Err(kind)) => self.native_fault(&mut n, kind)?,
+                    ArgumentStep::Ready(Ok(())) => {
+                        n.action = NativeAction::Invoke(NativeInput::Entry)
+                    }
+                    _ => n.action = NativeAction::Arguments(cursor),
+                }
+                let Frame::Native(slot) = &mut self.active.frames.data[top] else {
+                    unreachable!()
+                };
+                **slot = n;
+            }
         }
-        self.active.frames.data[top] = frame;
         Ok(progressed)
     }
 
     fn bind_call(
         &mut self,
-        frame: &Frame,
+        top: usize,
         c: &mut CallArguments,
         m: &mut Meter,
     ) -> Result<ArgumentStep<()>, VmError> {
         use ArgumentStep::*;
-        let (signature, count, args) = match frame {
+        let (signature, count, args, native_info) = match &self.active.frames.data[top] {
             Frame::Script(s) => (
                 self.program.package().functions[s.code.function.index()].signature,
                 s.argument_count,
                 s.args,
+                None,
             ),
-            Frame::Native(n) => (n.signature, n.argument_count, n.args),
+            Frame::Native(n) => (n.signature, n.argument_count, n.args, Some(**n)),
         };
         let sig = &self.program.package().signatures[signature.index()];
         let fixed = sig.parameters.len() as u32;
-        let bound = match frame {
+        let bound = match &self.active.frames.data[top] {
             Frame::Script(s) => StackSlice {
                 base: s.regs.base,
                 len: fixed + u32::from(sig.rest.is_some()),
@@ -156,14 +166,14 @@ impl Vm {
                     args,
                     &mut c.binding,
                     m,
-                    matches!(frame, Frame::Native(_)),
+                    native_info.is_some(),
                 )? {
                     Ready(Ok(())) => More,
                     result => result,
                 },
             );
         }
-        if let Frame::Native(n) = frame
+        if let Some(n) = native_info
             && !n.has_defaults
             && !c.check_value
             && sig.rest.is_none()
@@ -195,7 +205,7 @@ impl Vm {
                     c.parameter += 1;
                 }
                 Some(ParameterDefault::Constant(id)) => {
-                    let Frame::Native(n) = frame else {
+                    let Some(n) = native_info else {
                         unreachable!()
                     };
                     let roots = n.roots;
@@ -245,7 +255,7 @@ impl Vm {
             }
             return Ok(More);
         }
-        let cell = if let Frame::Script(s) = frame
+        let cell = if let Frame::Script(s) = &self.active.frames.data[top]
             && self.program.package().functions[s.code.function.index()]
                 .bindings
                 .get(i as usize)

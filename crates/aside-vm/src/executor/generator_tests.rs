@@ -167,7 +167,7 @@ fn suspended_and_budget_paused_generators_preserve_cursors_and_gc_roots() {
             super::review_tests::reach(
                 &mut vm,
                 task,
-                |vm| matches!(vm.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.pending, Some(Pending::GeneratorRestore { part: 1, index: 1, .. }))),
+                |vm| matches!(vm.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.pending(), Some(Pending::GeneratorRestore { part: 1, index: 1, .. }))),
             );
             Some(task)
         } else {
@@ -375,7 +375,7 @@ fn generator_finally_runs_only_on_cooperative_exit_after_entry() {
     super::review_tests::reach(
         &mut vm,
         creating,
-        |v| matches!(v.active.frames.data.last(),Some(Frame::Script(s)) if matches!(s.pending,Some(Pending::GeneratorCapture{created:true,..}))),
+        |v| matches!(v.active.frames.data.last(),Some(Frame::Script(s)) if matches!(s.pending(),Some(Pending::GeneratorCapture{created:true,..}))),
     );
     vm.cancel_cooperatively(creating).unwrap();
     let RunOutcome::Fault(d) = run(&mut vm, creating) else {
@@ -400,7 +400,7 @@ fn generator_finally_runs_only_on_cooperative_exit_after_entry() {
     super::review_tests::reach(
         &mut vm,
         task,
-        |vm| matches!(vm.active.frames.data.last(), Some(Frame::Script(s)) if s.generator && s.pc == test_pc(vm, s.code.function.0, 4) && s.pending.is_none()),
+        |vm| matches!(vm.active.frames.data.last(), Some(Frame::Script(s)) if s.generator && s.pc == test_pc(vm, s.code.function.0, 4) && s.pending().is_none()),
     );
     vm.cancel_task(task).unwrap();
     for _ in 0..2000 {
@@ -429,7 +429,7 @@ fn generator_finally_runs_only_on_cooperative_exit_after_entry() {
         super::review_tests::reach(
             &mut vm,
             task,
-            |v| matches!(v.active.frames.data.last(),Some(Frame::Script(s)) if matches!(s.pending,Some(Pending::GeneratorRestore{part:0,index:0,..}))),
+            |v| matches!(v.active.frames.data.last(),Some(Frame::Script(s)) if matches!(s.pending(),Some(Pending::GeneratorRestore{part:0,index:0,..}))),
         );
         vm.cancel_cooperatively(task).unwrap();
         let RunOutcome::Fault(d) = run(&mut vm, task) else {

@@ -329,7 +329,7 @@ impl Vm {
         match source {
             ArgSource::None => Err(VmError::Contract("external arguments already copied")),
             ArgSource::Await { frame, value } => {
-                let Frame::Script(s) = self.active.frames.data[self.index(frame)?] else {
+                let Frame::Script(s) = &self.active.frames.data[self.index(frame)?] else {
                     return Err(VmError::Contract("await argument source"));
                 };
                 Ok((Value::int(-1), self.value(s.regs, value.operand())?))
@@ -338,7 +338,7 @@ impl Vm {
             | ArgSource::CheckedCaller {
                 frame, descriptor, ..
             } => {
-                let Frame::Script(s) = self.active.frames.data[self.index(frame)?] else {
+                let Frame::Script(s) = &self.active.frames.data[self.index(frame)?] else {
                     return Err(VmError::Contract("argument source"));
                 };
                 let Descriptor::Call(desc) =
@@ -369,7 +369,7 @@ impl Vm {
                 }
             }
             ArgSource::Native { frame, .. } => {
-                let Frame::Native(n) = self.active.frames.data[self.index(frame)?] else {
+                let Frame::Native(n) = &self.active.frames.data[self.index(frame)?] else {
                     unreachable!()
                 };
                 Ok((
@@ -505,7 +505,7 @@ impl Vm {
             frame.action =
                 NativeAction::Arguments(CallArguments::new(source, u32::from(receiver.is_some())));
         }
-        self.active.frames.data.push(Frame::Native(frame));
+        self.active.frames.data.push(Frame::Native(Box::new(frame)));
         Ok(())
     }
     /// Borrow the bound native arguments, including defaults and any receiver.
@@ -652,7 +652,7 @@ impl Vm {
         if self.make_ticket(frame, identity, serial, input) != ticket {
             return Err(VmError::InvalidTicket);
         }
-        Ok(*frame)
+        Ok(**frame)
     }
     /// Accept a response at an exclusive safe point without running a callback.
     /// Validate all supplied values and stack space before consuming a
@@ -695,7 +695,10 @@ impl Vm {
             }
         }
         self.active.execution = Execution::Running;
-        *self.active.frames.data.last_mut().unwrap() = Frame::Native(n);
+        let Some(Frame::Native(slot)) = self.active.frames.data.last_mut() else {
+            unreachable!()
+        };
+        **slot = n;
         Ok(())
     }
 
@@ -746,7 +749,10 @@ impl Vm {
             (true, true) => NativeAction::Invoke(NativeInput::WaitingFault),
         };
         self.active.execution = Execution::Running;
-        *self.active.frames.data.last_mut().unwrap() = Frame::Native(native);
+        let Some(Frame::Native(slot)) = self.active.frames.data.last_mut() else {
+            unreachable!()
+        };
+        **slot = native;
         Ok(())
     }
 
@@ -763,7 +769,10 @@ impl Vm {
         self.native_fault(&mut n, kind)?;
         self.put(n.roots, 0, details)?;
         self.active.execution = Execution::Running;
-        *self.active.frames.data.last_mut().unwrap() = Frame::Native(n);
+        let Some(Frame::Native(slot)) = self.active.frames.data.last_mut() else {
+            unreachable!()
+        };
+        **slot = n;
         Ok(())
     }
     fn save_continuation(

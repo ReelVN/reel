@@ -36,7 +36,7 @@ impl Iterator for HostCallSites<'_> {
         while let Some(frame) = self.frames.get(self.next) {
             let index = self.next;
             self.next += 1;
-            match *frame {
+            match frame {
                 Frame::Script(script) => {
                     let pc = self.frames.get(index + 1).map_or(script.pc, |child| {
                         let ret = match child {
@@ -149,7 +149,7 @@ mod tests {
     fn every_return_edge_preserves_the_call_pc_instead_of_the_advanced_caller_pc() {
         let (vm, ticket) = issued();
         let original = &vm.task(ticket.task).unwrap().frames.data;
-        let Frame::Script(parent) = original[0] else {
+        let Frame::Script(parent) = &original[0] else {
             panic!("script")
         };
         for ret in [
@@ -188,13 +188,15 @@ mod tests {
     fn native_callbacks_are_transparent_and_a_native_root_keeps_its_position() {
         let (vm, ticket) = issued();
         let original = &vm.task(ticket.task).unwrap().frames.data;
-        let Frame::Native(mut bridge) = original[2] else {
+        let Frame::Native(bridge) = &original[2] else {
             panic!("native")
         };
-        let Frame::Script(mut callback) = original[1] else {
+        let mut bridge = **bridge;
+        let Frame::Script(callback) = &original[1] else {
             panic!("script")
         };
-        let Frame::Script(parent) = original[0] else {
+        let mut callback = callback.clone();
+        let Frame::Script(parent) = &original[0] else {
             panic!("script")
         };
         bridge.id = FrameId(90);
@@ -205,10 +207,10 @@ mod tests {
         };
         callback.ret = ReturnTo::Native { frame: bridge.id };
         let frames = [
-            original[0],
-            Frame::Native(bridge),
-            Frame::Script(callback),
-            original[2],
+            original[0].clone(),
+            Frame::Native(Box::new(bridge)),
+            Frame::Script(callback.clone()),
+            original[2].clone(),
         ];
         let sites: Vec<_> = HostCallSites {
             frames: &frames,
@@ -219,7 +221,11 @@ mod tests {
         assert_eq!(sites[0].pc, Pc(3));
         assert_eq!(sites[1].pc, Pc(0));
         bridge.ret = ReturnTo::Delivery;
-        let frames = [Frame::Native(bridge), Frame::Script(callback), original[2]];
+        let frames = [
+            Frame::Native(Box::new(bridge)),
+            Frame::Script(callback.clone()),
+            original[2].clone(),
+        ];
         let sites: Vec<_> = HostCallSites {
             frames: &frames,
             next: 0,

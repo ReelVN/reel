@@ -17,12 +17,12 @@ impl Vm {
     ) -> Result<(), VmError> {
         let receiver = self.value(s.env, 1)?;
         let info = self.heap.info(receiver)?;
-        s.pending = Some(Pending::Search(SearchWork {
+        s.set_pending(Some(Pending::Search(SearchWork {
             call,
             index: 0,
             len: info.len,
             version: info.content_version,
-        }));
+        })));
         Ok(())
     }
 
@@ -72,7 +72,7 @@ impl Vm {
                 }
             }
         }
-        s.pending = Some(Pending::Search(work));
+        s.set_pending(Some(Pending::Search(work)));
         Ok(true)
     }
 }

@@ -96,6 +96,24 @@ struct Hint {
     version: u64,
 }
 
+/// Site-keyed 2-way set-associative lookup result for named dictionary fields.
+#[derive(Clone, Copy)]
+pub(crate) enum DictHint {
+    Miss,
+    /// Exact receiver identity and structure version match; position is proven.
+    Trusted(u32),
+    /// Same bytecode site seen on other receivers; validate key at candidate position(s).
+    Positional(u32, Option<u32>),
+}
+
+const SETS: usize = SLOTS / 2;
+
+#[inline]
+fn site_base(function: FunctionId, pc: Pc) -> usize {
+    let site = function.0.wrapping_mul(0x9e37_79b9) ^ pc.0.wrapping_mul(0x85eb_ca6b);
+    ((site as usize) & (SETS - 1)) * 2
+}
+
 pub(super) struct MemberHints {
     entries: [Cell<Hint>; SLOTS],
 }
@@ -117,6 +135,39 @@ impl Default for MemberHints {
 }
 
 impl MemberHints {
+    #[inline]
+    pub(super) fn probe(
+        &self,
+        function: FunctionId,
+        pc: Pc,
+        dict: Value,
+        version: u64,
+    ) -> DictHint {
+        let Some(identity) = dict.object_key() else {
+            return DictHint::Miss;
+        };
+        let base = site_base(function, pc);
+        let h0 = self.entries[base].get();
+        let h1 = self.entries[base + 1].get();
+        let m0 = h0.function == function.0 && h0.pc == pc.0;
+        if m0 && h0.dict == identity && h0.version == version {
+            return DictHint::Trusted(h0.entry);
+        }
+        let m1 = h1.function == function.0 && h1.pc == pc.0;
+        if m1 && h1.dict == identity && h1.version == version {
+            return DictHint::Trusted(h1.entry);
+        }
+        match (m0, m1) {
+            (true, true) => DictHint::Positional(
+                h0.entry,
+                (h1.entry != h0.entry).then_some(h1.entry),
+            ),
+            (true, false) => DictHint::Positional(h0.entry, None),
+            (false, true) => DictHint::Positional(h1.entry, None),
+            (false, false) => DictHint::Miss,
+        }
+    }
+
     pub(super) fn get(
         &self,
         function: FunctionId,
@@ -124,12 +175,14 @@ impl MemberHints {
         dict: Value,
         version: u64,
     ) -> Option<(u32, bool)> {
-        let identity = dict.object_key()?;
-        let hint = self.entries[slot::<SLOTS>(function, pc, identity)].get();
-        let trusted = hint.dict == identity && hint.version == version;
-        (hint.function == function.0 && hint.pc == pc.0).then_some((hint.entry, trusted))
+        match self.probe(function, pc, dict, version) {
+            DictHint::Trusted(entry) => Some((entry, true)),
+            DictHint::Positional(entry, _) => Some((entry, false)),
+            DictHint::Miss => None,
+        }
     }
 
+    #[inline]
     pub(super) fn remember(
         &self,
         function: FunctionId,
@@ -139,13 +192,32 @@ impl MemberHints {
         version: u64,
     ) {
         let identity = dict.object_key().unwrap();
-        self.entries[slot::<SLOTS>(function, pc, identity)].set(Hint {
+        let base = site_base(function, pc);
+        let h0 = self.entries[base].get();
+        let next = Hint {
             function: function.0,
             pc: pc.0,
             entry,
             dict: identity,
             version,
-        });
+        };
+        if h0.function == function.0
+            && h0.pc == pc.0
+            && (h0.dict == identity || h0.entry == entry)
+        {
+            self.entries[base].set(next);
+            return;
+        }
+        let h1 = self.entries[base + 1].get();
+        if h1.function == function.0
+            && h1.pc == pc.0
+            && (h1.dict == identity || h1.entry == entry)
+        {
+            self.entries[base + 1].set(next);
+            return;
+        }
+        self.entries[base + 1].set(h0);
+        self.entries[base].set(next);
     }
 }
 

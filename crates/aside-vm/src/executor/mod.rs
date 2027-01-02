@@ -31,6 +31,7 @@ use generators::{GeneratorAction, GeneratorResume};
 mod generator_tests;
 mod iterators;
 mod member_hints;
+pub(crate) use member_hints::DictHint;
 mod method_bindings;
 mod models;
 #[cfg(test)]
@@ -284,7 +285,13 @@ impl StackSlice {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
+struct ScriptContinuation {
+    pending: Option<Pending>,
+    dict_work: Option<DictWork>,
+}
+
+#[derive(Clone)]
 struct ScriptFrame {
     id: FrameId,
     code: CodeRef,
@@ -292,8 +299,6 @@ struct ScriptFrame {
     pc: Pc,
     instruction_end: Pc,
     member_symbol: Option<SymbolId>,
-    instruction: Option<Instruction>,
-    instruction_pc: Pc,
     stack_base: u32,
     regs: StackSlice,
     env: StackSlice,
@@ -303,9 +308,106 @@ struct ScriptFrame {
     effects: Effects,
     context: ContextFlags,
     ret: ReturnTo,
-    pending: Option<Pending>,
-    dict_work: Option<DictWork>,
+    cold: Option<Box<ScriptContinuation>>,
     generator: bool,
+}
+
+impl ScriptFrame {
+    #[inline]
+    fn pending(&self) -> Option<Pending> {
+        self.cold.as_deref().and_then(|c| c.pending)
+    }
+
+    #[inline]
+    fn pending_mut(&mut self) -> Option<&mut Pending> {
+        self.cold.as_deref_mut().and_then(|c| c.pending.as_mut())
+    }
+
+    #[inline]
+    fn has_pending(&self) -> bool {
+        self.cold.as_deref().is_some_and(|c| c.pending.is_some())
+    }
+
+    #[inline]
+    fn set_pending(&mut self, pending: Option<Pending>) {
+        match (self.cold.as_deref_mut(), pending) {
+            (Some(cold), Some(p)) => cold.pending = Some(p),
+            (Some(cold), None) => {
+                cold.pending = None;
+                if cold.dict_work.is_none() {
+                    self.cold = None;
+                }
+            }
+            (None, Some(p)) => {
+                self.cold = Some(Box::new(ScriptContinuation {
+                    pending: Some(p),
+                    dict_work: None,
+                }));
+            }
+            (None, None) => {}
+        }
+    }
+
+    #[inline]
+    fn dict_work(&self) -> Option<DictWork> {
+        self.cold.as_deref().and_then(|c| c.dict_work)
+    }
+
+    #[inline]
+    fn dict_work_mut(&mut self) -> Option<&mut DictWork> {
+        self.cold.as_deref_mut().and_then(|c| c.dict_work.as_mut())
+    }
+
+    #[inline]
+    fn set_dict_work(&mut self, dict_work: Option<DictWork>) {
+        match (self.cold.as_deref_mut(), dict_work) {
+            (Some(cold), Some(w)) => cold.dict_work = Some(w),
+            (Some(cold), None) => {
+                cold.dict_work = None;
+                if cold.pending.is_none() {
+                    self.cold = None;
+                }
+            }
+            (None, Some(w)) => {
+                self.cold = Some(Box::new(ScriptContinuation {
+                    pending: None,
+                    dict_work: Some(w),
+                }));
+            }
+            (None, None) => {}
+        }
+    }
+
+    #[inline]
+    fn take_for_resume(&mut self) -> Self {
+        Self {
+            cold: self.cold.take(),
+            ..self.body_unchecked()
+        }
+    }
+
+    #[inline]
+    fn body_unchecked(&self) -> Self {
+        Self {
+            id: self.id,
+            code: self.code,
+            module: self.module,
+            pc: self.pc,
+            instruction_end: self.instruction_end,
+            member_symbol: self.member_symbol,
+            stack_base: self.stack_base,
+            regs: self.regs,
+            env: self.env,
+            args: self.args,
+            argument_count: self.argument_count,
+            closure: self.closure,
+            effects: self.effects,
+            context: self.context,
+            ret: self.ret,
+            cold: None,
+            generator: self.generator,
+        }
+    }
 }
 #[derive(Clone, Copy)]
 enum NativeAction {
@@ -342,11 +444,13 @@ struct NativeFrame {
     action: NativeAction,
     await_activation: Option<u64>,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Frame {
     Script(ScriptFrame),
-    Native(NativeFrame),
+    Native(Box<NativeFrame>),
 }
+const _: () = assert!(size_of::<ScriptFrame>() <= 128);
+const _: () = assert!(size_of::<Frame>() <= 128);
 impl Frame {
     fn id(&self) -> FrameId {
         match self {
@@ -689,11 +793,11 @@ impl Vm {
             source: self.program.source_at(code.function, pc),
         }
     }
-    fn binding_location(&self, s: ScriptFrame) -> Location {
+    fn binding_location(&self, s: &ScriptFrame) -> Location {
         if let Some((frame, pc)) = s.ret.caller()
             && let Ok(index) = self.index(frame)
         {
-            match self.active.frames.data[index] {
+            match &self.active.frames.data[index] {
                 Frame::Script(parent) => return self.loc(parent.code, pc.unwrap_or(parent.pc)),
                 Frame::Native(n) => return n.location,
             }
@@ -868,7 +972,7 @@ impl Vm {
             // A fresh generator has not entered any protected range yet.
             if matches!(self.active.cancellation, Cancellation::Cooperative)
                 && !matches!(self.active.frames.data.last(),Some(Frame::Script(s))
-                        if matches!(s.pending, Some(Pending::GeneratorRestore {resume: GeneratorResume::Next | GeneratorResume::Close, ..})))
+                        if matches!(s.pending(), Some(Pending::GeneratorRestore {resume: GeneratorResume::Next | GeneratorResume::Close, ..})))
             {
                 if !m.take(
                     0,
@@ -910,20 +1014,25 @@ impl Vm {
                 self.functions
                     .select(s.code.function, &self.active, &self.tasks.data)?;
             }
-            let progressed = match self.active.frames.data.last() {
-                Some(Frame::Script(ScriptFrame {
-                    pending: Some(Pending::Arguments(cursor)),
-                    ..
-                }))
-                | Some(Frame::Native(NativeFrame {
-                    action: NativeAction::Arguments(cursor),
-                    ..
-                })) => {
-                    let cursor = *cursor;
+            let progressed = match self.active.frames.data.last_mut() {
+                Some(Frame::Script(s))
+                    if matches!(s.pending(), Some(Pending::Arguments(_))) =>
+                {
+                    let Some(Pending::Arguments(cursor)) = s.pending() else {
+                        unreachable!()
+                    };
                     self.track_capacity_step(m, |vm, m| vm.prepare_call(cursor, m))?
                 }
-                Some(Frame::Script(s)) if s.pending.is_some() => {
-                    let mut frame = *s;
+                Some(Frame::Native(n))
+                    if matches!(n.action, NativeAction::Arguments(_)) =>
+                {
+                    let NativeAction::Arguments(cursor) = n.action else {
+                        unreachable!()
+                    };
+                    self.track_capacity_step(m, |vm, m| vm.prepare_call(cursor, m))?
+                }
+                Some(Frame::Script(s)) if s.has_pending() => {
+                    let mut frame = s.take_for_resume();
                     self.resume_script(&mut frame, m)?
                 }
                 Some(Frame::Script(s)) => {
@@ -931,7 +1040,7 @@ impl Vm {
                     self.run_body_loop(&mut frame, m, now)?
                 }
                 Some(Frame::Native(n)) => {
-                    let frame = *n;
+                    let frame = **n;
                     self.track_capacity_step(m, |vm, m| vm.run_native(frame, m))?
                 }
                 None => return Err(VmError::Idle),
@@ -944,7 +1053,8 @@ impl Vm {
     fn preparation_fault(&mut self, s: &mut ScriptFrame, kind: FaultKind) -> Result<(), VmError> {
         self.put(s.env, 1, Value::NULL)?;
         self.clear(s.env, 2)?;
-        s.pending = Some(Pending::Exit {
+        let location = self.binding_location(s);
+        s.set_pending(Some(Pending::Exit {
             origin: None,
             skip: None,
             reason: ExitReason::Throw(FaultSeed {
@@ -953,9 +1063,9 @@ impl Vm {
                 value_ready: false,
                 awaited: None,
                 kind,
-                location: self.binding_location(*s),
+                location,
             }),
-        });
+        }));
         Ok(())
     }
     fn native_fault(&mut self, n: &mut NativeFrame, kind: FaultKind) -> Result<(), VmError> {

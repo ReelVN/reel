@@ -47,14 +47,14 @@ impl Vm {
             .map_err(heap_fault)?;
             self.put(s.env, 2, output).map_err(vm_fault)?;
         }
-        s.pending = Some(Pending::Predicate(PredicateWork {
+        s.set_pending(Some(Pending::Predicate(PredicateWork {
             call,
             function,
             len: info.len,
             version: info.content_version,
             index: 0,
             waiting: false,
-        }));
+        })));
         Ok(())
     }
 
@@ -152,7 +152,7 @@ impl Vm {
             }
             work.index += 1;
             work.waiting = false;
-            s.pending = Some(Pending::Predicate(work));
+            s.set_pending(Some(Pending::Predicate(work)));
         }
         Ok(true)
     }

@@ -1,6 +1,6 @@
 //! Ordered properties with an open-addressed index for larger proposals.
 use super::*;
-use crate::payload::dict::{HASH_THRESHOLD, index_bytes, mix64};
+use crate::payload::dict::{HASH_THRESHOLD, index_growth, mix64};
 use hashbrown::HashTable;
 
 pub(super) struct Records<T> {
@@ -70,13 +70,12 @@ impl<T> Records<T> {
         let next = u32::try_from(self.items.len() + 1).map_err(|_| HeapError::OutOfBounds)?;
         if next >= HASH_THRESHOLD && next as usize > self.index.capacity() {
             let old = self.index.allocation_size() as u64;
-            heap.ensure_bytes(index_bytes(next) - old)?;
+            heap.ensure_bytes(index_growth(old as usize, next))?;
             self.index
                 .try_reserve(next as usize - self.index.len(), |&i| {
                     hash(self.items[i as usize].0)
                 })
                 .map_err(|_| HeapError::AllocationFailure)?;
-            debug_assert_eq!(self.index.allocation_size() as u64, index_bytes(next));
             heap.charge_delta(old, self.index.allocation_size() as u64)?;
         }
         push(heap, &mut self.items, (property, data))?;

@@ -9,19 +9,13 @@ impl ScriptFrame {
     // descriptors need to cross calls, not the large continuation payloads.
     #[inline]
     pub(super) fn body(&self) -> Self {
-        debug_assert!(self.pending.is_none() && self.dict_work.is_none());
-        Self {
-            pending: None,
-            dict_work: None,
-            ..*self
-        }
+        debug_assert!(self.cold.is_none());
+        self.body_unchecked()
     }
 
     #[inline]
-    fn decode(&mut self, pc: u32, end: u32, instruction: Instruction) {
+    fn set_cursor(&mut self, pc: u32, end: u32) {
         self.pc = Pc(pc);
-        self.instruction_pc = Pc(pc);
-        self.instruction = Some(instruction);
         self.instruction_end = Pc(end);
         self.member_symbol = None;
     }
@@ -79,7 +73,64 @@ const OP_SET_FIELD_IC: u8 = Opcode::SetFieldIC as u8;
 const OP_INDEX_GET: u8 = Opcode::IndexGet as u8;
 const OP_INDEX_SET: u8 = Opcode::IndexSet as u8;
 const OP_ITER_ADVANCE: u8 = Opcode::IterAdvance as u8;
+const OP_CALL: u8 = Opcode::Call as u8;
+const OP_CALL_NO_WAIT: u8 = Opcode::CallNoWait as u8;
+const OP_CALL_FAST: u8 = Opcode::CallFast as u8;
+const OP_CALL_NAMED: u8 = Opcode::CallNamed as u8;
+const OP_CALL_METHOD_IC: u8 = Opcode::CallMethodIC as u8;
 const OP_RETURN: u8 = Opcode::Return as u8;
+
+#[inline(always)]
+const fn is_scalar_op(op_u8: u8) -> bool {
+    matches!(
+        op_u8,
+        OP_ADD
+            | OP_LOAD_INT16
+            | OP_ADD_INT_IMM
+            | OP_LT_INT_IMM
+            | OP_MUL_INT_IMM
+            | OP_REM_INT_IMM
+            | OP_SUB_INT_IMM
+            | OP_SUB
+            | OP_MUL
+            | OP_DIV
+            | OP_REM
+            | OP_BIT_AND
+            | OP_BIT_OR
+            | OP_BIT_XOR
+            | OP_SHL
+            | OP_SHR
+            | OP_LT
+            | OP_LE
+            | OP_GT
+            | OP_GE
+            | OP_NEG
+            | OP_POS
+            | OP_NOT
+            | OP_BIT_NOT
+            | OP_ITER_ADVANCE
+            | OP_MOVE
+            | OP_LOAD_UNINIT
+            | OP_BRANCH_BOOL
+            | OP_BRANCH_TRUE
+            | OP_BRANCH_LT
+            | OP_BRANCH_NOT_LT
+            | OP_BRANCH_NULL
+            | OP_BRANCH_PROVIDED
+            | OP_FOR_RANGE_INIT
+            | OP_FOR_RANGE_STEP
+            | OP_JUMP
+            | OP_CELL_READ
+            | OP_EQ
+            | OP_NE
+            | OP_EQ_NUMBER
+            | OP_BIND_INIT
+            | OP_BIND_WRITE
+            | OP_CHECK_TYPE
+            | OP_CAPTURE_READ
+            | OP_GLOBAL_READ
+    )
+}
 
 #[inline(always)]
 pub(super) fn write_val(stack: &mut [Value], base: usize, r: u32, v: Value) {
@@ -151,11 +202,9 @@ impl Vm {
         }
 
         macro_rules! sync_frame_pc {
-            ($inst:expr, $end:expr, $sym:expr) => {
+            ($end:expr, $sym:expr) => {
                 if let Some(Frame::Script(stored)) = self.active.frames.data.last_mut() {
                     stored.pc = Pc(pc);
-                    stored.instruction = $inst;
-                    stored.instruction_pc = Pc(pc);
                     stored.instruction_end = Pc($end);
                     stored.member_symbol = $sym;
                 }
@@ -166,7 +215,7 @@ impl Vm {
             ($kind:expr) => {{
                 executed += 1;
                 flush_fuel!();
-                sync_frame_pc!(None, pc, None);
+                sync_frame_pc!(pc, None);
                 return self.finish_fault($kind);
             }};
         }
@@ -189,13 +238,12 @@ impl Vm {
         }
 
         loop {
-            let mut budget_starved = false;
             if fuel == 0 {
                 flush_fuel!();
                 let rem_inst = meter.budget.instructions - meter.usage.instructions;
                 let rem_work = meter.budget.work - meter.usage.work;
                 if has_deadline && !first_step && meter.clock_steps == 0 {
-                    sync_frame_pc!(None, pc, None);
+                    sync_frame_pc!(pc, None);
                     if meter.deadline_reached(now) {
                         return Ok(false);
                     }
@@ -203,7 +251,16 @@ impl Vm {
                     fuel = compute_fuel(meter, true);
                 }
                 if rem_inst == 0 || rem_work == 0 {
-                    budget_starved = true;
+                    let word = code.word(pc as usize);
+                    let op_u8 = word.opcode();
+                    let next_pc = word.end(pc);
+                    if is_scalar_op(op_u8) {
+                        let instruction = word.instruction(pc);
+                        meter.admits(1, self.local_work(op_u8, func_idx, instruction.operands), 0);
+                        sync_frame_pc!(next_pc, None);
+                        return Ok(false);
+                    }
+                    return self.run_starved_non_scalar(frame, meter, pc, word);
                 } else if fuel == 0 {
                     fuel = compute_fuel(meter, first_step);
                 }
@@ -220,77 +277,21 @@ impl Vm {
                 ($number:expr) => {{
                     flush_fuel!();
                     if !meter.take(1, 1, self.heap.object_allocation_bytes(1)) {
-                        sync_frame_pc!(Some(word.instruction(pc)), next_pc, None);
+                        sync_frame_pc!(next_pc, None);
                         return Ok(false);
                     }
-                    meter.clock_steps = 0;
                     first_step = false;
-                    fuel = 0;
+                    fuel = compute_fuel(meter, false);
                     match self.heap.int($number) {
                         Ok(value) => value,
                         Err(error) => {
-                            sync_frame_pc!(None, next_pc, None);
+                            sync_frame_pc!(next_pc, None);
                             return self.finish_fault(heap_fault(error));
                         }
                     }
                 }};
             }
             match op_u8 {
-                _ if budget_starved => {
-                    if matches!(
-                        op_u8,
-                        OP_ADD
-                            | OP_LOAD_INT16
-                            | OP_ADD_INT_IMM
-                            | OP_LT_INT_IMM
-                            | OP_MUL_INT_IMM
-                            | OP_REM_INT_IMM
-                            | OP_SUB_INT_IMM
-                            | OP_SUB
-                            | OP_MUL
-                            | OP_DIV
-                            | OP_REM
-                            | OP_BIT_AND
-                            | OP_BIT_OR
-                            | OP_BIT_XOR
-                            | OP_SHL
-                            | OP_SHR
-                            | OP_LT
-                            | OP_LE
-                            | OP_GT
-                            | OP_GE
-                            | OP_NEG
-                            | OP_POS
-                            | OP_NOT
-                            | OP_BIT_NOT
-                            | OP_ITER_ADVANCE
-                            | OP_MOVE
-                            | OP_LOAD_UNINIT
-                            | OP_BRANCH_BOOL
-                            | OP_BRANCH_TRUE
-                            | OP_BRANCH_LT
-                            | OP_BRANCH_NOT_LT
-                            | OP_BRANCH_NULL
-                            | OP_BRANCH_PROVIDED
-                            | OP_FOR_RANGE_INIT
-                            | OP_FOR_RANGE_STEP
-                            | OP_JUMP
-                            | OP_CELL_READ
-                            | OP_EQ
-                            | OP_NE
-                            | OP_EQ_NUMBER
-                            | OP_BIND_INIT
-                            | OP_BIND_WRITE
-                            | OP_CHECK_TYPE
-                            | OP_CAPTURE_READ
-                            | OP_GLOBAL_READ
-                    ) {
-                        let instruction = word.instruction(pc);
-                        meter.admits(1, self.local_work(op_u8, func_idx, instruction.operands), 0);
-                        sync_frame_pc!(Some(instruction), next_pc, None);
-                        return Ok(false);
-                    }
-                }
                 OP_BIND_INIT | OP_BIND_WRITE | OP_CAPTURE_READ | OP_GLOBAL_READ | OP_CHECK_TYPE => {
                     let instruction = word.instruction(pc);
                     let [a, b, _] = instruction.operands;
@@ -298,7 +299,7 @@ impl Vm {
                     if work > meter.budget.work - meter.usage.work - executed {
                         flush_fuel!();
                         meter.admits(1, work, 0);
-                        sync_frame_pc!(Some(instruction), next_pc, None);
+                        sync_frame_pc!(next_pc, None);
                         return Ok(false);
                     }
                     meter.usage.work += work - 1;
@@ -341,7 +342,7 @@ impl Vm {
                         }
                         Err(Exit::Fault(kind)) => {
                             flush_fuel!();
-                            sync_frame_pc!(None, next_pc, None);
+                            sync_frame_pc!(next_pc, None);
                             return self.finish_fault(kind);
                         }
                         Err(Exit::Suspend) => {
@@ -492,8 +493,13 @@ impl Vm {
                         {
                             // String concatenation owns a resumable builder.
                             flush_fuel!();
-                            frame.decode(pc, next_pc, word.instruction(pc));
-                            return self.script_body_decoded_step(frame, meter, Opcode::Add);
+                            frame.set_cursor(pc, next_pc);
+                            return self.script_body_decoded_step(
+                                frame,
+                                meter,
+                                Opcode::Add,
+                                [a, b, c],
+                            );
                         } else {
                             binary(&self.heap, op_u8, left, right)
                         }
@@ -532,18 +538,17 @@ impl Vm {
                                 continue;
                             }
                             Some(Err(kind)) => {
-                                sync_frame_pc!(None, next_pc, None);
+                                sync_frame_pc!(next_pc, None);
                                 return self.finish_fault(kind);
                             }
                             None => {}
                         }
                         frame.pc = Pc(pc);
                         frame.instruction_end = Pc(next_pc);
-                        frame.instruction = None;
-                        frame.pending = Some(Pending::Equality {
+                        frame.set_pending(Some(Pending::Equality {
                             dest: Reg(a as u8),
                             negated: op_u8 == OP_NE,
-                        });
+                        }));
                         self.publish_script_frame(self.active.frames.data.len() - 1, frame);
                         return Ok(true);
                     }
@@ -575,13 +580,97 @@ impl Vm {
                     write_val(&mut self.active.stack, reg_base, a, value);
                     advance!(next_pc);
                 }
+                OP_GET_FIELD_IC => {
+                    let object = self.active.stack[reg_base + b as usize];
+                    if object.tag() == ValueTag::Object
+                        && let Ok(read) = self.heap.read_object(object)
+                        && read.kind() == ObjectKind::Dict
+                    {
+                        let sym = word.index_c();
+                        let name = self.program.package().symbols[sym as usize].as_str();
+                        if name.len() < 32 {
+                            let v = read.info().structure_version;
+                            let hint = self.member_hints.probe(frame.code.function, Pc(pc), object, v);
+                            if let Some((position, Some(value), hit)) =
+                                self.heap.dict_point(read, Value::NULL, Some(name), hint, false)
+                            {
+                                if !hit {
+                                    self.member_hints.remember(
+                                        frame.code.function,
+                                        Pc(pc),
+                                        position,
+                                        object,
+                                        v,
+                                    );
+                                }
+                                write_val(&mut self.active.stack, reg_base, a, value);
+                                advance!(next_pc);
+                            }
+                        }
+                    }
+                }
+                OP_SET_FIELD_IC => {
+                    if !frame.context.derived && (frame.effects.0 & Effects::WRITE != 0) {
+                        let object = self.active.stack[reg_base + a as usize];
+                        let replacement = self.active.stack[reg_base + b as usize];
+                        if object.tag() == ValueTag::Object
+                            && !replacement.is_uninit()
+                            && let Ok(read) = self.heap.read_object(object)
+                            && read.kind() == ObjectKind::Dict
+                            && !read.readonly_collection()
+                        {
+                            let sym = word.index_c();
+                            let name = self.program.package().symbols[sym as usize].as_str();
+                            if name.len() < 32 {
+                                let v = read.info().structure_version;
+                                let hint =
+                                    self.member_hints.probe(frame.code.function, Pc(pc), object, v);
+                                if let Some((position, Some(_), hit)) =
+                                    self.heap.dict_point(read, Value::NULL, Some(name), hint, true)
+                                {
+                                    if !hit {
+                                        self.member_hints.remember(
+                                            frame.code.function,
+                                            Pc(pc),
+                                            position,
+                                            object,
+                                            v,
+                                        );
+                                    }
+                                    if self
+                                        .heap
+                                        .dict_overwrite_plain(object, position, replacement)
+                                        .is_ok()
+                                    {
+                                        advance!(next_pc);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                OP_INDEX_GET if !self.heap.reactive_evaluating() => {
+                    let object = self.active.stack[reg_base + b as usize];
+                    let index = self.active.stack[reg_base + word.index_c() as usize];
+                    if object.tag() == ValueTag::Object
+                        && let Some(pos) = self.heap.as_int(index)
+                        && let Ok(pos) = u32::try_from(pos)
+                        && let Ok(read) = self.heap.read_object(object)
+                        && read.kind() == ObjectKind::Array
+                        && pos < read.len()
+                        && let Ok(value) = read.sequence_get(pos)
+                    {
+                        write_val(&mut self.active.stack, reg_base, a, value);
+                        advance!(next_pc);
+                    }
+                }
                 _ => {}
             }
 
             // Remaining operations admit their own instruction and work.
             flush_fuel!();
             if has_deadline && !first_step && !meter.next_short_step() {
-                sync_frame_pc!(Some(word.instruction(pc)), next_pc, None);
+                sync_frame_pc!(next_pc, None);
                 if meter.deadline_reached(now) {
                     return Ok(false);
                 }
@@ -606,13 +695,13 @@ impl Vm {
                     None => 1 + self.type_checks.extra(ty),
                 };
                 if !meter.take(1, work, 0) {
-                    sync_frame_pc!(Some(word.instruction(pc)), next_pc, None);
+                    sync_frame_pc!(next_pc, None);
                     return Ok(false);
                 }
                 let value = match value {
                     Ok(value) => value,
                     Err(kind) => {
-                        sync_frame_pc!(None, next_pc, None);
+                        sync_frame_pc!(next_pc, None);
                         return self.finish_fault(kind);
                     }
                 };
@@ -630,10 +719,7 @@ impl Vm {
                 OP_GET_FIELD_IC | OP_SET_FIELD_IC | OP_INDEX_GET | OP_INDEX_SET | OP_ITER_ADVANCE
             ) {
                 let c = word.index_c();
-                let top = self.active.frames.data.len() - 1;
                 frame.pc = Pc(pc);
-                frame.instruction_pc = Pc(pc);
-                frame.instruction = None;
                 frame.instruction_end = Pc(next_pc);
                 frame.member_symbol =
                     matches!(op_u8, OP_GET_FIELD_IC | OP_SET_FIELD_IC).then_some(SymbolId(c));
@@ -647,6 +733,7 @@ impl Vm {
                         continue;
                     }
                     Err(Exit::Suspend) => {
+                        let top = self.active.frames.data.len() - 1;
                         self.publish_body_frame(top, frame);
                         return Ok(true);
                     }
@@ -654,25 +741,39 @@ impl Vm {
                         // Reading an operand or resolving a name may fail before
                         // its full cost is known. A refused step publishes nothing.
                         if meter.usage.instructions != before || meter.take(1, 1, 0) {
-                            sync_frame_pc!(None, next_pc, frame.member_symbol);
+                            sync_frame_pc!(next_pc, frame.member_symbol);
                             return self.finish_fault(kind);
                         }
                     }
                     Err(Exit::Budget) => {}
                 }
-                sync_frame_pc!(Some(word.instruction(pc)), next_pc, frame.member_symbol);
+                sync_frame_pc!(next_pc, frame.member_symbol);
                 return Ok(false);
             }
-            let instruction = word.instruction(pc);
-            let a = instruction.operands[0];
-            let op = instruction_spec(instruction.opcode).unwrap().opcode;
-            frame.decode(pc, next_pc, instruction);
-            if op.is_call() || op_u8 == OP_RETURN {
+            if matches!(
+                op_u8,
+                OP_RETURN
+                    | OP_CALL
+                    | OP_CALL_FAST
+                    | OP_CALL_NAMED
+                    | OP_CALL_NO_WAIT
+                    | OP_CALL_METHOD_IC
+            ) {
+                frame.pc = Pc(pc);
+                frame.instruction_end = Pc(next_pc);
+                frame.member_symbol = None;
                 let capacity = self.active.stack.capacity();
-                let progressed = if op == Opcode::Return {
+                let progressed = if op_u8 == OP_RETURN {
                     self.return_step(frame, Reg(a as u8), meter)?
                 } else {
-                    self.call_step(frame, meter, op)?
+                    let op = match op_u8 {
+                        OP_CALL_FAST => Opcode::CallFast,
+                        OP_CALL => Opcode::Call,
+                        OP_CALL_METHOD_IC => Opcode::CallMethodIC,
+                        OP_CALL_NAMED => Opcode::CallNamed,
+                        _ => Opcode::CallNoWait,
+                    };
+                    self.call_step(frame, meter, op, Reg(a as u8), DescriptorId(word.bx()))?
                 };
                 if !progressed {
                     return Ok(false);
@@ -683,7 +784,7 @@ impl Vm {
                 let Some(Frame::Script(top)) = self.active.frames.data.last() else {
                     return Ok(true);
                 };
-                if top.pending.is_some() || self.active.blocked.is_some() {
+                if top.has_pending() || self.active.blocked.is_some() {
                     return Ok(true);
                 }
                 *frame = top.body();
@@ -698,18 +799,104 @@ impl Vm {
                 fuel = compute_fuel(meter, false);
                 continue;
             }
-            return self.script_body_decoded_step(frame, meter, op);
+            let instruction = word.instruction(pc);
+            let op = instruction_spec(instruction.opcode).unwrap().opcode;
+            frame.set_cursor(pc, next_pc);
+            return self.script_body_decoded_step(frame, meter, op, instruction.operands);
         }
+    }
+
+    #[cold]
+    fn run_starved_non_scalar(
+        &mut self,
+        frame: &mut ScriptFrame,
+        meter: &mut Meter,
+        pc: u32,
+        word: Word,
+    ) -> Result<bool, VmError> {
+        let op_u8 = word.opcode();
+        let next_pc = word.end(pc);
+        let [a, b, _] = word.registers();
+        if op_u8 == OP_IS {
+            let ty = TypeId(word.index_c());
+            let value = self.read(frame.regs, Reg(b as u8));
+            let literal = match &self.program.package().types[ty.index()] {
+                TypeDef::StringLiteral(text) => {
+                    let bytes = value.ok().and_then(|v| {
+                        types::matching_string(&self.heap, v, text.len()).ok().flatten()
+                    });
+                    Some((text.as_bytes(), bytes))
+                }
+                _ => None,
+            };
+            let work = match literal {
+                Some((_, bytes)) => 2 + bytes.map_or(0, |s| s.len() as u64),
+                None => 1 + self.type_checks.extra(ty),
+            };
+            meter.admits(1, work, 0);
+            if let Some(Frame::Script(stored)) = self.active.frames.data.last_mut() {
+                stored.pc = Pc(pc);
+                stored.instruction_end = Pc(next_pc);
+                stored.member_symbol = None;
+            }
+            return Ok(false);
+        }
+        if matches!(
+            op_u8,
+            OP_GET_FIELD_IC | OP_SET_FIELD_IC | OP_INDEX_GET | OP_INDEX_SET
+        ) {
+            let c = word.index_c();
+            frame.pc = Pc(pc);
+            frame.instruction_end = Pc(next_pc);
+            frame.member_symbol =
+                matches!(op_u8, OP_GET_FIELD_IC | OP_SET_FIELD_IC).then_some(SymbolId(c));
+            let _ = self.access(frame, meter, op_u8, [a, b, c]);
+            if let Some(Frame::Script(stored)) = self.active.frames.data.last_mut() {
+                stored.pc = Pc(pc);
+                stored.instruction_end = Pc(next_pc);
+                stored.member_symbol = frame.member_symbol;
+            }
+            return Ok(false);
+        }
+        if matches!(
+            op_u8,
+            OP_RETURN
+                | OP_CALL
+                | OP_CALL_FAST
+                | OP_CALL_NAMED
+                | OP_CALL_NO_WAIT
+                | OP_CALL_METHOD_IC
+        ) {
+            frame.pc = Pc(pc);
+            frame.instruction_end = Pc(next_pc);
+            frame.member_symbol = None;
+            if op_u8 == OP_RETURN {
+                return self.return_step(frame, Reg(a as u8), meter);
+            }
+            let op = match op_u8 {
+                OP_CALL_FAST => Opcode::CallFast,
+                OP_CALL => Opcode::Call,
+                OP_CALL_METHOD_IC => Opcode::CallMethodIC,
+                OP_CALL_NAMED => Opcode::CallNamed,
+                _ => Opcode::CallNoWait,
+            };
+            return self.call_step(frame, meter, op, Reg(a as u8), DescriptorId(word.bx()));
+        }
+        let instruction = word.instruction(pc);
+        let op = instruction_spec(instruction.opcode).unwrap().opcode;
+        frame.set_cursor(pc, next_pc);
+        self.script_body_decoded_step(frame, meter, op, instruction.operands)
     }
 
     #[inline(never)]
     fn finish_fault(&mut self, kind: FaultKind) -> Result<bool, VmError> {
-        let Frame::Script(mut frame) = *self.active.frames.data.last().unwrap() else {
+        let Frame::Script(stored) = self.active.frames.data.last_mut().unwrap() else {
             unreachable!()
         };
+        let mut frame = stored.take_for_resume();
         self.collection_fault(&mut frame, kind)?;
         let top = self.active.frames.data.len() - 1;
-        self.publish_script_frame(top, &frame);
+        self.publish_script_frame(top, &mut frame);
         Ok(true)
     }
 }

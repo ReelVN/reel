@@ -16,7 +16,7 @@ impl Vm {
                 || self.active.frames.data.len() != top + 1
                 || self.active.blocked.is_some()
                 || !matches!(
-                    s.pending,
+                    s.pending(),
                     Some(
                         Pending::Dictionary
                             | Pending::DictSpread(_)
@@ -43,7 +43,7 @@ impl Vm {
     }
 
     fn resume_step(&mut self, s: &mut ScriptFrame, m: &mut Meter) -> Result<bool, VmError> {
-        Ok(match s.pending.unwrap() {
+        Ok(match s.pending().unwrap() {
             Pending::Arguments(_) => unreachable!(),
             Pending::Exit {
                 origin,
@@ -72,13 +72,15 @@ impl Vm {
             Pending::Constant(mut work) => {
                 match self.constant_step(s.env, [1, 2], &mut work, m)? {
                     constants::ConstantStep::Blocked => return Ok(false),
-                    constants::ConstantStep::Pending => s.pending = Some(Pending::Constant(work)),
+                    constants::ConstantStep::Pending => {
+                        s.set_pending(Some(Pending::Constant(work)))
+                    }
                     constants::ConstantStep::Ready(value) => {
                         match self.write(s.regs, work.dest, value) {
                             Ok(()) => {
                                 self.finish_constant(s.env, [1, 2])?;
                                 s.pc = s.instruction_end;
-                                s.pending = None;
+                                s.set_pending(None);
                             }
                             Err(kind) => self.collection_fault(s, kind)?,
                         }
@@ -173,7 +175,7 @@ impl Vm {
 
     pub(super) fn finish_exit(
         &mut self,
-        s: &ScriptFrame,
+        s: &mut ScriptFrame,
         reason: ExitReason,
     ) -> Result<bool, VmError> {
         let value = self.value(s.env, 1)?;

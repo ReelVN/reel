@@ -274,7 +274,7 @@ impl Vm {
                         end,
                         resume,
                     });
-                    s.pending = Some(Pending::TextBuiltin(work));
+                    s.set_pending(Some(Pending::TextBuiltin(work)));
                     return Ok(true);
                 }
                 if replace {
@@ -288,7 +288,7 @@ impl Vm {
                         return Ok(true);
                     }
                     work.mode = TextMode::Split(SplitWork::Insert { offset: 0, resume });
-                    s.pending = Some(Pending::TextBuiltin(work));
+                    s.set_pending(Some(Pending::TextBuiltin(work)));
                     return Ok(true);
                 }
                 let extra = self.heap.append_growth(result, 1).map_err(heap_fault)?;
@@ -337,7 +337,7 @@ impl Vm {
             }
         };
         work.mode = TextMode::Split(next);
-        s.pending = Some(Pending::TextBuiltin(work));
+        s.set_pending(Some(Pending::TextBuiltin(work)));
         Ok(true)
     }
 

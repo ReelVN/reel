@@ -90,7 +90,7 @@ impl Vm {
         }
         self.put(s.env, 1, generator).map_err(vm_fault)?;
         self.clear(s.env, 2).map_err(vm_fault)?;
-        s.pending = Some(Pending::GeneratorStart { action, call: s.pc });
+        s.set_pending(Some(Pending::GeneratorStart { action, call: s.pc }));
         s.pc = s.instruction_end;
         Ok(())
     }
@@ -112,9 +112,11 @@ impl Vm {
             return self.commit(ret, value, cause, error);
         };
         let i = self.index(frame)?;
-        let Frame::Script(mut parent) = self.active.frames.data[i] else {
+        let Frame::Script(parent) = &self.active.frames.data[i] else {
             return Err(VmError::Contract("generator caller"));
         };
+        let parent_env = parent.env;
+        let parent_regs = parent.regs;
         if error.is_some() {
             return self.commit(
                 ReturnTo::Register {
@@ -130,26 +132,27 @@ impl Vm {
         match action {
             GeneratorAction::Pair(reg) => {
                 // The private builder is admitted before resuming user code.
-                let pair = self.value(parent.env, 2)?;
+                let pair = self.value(parent_env, 2)?;
                 self.heap.set_field(pair, 0, Value::bool(done))?;
                 self.heap.set_field(pair, 1, value)?;
                 self.heap.seal_tuple(pair)?;
-                self.put(parent.regs, reg.operand(), pair)?;
+                self.put(parent_regs, reg.operand(), pair)?;
             }
             GeneratorAction::Advance { done: d, value: v } => {
-                self.put(parent.regs, d.operand(), Value::bool(done))?;
-                self.put(parent.regs, v.operand(), value)?;
+                self.put(parent_regs, d.operand(), Value::bool(done))?;
+                self.put(parent_regs, v.operand(), value)?;
             }
             GeneratorAction::Close(reg) => {
                 if let Some(reg) = reg {
-                    self.put(parent.regs, reg.operand(), Value::NULL)?;
+                    self.put(parent_regs, reg.operand(), Value::NULL)?;
                 }
             }
         }
-        self.clear(parent.env, 1)?;
-        self.clear(parent.env, 2)?;
-        parent.pending = None;
-        self.publish_script_frame(i, &parent);
+        self.clear(parent_env, 1)?;
+        self.clear(parent_env, 2)?;
+        if let Frame::Script(parent) = &mut self.active.frames.data[i] {
+            parent.set_pending(None);
+        }
         Ok(true)
     }
 
@@ -184,11 +187,11 @@ impl Vm {
         match self.heap.alloc_record(ObjectKind::Generator, &fields) {
             Ok(generator) => {
                 self.put(s.env, self.generator_slot(s), generator)?;
-                s.pending = Some(Pending::GeneratorCapture {
+                s.set_pending(Some(Pending::GeneratorCapture {
                     part: 0,
                     index: 0,
                     created: true,
-                });
+                }));
             }
             Err(error) => self.preparation_fault(s, heap_fault(error))?,
         }
@@ -250,20 +253,20 @@ impl Vm {
                     self.generator_capture_fault(s, created, error)?;
                     return Ok(true);
                 }
-                s.pending = Some(Pending::GeneratorCapture {
+                s.set_pending(Some(Pending::GeneratorCapture {
                     part,
                     index: index + 1,
                     created,
-                });
+                }));
             } else {
                 if !meter.take(0, 1, 0) {
                     return Ok(false);
                 }
-                s.pending = Some(Pending::GeneratorCapture {
+                s.set_pending(Some(Pending::GeneratorCapture {
                     part: part + 1,
                     index: 0,
                     created,
-                });
+                }));
             }
             return Ok(true);
         }
@@ -290,11 +293,11 @@ impl Vm {
             }
             if let Some(record) = record {
                 if record.frame != s.id {
-                    s.pending = Some(Pending::GeneratorCapture {
+                    s.set_pending(Some(Pending::GeneratorCapture {
                         part,
                         index: index + 1,
                         created,
-                    });
+                    }));
                     return Ok(true);
                 }
                 let saved = self
@@ -314,17 +317,17 @@ impl Vm {
                     self.generator_capture_fault(s, created, error)?;
                     return Ok(true);
                 }
-                s.pending = Some(Pending::GeneratorCapture {
+                s.set_pending(Some(Pending::GeneratorCapture {
                     part,
                     index: index + 1,
                     created,
-                });
+                }));
             } else {
-                s.pending = Some(Pending::GeneratorCapture {
+                s.set_pending(Some(Pending::GeneratorCapture {
                     part: 3,
                     index: 0,
                     created,
-                });
+                }));
             }
             return Ok(true);
         }
@@ -358,7 +361,7 @@ impl Vm {
             return Ok(true);
         }
         self.heap.set_field(generator, RESULT, Value::NULL)?;
-        let mut detached = *s;
+        let mut detached = s.body_unchecked();
         detached.generator = false;
         self.release_script_frame(&detached)?;
         self.active.frames.data.pop();
@@ -417,10 +420,10 @@ impl Vm {
             self.generator_deliver(ret, true, Value::NULL, None, None)?;
             // The caller is the current frame in this branch.
             let i = self.index(s.id)?;
-            let Frame::Script(current) = self.active.frames.data[i] else {
+            let Frame::Script(current) = &mut self.active.frames.data[i] else {
                 unreachable!()
             };
-            *s = current;
+            *s = current.take_for_resume();
             return Ok(true);
         }
         if state == RUNNING || state == CLOSING {
@@ -436,10 +439,11 @@ impl Vm {
             }
             self.generator_terminal(generator, CLOSED)?;
             self.generator_deliver(ret, true, Value::NULL, None, None)?;
-            let Frame::Script(current) = self.active.frames.data[self.index(s.id)?] else {
+            let i = self.index(s.id)?;
+            let Frame::Script(current) = &mut self.active.frames.data[i] else {
                 unreachable!()
             };
-            *s = current;
+            *s = current.take_for_resume();
             return Ok(true);
         }
         let mut lengths = [0u32; 2];
@@ -492,8 +496,6 @@ impl Vm {
                 pc,
                 instruction_end: Pc(0),
                 member_symbol: None,
-                instruction: None,
-                instruction_pc: Pc(0),
                 stack_base,
                 regs,
                 env,
@@ -507,18 +509,20 @@ impl Vm {
                     derived: saved.derived || s.context.derived,
                 },
                 ret,
-                pending: Some(Pending::GeneratorRestore {
-                    part: 0,
-                    index: 0,
-                    resume: if state == NEW {
-                        GeneratorResume::First
-                    } else if matches!(action, GeneratorAction::Close(_)) {
-                        GeneratorResume::Close
-                    } else {
-                        GeneratorResume::Next
-                    },
-                }),
-                dict_work: None,
+                cold: Some(Box::new(ScriptContinuation {
+                    pending: Some(Pending::GeneratorRestore {
+                        part: 0,
+                        index: 0,
+                        resume: if state == NEW {
+                            GeneratorResume::First
+                        } else if matches!(action, GeneratorAction::Close(_)) {
+                            GeneratorResume::Close
+                        } else {
+                            GeneratorResume::Next
+                        },
+                    }),
+                    dict_work: None,
+                })),
                 generator: true,
             };
             frame.context = inherit(frame.context, Context::NoWait);
@@ -533,7 +537,7 @@ impl Vm {
                 }),
             )?;
             self.heap.set_field(generator, RESULT, Value::NULL)?;
-            s.pending = None;
+            s.set_pending(None);
             self.publish_script_frame(parent, s);
             Ok(frame)
         })();
@@ -580,17 +584,17 @@ impl Vm {
                 }
                 // Move the root as it is restored. The next yield reuses this cell.
                 self.heap.set_field(array, index * 2 + 1, Value::NULL)?;
-                s.pending = Some(Pending::GeneratorRestore {
+                s.set_pending(Some(Pending::GeneratorRestore {
                     part,
                     index: index + 1,
                     resume,
-                });
+                }));
             } else {
-                s.pending = Some(Pending::GeneratorRestore {
+                s.set_pending(Some(Pending::GeneratorRestore {
                     part: part + 1,
                     index: 0,
                     resume,
-                });
+                }));
             }
             return Ok(true);
         }
@@ -637,7 +641,7 @@ impl Vm {
         if !meter.take(0, 8, 0) {
             return Ok(false);
         }
-        s.pending = if matches!(self.active.cancellation, Cancellation::Cooperative) {
+        let next = if matches!(self.active.cancellation, Cancellation::Cooperative) {
             // Cancellation at a suspension unwinds from the yield, even when
             // the next PC is outside its enclosing try block.
             s.pc = Pc(self
@@ -665,6 +669,7 @@ impl Vm {
         } else {
             None
         };
+        s.set_pending(next);
         Ok(true)
     }
 
@@ -718,11 +723,11 @@ impl Vm {
             .map_err(heap_fault)?;
         self.write(s.regs, result, Value::NULL)?;
         s.pc = s.instruction_end;
-        s.pending = Some(Pending::GeneratorCapture {
+        s.set_pending(Some(Pending::GeneratorCapture {
             part: 0,
             index: 0,
             created: false,
-        });
+        }));
         Ok(())
     }
 }

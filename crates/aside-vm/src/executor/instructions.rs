@@ -108,7 +108,7 @@ impl Vm {
                 return Ok(false);
             }
             Opcode::SuperRef => {
-                let value = self.super_ref(*s)?;
+                let value = self.super_ref(s)?;
                 self.write(s.regs, r(a), value)?;
             }
             Opcode::TextNew => {
@@ -122,11 +122,11 @@ impl Vm {
                 {
                     return Err(FaultKind::Type);
                 }
-                s.pending = Some(Pending::TextPush {
+                s.set_pending(Some(Pending::TextPush {
                     builder: r(a),
                     input: r(b),
                     offset: 0,
-                });
+                }));
                 return Ok(false);
             }
             Opcode::TextFinish => {
@@ -135,13 +135,13 @@ impl Vm {
                 if info.kind != ObjectKind::ByteBuffer {
                     return Err(FaultKind::Type);
                 }
-                s.pending = Some(Pending::TextFinish {
+                s.set_pending(Some(Pending::TextFinish {
                     dest: r(a),
                     input: r(b),
                     offset: 0,
                     version: info.content_version,
                     utf8: Default::default(),
-                });
+                }));
                 return Ok(false);
             }
             Opcode::ChildrenPush => {
@@ -222,11 +222,11 @@ impl Vm {
                 .map_err(heap_fault)?;
                 self.put(s.env, 1, builder).map_err(vm_fault)?;
                 self.clear(s.env, 2).map_err(vm_fault)?;
-                s.pending = Some(Pending::Literal {
+                s.set_pending(Some(Pending::Literal {
                     dest: r(a),
                     descriptor: DescriptorId(b),
                     index: 0,
-                });
+                }));
                 return Ok(false);
             }
             Opcode::MakeTuple | Opcode::MakeArray => {
@@ -356,12 +356,12 @@ impl Vm {
                         .ok_or(FaultKind::Resource)?;
                     let builder = self.heap.alloc_byte_buffer(&[]).map_err(heap_fault)?;
                     self.put(s.env, 1, builder).map_err(vm_fault)?;
-                    s.pending = Some(Pending::Concat {
+                    s.set_pending(Some(Pending::Concat {
                         dest: r(a),
                         left: r(b),
                         right: r(c),
                         offset: 0,
-                    });
+                    }));
                     return Ok(false);
                 }
                 return Err(FaultKind::Type);
@@ -443,7 +443,7 @@ impl Vm {
                 }
                 self.put(s.env, 1, packed).map_err(vm_fault)?;
                 self.put(s.env, 2, source).map_err(vm_fault)?;
-                s.pending = Some(Pending::Spread(collections::SpreadCapture {
+                s.set_pending(Some(Pending::Spread(collections::SpreadCapture {
                     kind: if named {
                         collections::CaptureKind::NamedArguments
                     } else if arguments {
@@ -457,7 +457,7 @@ impl Vm {
                     len: info.len,
                     version: info.content_version,
                     destination_version,
-                }));
+                })));
                 return Ok(false);
             }
             Opcode::Await => {
@@ -507,7 +507,7 @@ impl Vm {
                 let v = self.read(s.regs, r(a))?;
                 self.put(s.env, 1, v).map_err(vm_fault)?;
                 self.clear(s.env, 2).map_err(vm_fault)?;
-                s.pending = Some(Pending::Exit {
+                s.set_pending(Some(Pending::Exit {
                     origin: Some(s.pc),
                     reason: ExitReason::Throw(FaultSeed {
                         kind: FaultKind::Thrown,
@@ -518,7 +518,7 @@ impl Vm {
                         awaited: None,
                     }),
                     skip: None,
-                });
+                }));
                 return Ok(false);
             }
             Opcode::Rethrow => {
@@ -547,20 +547,20 @@ impl Vm {
                 let value = self.heap.fault_value(id).map_err(heap_fault)?;
                 self.put(s.env, 1, value).map_err(vm_fault)?;
                 self.put(s.env, 2, id.as_value()).map_err(vm_fault)?;
-                s.pending = Some(Pending::Exit {
+                s.set_pending(Some(Pending::Exit {
                     origin: Some(s.pc),
                     reason: ExitReason::Throw(seed),
                     skip: None,
-                });
+                }));
                 return Ok(false);
             }
             Opcode::Leave => {
                 self.put(s.env, 1, Value::NULL).map_err(vm_fault)?;
-                s.pending = Some(Pending::Exit {
+                s.set_pending(Some(Pending::Exit {
                     origin: Some(s.pc),
                     reason: ExitReason::Leave(Pc(a)),
                     skip: None,
-                });
+                }));
                 return Ok(false);
             }
             Opcode::EndFinally => {
@@ -581,11 +581,11 @@ impl Vm {
                     self.clear(s.env, 2).map_err(vm_fault)?;
                 }
                 self.active.unwinds.data.pop();
-                s.pending = Some(Pending::Exit {
+                s.set_pending(Some(Pending::Exit {
                     origin: Some(u.origin),
                     reason: u.reason,
                     skip: Some(u.region),
-                });
+                }));
                 return Ok(false);
             }
             _ => return Err(FaultKind::InvalidState),

@@ -332,7 +332,7 @@ impl Vm {
             .data
             .iter()
             .find_map(|candidate| match candidate {
-                Frame::Native(n) if n.id == frame && n.continuation_active => Some(*n),
+                Frame::Native(n) if n.id == frame && n.continuation_active => Some(**n),
                 _ => None,
             })
         else {
@@ -396,18 +396,19 @@ impl Vm {
             self.active.unwinds.data.pop();
             return Ok(true);
         }
-        let Some(frame) = self.active.frames.data.last().copied() else {
+        let Some(last) = self.active.frames.data.last() else {
             debug_assert!(matches!(target, Retirement::Task));
             self.recycle_task();
             return Err(VmError::Idle);
         };
-        if target.boundary() == Some(frame.id()) {
+        if target.boundary() == Some(last.id()) {
             if !meter.take(0, 4, 0) {
                 return Ok(false);
             }
-            let Frame::Native(mut native) = frame else {
+            let Frame::Native(native) = last else {
                 unreachable!("callback boundary is a native frame")
             };
+            let mut native = **native;
             let input = match target {
                 Retirement::ReturnCallback(_) => NativeInput::CallbackReturned,
                 Retirement::CancelCallback(_) => {
@@ -420,19 +421,22 @@ impl Vm {
             native.callback_fault = None;
             native.pending_fault = None;
             native.action = NativeAction::Invoke(input);
-            *self.active.frames.data.last_mut().unwrap() = Frame::Native(native);
+            let Some(Frame::Native(slot)) = self.active.frames.data.last_mut() else {
+                unreachable!()
+            };
+            **slot = native;
             self.active.cancellation = Cancellation::None;
             return Ok(true);
         }
-        let work = match frame {
-            Frame::Script(s) => 1 + self.upvalue_work(&s),
+        let work = match last {
+            Frame::Script(s) => 1 + self.upvalue_work(s),
             Frame::Native(_) => 1,
         };
         if !meter.take(0, work, 0) {
             return Ok(false);
         }
+        let frame = self.active.frames.data.pop().unwrap();
         self.release_frame(&frame)?;
-        self.active.frames.data.pop();
         Ok(true)
     }
 

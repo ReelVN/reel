@@ -344,15 +344,17 @@ impl Heap {
         }
         let extra = capture.pair_index_bytes()?;
         let growth = capture.values.growth(2);
-        self.ensure_bytes(extra + growth)?;
+        self.ensure_bytes(extra.saturating_add(growth))?;
         self.barrier(source)?;
         self.grow_payload(key, growth)?;
         let object = self.objects.get_mut(key).unwrap();
         let Payload::Dependencies(capture) = &mut object.payload else {
             unreachable!()
         };
+        let old_index_bytes = capture.index_allocation_bytes();
         capture.push_pair(source, Value::int(selector))?;
-        self.charge(extra, 0);
+        let new_index_bytes = capture.index_allocation_bytes();
+        self.charge_delta(old_index_bytes, new_index_bytes)?;
         Ok(true)
     }
 
@@ -758,7 +760,13 @@ impl Heap {
     /// Script-visible service collections are observed but owned by their host.
     pub fn observe_readonly_collection(&mut self, value: Value) -> Result<(), HeapError> {
         let key = self.key(value)?;
-        let object = self.objects.get_mut(key).unwrap();
+        let object = self.objects.get_mut(key).ok_or(HeapError::InvalidHandle)?;
+        if !matches!(
+            object.kind,
+            ObjectKind::Array | ObjectKind::Dict | ObjectKind::Tuple
+        ) {
+            return Err(HeapError::WrongKind);
+        }
         object.set_model(true);
         object.set_readonly_collection(true);
         self.changes.invalidate();

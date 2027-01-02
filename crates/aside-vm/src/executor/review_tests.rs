@@ -450,7 +450,7 @@ fn a_parked_capture_survives_gc_and_owner_exit() {
             if vm.is_initialized(s.regs, 2))
         });
         collect(&mut vm);
-        let Frame::Script(frame) = vm.active.frames.data[0] else {
+        let Frame::Script(frame) = &vm.active.frames.data[0] else {
             unreachable!()
         };
         let closure = vm.value(frame.regs, 2).unwrap();

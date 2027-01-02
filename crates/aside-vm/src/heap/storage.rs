@@ -82,8 +82,7 @@ impl Heap {
     /// Prepare slice admission using the same slot/queue growth as allocation.
     pub(crate) fn object_allocation_bytes(&self, additional: usize) -> u64 {
         let additional = additional.min(
-            (self.limits.max_objects as usize)
-                .saturating_sub(self.objects.occupied() + self.objects.retired()),
+            (self.limits.max_objects as usize).saturating_sub(self.objects.occupied()),
         );
         let mut bytes = self
             .objects
