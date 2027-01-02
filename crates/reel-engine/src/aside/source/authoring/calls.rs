@@ -17,6 +17,7 @@ pub(super) fn check_selected<'a>(
     let mut plays = Vec::new();
     let mut arities = Vec::new();
     for (&module, branch) in modules.iter().zip(selected) {
+        super::properties::check_module(module, branch, &mut errors);
         let hir = module.hir();
         for (index, node) in hir.nodes.iter().enumerate() {
             let id = NodeId(index as u32);

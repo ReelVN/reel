@@ -24,6 +24,8 @@ const VARIABLE: u32 = 4;
 const PROPERTY: u32 = 5;
 const FUNCTION: u32 = 6;
 const METHOD: u32 = 7;
+const ENUM: u32 = 8;
+const ENUM_MEMBER: u32 = 9;
 const DECLARATION: u32 = 1;
 const READONLY: u32 = 1 << 1;
 const STATIC: u32 = 1 << 2;
@@ -41,6 +43,8 @@ pub(crate) fn options() -> SemanticTokensOptions {
                 SemanticTokenType::PROPERTY,
                 SemanticTokenType::FUNCTION,
                 SemanticTokenType::METHOD,
+                SemanticTokenType::ENUM,
+                SemanticTokenType::ENUM_MEMBER,
             ],
             token_modifiers: vec![
                 SemanticTokenModifier::DECLARATION,
@@ -74,6 +78,7 @@ impl Highlight {
 fn value_kind(module: EditorModule<'_>, ty: TypeId, fallback: u32) -> u32 {
     match module.types()[ty.0 as usize] {
         Type::Class(_) => CLASS,
+        Type::Enum(_, _) => ENUM,
         Type::Function(_) | Type::Callable(..) | Type::Closure => FUNCTION,
         Type::BoundMethod(_) => METHOD,
         _ => fallback,
@@ -81,7 +86,13 @@ fn value_kind(module: EditorModule<'_>, ty: TypeId, fallback: u32) -> u32 {
 }
 fn symbol_highlight(module: EditorModule<'_>, symbol: &Symbol) -> Highlight {
     let kind = match symbol.kind {
-        SymbolKind::Class => CLASS,
+        SymbolKind::Class => {
+            if matches!(module.types()[symbol.ty.0 as usize], Type::Enum(_, _)) {
+                ENUM
+            } else {
+                CLASS
+            }
+        }
         SymbolKind::Function => FUNCTION,
         SymbolKind::Parameter | SymbolKind::Receiver => PARAMETER,
         _ => value_kind(module, symbol.ty, VARIABLE),
@@ -163,7 +174,13 @@ fn external_highlight(
     host: &HostIndex,
     exports: &Exports<'_>,
 ) -> Highlight {
-    let kind = if symbol.class.is_some() {
+    let kind = if symbol.intrinsic == Some(aside_compiler::semantic::Intrinsic::EnumType) {
+        ENUM
+    } else if symbol.intrinsic == Some(aside_compiler::semantic::Intrinsic::EnumCase) {
+        ENUM_MEMBER
+    } else if symbol.intrinsic == Some(aside_compiler::semantic::Intrinsic::TypeAlias) {
+        TYPE
+    } else if symbol.class.is_some() {
         CLASS
     } else if symbol.type_only {
         TYPE
@@ -336,6 +353,42 @@ impl Workspace {
                             span_key(name.span),
                             Highlight::new(CLASS).with(DECLARATION | READONLY),
                         );
+                    }
+                    Form::TypeAlias { name, .. } => {
+                        highlights.insert(
+                            span_key(name.span),
+                            Highlight::new(TYPE).with(DECLARATION | READONLY),
+                        );
+                    }
+                    Form::EnumCase { variant, .. } => {
+                        highlights.insert(
+                            span_key(variant.span),
+                            Highlight::new(ENUM_MEMBER).with(READONLY),
+                        );
+                    }
+                    _ if node.kind == HirKind::Enum => {
+                        if let Some(name) = module
+                            .hir()
+                            .tokens(id)
+                            .find(|token| token.kind == K::Ident)
+                        {
+                            highlights.insert(
+                                span_key(name.span),
+                                Highlight::new(ENUM).with(DECLARATION | READONLY),
+                            );
+                        }
+                    }
+                    _ if node.kind == HirKind::EnumVariant => {
+                        if let Some(name) = module
+                            .hir()
+                            .tokens(id)
+                            .find(|token| token.kind == K::Ident)
+                        {
+                            highlights.insert(
+                                span_key(name.span),
+                                Highlight::new(ENUM_MEMBER).with(DECLARATION | READONLY),
+                            );
+                        }
                     }
                     Form::Parameter { name, mutable, .. } => {
                         highlights.insert(

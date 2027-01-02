@@ -9,12 +9,15 @@ fn invalid_optional_assignments_are_located() {
         ("fn f(a){((a?.b.c))=1;}", "a?.b.c"),
         ("fn f(a){let mut x=0;x=a?.b.c=1;}", "a?.b.c"),
     ] {
-        let e = lowering::lower(&analyzed(source), &Linkage::default(), Options::default())
-            .unwrap_err();
-        assert_eq!(e.kind, lowering::ErrorKind::Unsupported);
-        assert!(e.detail.contains("assignment target"));
-        assert_eq!(&source[byte_range(e.span)], expected);
-        assert_eq!(e.stats.capacity_bytes, 0);
+        let a = analyze_module(source, &AnalysisOptions::default(), &mut NoModules).unwrap();
+        assert!(!a.is_ok(), "{source}");
+        let d = a
+            .diagnostics
+            .iter()
+            .find(|d| d.code == aside_compiler::DiagnosticCode::InvalidAssignment)
+            .expect("optional chain assignment diagnostic");
+        assert!(d.message.contains("optional chain"), "{}", d.message);
+        assert_eq!(&source[byte_range(d.range)], expected);
     }
     for source in [
         "fn f(a){a?.b=1;}",

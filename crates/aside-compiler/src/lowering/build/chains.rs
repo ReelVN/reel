@@ -370,7 +370,7 @@ impl FunctionBuilder<'_, '_> {
                 _ => {
                     return Err(self.l.b.error(
                         ErrorKind::Unsupported,
-                        "optional children calls await children lowering",
+                        "optional chaining ('?.') cannot be combined with a children block",
                     ));
                 }
             };

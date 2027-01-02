@@ -502,11 +502,9 @@ fn approved_types_patterns_yield_chains_classes_and_arm_blocks_have_precise_tree
     let p = ok("match x { _ => ({name: value}), }", E::Expression);
     assert_eq!(has(&p, K::ObjectExpr), 1);
     assert_eq!(has(&p, K::Block), 0);
-    let p = rejects(
-        "match x { _ => {name: value}, }",
-        E::Expression,
-        D::MissingSemicolon,
-    );
+    let p = ok("match x { _ => {name: value}, }", E::Expression);
+    assert_eq!(has(&p, K::ObjectExpr), 1);
+    assert_eq!(has(&p, K::Block), 0);
     ranges(&p, "match x { _ => {name: value}, }");
 }
 

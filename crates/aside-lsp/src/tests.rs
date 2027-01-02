@@ -14,6 +14,7 @@ mod builtin_methods;
 mod dx_upgrades;
 mod editor_feedback;
 mod module_navigation;
+mod phase_a1;
 mod source_inference;
 
 #[test]

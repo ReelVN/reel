@@ -184,11 +184,20 @@ fn analyze_hir(
         };
         let (work, exhausted) =
             super::effects::check(std::slice::from_mut(module), limits, &mut diagnostics);
+        let admission_work = super::admission::check(
+            std::slice::from_mut(module),
+            limits,
+            &mut diagnostics,
+        );
         analysis
             .diagnostics
             .extend(diagnostics.into_iter().map(|item| item.diagnostic));
         analysis.exhausted |= exhausted;
-        analysis.stats.work_units = analysis.stats.work_units.saturating_add(work);
+        analysis.stats.work_units = analysis
+            .stats
+            .work_units
+            .saturating_add(work)
+            .saturating_add(admission_work);
         module.stats.work_units = analysis.stats.work_units;
     }
     analysis

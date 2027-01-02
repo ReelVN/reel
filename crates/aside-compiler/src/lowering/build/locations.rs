@@ -421,7 +421,7 @@ impl FunctionBuilder<'_, '_> {
                 _ => {
                     return Err(self.l.b.error(
                         ErrorKind::Unsupported,
-                        "destructuring/pattern assignment awaits pattern lowering",
+                        "destructuring assignment is not supported; assign to each target separately",
                     ));
                 }
             }

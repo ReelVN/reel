@@ -5,6 +5,7 @@ mod format;
 mod frontend;
 mod lowering;
 mod lowering_modules;
+mod phase_a1;
 mod semantic_depth;
 mod semantic_modules;
 mod semantics;

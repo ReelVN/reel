@@ -29,7 +29,18 @@ impl Binder<'_> {
             }
             let d = self.unwrap(member);
             let name = match self.out.hir.node(d).form {
-                Form::Binding { pattern, .. } => self.name(pattern),
+                Form::Binding { pattern, .. } => {
+                    if self.kind(pattern) != HirKind::NamePattern {
+                        self.error(
+                            D::ExpectedPattern,
+                            self.span(pattern),
+                            "class fields must have a simple identifier name; destructuring and '_' patterns are not allowed",
+                        );
+                        None
+                    } else {
+                        self.name(pattern)
+                    }
+                }
                 Form::Function { name, .. } if self.kind(d) == HirKind::Function => name,
                 _ => continue,
             };
