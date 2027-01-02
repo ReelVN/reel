@@ -175,9 +175,24 @@ impl Vm {
         } else {
             0
         };
-        if !meter.take(0, 6 + validation, extra) {
+        let rehash = if !changed && work.index < work.len && removing_dict {
+            self.heap.dict_rehash_work(buffer, true)?
+        } else {
+            0
+        };
+        let inv = if !changed && work.index == work.len && (removing_dict || work.call.method.mutates()) {
+            self.heap.reactive_invalidation_work(receiver, None)?
+        } else {
+            0
+        };
+        if !meter.take(
+            0,
+            6 + validation.saturating_add(rehash).saturating_add(inv),
+            extra,
+        ) {
             return Ok(false);
         }
+        meter.note_invalidation(inv);
         if changed {
             self.collection_fault(s, FaultKind::ConcurrentModification)?;
         } else if work.index == work.len {

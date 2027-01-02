@@ -156,7 +156,7 @@ impl Contexts {
         }
     }
 
-    pub(super) fn sync_delay(
+    pub(in crate::aside) fn sync_delay(
         &mut self,
         heap: &mut Heap,
         delay: std::time::Duration,

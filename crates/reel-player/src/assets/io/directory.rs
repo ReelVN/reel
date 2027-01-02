@@ -167,4 +167,34 @@ mod tests {
         drop(reopened);
         directory.close().unwrap();
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_io_rejects_file_and_directory_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("game");
+        let outside = directory.path().join("outside");
+        fs::create_dir_all(root.join("bg")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.bin"), b"secret").unwrap();
+        symlink(outside.join("secret.bin"), root.join("bg/link.bin")).unwrap();
+        symlink(&outside, root.join("ext")).unwrap();
+
+        let target = ResourceTarget::parse("linux").unwrap();
+        let files = Files::new(target.directory(root), 4);
+        let source = |key: &str| AssetSource {
+            key: AssetKey(key.into()),
+            version: None,
+        };
+        assert_eq!(
+            files.open(&source("bg/link.bin")).err().unwrap().code,
+            IoErrorCode::StorageFailure
+        );
+        assert_eq!(
+            files.open(&source("ext/secret.bin")).err().unwrap().code,
+            IoErrorCode::StorageFailure
+        );
+    }
 }

@@ -113,7 +113,7 @@ impl Vm {
                 None => self.heap.dict_key_work(index)?,
             };
             let work = lookup + 1;
-            if lookup != 0 && !meter.admits(1, work, 0) {
+            if !meter.admits(1, work, 0) {
                 return Err(Exit::Budget);
             }
             let version = named.then(|| read.info().structure_version);
@@ -123,7 +123,7 @@ impl Vm {
                     .probe(frame.code.function, frame.pc, object, v),
                 None => DictHint::Miss,
             };
-            if let Some((position, current, hit)) =
+            if let Some((position, current, hit, probe_work)) =
                 self.heap.dict_point(read, index, name, hint, write)
             {
                 if !hit && let Some(v) = version {
@@ -131,7 +131,11 @@ impl Vm {
                         .remember(frame.code.function, frame.pc, position, object, v);
                 }
                 if let Some(value) = current {
-                    admit(meter, work, 0)?;
+                    let total_work = work.saturating_add(probe_work);
+                    if !meter.take(1, total_work, 0) {
+                        meter.charge_rejected_probe(lookup.saturating_add(probe_work));
+                        return Err(Exit::Budget);
+                    }
                     if write {
                         let replacement = self.read(frame.regs, data)?;
                         self.heap
@@ -146,15 +150,19 @@ impl Vm {
                 } else {
                     name.and_then(|s| Builtin::lookup(ObjectKind::Dict, s))
                 };
-                let growth = if write && frame.effects.0 & Effects::ALLOCATE != 0 {
-                    self.heap.append_growth(object, 2)?
+                let (growth, rehash) = if write && frame.effects.0 & Effects::ALLOCATE != 0 {
+                    (
+                        self.heap.append_growth(object, 2)?,
+                        self.heap.dict_rehash_work(object, true)?,
+                    )
                 } else if method.is_some() {
-                    Values::allocation_bytes(2)
+                    (Values::allocation_bytes(2), 0)
                 } else {
-                    0
+                    (0, 0)
                 };
-                if !meter.take(1, work, growth) {
-                    meter.usage.work += lookup;
+                let total_work = work.saturating_add(probe_work).saturating_add(rehash);
+                if !meter.take(1, total_work, growth) {
+                    meter.charge_rejected_probe(lookup.saturating_add(probe_work));
                     return Err(Exit::Budget);
                 }
                 if write {
@@ -257,20 +265,28 @@ impl Vm {
                 ObjectKind::Array | ObjectKind::Tuple | ObjectKind::Bytes
             )
         {
-            let work = if write {
-                self.heap.array_item_work(object)?
+            let (work, inv) = if write {
+                (
+                    self.heap.array_item_work(object)?,
+                    if kind == ObjectKind::Array {
+                        self.heap.reactive_invalidation_work(object, None)?
+                    } else {
+                        0
+                    },
+                )
             } else {
-                0
+                (0, 0)
             };
             admit(
                 meter,
-                1 + work,
+                1 + work.saturating_add(inv),
                 if write {
                     0
                 } else {
                     self.heap.observation_growth(object, None)?
                 },
             )?;
+            meter.note_invalidation(inv);
             if write && kind != ObjectKind::Array {
                 return Err(FaultKind::ReadOnly.into());
             }
@@ -529,7 +545,11 @@ impl Vm {
                         (contract.mutable, contract.ty, contract.type_id)
                     }
                 };
-                admit(meter, work + extra(ty), 0)?;
+                let inv = self
+                    .heap
+                    .reactive_invalidation_work(instance, Some(offset))?;
+                admit(meter, work + extra(ty) + inv, 0)?;
+                meter.note_invalidation(inv);
                 let value = self.read(frame.regs, source)?;
                 let read = self.heap.read_object(instance)?;
                 let initialized = !read.field(offset)?.is_uninit();
@@ -562,7 +582,9 @@ impl Vm {
             }
             FieldStorage::StaticCell(cell) => {
                 let info = self.heap.cell_info(cell)?;
-                admit(meter, work + extra(info.contract.type_id), 0)?;
+                let inv = self.heap.reactive_invalidation_work(cell, Some(0))?;
+                admit(meter, work + extra(info.contract.type_id) + inv, 0)?;
+                meter.note_invalidation(inv);
                 let value = self.read(frame.regs, source)?;
                 if !self.heap.is_model_cell(cell)? {
                     self.check_cell_type(info.contract, value)?;

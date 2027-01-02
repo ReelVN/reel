@@ -4,10 +4,13 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Rust hosts receive the work consumed by derived property commits from `Vm::respond_derive`. Dictionary lookups, index rebuilds and reactive updates count toward VM slice budgets.
 - Rust hosts now pass `Box::new(record)` for the `record` field of `StorageJob::Save`. The on-disk save format is unchanged.
+- Native players load inactive translations on demand and limit table sizes. Desktop playback validates MP4 headers and limits video to 3840×2160. Loose resource paths and translation directories reject symbolic links on supported platforms.
 - Video conversion checks the container header and accepts only recognized single-file formats. Playlists and manifests are rejected before FFmpeg runs.
 - The Aside language server now supports symbol renaming, folding ranges, workspace symbol search, document links and quick fixes.
 - Retired object and root slots no longer reduce the number of live objects and roots an Aside VM can hold.
+- Story jumps apply large saved edits in slices. Cancelling a jump restores the auto-advance delay and releases newly frozen collections. Invalid save keys and conflicting edit mappings are rejected before applying edits.
 
 ## 0.5.3 — 2026-12-31
 

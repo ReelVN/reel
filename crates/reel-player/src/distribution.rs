@@ -5,6 +5,7 @@ use crate::{
     player::PlayerOptions,
 };
 use aside_vm::bytecode::{self as bc, TextPool};
+use reel_core::budget::{BudgetPool, Domain};
 use reel_engine::aside::source::{CompiledStory, EffectProducts, EncodedEffectBinding};
 use reel_package::{
     archive::{ArchiveIndex, ArchiveKind, EntryStorage},
@@ -191,6 +192,9 @@ fn ranges(
     }
 }
 
+const MAX_TRANSLATION_FILE_BYTES: u64 = 16 << 20;
+const MAX_TRANSLATION_TOTAL_BYTES: u64 = 32 << 20;
+
 /// Index native translations after selecting the resource root and target.
 /// Later directories override matching archive and resource paths. Only
 /// patches and loose tables beside the game can select the initial locale.
@@ -200,7 +204,7 @@ fn player_options(
     archives: &Archives,
     base: usize,
 ) -> io::Result<PlayerOptions> {
-    use reel_engine::localization::language;
+    use reel_engine::localization::{language, matches_locale};
     let mut files = std::collections::BTreeMap::new();
     for (i, (vol, file)) in archives.volumes.iter().zip(&archives.files).enumerate() {
         for e in vol.entries().filter(|e| language(e.path).is_some()) {
@@ -221,8 +225,28 @@ fn player_options(
     dirs.reverse();
     let resource_count = dirs.len();
     let game_tables = root.join("tl");
-    if game_tables.try_exists()? {
-        dirs.push(game_tables);
+    #[cfg(target_os = "vita")]
+    let game_tables_meta = std::fs::metadata(&game_tables);
+    #[cfg(not(target_os = "vita"))]
+    let game_tables_meta = std::fs::symlink_metadata(&game_tables);
+    match game_tables_meta {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "translation directory must not be a symlink: {}",
+                    game_tables.display()
+                ),
+            ));
+        }
+        Ok(metadata) if metadata.is_dir() => dirs.push(game_tables),
+        Ok(_) => {}
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) => {}
+        Err(error) => return Err(error),
     }
     let first = archives.volumes.len();
     for (i, dir) in dirs.iter().enumerate() {
@@ -246,21 +270,46 @@ fn player_options(
     let mut files = Vec::from_iter(files);
     files.sort_by_key(|(_, (i, ..))| *i);
     let mut options = PlayerOptions::default();
-    let tables = Arc::get_mut(&mut options.translations).unwrap();
     let mut extra = std::collections::BTreeSet::new();
-    for (path, (_, selects_locale, file, start, len)) in &files {
+    for (path, (_, selects_locale, ..)) in &files {
         if *selects_locale {
             extra.extend(language(path));
-        }
-        let read = Arc::new(ranges(file.clone(), *start));
-        let mut index = tables.index(path, *len, read.clone());
-        const CHUNK: usize = 256 << 10;
-        for at in (0..*len).step_by(CHUNK) {
-            index(&read(at, (len - at).min(CHUNK as u64) as usize)?)?;
         }
     }
     if extra.len() == 1 {
         options.locale = extra.pop_first().unwrap().into();
+    }
+    let tables = Arc::get_mut(&mut options.translations).unwrap();
+    let budget = BudgetPool::with_limits(
+        MAX_TRANSLATION_TOTAL_BYTES,
+        &[(Domain::Archive, MAX_TRANSLATION_TOTAL_BYTES)],
+    );
+    const CHUNK: usize = 256 << 10;
+    for (path, (_, _, file, start, len)) in &files {
+        if *len > MAX_TRANSLATION_FILE_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "translation file {path} size {len} exceeds limit of {MAX_TRANSLATION_FILE_BYTES} bytes"
+                ),
+            ));
+        }
+        budget.try_reserve(Domain::Archive, *len).map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("translation files exceed archive budget: {}", error.message),
+            )
+        })?;
+        let tag = language(path).unwrap_or_default();
+        let read = Arc::new(ranges(file.clone(), *start));
+        if !matches_locale(tag, &options.locale) {
+            tables.defer(path, *len, CHUNK, None, read, || {});
+            continue;
+        }
+        let mut index = tables.index(path, *len, read.clone());
+        for at in (0..*len).step_by(CHUNK) {
+            index(&read(at, (len - at).min(CHUNK as u64) as usize)?)?;
+        }
     }
     Ok(options)
 }
@@ -377,4 +426,67 @@ pub fn bind_text_archive(
         package = package.bind_text_pool(pool).map_err(io::Error::other)?;
     }
     Ok(package)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn empty_archives() -> Archives {
+        Archives::read(&[], 1 << 20, |p| File::open(p)).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn player_options_rejects_symlinked_tl_directory() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("game");
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("ja.jsonl"), b"[\"a\",\"b\"]\n").unwrap();
+        symlink(&outside, root.join("tl")).unwrap();
+
+        let err = player_options(&root, None, &empty_archives(), 0)
+            .err()
+            .expect("symlinked tl directory must fail");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn player_options_skips_missing_tl_and_rejects_oversized_translation_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("game");
+        fs::create_dir_all(&root).unwrap();
+
+        // Missing tl directory is allowed.
+        let options = player_options(&root, None, &empty_archives(), 0).unwrap();
+        assert_eq!(options.locale, "en");
+
+        // Oversized translation file exceeds MAX_TRANSLATION_FILE_BYTES.
+        fs::create_dir_all(root.join("tl")).unwrap();
+        let oversized = fs::File::create(root.join("tl/en.jsonl")).unwrap();
+        oversized.set_len(MAX_TRANSLATION_FILE_BYTES + 1).unwrap();
+        let err = player_options(&root, None, &empty_archives(), 0)
+            .err()
+            .expect("oversized translation file must fail");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn player_options_defers_non_initial_locales() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("game");
+        fs::create_dir_all(root.join("tl")).unwrap();
+        // Valid English table (initial default locale when multiple locales exist)
+        fs::write(root.join("tl/en.jsonl"), b"[\"hello\",\"Hello\"]\n").unwrap();
+        // Invalid JSON in non-initial locale must not fail startup because it is deferred.
+        fs::write(root.join("tl/ja.jsonl"), b"not valid json\n").unwrap();
+
+        let options = player_options(&root, None, &empty_archives(), 0).unwrap();
+        assert_eq!(options.locale, "en");
+    }
 }

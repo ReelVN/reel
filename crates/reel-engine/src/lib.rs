@@ -402,16 +402,20 @@ impl Reading {
         ReadingState::new(self.fg.reading_data.control, self.auto_delay)
     }
 
-    pub fn set_auto_reading(&mut self, enabled: bool, delay: Option<std::time::Duration>) {
-        if let Some(delay) = delay
-            && self.auto_delay != delay
-        {
+    pub(crate) fn set_auto_delay(&mut self, delay: std::time::Duration) {
+        if self.auto_delay != delay {
             self.auto_delay = delay;
             for data in std::iter::once(&mut self.fg.reading_data)
                 .chain(self.fg.parked_readings.iter_mut().map(|p| &mut p.data))
             {
                 data.control.changed();
             }
+        }
+    }
+
+    pub fn set_auto_reading(&mut self, enabled: bool, delay: Option<std::time::Duration>) {
+        if let Some(delay) = delay {
+            self.set_auto_delay(delay);
         }
         self.fg.reading_data.control.set_auto(enabled);
     }

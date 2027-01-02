@@ -19,6 +19,7 @@ struct TaskSnapshot {
     fault_build: Option<FaultBuild>,
     blocked: Option<ResourceBlocked>,
     model_copy: Option<ModelCopySnapshot>,
+    deferred_work: u64,
 }
 
 impl TaskSnapshot {
@@ -38,6 +39,7 @@ impl TaskSnapshot {
             fault_build: task.fault_build,
             blocked: task.blocked,
             model_copy: task.model_copy.as_ref().map(models::ModelCopy::snapshot),
+            deferred_work: task.deferred_work,
         }
     }
 
@@ -92,6 +94,7 @@ impl TaskSnapshot {
             fault_build: self.fault_build,
             blocked: self.blocked,
             model_copy,
+            deferred_work: self.deferred_work,
         })
     }
 }
@@ -123,6 +126,7 @@ fn empty_task(usage: &HeapBudgetUsage) -> Result<TaskState, HeapError> {
         fault_build: None,
         blocked: None,
         model_copy: None,
+        deferred_work: 0,
     })
 }
 

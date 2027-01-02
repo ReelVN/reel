@@ -171,8 +171,13 @@ impl Vm {
         let mut executed: u64 = 0;
 
         let compute_fuel = |meter: &Meter, first: bool| -> u64 {
-            let rem_inst = u64::from(meter.budget.instructions - meter.usage.instructions);
-            let rem_work = meter.budget.work - meter.usage.work;
+            let rem_inst = u64::from(
+                meter
+                    .budget
+                    .instructions
+                    .saturating_sub(meter.usage.instructions),
+            );
+            let rem_work = meter.budget.work.saturating_sub(meter.usage.work);
             let rem = rem_inst.min(rem_work);
             if meter.budget.deadline_ns.is_some() {
                 rem.min(u64::from(meter.clock_steps) + u64::from(first))
@@ -240,8 +245,11 @@ impl Vm {
         loop {
             if fuel == 0 {
                 flush_fuel!();
-                let rem_inst = meter.budget.instructions - meter.usage.instructions;
-                let rem_work = meter.budget.work - meter.usage.work;
+                let rem_inst = meter
+                    .budget
+                    .instructions
+                    .saturating_sub(meter.usage.instructions);
+                let rem_work = meter.budget.work.saturating_sub(meter.usage.work);
                 if has_deadline && !first_step && meter.clock_steps == 0 {
                     sync_frame_pc!(pc, None);
                     if meter.deadline_reached(now) {
@@ -593,9 +601,9 @@ impl Vm {
                             let hint =
                                 self.member_hints
                                     .probe(frame.code.function, Pc(pc), object, v);
-                            if let Some((position, Some(value), hit)) =
-                                self.heap
-                                    .dict_point(read, Value::NULL, Some(name), hint, false)
+                            if let Some((position, Some(value), hit, probe_work)) = self
+                                .heap
+                                .dict_point(read, Value::NULL, Some(name), hint, false)
                             {
                                 if !hit {
                                     self.member_hints.remember(
@@ -606,8 +614,26 @@ impl Vm {
                                         v,
                                     );
                                 }
-                                write_val(&mut self.active.stack, reg_base, a, value);
-                                advance!(next_pc);
+                                let extra = probe_work.saturating_sub(1);
+                                if extra == 0 {
+                                    write_val(&mut self.active.stack, reg_base, a, value);
+                                    advance!(next_pc);
+                                } else {
+                                    flush_fuel!();
+                                    if has_deadline && !first_step {
+                                        meter.next_short_step();
+                                    }
+                                    first_step = false;
+                                    if meter.take(1, 1 + extra, 0) {
+                                        write_val(&mut self.active.stack, reg_base, a, value);
+                                        pc = next_pc;
+                                        fuel = compute_fuel(meter, false);
+                                        continue;
+                                    }
+                                    meter.charge_rejected_probe(probe_work);
+                                    sync_frame_pc!(next_pc, Some(SymbolId(sym)));
+                                    return Ok(false);
+                                }
                             }
                         }
                     }
@@ -629,9 +655,9 @@ impl Vm {
                                 let hint =
                                     self.member_hints
                                         .probe(frame.code.function, Pc(pc), object, v);
-                                if let Some((position, Some(_), hit)) =
-                                    self.heap
-                                        .dict_point(read, Value::NULL, Some(name), hint, true)
+                                if let Some((position, Some(_), hit, probe_work)) = self
+                                    .heap
+                                    .dict_point(read, Value::NULL, Some(name), hint, true)
                                 {
                                     if !hit {
                                         self.member_hints.remember(
@@ -642,12 +668,36 @@ impl Vm {
                                             v,
                                         );
                                     }
-                                    if self
-                                        .heap
-                                        .dict_overwrite_plain(object, position, replacement)
-                                        .is_ok()
-                                    {
-                                        advance!(next_pc);
+                                    let extra = probe_work.saturating_sub(1);
+                                    if extra == 0 {
+                                        if self
+                                            .heap
+                                            .dict_overwrite_plain(object, position, replacement)
+                                            .is_ok()
+                                        {
+                                            advance!(next_pc);
+                                        }
+                                    } else {
+                                        flush_fuel!();
+                                        if has_deadline && !first_step {
+                                            meter.next_short_step();
+                                        }
+                                        first_step = false;
+                                        if meter.take(1, 1 + extra, 0) {
+                                            if self
+                                                .heap
+                                                .dict_overwrite_plain(object, position, replacement)
+                                                .is_ok()
+                                            {
+                                                pc = next_pc;
+                                                fuel = compute_fuel(meter, false);
+                                                continue;
+                                            }
+                                        } else {
+                                            meter.charge_rejected_probe(probe_work);
+                                            sync_frame_pc!(next_pc, Some(SymbolId(sym)));
+                                            return Ok(false);
+                                        }
                                     }
                                 }
                             }
@@ -734,7 +784,14 @@ impl Vm {
                 // Resolving a derived property can push an observer. Publish
                 // the suspended cursor back to the caller, never the observer.
                 let top = self.active.frames.data.len() - 1;
+                let traversal_before = self.heap.property_traversal_work();
                 let step = self.access(frame, meter, op_u8, [a, b, c]);
+                let traversal_delta = self
+                    .heap
+                    .property_traversal_work()
+                    .saturating_sub(traversal_before);
+                let extra = traversal_delta.saturating_sub(meter.take_pre_admitted_invalidation());
+                meter.charge_extra_work(extra);
                 match step {
                     Ok(()) => {
                         pc = next_pc;

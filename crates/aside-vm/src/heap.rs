@@ -286,6 +286,7 @@ pub struct Heap {
     has_typed_arrays: bool,
     pub(crate) id: HeapId,
     pub(crate) epoch: SessionEpoch,
+    pub(crate) dict_hash_key: [u8; 32],
     pub(crate) objects: Slots<ObjRef, Object>,
     roots: Slots<RootKey, Root>,
     pub(crate) root_index: Vec<Option<RootKey>>,
@@ -364,6 +365,10 @@ impl Heap {
             has_typed_arrays: false,
             id: HeapId::fresh().ok_or(HeapError::IdentityExhausted)?,
             epoch,
+            dict_hash_key: blake3::derive_key(
+                "aside-vm dict key hash v1",
+                &epoch.0.to_le_bytes(),
+            ),
             objects: Slots::new(initial_objects, limits.max_objects as usize),
             roots: Slots::new(initial_roots, limits.max_roots as usize),
             root_index: vec![None; initial_roots + 1],

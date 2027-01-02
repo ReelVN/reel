@@ -545,6 +545,8 @@ impl Heap {
         output: PropertyId,
         source: PropertyId,
     ) -> Result<(), HeapError> {
+        self.property_traversal_work
+            .set(self.property_traversal_work.get() + 4);
         let Some(source) = self.derived_cycle_input(output, source)? else {
             return Ok(());
         };
@@ -582,6 +584,8 @@ impl Heap {
         }
         let mut cursor = 0;
         while cursor < self.property_work.len() {
+            self.property_traversal_work
+                .set(self.property_traversal_work.get() + 8);
             let (current, _) = self.property_work[cursor];
             cursor += 1;
             let dependencies = self.host_payload(current.host, DerivedSlot::Dependencies as u32)?;
@@ -698,6 +702,49 @@ impl Heap {
             self.begin_slot_write(sub_key, false, None)?;
         }
         Ok(())
+    }
+
+    #[inline]
+    pub(crate) fn property_traversal_work(&self) -> u64 {
+        self.property_traversal_work.get()
+    }
+
+    /// Read-only upper-bound work estimate for `invalidate_reactive(value, field)`.
+    /// Returns `0` with minimal overhead when the target is not observable.
+    #[inline]
+    pub(crate) fn reactive_invalidation_work(
+        &self,
+        value: Value,
+        field: Option<u32>,
+    ) -> Result<u64, HeapError> {
+        if value.tag() != crate::ValueTag::Object {
+            return Ok(0);
+        }
+        let key = self.key(value)?;
+        let obj = self.object(key)?;
+        let source = obj.extras(&self.changes).property_owner.unwrap_or(key);
+        let object = self.object(source)?;
+        if !object.model() && object.extras(&self.changes).observable_fields == 0 {
+            return Ok(0);
+        }
+        let mut work = (self.captures.len() as u64).saturating_mul(8);
+        let subscribers = object.extras(&self.changes).reactive_subscribers;
+        if subscribers.same_bits(Value::NULL) {
+            return Ok(work);
+        }
+        let subs = self.subscribers_payload(self.key(subscribers)?)?;
+        work = work.saturating_add((subs.whole.entries.len() as u64).saturating_mul(8));
+        if let Some(f) = field {
+            if let Some(idx) = subs.field_bucket_index(f) {
+                work = work
+                    .saturating_add((subs.fields[idx].1.entries.len() as u64).saturating_mul(8));
+            }
+        } else {
+            for (_, bucket) in &subs.fields {
+                work = work.saturating_add((bucket.entries.len() as u64).saturating_mul(8));
+            }
+        }
+        Ok(work)
     }
 
     pub(crate) fn invalidate_reactive(
@@ -944,6 +991,22 @@ impl Heap {
             return Err(HeapError::WrongKind);
         }
         object.set_readonly_collection(true);
+        Ok(())
+    }
+
+    /// Restore script write access to a plain collection previously frozen by the host.
+    /// Refuses model-observed collections whose read-only status belongs to a host service.
+    pub fn unfreeze_collection(&mut self, value: Value) -> Result<(), HeapError> {
+        let key = self.key(value)?;
+        let object = self.objects.get_mut(key).ok_or(HeapError::InvalidHandle)?;
+        if !matches!(
+            object.kind,
+            ObjectKind::Array | ObjectKind::Dict | ObjectKind::Tuple
+        ) || object.model()
+        {
+            return Err(HeapError::WrongKind);
+        }
+        object.set_readonly_collection(false);
         Ok(())
     }
 
@@ -1392,5 +1455,32 @@ mod tests {
             stats_after.charged_bytes, stats_before.charged_bytes,
             "steady-state refresh must not grow charged bytes"
         );
+    }
+
+    #[test]
+    fn unfreeze_collection_restores_plain_collections_and_rejects_models() {
+        let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
+        let arr = heap.alloc_array(&[Value::int(1)]).unwrap();
+        let dict = heap.alloc_dict().unwrap();
+        let tuple = heap.alloc_tuple(&[Value::int(2)]).unwrap();
+        for value in [arr, dict, tuple] {
+            assert!(!heap.collection_is_readonly(value).unwrap());
+            heap.freeze_collection(value).unwrap();
+            assert!(heap.collection_is_readonly(value).unwrap());
+            heap.unfreeze_collection(value).unwrap();
+            assert!(!heap.collection_is_readonly(value).unwrap());
+        }
+
+        let model_dict = heap.alloc_dict().unwrap();
+        heap.observe_readonly_collection(model_dict).unwrap();
+        assert!(heap.collection_is_readonly(model_dict).unwrap());
+        assert_eq!(
+            heap.unfreeze_collection(model_dict),
+            Err(HeapError::WrongKind)
+        );
+        assert!(heap.collection_is_readonly(model_dict).unwrap());
+
+        let text = heap.alloc_string("plain").unwrap();
+        assert_eq!(heap.unfreeze_collection(text), Err(HeapError::WrongKind));
     }
 }

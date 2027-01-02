@@ -13,42 +13,52 @@ impl Vm {
         let top = self.active.frames.data.len() - 1;
         let next = s.instruction_end;
         let mut plan = None;
-        let (work, allocation) = match self.instruction_cost(s, op, a, b, c, &mut plan) {
-            Ok(cost) => cost,
-            Err(error) => {
-                if !m.take(1, 1, 0) {
-                    self.publish_body_frame(top, s);
-                    return Ok(false);
-                }
-                self.put(s.env, 1, Value::NULL)?;
-                self.clear(s.env, 2)?;
-                s.set_pending(Some(Pending::Exit {
-                    origin: Some(s.pc),
-                    reason: ExitReason::Throw(FaultSeed {
-                        fault: None,
-                        explicit: None,
-                        value_ready: false,
-                        awaited: None,
+        let (work, allocation, invalidation) =
+            match self.instruction_cost(s, op, a, b, c, &mut plan) {
+                Ok(cost) => cost,
+                Err(error) => {
+                    if !m.take(1, 1, 0) {
+                        self.publish_body_frame(top, s);
+                        return Ok(false);
+                    }
+                    self.put(s.env, 1, Value::NULL)?;
+                    self.clear(s.env, 2)?;
+                    s.set_pending(Some(Pending::Exit {
+                        origin: Some(s.pc),
+                        reason: ExitReason::Throw(FaultSeed {
+                            fault: None,
+                            explicit: None,
+                            value_ready: false,
+                            awaited: None,
 
-                        kind: vm_fault(error),
-                        location: self.loc(s.code, s.pc),
-                    }),
-                    skip: None,
-                }));
-                self.publish_body_frame(top, s);
-                return Ok(true);
-            }
-        };
-        if !m.admits(1, work, allocation) {
+                            kind: vm_fault(error),
+                            location: self.loc(s.code, s.pc),
+                        }),
+                        skip: None,
+                    }));
+                    self.publish_body_frame(top, s);
+                    return Ok(true);
+                }
+            };
+        let total_work = work.saturating_add(invalidation);
+        if !m.admits(1, total_work, allocation) {
             self.publish_body_frame(top, s);
             return Ok(false);
         }
         let load = plan.map(|load| load.fetch(self)).transpose()?;
-        m.commit(1, work, allocation);
+        m.commit(1, total_work, allocation);
+        m.note_invalidation(invalidation);
+        let traversal_before = self.heap.property_traversal_work();
         let step = match load {
             Some(load) => self.execute_constant(s, Reg(a as u8), ConstId(b), load, next),
             None => self.execute(s, op, a, b, c, next),
         };
+        let traversal_delta = self
+            .heap
+            .property_traversal_work()
+            .saturating_sub(traversal_before);
+        let extra = traversal_delta.saturating_sub(m.take_pre_admitted_invalidation());
+        m.charge_extra_work(extra);
         match step {
             Ok(true) => {
                 // Call/await committed this cursor before pushing the successor.

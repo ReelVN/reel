@@ -15,6 +15,7 @@ pub struct HeapSnapshot {
     has_typed_arrays: bool,
     id: HeapId,
     epoch: SessionEpoch,
+    dict_hash_key: [u8; 32],
     objects: Slots<ObjRef, Object>,
     roots: Slots<RootKey, Root>,
     root_index: Vec<Option<RootKey>>,
@@ -166,6 +167,7 @@ impl Heap {
             has_typed_arrays: self.has_typed_arrays,
             id: self.id,
             epoch: self.epoch,
+            dict_hash_key: self.dict_hash_key,
             objects,
             roots,
             root_index,
@@ -275,6 +277,8 @@ impl Heap {
         }
 
         // Commit state atomically now that all allocations and budget checks succeeded.
+        debug_assert_eq!(self.dict_hash_key, snapshot.dict_hash_key);
+        self.dict_hash_key = snapshot.dict_hash_key;
         self.code = snapshot.code.clone();
         self.has_typed_arrays = snapshot.has_typed_arrays;
         self.objects = objects;
