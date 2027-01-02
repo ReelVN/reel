@@ -871,6 +871,11 @@ fn analyze_project_inner(
             Ok(work) | Err(work) => work,
         };
         if result.is_ok() {
+            let mut overlay = Overlay {
+                memory: &mut memory,
+                fallback: resolver,
+                aliases: &aliases,
+            };
             for module in &mut modules {
                 module.stats.work_units = module
                     .stats
@@ -878,7 +883,7 @@ fn analyze_project_inner(
                     .saturating_add(module.source_types.work_units());
                 let remaining = diagnostic_limit.saturating_sub(diagnostics.len());
                 diagnostics.extend(
-                    super::inferred_await_diagnostics(module)
+                    super::inferred_await_diagnostics(module, &mut overlay)
                         .take(remaining)
                         .map(|diagnostic| ModuleDiagnostic {
                             module: module.canonical_path.clone(),

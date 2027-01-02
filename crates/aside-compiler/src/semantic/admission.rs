@@ -2,12 +2,12 @@
 //!
 //! Surfacing unsupported constructs here gives editors (`aside-lsp`) and `reel check`
 //! immediate, actionable diagnostics instead of failing later at bytecode lowering.
-use super::{AnalysisLimits, ModuleDiagnostic};
+use super::{AnalysisContext, AnalysisLimits, ModuleDiagnostic};
 use crate::{
     Diagnostic, DiagnosticCode as D, Fix, SyntaxKind as K, TextRange, TextSize,
     hir::{
-        AnalyzedModule, ExternalBindingKind, ExternalTarget, Form, FunctionKind, Hir, HirKind as H,
-        NodeId,
+        AnalyzedModule, BindingOrigin, ExternalBindingKind, ExternalTarget, Form, FunctionKind,
+        Hir, HirKind as H, NodeId,
     },
     semantic::Intrinsic,
 };
@@ -35,6 +35,32 @@ pub(crate) fn check(
                 });
             }
         };
+
+        // 0. Non-module entry-context checks (mirrors lowering/build/admission.rs).
+        if module.entry_context() != AnalysisContext::Module {
+            let root_scope = module.facts().first().and_then(|fact| fact.scope);
+            for symbol in module.symbols() {
+                work = work.saturating_add(1);
+                if symbol.origin == BindingOrigin::EntryLocal {
+                    emit(Diagnostic::error(
+                        D::InvalidControl,
+                        symbol.declaration,
+                        "entry-local bindings require a module initializer or a real author function",
+                    ));
+                }
+            }
+            for &sym in module.exports() {
+                work = work.saturating_add(1);
+                let symbol = &module.symbols()[sym.0 as usize];
+                if root_scope != Some(symbol.scope) {
+                    emit(Diagnostic::error(
+                        D::InvalidControl,
+                        symbol.declaration,
+                        "only root module declarations may be exported",
+                    ));
+                }
+            }
+        }
 
         // 1. Function-level checks (async fn, combined derived+init).
         for func in module.functions() {
@@ -193,6 +219,11 @@ fn check_binding_pattern(hir: &Hir, pattern: NodeId, emit: &mut impl FnMut(Diagn
                 check_binding_pattern(hir, child, emit);
             }
         }
+        H::TypePattern => {
+            if let Form::TypePattern { pattern, .. } = node.form {
+                check_binding_pattern(hir, pattern, emit);
+            }
+        }
         H::ArrayPattern => {
             // Already reported at the node level.
         }
@@ -271,7 +302,9 @@ fn check_assignment_target(
     let node = hir.node(target);
     match (node.kind, node.form) {
         (H::Name, _) => {}
-        (H::Member, Form::Member { chain: true, .. })
+        (H::Member, Form::Member { optional: true, .. })
+        | (H::Member, Form::Member { chain: true, .. })
+        | (H::Index, Form::Index { optional: true, .. })
         | (H::Index, Form::Index { chain: true, .. }) => {
             emit(Diagnostic::error(
                 D::InvalidAssignment,
@@ -279,7 +312,14 @@ fn check_assignment_target(
                 "cannot assign through an optional chain ('?.')",
             ));
         }
-        (H::Member, Form::Member { chain: false, .. }) => {
+        (
+            H::Member,
+            Form::Member {
+                optional: false,
+                chain: false,
+                ..
+            },
+        ) => {
             if let Some(binding) = module.external_binding(ExternalTarget::Node(target))
                 && binding.kind == ExternalBindingKind::Reference
                 && binding.descriptor.reference.is_some()
@@ -291,7 +331,14 @@ fn check_assignment_target(
                 ));
             }
         }
-        (H::Index, Form::Index { chain: false, .. }) => {}
+        (
+            H::Index,
+            Form::Index {
+                optional: false,
+                chain: false,
+                ..
+            },
+        ) => {}
         _ => {
             emit(Diagnostic::error(
                 D::InvalidAssignment,
@@ -368,8 +415,22 @@ fn check_intrinsic_call(
             let target = unwrap_group(hir, first);
             let target_node = hir.node(target);
             match (target_node.kind, target_node.form) {
-                (H::Member, Form::Member { chain: false, .. })
-                | (H::Index, Form::Index { chain: false, .. }) => {}
+                (
+                    H::Member,
+                    Form::Member {
+                        optional: false,
+                        chain: false,
+                        ..
+                    },
+                )
+                | (
+                    H::Index,
+                    Form::Index {
+                        optional: false,
+                        chain: false,
+                        ..
+                    },
+                ) => {}
                 _ => {
                     emit(Diagnostic::error(
                         D::InvalidCall,

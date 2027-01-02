@@ -181,3 +181,137 @@ fn parser_diagnostics_use_human_readable_token_names() {
         parsed.diagnostics()
     );
 }
+
+#[test]
+fn typed_destructuring_bindings_analyze_and_lower_cleanly() {
+    let source = r#"
+fn pair() -> (int, string) {
+    return (1, "ok");
+}
+
+fn lazy_page() {
+    let (a is int, b is string) = pair();
+    let { x: first is int } = { x: a };
+    return (first, b);
+}
+"#;
+    let analyzed = analyze_module(source, &AnalysisOptions::default(), &mut NoModules).unwrap();
+    assert!(
+        analyzed.is_ok(),
+        "expected typed destructuring binding to analyze cleanly, got: {:?}",
+        analyzed.diagnostics
+    );
+    let module = analyzed.into_module().unwrap();
+    lowering::compile(&module, &Linkage::default(), Options::default())
+        .expect("expected typed destructuring binding to lower cleanly");
+}
+
+#[test]
+fn optional_chain_targets_rejected_during_analysis_in_uncalled_functions() {
+    let source = r#"
+fn lazy_cg_page(flag: bool, obj: any) {
+    if flag {
+        obj?.x = 1;
+    }
+}
+"#;
+    let analyzed = analyze_module(source, &AnalysisOptions::default(), &mut NoModules).unwrap();
+    assert!(
+        analyzed
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == aside_compiler::Severity::Error),
+        "expected analysis error for optional-chaining assignment target, got: {:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn await_on_closed_non_awaitable_host_type_is_rejected_even_in_uncalled_functions() {
+    use aside_compiler::semantic::{
+        CallEffect, ExternalSignature, ExternalSymbol, ExternalType, HostEnvironment, TypeHint,
+    };
+    use std::{collections::BTreeMap, sync::Arc};
+
+    let make_fn = |name: &str, result: TypeHint| {
+        ExternalSymbol::function(
+            name,
+            ExternalSignature {
+                parameters: Vec::new(),
+                result,
+                result_cases: Vec::new(),
+                result_parameter: None,
+                effect: CallEffect::NoWait,
+                init_safe: None,
+                derived_safe: None,
+            },
+        )
+    };
+
+    let env = HostEnvironment::new(
+        Arc::from([
+            make_fn("make_node", TypeHint::Named("host::Node".into())),
+            make_fn("make_task", TypeHint::Named("host::Task".into())),
+            make_fn("make_dyn", TypeHint::Any),
+        ]),
+        Vec::new(),
+        vec![
+            ExternalType {
+                name: "host::Node".into(),
+                bases: Vec::new(),
+                call: None,
+                await_result: None,
+                members: Vec::new(),
+            },
+            ExternalType {
+                name: "host::Task".into(),
+                bases: Vec::new(),
+                call: None,
+                await_result: Some(TypeHint::Any),
+                members: Vec::new(),
+            },
+        ],
+    );
+    let options = AnalysisOptions {
+        hosts: env.globals(),
+        ..AnalysisOptions::default()
+    };
+    let aliases = BTreeMap::new();
+
+    let bad = r#"
+fn helper() { return make_node(); }
+fn lazy_cg_page(flag: bool) {
+    if flag {
+        await helper();
+    }
+}
+"#;
+    let mut resolver = env.resolver(&aliases);
+    let analyzed = analyze_module(bad, &options, &mut resolver).unwrap();
+    assert!(
+        analyzed
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == aside_compiler::Severity::Error
+                && d.message.contains("await requires an Awaitable")),
+        "expected non-awaitable error for helper returning host::Node, got: {:?}",
+        analyzed.diagnostics
+    );
+
+    let ok = r#"
+fn task_helper() { return make_task(); }
+fn dyn_helper() { return make_dyn(); }
+fn lazy_cg_page() {
+    await task_helper();
+    await dyn_helper();
+}
+"#;
+    let mut resolver_ok = env.resolver(&aliases);
+    let analyzed_ok = analyze_module(ok, &options, &mut resolver_ok).unwrap();
+    assert!(
+        analyzed_ok.is_ok(),
+        "expected await on host::Task and Any to succeed, got: {:?}",
+        analyzed_ok.diagnostics
+    );
+}
+
