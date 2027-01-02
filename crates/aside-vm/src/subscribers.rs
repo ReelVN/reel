@@ -90,7 +90,9 @@ impl SubscriberBucket {
         }
         let pos = self.entries.len() as u32;
         self.entries.push(weak);
-        if self.entries.len() > SMALL_BUCKET {
+        // A nonempty index must cover every live entry, including inserts
+        // after the bucket has shrunk below the indexing threshold.
+        if !self.index.is_empty() || self.entries.len() > SMALL_BUCKET {
             if self.index.is_empty() {
                 for (i, &v) in self.entries.iter().enumerate() {
                     self.index
@@ -316,5 +318,32 @@ impl ReactiveSubscribers {
     #[inline]
     pub fn edge(&self, cursor: u32) -> Option<Value> {
         self.edge_segment(cursor).map(|seg| seg[0])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn indexed_bucket_shrinks_and_regrows_without_losing_subscribers() {
+        let mut bucket = SubscriberBucket::default();
+        for key in 1..=6 {
+            bucket.reserve_one().unwrap();
+            assert!(bucket.insert(Value::object(key)));
+        }
+        for key in 1..=4 {
+            assert!(bucket.remove(Value::object(key)).is_some());
+        }
+        for key in 7..=10 {
+            bucket.reserve_one().unwrap();
+            assert!(bucket.insert(Value::object(key)));
+            assert!(!bucket.insert(Value::object(key)));
+            assert!(bucket.find(Value::object(key)).is_some());
+        }
+        for key in 5..=10 {
+            assert!(bucket.remove(Value::object(key)).is_some());
+        }
+        assert!(bucket.entries.is_empty());
     }
 }

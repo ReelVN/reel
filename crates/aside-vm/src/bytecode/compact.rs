@@ -242,6 +242,7 @@ impl Word {
 pub struct CompactCode {
     words: std::sync::Arc<[u32]>,
     count: u32,
+    pub(super) uses_super: bool,
 }
 
 impl CompactCode {
@@ -250,7 +251,16 @@ impl CompactCode {
         Self::HEADER_BYTES + bytes.next_multiple_of(align_of::<usize>())
     }
     pub(super) fn admitted(words: std::sync::Arc<[u32]>, count: u32) -> Self {
-        Self { words, count }
+        // Extension words always have opcode 0x7f. Cache this fact at
+        // admission so direct calls never walk the callee's bytecode.
+        let uses_super = words
+            .iter()
+            .any(|&word| Word(word, 0).opcode() == super::Opcode::SuperRef as u8);
+        Self {
+            words,
+            count,
+            uses_super,
+        }
     }
     pub(super) fn ordinal_pcs(code: &[Instruction], pcs: &mut Vec<u32>) -> Result<(), Error> {
         pcs.clear();

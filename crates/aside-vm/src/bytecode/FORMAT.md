@@ -58,6 +58,8 @@ Integer immediates use two’s-complement field bits without extensions. A range
 
 Each function owns a flat descriptor vector. The compiler reuses matching positional call descriptors within that function. Field sites cache positions and method resolution. Named arguments use the same binding rules as packed arguments. A call site must check the identity of a dynamically resolved callable before reusing a target. Caches do not keep guest objects alive.
 
+The one-byte call target tag selects a register (0), function (1), native (2), or direct member (3). The direct member payload is a receiver register followed by a symbol ID. The compiler emits it only when argument evaluation cannot change the receiver or fault before the member lookup.
+
 Editable instructions use ordinal labels. Assembly rebases branches, exception ranges and source runs to word PCs together. A word tagged `ExtraArg` cannot start an instruction. Range ends may equal the function’s word count.
 
 Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b` `BindingId`, `c` `CaptureId`, `q` typed descriptor, `p` `Pc`. Suspend column: `W` external wait, `Y` generator yield, `T` thread suspend.

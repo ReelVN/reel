@@ -392,6 +392,7 @@ pub enum CallTarget {
     Register(Reg),
     Function(FunctionId),
     Native(NativeId),
+    /// Resolve the named member on the receiver at the call site.
     Member { receiver: Reg, name: SymbolId },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

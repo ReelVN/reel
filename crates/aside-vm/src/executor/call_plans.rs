@@ -48,11 +48,12 @@ impl Default for CallSites {
 impl Vm {
     #[inline(always)]
     fn call_target(
-        &self,
+        &mut self,
         caller: &ScriptFrame,
         target: CallTarget,
         op: Opcode,
-    ) -> Result<ResolvedCall, FaultKind> {
+        meter: &mut Meter,
+    ) -> Result<Option<ResolvedCall>, FaultKind> {
         let plain = |target| ResolvedCall {
             target,
             extra_work: 0,
@@ -74,17 +75,21 @@ impl Vm {
                     (op == Opcode::CallMethodIC).then_some((caller.code.function, caller.pc));
                 Ok(plain(self.dynamic_target(value, site)?))
             }
-            CallTarget::Member { receiver, name } => self.member_target(caller, receiver, name),
+            CallTarget::Member { receiver, name } => {
+                return self.member_target(caller, receiver, name, meter);
+            }
         }
+        .map(Some)
     }
 
     #[inline(always)]
     fn member_target(
-        &self,
+        &mut self,
         caller: &ScriptFrame,
         receiver_reg: Reg,
         symbol: SymbolId,
-    ) -> Result<ResolvedCall, FaultKind> {
+        meter: &mut Meter,
+    ) -> Result<Option<ResolvedCall>, FaultKind> {
         let object = self.read(caller.regs, receiver_reg)?;
         if object.tag() != ValueTag::Object {
             return Err(FaultKind::Type);
@@ -278,23 +283,23 @@ impl Vm {
                         );
                     }
                     if let Some(value) = current {
-                        return Ok(ResolvedCall {
+                        return Ok(Some(ResolvedCall {
                             target: self.dynamic_target(value, None)?,
                             extra_work: work,
                             extra_bytes: 0,
                             observe: None,
                             deferred_bind: None,
-                        });
+                        }));
                     }
                     let method =
                         Builtin::lookup(ObjectKind::Dict, name).ok_or(FaultKind::MissingKey)?;
-                    return Ok(ResolvedCall {
+                    return Ok(Some(ResolvedCall {
                         target: Target::DirectBuiltin(object, method),
                         extra_work: work,
                         extra_bytes: 0,
                         observe: None,
                         deferred_bind: None,
-                    });
+                    }));
                 }
                 let dict_read = self.heap.dict_read(object).map_err(heap_fault)?;
                 if let Some((field, value)) = dict_read.named_field(name).map_err(heap_fault)? {
@@ -363,30 +368,38 @@ impl Vm {
             | ObjectKind::FaultStack
             | ObjectKind::FaultCause
             | ObjectKind::CoreError => {
-                // Fault object members are immutable data (strings, ints, arrays, null),
-                // never callable. Distinguish missing keys from non-callable values.
-                let (_, bytes) = self
+                // The thrown payload and a cause's value can be callable.
+                // Use the same field projection as an ordinary member read.
+                let (work, bytes) = self
                     .heap
                     .fault_member_cost(object, name)
                     .map_err(heap_fault)?;
-                let has_member = match kind {
-                    ObjectKind::FaultEnvelope => matches!(
-                        name,
-                        "kind" | "code" | "message" | "stack" | "cause" | "detail"
-                    ),
-                    ObjectKind::FaultStack => matches!(name, "frames" | "truncated"),
-                    ObjectKind::FaultCause => matches!(name, "message" | "kind" | "cause"),
-                    ObjectKind::CoreError => matches!(name, "kind" | "message" | "detail"),
-                    _ => bytes != 0,
-                };
-                if has_member {
-                    Err(FaultKind::Type)
-                } else {
-                    Err(FaultKind::MissingKey)
+                if !meter.admits(1, work, bytes) {
+                    return Ok(None);
+                }
+                let target = self
+                    .heap
+                    .fault_member(object, name)
+                    .map_err(heap_fault)
+                    .and_then(|value| value.ok_or(FaultKind::MissingKey))
+                    .and_then(|value| self.dynamic_target(value, None));
+                match target {
+                    Ok(target) => Ok(ResolvedCall {
+                        target,
+                        extra_work: work,
+                        extra_bytes: bytes,
+                        observe: None,
+                        deferred_bind: None,
+                    }),
+                    Err(kind) => {
+                        meter.take(1, work, bytes);
+                        Err(kind)
+                    }
                 }
             }
             _ => Err(FaultKind::Type),
         }
+        .map(Some)
     }
 
     #[inline(always)]
@@ -522,7 +535,14 @@ impl Vm {
                 descriptor,
             }
         };
-        let resolved = self.call_target(s, call.target, op)?;
+        let Some(resolved) = self.call_target(s, call.target, op, m)? else {
+            return Ok(false);
+        };
+        let Descriptor::Call(call) =
+            &self.functions.descriptors(s.code.function.index())[descriptor.index()]
+        else {
+            unreachable!()
+        };
         let target = resolved.target;
         let mut positional = None;
         let (work, bytes) = match target {
