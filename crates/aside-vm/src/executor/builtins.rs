@@ -47,7 +47,7 @@ impl Vm {
         if !meter.take(0, call_work + initializer_work + 6, bytes + call_bytes) {
             return Ok(false);
         }
-        s.pending = pending;
+        s.set_pending(pending);
         self.publish_script_frame(self.index(s.id)?, s);
         if let Err(error) = self.push_script(
             function,
@@ -71,11 +71,11 @@ impl Vm {
         frame: FrameId,
         index: u32,
     ) -> Result<(Value, Value), VmError> {
-        let Frame::Script(s) = self.active.frames.data[self.index(frame)?] else {
+        let Frame::Script(s) = &self.active.frames.data[self.index(frame)?] else {
             return Err(VmError::Contract("builtin callback frame"));
         };
-        match s.pending {
-            Some(Pending::Sort(work)) => self.sort_argument(&s, work, index),
+        match s.pending() {
+            Some(Pending::Sort(work)) => self.sort_argument(s, work, index),
             Some(Pending::Predicate(work)) => {
                 Ok((Value::int(-1), self.value(s.env, work.argument_slot())?))
             }
@@ -129,7 +129,6 @@ impl Vm {
         if !meter.take(1, 1, growth) {
             return Ok(false);
         }
-        s.instruction = None;
         if method.mutates()
             && self
                 .heap
@@ -156,7 +155,7 @@ impl Vm {
             self.heap.observe_read(receiver, None).map_err(heap_fault)?;
         }
         self.put(s.env, 1, receiver).map_err(vm_fault)?;
-        s.pending = Some(Pending::Builtin(BuiltinCall {
+        s.set_pending(Some(Pending::Builtin(BuiltinCall {
             descriptor,
             dest,
             method,
@@ -165,7 +164,7 @@ impl Vm {
             binding: ArgumentBinding::new(0),
             arguments: [None; 2],
             prepared: false,
-        }));
+        })));
         Ok(true)
     }
 
@@ -200,7 +199,7 @@ impl Vm {
                 self.clear(s.env, 1)?;
                 self.clear(s.env, 2)?;
                 s.pc = s.instruction_end;
-                s.pending = None;
+                s.set_pending(None);
             }
             Err(kind) => self.collection_fault(s, kind)?,
         }
@@ -212,7 +211,7 @@ impl Vm {
         s: &mut ScriptFrame,
         meter: &mut Meter,
     ) -> Result<bool, VmError> {
-        let Some(Pending::Builtin(mut call)) = s.pending else {
+        let Some(Pending::Builtin(mut call)) = s.pending() else {
             unreachable!()
         };
         let receiver = self.value(s.env, 1)?;
@@ -248,7 +247,7 @@ impl Vm {
                     && matches!(source, ArgSource::CheckedCaller { .. })
                 {
                     if !meter.take(0, self.argument_work(source, index), 0) {
-                        s.pending = Some(Pending::Builtin(call));
+                        s.set_pending(Some(Pending::Builtin(call)));
                         return Ok(false);
                     }
                     if let Err(error) = self.checked_argument(source, index) {
@@ -258,11 +257,11 @@ impl Vm {
                 }
                 let binding = match result {
                     ArgumentStep::More => {
-                        s.pending = Some(Pending::Builtin(call));
+                        s.set_pending(Some(Pending::Builtin(call)));
                         return Ok(true);
                     }
                     ArgumentStep::Blocked => {
-                        s.pending = Some(Pending::Builtin(call));
+                        s.set_pending(Some(Pending::Builtin(call)));
                         return Ok(false);
                     }
                     ArgumentStep::Ready(result) => result.and_then(|position| {
@@ -285,7 +284,7 @@ impl Vm {
                     self.collection_fault(s, kind)?;
                 } else {
                     call.binding.advance(name);
-                    s.pending = Some(Pending::Builtin(call));
+                    s.set_pending(Some(Pending::Builtin(call)));
                 }
                 return Ok(true);
             }
@@ -298,7 +297,7 @@ impl Vm {
             }
             call.prepared = true;
             call.index = 0;
-            s.pending = Some(Pending::Builtin(call));
+            s.set_pending(Some(Pending::Builtin(call)));
             return Ok(true);
         }
         let appending = call.method == Builtin::Append && call.index < call.count;
@@ -410,7 +409,7 @@ impl Vm {
                 match self.heap.array_push(receiver, value) {
                     Ok(()) => {
                         call.index += 1;
-                        s.pending = Some(Pending::Builtin(call));
+                        s.set_pending(Some(Pending::Builtin(call)));
                     }
                     Err(error) => self.collection_fault(s, heap_fault(error))?,
                 }

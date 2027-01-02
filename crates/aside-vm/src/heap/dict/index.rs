@@ -124,12 +124,15 @@ impl Heap {
         if count < HASH_THRESHOLD {
             return Ok(table);
         }
-        let bytes = crate::payload::dict::index_bytes(count);
-        self.ensure_bytes(pending + (bytes - old_bytes))?;
+        let estimate = crate::payload::dict::index_growth(old_bytes as usize, count);
+        self.ensure_bytes(pending.saturating_add(estimate))?;
         table
             .try_reserve(count as usize, |_| unreachable!())
             .map_err(|_| HeapError::AllocationFailure)?;
-        debug_assert_eq!(table.allocation_size() as u64, bytes);
+        let actual = (table.allocation_size() as u64).saturating_sub(old_bytes);
+        if actual > estimate {
+            self.ensure_bytes(pending.saturating_add(actual))?;
+        }
         for (pos, &(key, _)) in entries.iter().enumerate() {
             if let Some(hash) = self.fast_key_hash(key) {
                 table.insert_unique(hash, pos as u32, |_| unreachable!("reserved for all keys"));
@@ -194,16 +197,16 @@ impl Heap {
 
     /// Only reactive reads and observable writes need a property commit
     /// when the key can be resolved without an equality cursor.
-    /// Return its resolved position and value, or the insertion position on a miss.
+    /// Return its resolved position, optional value, and whether the hint already hit.
     #[inline]
     pub(crate) fn dict_point(
         &self,
         read: ObjectRead<'_>,
         key: Value,
         name: Option<&str>,
-        cached: Option<u32>,
+        hint: crate::executor::DictHint,
         write: bool,
-    ) -> Option<(u32, Option<Value>)> {
+    ) -> Option<(u32, Option<Value>, bool)> {
         let object = read.object;
         if self.reactive_evaluating() || (write && object.observable(&self.changes)) {
             return None;
@@ -211,19 +214,39 @@ impl Heap {
         let Payload::Dict(dict) = &object.payload else {
             unreachable!()
         };
-        if let Some(position) = cached {
-            return Some((
-                position,
-                dict.entries.get(position as usize).map(|entry| entry.1),
-            ));
+        match hint {
+            crate::executor::DictHint::Trusted(position) => {
+                return Some((
+                    position,
+                    dict.entries.get(position as usize).map(|entry| entry.1),
+                    true,
+                ));
+            }
+            crate::executor::DictHint::Positional(p0, p1) => {
+                if let Some(name) = name {
+                    let bytes = name.as_bytes();
+                    if let Some(&(stored_key, value)) = dict.entries.get(p0 as usize)
+                        && self.key_equals_str(stored_key, bytes)
+                    {
+                        return Some((p0, Some(value), true));
+                    }
+                    if let Some(p1) = p1
+                        && let Some(&(stored_key, value)) = dict.entries.get(p1 as usize)
+                        && self.key_equals_str(stored_key, bytes)
+                    {
+                        return Some((p1, Some(value), true));
+                    }
+                }
+            }
+            crate::executor::DictHint::Miss => {}
         }
         let pos = match name {
             Some(name) => self.dict_fast_find_str(dict, name),
             None => self.dict_fast_find(dict, key)?,
         };
         Some(match pos {
-            Some(index) => (index, Some(dict.entries[index as usize].1)),
-            None => (dict.len(), None),
+            Some(index) => (index, Some(dict.entries[index as usize].1), false),
+            None => (dict.len(), None, false),
         })
     }
 

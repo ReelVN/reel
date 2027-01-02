@@ -14,24 +14,26 @@ impl Vm {
             unreachable!("call cursor publication retains its Script slot")
         };
         debug_assert!(stored.id == source.id);
-        debug_assert!(stored.pending.is_none());
+        debug_assert!(!stored.has_pending());
         copy_cursor(source, stored);
     }
 
     #[inline]
-    pub(in crate::executor) fn publish_body_frame(&mut self, index: usize, source: &ScriptFrame) {
+    pub(in crate::executor) fn publish_body_frame(
+        &mut self,
+        index: usize,
+        source: &mut ScriptFrame,
+    ) {
         // Ordinary opcodes mutate
         // the cursor/cache and roots; changes to roots use the existing slots.
         // Continuations, faults and variant replacement retain full publication.
-        if source.pending.is_none()
-            && source.dict_work.is_none()
+        if source.cold.is_none()
             && let Frame::Script(stored) = &mut self.active.frames.data[index]
         {
             // Only this instruction's captured top slot is published; calls
             // can push a successor without replacing their originating frame.
             debug_assert!(stored.id == source.id);
-            debug_assert!(stored.pending.is_none());
-            debug_assert!(stored.dict_work.is_none());
+            debug_assert!(stored.cold.is_none());
             copy_cursor(source, stored);
             return;
         }
@@ -43,6 +45,4 @@ fn copy_cursor(source: &ScriptFrame, target: &mut ScriptFrame) {
     target.pc = source.pc;
     target.instruction_end = source.instruction_end;
     target.member_symbol = source.member_symbol;
-    target.instruction = source.instruction;
-    target.instruction_pc = source.instruction_pc;
 }

@@ -44,7 +44,7 @@ fn sequence_search_resumes_comparison_without_copying_the_source() {
                 .unwrap();
             for _ in 0..1000 {
                 if matches!(vm.active.frames.data.last(), Some(Frame::Script(s))
-                    if matches!(s.pending, Some(Pending::Search(_)))
+                    if matches!(s.pending(), Some(Pending::Search(_)))
                     && vm.active.equality_cursors.data.first().copied().unwrap_or(0) > 0)
                 {
                     break;

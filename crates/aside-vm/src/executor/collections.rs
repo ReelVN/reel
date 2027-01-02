@@ -22,18 +22,18 @@ impl Vm {
         } else if let Some(result) = self.compare_next(meter)? {
             match result {
                 Err(kind) => self.collection_fault(s, kind)?,
-                Ok(equal) if s.dict_work.is_some() => {
-                    let work = s.dict_work.as_mut().unwrap();
+                Ok(equal) if s.dict_work().is_some() => {
+                    let work = s.dict_work_mut().unwrap();
                     work.matched = equal;
                     if !equal {
                         work.entry += 1;
                     }
-                    s.pending = Some(Pending::Dictionary);
+                    s.set_pending(Some(Pending::Dictionary));
                 }
                 Ok(equal) => {
                     self.put(s.regs, dest.operand(), Value::bool(equal != negated))?;
                     s.pc = s.instruction_end;
-                    s.pending = None;
+                    s.set_pending(None);
                 }
             }
         }
@@ -82,16 +82,16 @@ impl Vm {
                 // binding is admitted, without scanning the same fields again.
                 let info = self.heap.info(fields).map_err(heap_fault)?;
                 self.put(frame.env, 1, fields).map_err(vm_fault)?;
-                frame.dict_work = Some(DictWork {
+                frame.set_dict_work(Some(DictWork {
                     action: DictAction::GetHost { object, dest },
                     entry: info.len,
                     version: info.structure_version,
                     matched: false,
-                });
-                frame.pending = Some(Pending::Dictionary);
+                }));
+                frame.set_pending(Some(Pending::Dictionary));
             }
             Err(HeapError::RetiredHost) => {
-                frame.pending = Some(Pending::HostMethod { object, dest })
+                frame.set_pending(Some(Pending::HostMethod { object, dest }))
             }
             Err(error) => return Err(heap_fault(error)),
         }
@@ -145,7 +145,7 @@ impl Vm {
                 self.put(frame.regs, dest.operand(), value)?;
                 self.clear(frame.env, 2)?;
                 frame.pc = frame.instruction_end;
-                frame.pending = None;
+                frame.set_pending(None);
             }
             Err(kind) => self.collection_fault(frame, kind)?,
         }
@@ -177,7 +177,7 @@ impl Vm {
                 Ok(()) => {
                     self.clear(s.env, 1)?;
                     s.pc = s.instruction_end;
-                    s.pending = None;
+                    s.set_pending(None);
                 }
                 Err(kind) => self.collection_fault(s, kind)?,
             }
@@ -203,12 +203,12 @@ impl Vm {
         self.text_scratch.data.clear();
         match result {
             Ok(()) => {
-                s.pending = Some(Pending::Concat {
+                s.set_pending(Some(Pending::Concat {
                     dest,
                     left,
                     right,
                     offset: offset + count as u32,
-                })
+                }))
             }
             Err(error) => self.collection_fault(s, heap_fault(error))?,
         }
@@ -230,7 +230,7 @@ impl Vm {
         message: &str,
     ) -> Result<(), VmError> {
         self.active.clear_comparison();
-        s.dict_work = None;
+        s.set_dict_work(None);
         self.abort_class(s)?;
         if kind != FaultKind::UnhashableKey {
             self.put(s.env, 1, Value::NULL)?;
@@ -238,7 +238,7 @@ impl Vm {
         self.clear(s.env, 2)?;
         self.clear(s.env, 3)?;
         let mut bytes = [[0; 32]; 2];
-        s.pending = if !message.is_empty()
+        let next = if !message.is_empty()
             && let Some(output) = bytes.as_flattened_mut().get_mut(..message.len())
         {
             output.copy_from_slice(message.as_bytes());
@@ -249,6 +249,7 @@ impl Vm {
         } else {
             self.collection_exit(s, kind)
         };
+        s.set_pending(next);
         Ok(())
     }
 
@@ -287,7 +288,8 @@ impl Vm {
             .and_then(|message| self.heap.alloc_string(message).ok())
             .unwrap_or(Value::NULL);
         self.put(s.env, 1, details)?;
-        s.pending = self.collection_exit(s, FaultKind::Type);
+        let exit = self.collection_exit(s, FaultKind::Type);
+        s.set_pending(exit);
         Ok(true)
     }
 }
@@ -389,14 +391,14 @@ impl Vm {
     ) -> Result<(), FaultKind> {
         self.put(s.env, 1, dict).map_err(vm_fault)?;
         self.put(s.env, 2, key).map_err(vm_fault)?;
-        s.dict_work = Some(DictWork {
+        s.set_dict_work(Some(DictWork {
             action,
             entry: 0,
             version,
             matched: false,
-        });
+        }));
         self.key_stack_push(key).map_err(vm_fault)?;
-        s.pending = Some(Pending::Dictionary);
+        s.set_pending(Some(Pending::Dictionary));
         Ok(())
     }
     pub(super) fn next_dict_field(
@@ -407,14 +409,14 @@ impl Vm {
         field: u32,
     ) -> Result<(), VmError> {
         let dict = self.value(s.env, 1)?;
-        s.dict_work = None;
+        s.set_dict_work(None);
         let Some(source) = self.dict_source(s, descriptor, field) else {
             self.put(s.regs, dest.operand(), dict)?;
             self.clear(s.env, 1)?;
             self.clear(s.env, 2)?;
-            s.dict_work = None;
+            s.set_dict_work(None);
             s.pc = s.instruction_end;
-            s.pending = None;
+            s.set_pending(None);
             return Ok(());
         };
         match source {
@@ -488,7 +490,7 @@ impl Vm {
     }
 
     pub(super) fn dict_changed(&self, s: &ScriptFrame) -> Result<bool, VmError> {
-        let Some(work) = s.dict_work else {
+        let Some(work) = s.dict_work() else {
             return Ok(false);
         };
         self.lookup_changed(s, work, self.heap.info(self.value(s.env, 1)?)?)
@@ -517,7 +519,7 @@ impl Vm {
         s: &mut ScriptFrame,
         meter: &mut Meter,
     ) -> Result<bool, VmError> {
-        let mut work = s.dict_work.unwrap();
+        let mut work = s.dict_work().unwrap();
         let dict = self.value(s.env, 1)?;
         let info = self.heap.info(dict)?;
         if self.lookup_changed(s, work, info)? {
@@ -566,7 +568,7 @@ impl Vm {
                 meter.commit(0, lookup, 0);
                 work.entry = position.min(scan_len);
                 work.matched = position < scan_len;
-                s.dict_work = Some(work);
+                s.set_dict_work(Some(work));
             }
         }
         let store = (work.matched || work.entry == scan_len)
@@ -704,7 +706,7 @@ impl Vm {
         if let Some((entry, symbol, _, trusted)) = hint
             && (trusted || self.member_hint_matches(dict, entry, symbol)?)
         {
-            let lookup = s.dict_work.as_mut().unwrap();
+            let lookup = s.dict_work_mut().unwrap();
             lookup.entry = entry;
             lookup.matched = entry < len;
             // The following ordinary lookup step still checks its version,
@@ -733,10 +735,10 @@ impl Vm {
             let key = self.value(s.env, 2)?;
             let candidate = self.heap.dict_key(dict, work.entry)?;
             self.active.push_comparison(key, candidate, 0);
-            s.pending = Some(Pending::Equality {
+            s.set_pending(Some(Pending::Equality {
                 dest: Reg(0),
                 negated: false,
-            });
+            }));
         }
         Ok(true)
     }
@@ -783,7 +785,7 @@ impl Vm {
             match self.heap.alloc_array(&[]) {
                 Ok(path) => {
                     self.put(s.env, 1, path)?;
-                    s.pending = Some(Pending::KeyPath { index: 0 });
+                    s.set_pending(Some(Pending::KeyPath { index: 0 }));
                 }
                 Err(error) => {
                     self.collection_fault(s, heap_fault(error))?;
@@ -800,7 +802,7 @@ impl Vm {
         s: &mut ScriptFrame,
         host_method: Option<FunctionId>,
     ) -> Result<(), VmError> {
-        let work = s.dict_work.unwrap();
+        let work = s.dict_work().unwrap();
         let dict = self.value(s.env, 1)?;
         let key = self.value(s.env, 2)?;
         if (work.matched || matches!(work.action, DictAction::GetFieldIC { .. }))
@@ -829,11 +831,11 @@ impl Vm {
                     }
                     self.finish_dict_entry(s, call, value)?;
                 } else {
-                    s.dict_work = None;
-                    s.pending = Some(Pending::EntryFactory {
+                    s.set_dict_work(None);
+                    s.set_pending(Some(Pending::EntryFactory {
                         call,
                         waiting: false,
-                    });
+                    }));
                 }
                 return Ok(());
             }
@@ -844,7 +846,7 @@ impl Vm {
                 if let Err(kind) = self.start_dict_remove(s, call, work.entry) {
                     return self.collection_fault(s, kind);
                 }
-                s.dict_work = None;
+                s.set_dict_work(None);
                 return Ok(());
             }
             DictAction::Spread(mut spread) => {
@@ -860,9 +862,9 @@ impl Vm {
                 }
                 spread.index += 1;
                 spread.destination_version = self.heap.info(dict)?.content_version;
-                s.dict_work = None;
+                s.set_dict_work(None);
                 self.clear(s.env, 2)?;
-                s.pending = Some(Pending::DictSpread(spread));
+                s.set_pending(Some(Pending::DictSpread(spread)));
                 return Ok(());
             }
             DictAction::PropertyRef { dest, object, .. }
@@ -899,11 +901,11 @@ impl Vm {
                         Err(kind) => return self.collection_fault(s, kind),
                     };
                     self.put(s.regs, dest.operand(), value)?;
-                    s.dict_work = None;
+                    s.set_dict_work(None);
                     self.clear(s.env, 1)?;
                     self.clear(s.env, 2)?;
                     s.pc = s.instruction_end;
-                    s.pending = None;
+                    s.set_pending(None);
                     return Ok(());
                 }
                 let Some(value) = self.read_matched_member(s, dict, work.entry, Some(host))? else {
@@ -1034,11 +1036,11 @@ impl Vm {
                 return self.next_dict_field(s, dest, descriptor, field + 1);
             }
         }
-        s.dict_work = None;
+        s.set_dict_work(None);
         self.clear(s.env, 1)?;
         self.clear(s.env, 2)?;
         s.pc = s.instruction_end;
-        s.pending = None;
+        s.set_pending(None);
         Ok(())
     }
 }
@@ -1066,7 +1068,7 @@ impl Vm {
         } else {
             let position = self.active.equality_cursors.data[index as usize] - 1;
             match self.heap.array_push(path, Value::int(position as i64)) {
-                Ok(()) => s.pending = Some(Pending::KeyPath { index: index + 1 }),
+                Ok(()) => s.set_pending(Some(Pending::KeyPath { index: index + 1 })),
                 Err(error) => {
                     self.collection_fault(s, heap_fault(error))?;
                 }

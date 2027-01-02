@@ -17,7 +17,7 @@ impl Vm {
     pub(super) fn commit_work(&self, ret: ReturnTo) -> u64 {
         match ret {
             ReturnTo::Native { frame } => {
-                match self.index(frame).ok().map(|i| self.active.frames.data[i]) {
+                match self.index(frame).ok().map(|i| &self.active.frames.data[i]) {
                     Some(Frame::Native(n)) => {
                         2 * (n.fault_count as u64 + n.continuation_len as u64) + 8
                     }
@@ -300,7 +300,7 @@ impl Vm {
                     self.clear(s.env, 1)?;
                     self.clear(s.env, 2)?;
                     s.pc = handler.pc;
-                    s.pending = None;
+                    s.set_pending(None);
                 }
                 HandlerKind::Finally => {
                     if self.active.unwinds.data.len() == self.limits.max_unwinds as usize {
@@ -332,14 +332,14 @@ impl Vm {
                     self.clear(s.env, 1)?;
                     self.clear(s.env, 2)?;
                     s.pc = handler.pc;
-                    s.pending = None;
+                    s.set_pending(None);
                 }
             }
         } else {
             match reason {
                 ExitReason::Leave(target) => {
                     s.pc = target;
-                    s.pending = None;
+                    s.set_pending(None);
                 }
                 _ => return self.finish_exit(s, reason),
             }
@@ -351,7 +351,7 @@ impl Vm {
     #[inline(always)]
     pub(super) fn complete_script(
         &mut self,
-        s: &ScriptFrame,
+        s: &mut ScriptFrame,
         value: Value,
         cause: Option<Value>,
         error: Option<FaultSeed>,
@@ -364,9 +364,9 @@ impl Vm {
         if committed {
             self.release_script_frame(s)?;
             self.active.frames.data.pop();
-        } else {
-            self.publish_script_frame(self.active.frames.data.len() - 1, s);
         }
+        // Only a resumed native callback can block here. The resume loop
+        // still owns the exit and republishes it for the next slice.
         Ok(true)
     }
 
@@ -424,7 +424,7 @@ impl Vm {
                     return Err(VmError::Contract("return target"));
                 };
                 if let Some(info) = error {
-                    let mut parent = *parent;
+                    let mut parent = parent.clone();
                     self.abort_class(&parent)?;
                     if matches!(ret, ReturnTo::BuiltinCallback { .. }) {
                         self.clear(parent.env, 3)?;
@@ -435,11 +435,11 @@ impl Vm {
                     } else {
                         self.clear(parent.env, 2)?;
                     }
-                    parent.pending = Some(Pending::Exit {
+                    parent.set_pending(Some(Pending::Exit {
                         origin: Some(call),
                         reason: ExitReason::Throw(info),
                         skip: None,
-                    });
+                    }));
                     self.active.frames.data[i] = Frame::Script(parent);
                 } else {
                     match ret {
@@ -452,9 +452,10 @@ impl Vm {
             }
             ReturnTo::Native { frame } => {
                 let i = self.index(frame)?;
-                let Frame::Native(mut n) = self.active.frames.data[i] else {
+                let Frame::Native(n) = &self.active.frames.data[i] else {
                     return Err(VmError::Contract("native callback return target"));
                 };
+                let mut n = *n;
                 n.callback_fault = error.and_then(|s| s.fault);
                 if let Some(id) = n.callback_fault
                     && !self.append_native_fault(&mut n, id)?
@@ -468,7 +469,10 @@ impl Vm {
                 } else {
                     NativeInput::CallbackReturned
                 });
-                self.active.frames.data[i] = Frame::Native(n);
+                let Frame::Native(slot) = &mut self.active.frames.data[i] else {
+                    unreachable!()
+                };
+                *slot = n;
             }
         }
         Ok(true)
@@ -565,7 +569,10 @@ impl Vm {
                 }
             }
         }
-        self.active.frames.data[top] = Frame::Native(n);
+        let Frame::Native(slot) = &mut self.active.frames.data[top] else {
+            unreachable!()
+        };
+        *slot = n;
         Ok(true)
     }
 }

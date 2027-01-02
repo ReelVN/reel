@@ -10,13 +10,16 @@ impl Vm {
         let top = self.active.frames.data.len() - 1;
         // Keep short collection steps in the same local frame. Each step still
         // admits its own work. A reactive read can push a child and must yield.
-        let progressed = loop {
-            let progressed = self.track_capacity_step(m, |vm, m| vm.resume_step(s, m))?;
+        let result = loop {
+            let progressed = match self.track_capacity_step(m, |vm, m| vm.resume_step(s, m)) {
+                Ok(progressed) => progressed,
+                Err(error) => break Err(error),
+            };
             if !progressed
                 || self.active.frames.data.len() != top + 1
                 || self.active.blocked.is_some()
                 || !matches!(
-                    s.pending,
+                    s.pending(),
                     Some(
                         Pending::Dictionary
                             | Pending::DictSpread(_)
@@ -33,17 +36,19 @@ impl Vm {
                 )
                 || !m.next_short_step()
             {
-                break progressed;
+                break Ok(progressed);
             }
         };
-        if self.active.frames.data.len() > top {
+        // A callback publishes its parent before pushing a child. The local
+        // copy no longer owns that continuation once the child is on top.
+        if self.active.frames.data.len() == top + 1 {
             self.publish_script_frame(top, s);
         }
-        Ok(progressed)
+        result
     }
 
     fn resume_step(&mut self, s: &mut ScriptFrame, m: &mut Meter) -> Result<bool, VmError> {
-        Ok(match s.pending.unwrap() {
+        Ok(match s.pending().unwrap() {
             Pending::Arguments(_) => unreachable!(),
             Pending::Exit {
                 origin,
@@ -72,13 +77,15 @@ impl Vm {
             Pending::Constant(mut work) => {
                 match self.constant_step(s.env, [1, 2], &mut work, m)? {
                     constants::ConstantStep::Blocked => return Ok(false),
-                    constants::ConstantStep::Pending => s.pending = Some(Pending::Constant(work)),
+                    constants::ConstantStep::Pending => {
+                        s.set_pending(Some(Pending::Constant(work)))
+                    }
                     constants::ConstantStep::Ready(value) => {
                         match self.write(s.regs, work.dest, value) {
                             Ok(()) => {
                                 self.finish_constant(s.env, [1, 2])?;
                                 s.pc = s.instruction_end;
-                                s.pending = None;
+                                s.set_pending(None);
                             }
                             Err(kind) => self.collection_fault(s, kind)?,
                         }
@@ -173,7 +180,7 @@ impl Vm {
 
     pub(super) fn finish_exit(
         &mut self,
-        s: &ScriptFrame,
+        s: &mut ScriptFrame,
         reason: ExitReason,
     ) -> Result<bool, VmError> {
         let value = self.value(s.env, 1)?;

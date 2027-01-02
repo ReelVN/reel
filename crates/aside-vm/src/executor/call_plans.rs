@@ -125,16 +125,17 @@ impl Vm {
         caller: &mut ScriptFrame,
         meter: &mut Meter,
         op: Opcode,
+        dest: Reg,
+        descriptor: DescriptorId,
     ) -> Result<bool, VmError> {
         let top = self.active.frames.data.len() - 1;
         let before = meter.usage.instructions;
-        match self.execute_call(caller, meter, op) {
+        match self.execute_call(caller, meter, op, dest, descriptor) {
             Ok(true) => {
                 self.publish_body_frame(top, caller);
                 Ok(true)
             }
             Err(kind) if meter.usage.instructions != before || meter.take(1, 1, 0) => {
-                caller.instruction = None;
                 self.collection_fault(caller, kind)?;
                 self.publish_script_frame(top, caller);
                 Ok(true)
@@ -152,10 +153,9 @@ impl Vm {
         s: &mut ScriptFrame,
         m: &mut Meter,
         op: Opcode,
+        dest: Reg,
+        descriptor: DescriptorId,
     ) -> Result<bool, FaultKind> {
-        let [dest, index, _] = s.instruction.expect("fetched call").operands;
-        let dest = Reg(dest as u8);
-        let descriptor = DescriptorId(index);
         let Descriptor::Call(call) =
             &self.functions.descriptors(s.code.function.index())[descriptor.index()]
         else {
@@ -249,7 +249,6 @@ impl Vm {
         if !m.take(1, work, bytes) {
             return Ok(false);
         }
-        s.instruction = None;
         let ret = ReturnTo::Register {
             frame: s.id,
             reg: dest,

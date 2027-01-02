@@ -66,7 +66,7 @@ fn cancellation_while_binding_bypasses_the_callee_catch() {
         })
         .unwrap();
         if matches!(vm.active.frames.data.last(), Some(Frame::Script(s)) if s.code.function == FunctionId(1)
-            && matches!(s.pending, Some(Pending::Arguments(_))))
+            && matches!(s.pending(), Some(Pending::Arguments(_))))
         {
             reached = true;
             break;

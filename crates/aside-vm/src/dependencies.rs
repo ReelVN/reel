@@ -1,7 +1,7 @@
 //! The committed read set owns its heap edges. Index entries only point into it.
 use crate::payload::{
     Values,
-    dict::{index_bytes, mix64},
+    dict::{index_growth, mix64},
 };
 use crate::{HeapError, PropertyId, Value};
 use hashbrown::HashTable;
@@ -79,16 +79,20 @@ impl Dependencies {
             || (field.is_some() && self.contains(source, None))
     }
 
+    pub fn index_allocation_bytes(&self) -> u64 {
+        self.index.allocation_size() as u64
+    }
+
     pub fn pair_index_bytes(&self) -> Result<u64, HeapError> {
         let end = self
             .values
             .len()
             .checked_add(2)
             .ok_or(HeapError::OutOfBounds)?;
-        Ok(if end <= SMALL {
+        Ok(if end <= SMALL || end as usize <= self.index.capacity() {
             0
         } else {
-            index_bytes(end) - self.index.allocation_size() as u64
+            index_growth(self.index.allocation_size(), end)
         })
     }
 
@@ -105,7 +109,6 @@ impl Dependencies {
                     )
                 })
                 .map_err(|_| HeapError::AllocationFailure)?;
-            debug_assert_eq!(self.index.allocation_size() as u64, index_bytes(end));
         }
         self.values.push(source);
         self.values.push(selector);

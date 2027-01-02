@@ -290,7 +290,7 @@ impl Vm {
             self.put(s.regs, dest.operand(), builder)?;
             self.clear(s.env, 1)?;
             s.pc = s.instruction_end;
-            s.pending = None;
+            s.set_pending(None);
             return Ok(true);
         };
         let saved = self.is_initialized(s.env, 2);
@@ -368,11 +368,11 @@ impl Vm {
         });
         match result {
             Ok(()) => {
-                s.pending = Some(Pending::Literal {
+                s.set_pending(Some(Pending::Literal {
                     dest,
                     descriptor,
                     index: index + 1,
-                })
+                }))
             }
             Err(error) => self.collection_fault(s, heap_fault(error))?,
         }
@@ -391,7 +391,7 @@ impl Vm {
             self.write(script.regs, dest, value)?;
             script.pc = next;
         } else {
-            script.pending = Some(Pending::Constant(ConstantWork { dest, id, index: 0 }));
+            script.set_pending(Some(Pending::Constant(ConstantWork { dest, id, index: 0 })));
         }
         Ok(false)
     }

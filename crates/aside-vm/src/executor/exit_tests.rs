@@ -120,7 +120,7 @@ fn begin(vm: &mut Vm) -> (TaskId, Value) {
     reach(
         vm,
         task,
-        |v| matches!(v.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.pending, Some(Pending::Exit { origin:Some(origin), reason: ExitReason::Throw(seed), .. }) if origin == test_pc(v, s.code.function.0, 2) && seed.fault.is_some())),
+        |v| matches!(v.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.pending(), Some(Pending::Exit { origin:Some(origin), reason: ExitReason::Throw(seed), .. }) if origin == test_pc(v, s.code.function.0, 2) && seed.fault.is_some())),
     );
     assert_eq!(vm.active.unwinds.data.len(), 1);
     (task, old)
@@ -133,7 +133,7 @@ fn pending_fault(vm: &Vm) -> FaultId {
     let Some(Pending::Exit {
         reason: ExitReason::Throw(seed),
         ..
-    }) = s.pending
+    }) = s.pending()
     else {
         panic!()
     };
@@ -305,7 +305,7 @@ fn a_short_exit_grant_retains_the_return_value_until_one_delivery() {
     reach(
         &mut vm,
         task,
-        |v| matches!(v.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.pending, Some(Pending::Exit { reason: ExitReason::Return, .. }))),
+        |v| matches!(v.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.pending(), Some(Pending::Exit { reason: ExitReason::Return, .. }))),
     );
     let RunOutcome::BudgetYield(u) = vm
         .run_slice(task, SliceBudget { work: 1, ..tiny() }, || 0)

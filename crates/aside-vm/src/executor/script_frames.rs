@@ -46,13 +46,14 @@ impl Vm {
         (work + 1, bytes)
     }
 
-    // A Script-to-Script publication copies the payload directly instead of
-    // constructing a temporary enum. Keep replacement behavior for other kinds.
+    // A Script-to-Script publication moves the payload directly instead of
+    // cloning cold continuations. Keep replacement behavior for other kinds.
     #[inline]
-    pub(super) fn publish_script_frame(&mut self, index: usize, source: &ScriptFrame) {
+    pub(super) fn publish_script_frame(&mut self, index: usize, source: &mut ScriptFrame) {
+        let published = source.take_for_resume();
         match &mut self.active.frames.data[index] {
-            Frame::Script(stored) => *stored = *source,
-            stored => *stored = Frame::Script(*source),
+            Frame::Script(stored) => *stored = published,
+            stored => *stored = Frame::Script(published),
         }
     }
 
@@ -244,8 +245,6 @@ impl Vm {
             pc: Pc(0),
             instruction_end: Pc(0),
             member_symbol: None,
-            instruction: None,
-            instruction_pc: Pc(0),
             stack_base,
             regs,
             env,
@@ -255,13 +254,11 @@ impl Vm {
             effects,
             context,
             ret,
-            pending: Some(Pending::Arguments(CallArguments::new(source, prefix))),
-            dict_work: None,
+            cold: None,
             generator: false,
         };
         self.put(env, 0, closure.unwrap_or(Value::NULL))?;
         if let Some((start, _)) = window {
-            frame.pending = None;
             let params = &self.program.package().signatures[signature.index()].parameters;
             for (index, param) in params.iter().enumerate() {
                 let value = if index < prefix as usize {
@@ -277,9 +274,9 @@ impl Vm {
                     // The callee must be visible to binding_location so the fault
                     // is attributed to the caller and bypasses callee handlers.
                     let index = self.active.frames.data.len();
-                    self.active.frames.data.push(Frame::Script(frame));
+                    self.active.frames.data.push(Frame::Script(frame.body()));
                     self.preparation_fault(&mut frame, kind)?;
-                    self.publish_script_frame(index, &frame);
+                    self.publish_script_frame(index, &mut frame);
                     return Ok(());
                 }
                 if !overlap {
@@ -291,8 +288,11 @@ impl Vm {
                     );
                 }
             }
-        } else if let Some(receiver) = receiver {
-            self.put(regs, 0, receiver)?;
+        } else {
+            frame.set_pending(Some(Pending::Arguments(CallArguments::new(source, prefix))));
+            if let Some(receiver) = receiver {
+                self.put(regs, 0, receiver)?;
+            }
         }
         self.active.frames.data.push(Frame::Script(frame));
         Ok(())

@@ -52,7 +52,7 @@ impl Vm {
         call: BuiltinCall,
         value: Value,
     ) -> Result<(), VmError> {
-        s.dict_work = None;
+        s.set_dict_work(None);
         self.builtin_finish(s, call, Ok(value))?;
         self.clear(s.env, 3)
     }

@@ -77,7 +77,7 @@ impl Vm {
         }
         .map_err(heap_fault)?;
         self.put(s.env, 2, buffer).map_err(vm_fault)?;
-        s.pending = Some(Pending::Bulk(work));
+        s.set_pending(Some(Pending::Bulk(work)));
         Ok(())
     }
 
@@ -97,7 +97,7 @@ impl Vm {
         self.heap
             .prepare_model_dict_remove(receiver, buffer)
             .map_err(heap_fault)?;
-        s.pending = Some(Pending::Bulk(BulkWork {
+        s.set_pending(Some(Pending::Bulk(BulkWork {
             call,
             index: 0,
             len: info.len - 1,
@@ -105,7 +105,7 @@ impl Vm {
             offset,
             receiver_version: info.content_version,
             source_version: None,
-        }));
+        })));
         Ok(())
     }
 
@@ -146,7 +146,7 @@ impl Vm {
                 match result {
                     Ok(written) => {
                         work.index += written as u32;
-                        s.pending = Some(Pending::Bulk(work));
+                        s.set_pending(Some(Pending::Bulk(work)));
                     }
                     Err(error) => self.collection_fault(s, vm_fault(error))?,
                 }
@@ -221,7 +221,7 @@ impl Vm {
             match result {
                 Ok(()) => {
                     work.index += 1;
-                    s.pending = Some(Pending::Bulk(work));
+                    s.set_pending(Some(Pending::Bulk(work)));
                 }
                 Err(kind) => self.collection_fault(s, kind)?,
             }
