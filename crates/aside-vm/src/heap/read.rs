@@ -135,9 +135,10 @@ impl<'a> ObjectRead<'a> {
     #[inline]
     fn sequence_payload(&self) -> Result<&Payload, HeapError> {
         match self.kind() {
-            ObjectKind::Array | ObjectKind::Tuple | ObjectKind::Dependencies => {
-                Ok(&self.object.payload)
-            }
+            ObjectKind::Array
+            | ObjectKind::Tuple
+            | ObjectKind::Dependencies
+            | ObjectKind::ReactiveSubscribers => Ok(&self.object.payload),
             _ => Err(HeapError::WrongKind),
         }
     }

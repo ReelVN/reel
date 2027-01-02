@@ -394,8 +394,11 @@ impl CallDesc {
             impl FnMut(Reg, Access),
         >,
     ) -> Result<(), Error> {
-        if let CallTarget::Register(reg) = self.target {
-            visitor.emit(reg, Access::Read)?;
+        match self.target {
+            CallTarget::Register(reg) | CallTarget::Member { receiver: reg, .. } => {
+                visitor.emit(reg, Access::Read)?;
+            }
+            CallTarget::Function(_) | CallTarget::Native(_) => {}
         }
         match self.arguments {
             Arguments::Window(window) => visitor.window(window),

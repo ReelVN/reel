@@ -244,6 +244,11 @@ pub(super) fn validate_call(
             let n = get(&p.natives, id.0, "call native")?;
             Some(get(&p.signatures, n.signature.0, "native signature")?)
         }
+        CallTarget::Member { receiver, name } => {
+            reg(f, receiver)?;
+            get(&p.symbols, name.0, "call member")?;
+            None
+        }
     };
     match c.arguments {
         Arguments::Packed(r) => {

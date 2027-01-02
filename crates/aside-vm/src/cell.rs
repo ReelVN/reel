@@ -154,6 +154,12 @@ impl Heap {
     /// An uninitialized Cell returns `None` before observation. Observation can
     /// grow its dependency buffer, but cannot run script or collect the heap;
     /// the original Cell edge retains the copied value throughout this call.
+    pub(crate) fn peek_cell_value(&self, cell: Value) -> Result<Option<Value>, HeapError> {
+        let Some(stored) = self.cell_value(cell)? else {
+            return Ok(None);
+        };
+        Ok(Some(self.proposed_property(cell, 0).unwrap_or(stored)))
+    }
     pub(crate) fn observed_cell_value(&mut self, cell: Value) -> Result<Option<Value>, HeapError> {
         let Some(stored) = self.cell_value(cell)? else {
             return Ok(None);

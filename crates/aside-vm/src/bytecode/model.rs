@@ -392,6 +392,7 @@ pub enum CallTarget {
     Register(Reg),
     Function(FunctionId),
     Native(NativeId),
+    Member { receiver: Reg, name: SymbolId },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Arguments {

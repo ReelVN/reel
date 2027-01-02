@@ -3,6 +3,7 @@
 mod builtin_methods;
 pub mod bytecode;
 pub use builtin_methods::{BuiltinDeclaration, BuiltinMethod, BuiltinParameter};
+mod budget;
 mod cell;
 mod class;
 mod dependencies;
@@ -12,11 +13,12 @@ mod gc;
 mod heap;
 mod host_types;
 mod payload;
-mod budget;
 mod slots;
+mod subscribers;
 mod type_checks;
 mod value;
 
+pub use budget::{HeapBudgetUsage, Reservation as HeapReservation, SharedHeapReservation};
 pub use cell::{CellContract, CellInfo};
 pub use class::InstanceField;
 pub use fault::{
@@ -34,8 +36,7 @@ pub use host_types::{HostCallableSupport, HostMethodSupport, HostTypeId, HostTyp
 pub use payload::{
     BYTE_CHUNK_BYTES, BYTE_CHUNK_LEN, CHUNK_METADATA_BYTES, VALUE_CHUNK_BYTES, VALUE_CHUNK_LEN,
 };
-pub use budget::{HeapBudgetUsage, Reservation as HeapReservation, SharedHeapReservation};
-pub use value::{RootHandle, HeapId, SessionEpoch, Value, ValueTag, WeakHandle};
+pub use value::{HeapId, RootHandle, SessionEpoch, Value, ValueTag, WeakHandle};
 
 // Enforced by both native and 32-bit cross compilation, without runtime linking.
 const _: () = assert!(std::mem::size_of::<Value>() == 8);

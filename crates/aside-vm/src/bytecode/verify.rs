@@ -229,6 +229,25 @@ impl VerifiedProgram {
         self.0.parameter_modes[function.index()]
     }
 
+    #[inline]
+    pub(crate) fn uses_super(&self, function: FunctionId) -> bool {
+        if !self
+            .0
+            .opcode_uses
+            .iter()
+            .any(|u| u.opcode == Opcode::SuperRef as u16)
+        {
+            return false;
+        }
+        if self.0.external.is_some() {
+            return true;
+        }
+        self.0.package.functions[function.index()]
+            .code
+            .iter()
+            .any(|i| i.opcode == Opcode::SuperRef as u16)
+    }
+
     pub fn source_at(&self, function: FunctionId, pc: Pc) -> Option<SourceSpan> {
         let f = self.0.package.functions.get(function.index())?;
         if !(self.0.external.as_ref().map_or_else(
@@ -870,8 +889,8 @@ fn version(
     )
 }
 
-mod program;
 mod paged;
+mod program;
 use program::validate_program;
 
 /// Resolve binding aliases iteratively before execution. No runtime object is

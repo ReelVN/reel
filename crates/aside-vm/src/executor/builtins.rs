@@ -117,6 +117,20 @@ impl Vm {
                 .as_int()
                 .ok_or(FaultKind::Type)?,
         )?;
+        self.start_builtin_direct(s, receiver, method, descriptor, dest, count, meter)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn start_builtin_direct(
+        &mut self,
+        s: &mut ScriptFrame,
+        receiver: Value,
+        method: Builtin,
+        descriptor: DescriptorId,
+        dest: Reg,
+        count: u32,
+        meter: &mut Meter,
+    ) -> Result<bool, FaultKind> {
         // Point queries subscribe at lookup commit, after the key is known.
         let reading = !method.mutates() && !matches!(method, Builtin::HasOwn | Builtin::Get);
         let growth = if reading {

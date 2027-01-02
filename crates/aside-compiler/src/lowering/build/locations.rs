@@ -62,6 +62,26 @@ impl FunctionBuilder<'_, '_> {
             }
         }
     }
+    /// True when evaluating `n` cannot fault and has no observable side effects,
+    /// allowing a direct `CallTarget::Member` call to defer member resolution
+    /// until after argument evaluation while preserving exact source order.
+    pub(super) fn pure_method_arg(&mut self, mut n: h::NodeId) -> Result<bool, Box<Error>> {
+        let hir = self.l.m.hir();
+        loop {
+            let node = hir.node(n);
+            self.l.b.work(1)?;
+            match (node.kind, node.form) {
+                (H::Group, Form::Single { child }) => n = child,
+                (H::Literal, _) => return Ok(true),
+                _ => return Ok(self.local_operand(n)?.is_some()),
+            }
+        }
+    }
+
+    pub(super) fn record_member_type_check(&self, node: h::NodeId) -> bool {
+        self.record_member_type(node).is_some()
+    }
+
     pub(super) fn read_member(
         &mut self,
         out: bc::Reg,
@@ -567,19 +587,21 @@ impl FunctionBuilder<'_, '_> {
             };
             self.binary_op(opcode, left, right, current, dest)?
         } else {
-            let Some(value) = (if targets.len() == 1
-                && matches!(targets[0], PreparedLocation::Name { .. })
-            {
-                self.operand(rhs, depth)?
-            } else {
-                self.value(rhs, depth)?
-            }) else {
+            let Some(value) =
+                (if targets.len() == 1 && matches!(targets[0], PreparedLocation::Name { .. }) {
+                    self.operand(rhs, depth)?
+                } else {
+                    self.value(rhs, depth)?
+                })
+            else {
                 self.release_locations(targets)?;
                 return Ok(());
             };
             value
         };
-        let value_ty = compound.is_none().then(|| self.l.m.facts()[rhs.0 as usize].ty);
+        let value_ty = compound
+            .is_none()
+            .then(|| self.l.m.facts()[rhs.0 as usize].ty);
         self.l.b.work(targets.len() as u64)?;
         for &location in targets.iter().rev() {
             self.write_location(location, value, value_ty)?;

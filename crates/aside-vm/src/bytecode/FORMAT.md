@@ -113,7 +113,7 @@ Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b
 | 0048 | CallNoWait | d,q:Call | next after synchronous return; callees inherit NoWait | yes | - |
 | 0049 | CallFast | d,q:Call | invoke a positional window with no call-site type contract | yes | W |
 | 004a | CallNamed | d,q:Call | bind a window with named arguments | yes | W |
-| 004b | CallMethodIC | d,q:Call | invoke a resolved member from a positional window | yes | W |
+| 004b | CallMethodIC | d,q:Call | invoke a resolved member (register or direct receiver+symbol target) from a positional window | yes | W |
 | 0050 | MakeTuple | d,q:Sequence(window, no element type) | next | yes | - |
 | 0051 | MakeArray | d,q:Sequence(window, optional element type) | next | yes | - |
 | 0052 | MakeDict | d,q:Dict/DictSources(ordered entries) | next | yes | - |

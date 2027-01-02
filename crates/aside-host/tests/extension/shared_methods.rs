@@ -554,3 +554,168 @@ fn method_admission_checks_native_identity_and_receiver() {
     )
     .unwrap();
 }
+
+#[test]
+fn host_member_hints_track_structure_version_proposed_values_and_retired_faults() {
+    let fixture = fixture("fn main(object){object.a}");
+    let mut vm = fixture.initialize(false);
+    let fields = vm.heap_mut().alloc_dict().unwrap();
+    let key_a = vm.heap_mut().alloc_string("a").unwrap();
+    let key_b = vm.heap_mut().alloc_string("b").unwrap();
+    vm.heap_mut()
+        .dict_store(fields, 0, key_a, Value::int(10))
+        .unwrap();
+    vm.heap_mut()
+        .dict_store(fields, 1, key_b, Value::int(20))
+        .unwrap();
+    let host = vm
+        .heap_mut()
+        .alloc_host(fields, &[Value::int(40)], None)
+        .unwrap();
+    let ty = vm.heap().host_type("sample::types::Base").unwrap();
+    vm.heap_mut().set_host_type(host, ty).unwrap();
+    vm.heap_mut().observe_host_properties(host, 2, 0).unwrap();
+    let root = vm
+        .heap_mut()
+        .add_root(RootOwner(1), aside_vm::RootKind::Host, host)
+        .unwrap();
+
+    // First read populates MemberHints; second read hits the cached slot.
+    for _ in 0..2 {
+        let task = vm
+            .start(fixture.main, &[host], RootOwner(1), bc::Context::Ordinary)
+            .unwrap();
+        assert_eq!(
+            drive(&mut vm, task, &fixture, false).unwrap().as_int(),
+            Some(10)
+        );
+    }
+
+    // Updating host property value via write_host_property must be visible on a MemberHints hit.
+    let prop_a = aside_vm::PropertyId { host, field: 0 };
+    vm.heap_mut()
+        .write_host_property(prop_a, Value::int(77), true)
+        .unwrap();
+    let task = vm
+        .start(fixture.main, &[host], RootOwner(1), bc::Context::Ordinary)
+        .unwrap();
+    assert_eq!(
+        drive(&mut vm, task, &fixture, false).unwrap().as_int(),
+        Some(77)
+    );
+
+    // Mutate dict structure (clear fields -> structure_version changes): cached hint must invalidate.
+    vm.heap_mut().clear_collection(fields).unwrap();
+    let task = vm
+        .start(fixture.main, &[host], RootOwner(1), bc::Context::Ordinary)
+        .unwrap();
+    assert_eq!(
+        drive(&mut vm, task, &fixture, false).err(),
+        Some(FaultKind::MissingKey)
+    );
+
+    // Re-insert `b` first and `a` at a different slot (slot 1): MemberHints must resolve the updated slot.
+    vm.heap_mut()
+        .dict_store(fields, 0, key_b, Value::int(20))
+        .unwrap();
+    vm.heap_mut()
+        .dict_store(fields, 1, key_a, Value::int(99))
+        .unwrap();
+    let task = vm
+        .start(fixture.main, &[host], RootOwner(1), bc::Context::Ordinary)
+        .unwrap();
+    assert_eq!(
+        drive(&mut vm, task, &fixture, false).unwrap().as_int(),
+        Some(99)
+    );
+
+    // Retired host must fault with InvalidState even on a cached MemberHints site.
+    vm.heap_mut().retire_host(host).unwrap();
+    let task = vm
+        .start(fixture.main, &[host], RootOwner(1), bc::Context::Ordinary)
+        .unwrap();
+    assert_eq!(
+        drive(&mut vm, task, &fixture, false).err(),
+        Some(FaultKind::InvalidState)
+    );
+    vm.heap_mut().release_root(root).unwrap();
+}
+
+#[test]
+fn direct_host_method_calls_avoid_binding_cache_thrash_above_256_receivers() {
+    let fixture = fixture(
+        r#"
+        fn setup(){
+            let items = [];
+            for i in 0..300 {
+                items.append(make(0));
+            }
+            items
+        }
+        fn run(items){
+            let mut total = 0;
+            for round in 0..2 {
+                for i in 0..300 {
+                    let h = items[i];
+                    total = total + h.read(1);
+                    let same = h.identity();
+                    total = total + same.read(0);
+                }
+            }
+            total
+        }
+        fn escaped(items){
+            let f = items[0].read;
+            f(2)
+        }
+        fn main(){42}
+        "#,
+    );
+    let mut vm = fixture.initialize(false);
+    let setup = super::function(vm.program(), "setup");
+    let run = super::function(vm.program(), "run");
+    let escaped = super::function(vm.program(), "escaped");
+
+    let task = vm
+        .start(setup, &[], RootOwner(1), bc::Context::Ordinary)
+        .unwrap();
+    let items = drive(&mut vm, task, &fixture, false).unwrap();
+    let root = vm
+        .heap_mut()
+        .add_root(RootOwner(1), aside_vm::RootKind::Host, items)
+        .unwrap();
+
+    let stats_before = vm.stats();
+    let heap_before = vm.heap().stats();
+    let task = vm
+        .start(run, &[items], RootOwner(1), bc::Context::Ordinary)
+        .unwrap();
+    let total = drive(&mut vm, task, &fixture, false).unwrap();
+    assert_eq!(total.as_int(), Some(2 * 300 * (41 + 40)));
+
+    let stats_after = vm.stats();
+    let heap_after = vm.heap().stats();
+    assert_eq!(
+        stats_after.native_binding_misses, stats_before.native_binding_misses,
+        "direct host method calls must not allocate BoundNative via MethodBindings"
+    );
+    assert_eq!(
+        stats_after.native_binding_hits, stats_before.native_binding_hits,
+        "direct host method calls must bypass MethodBindings"
+    );
+    assert_eq!(
+        heap_after.live_objects, heap_before.live_objects,
+        "direct host method calls across 300 receivers must allocate zero heap objects"
+    );
+
+    // Escaping method value still binds via MethodBindings and works correctly.
+    let task = vm
+        .start(escaped, &[items], RootOwner(1), bc::Context::Ordinary)
+        .unwrap();
+    assert_eq!(
+        drive(&mut vm, task, &fixture, false).unwrap().as_int(),
+        Some(42)
+    );
+    assert!(vm.stats().native_binding_misses > stats_after.native_binding_misses);
+    vm.heap_mut().release_root(root).unwrap();
+}

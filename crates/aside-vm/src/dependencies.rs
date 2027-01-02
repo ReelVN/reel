@@ -7,6 +7,8 @@ use crate::{HeapError, PropertyId, Value};
 use hashbrown::HashTable;
 
 const SMALL: u32 = 8;
+/// Retain candidate dependency buffers up to 128 pairs (256 Values) across refreshes.
+const RETAIN_CAP_BYTES: u64 = 256 * size_of::<Value>() as u64;
 pub(crate) const BASE_BYTES: u64 =
     size_of::<Dependencies>() as u64 + SMALL as u64 * size_of::<Value>() as u64;
 
@@ -20,6 +22,7 @@ pub(crate) struct Dependencies {
     pub ancestor_revision: u64,
     pub freshness_visit: u64,
     pub freshness_revision: [u64; 3],
+    pub cycle_visit: u64,
 }
 
 fn hash(host: Value, field: Option<i64>) -> u64 {
@@ -134,11 +137,12 @@ impl Dependencies {
         Ok(())
     }
 
-    pub fn recycle_small(&mut self) -> bool {
-        if self.values.len() > SMALL {
+    pub fn recycle(&mut self) -> bool {
+        if self.values.capacity_bytes() > RETAIN_CAP_BYTES {
             return false;
         }
         self.values.clear();
+        self.index.clear();
         self.ancestors.clear();
         self.ancestor_revision = 0;
         self.freshness_revision = [0; 3];

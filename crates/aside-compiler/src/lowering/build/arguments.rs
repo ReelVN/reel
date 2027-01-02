@@ -60,8 +60,10 @@ impl FunctionBuilder<'_, '_> {
             bc::Opcode::Call
         } else if !call.names.is_empty() {
             bc::Opcode::CallNamed
-        } else if matches!(call.target, bc::CallTarget::Register(_))
-            && let Form::Call { callee, .. } = self.l.m.hir().node(node).form
+        } else if matches!(
+            call.target,
+            bc::CallTarget::Register(_) | bc::CallTarget::Member { .. }
+        ) && let Form::Call { callee, .. } = self.l.m.hir().node(node).form
             && self.l.m.hir().node(callee).kind == H::Member
         {
             bc::Opcode::CallMethodIC
