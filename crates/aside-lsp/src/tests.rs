@@ -11,6 +11,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use std::{str::FromStr, time::Duration};
 
 mod builtin_methods;
+mod dx_upgrades;
 mod editor_feedback;
 mod module_navigation;
 mod source_inference;

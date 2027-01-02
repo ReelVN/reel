@@ -474,6 +474,12 @@ impl Workspace {
             .map(|document| &document.source)
             .ok_or_else(|| "document is not open".into())
     }
+    pub(crate) fn open_source_by_key(&self, key: &str) -> Option<&Source> {
+        self.documents.get(key).map(|document| &document.source)
+    }
+    pub(crate) fn open_sources(&self) -> impl Iterator<Item = &Source> {
+        self.documents.values().map(|document| &document.source)
+    }
     pub fn invalidate_files<'a>(&mut self, uris: impl IntoIterator<Item = &'a Uri>) {
         let mut files = Vec::new();
         for uri in uris {
@@ -574,7 +580,12 @@ impl Workspace {
             .map(|source| self.snapshot_from(source, key))
             .transpose()
     }
-    fn file_source(&mut self, path: &Path, uri: Uri, key: &str) -> Result<Option<Source>, String> {
+    pub(crate) fn file_source(
+        &mut self,
+        path: &Path,
+        uri: Uri,
+        key: &str,
+    ) -> Result<Option<Source>, String> {
         if let Some(open) = self.documents.get(key) {
             return Ok(Some(open.source.clone()));
         }
@@ -736,7 +747,7 @@ impl Workspace {
         }
         Ok(snapshot)
     }
-    fn effective_roots(&self, uri: &Uri) -> (Vec<ModuleRoot>, BTreeSet<String>) {
+    pub(crate) fn effective_roots(&self, uri: &Uri) -> (Vec<ModuleRoot>, BTreeSet<String>) {
         let origin = module_paths::index_origin(uri);
         let uri = origin.as_ref().unwrap_or(uri);
         let Some(path) = uri_path(uri) else {
@@ -771,7 +782,7 @@ impl Workspace {
         }
         (roots, dependencies.into_inner())
     }
-    fn project_import_name(&self, path: &str, prefix: &str) -> Option<String> {
+    pub(crate) fn project_import_name(&self, path: &str, prefix: &str) -> Option<String> {
         if path.is_empty() || prefix.is_empty() {
             return None;
         }
@@ -947,9 +958,9 @@ impl Workspace {
     }
 }
 
-struct ModuleRoot {
-    prefix: String,
-    path: PathBuf,
+pub(crate) struct ModuleRoot {
+    pub(crate) prefix: String,
+    pub(crate) path: PathBuf,
 }
 
 fn import_name(name: &str) -> bool {
@@ -1024,7 +1035,7 @@ fn watched_path(path: PathBuf) -> PathBuf {
 // File URI spelling is a protocol boundary: VS Code escapes the drive colon
 // and lowercases its letter. Buffers retain their client URI for all responses.
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-fn source_key(uri: &Uri) -> String {
+pub(crate) fn source_key(uri: &Uri) -> String {
     let Some(path) = uri_path(uri) else {
         return uri.as_str().to_owned();
     };
@@ -1041,7 +1052,7 @@ fn source_key(uri: &Uri) -> String {
 }
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-fn source_key(uri: &Uri) -> String {
+pub(crate) fn source_key(uri: &Uri) -> String {
     uri.as_str().to_owned()
 }
 
@@ -1068,7 +1079,7 @@ fn module_path(uri: &Uri, roots: &[ModuleRoot]) -> Option<String> {
         .max_by_key(|(priority, _)| *priority)
         .map(|(_, module)| module)
 }
-fn module_file(module: &str, roots: &[ModuleRoot]) -> Option<PathBuf> {
+pub(crate) fn module_file(module: &str, roots: &[ModuleRoot]) -> Option<PathBuf> {
     roots
         .iter()
         .filter_map(|root| {
