@@ -43,6 +43,8 @@ pub(super) struct NativeParameters {
     pub(super) read_only_leaf: Option<ReadOnlyLeaf>,
 }
 mod reactive;
+#[cfg(test)]
+mod reactive_tests;
 mod text;
 use crate::type_checks as types;
 use builtins::Builtin;

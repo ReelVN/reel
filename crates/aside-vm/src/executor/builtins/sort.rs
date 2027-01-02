@@ -137,9 +137,17 @@ impl Vm {
             SortPhase::Normalize if work.position < work.len => item_work,
             _ => 0,
         };
-        if !meter.take(0, 8 + validation, extra) {
+        let inv = if matches!(work.phase, SortPhase::Trim)
+            && self.heap.info(buffer)?.len <= work.len
+        {
+            self.heap.reactive_invalidation_work(receiver, None)?
+        } else {
+            0
+        };
+        if !meter.take(0, 8 + validation.saturating_add(inv), extra) {
             return Ok(false);
         }
+        meter.note_invalidation(inv);
         let result = match work.phase {
             SortPhase::Copy if work.position < work.len * 2 => {
                 let value = if work.position < work.len {

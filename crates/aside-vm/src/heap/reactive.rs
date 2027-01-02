@@ -545,6 +545,8 @@ impl Heap {
         output: PropertyId,
         source: PropertyId,
     ) -> Result<(), HeapError> {
+        self.property_traversal_work
+            .set(self.property_traversal_work.get() + 4);
         let Some(source) = self.derived_cycle_input(output, source)? else {
             return Ok(());
         };
@@ -582,6 +584,8 @@ impl Heap {
         }
         let mut cursor = 0;
         while cursor < self.property_work.len() {
+            self.property_traversal_work
+                .set(self.property_traversal_work.get() + 8);
             let (current, _) = self.property_work[cursor];
             cursor += 1;
             let dependencies = self.host_payload(current.host, DerivedSlot::Dependencies as u32)?;
@@ -698,6 +702,49 @@ impl Heap {
             self.begin_slot_write(sub_key, false, None)?;
         }
         Ok(())
+    }
+
+    #[inline]
+    pub(crate) fn property_traversal_work(&self) -> u64 {
+        self.property_traversal_work.get()
+    }
+
+    /// Read-only upper-bound work estimate for `invalidate_reactive(value, field)`.
+    /// Returns `0` with minimal overhead when the target is not observable.
+    #[inline]
+    pub(crate) fn reactive_invalidation_work(
+        &self,
+        value: Value,
+        field: Option<u32>,
+    ) -> Result<u64, HeapError> {
+        if value.tag() != crate::ValueTag::Object {
+            return Ok(0);
+        }
+        let key = self.key(value)?;
+        let obj = self.object(key)?;
+        let source = obj.extras(&self.changes).property_owner.unwrap_or(key);
+        let object = self.object(source)?;
+        if !object.model() && object.extras(&self.changes).observable_fields == 0 {
+            return Ok(0);
+        }
+        let mut work = (self.captures.len() as u64).saturating_mul(8);
+        let subscribers = object.extras(&self.changes).reactive_subscribers;
+        if subscribers.same_bits(Value::NULL) {
+            return Ok(work);
+        }
+        let subs = self.subscribers_payload(self.key(subscribers)?)?;
+        work = work.saturating_add((subs.whole.entries.len() as u64).saturating_mul(8));
+        if let Some(f) = field {
+            if let Some(idx) = subs.field_bucket_index(f) {
+                work = work
+                    .saturating_add((subs.fields[idx].1.entries.len() as u64).saturating_mul(8));
+            }
+        } else {
+            for (_, bucket) in &subs.fields {
+                work = work.saturating_add((bucket.entries.len() as u64).saturating_mul(8));
+            }
+        }
+        Ok(work)
     }
 
     pub(crate) fn invalidate_reactive(

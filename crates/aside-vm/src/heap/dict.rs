@@ -24,6 +24,7 @@ impl DictRead<'_> {
     pub(crate) fn named_field(&self, name: &str) -> Result<Option<(u32, Value)>, HeapError> {
         self.heap
             .dict_fast_find_str(self.data, name)
+            .0
             .map(|field| Ok((field, self.value(field)?)))
             .transpose()
     }
@@ -44,13 +45,13 @@ impl DictRead<'_> {
             crate::executor::DictHint::Positional(p0, p1) => {
                 let bytes = name.as_bytes();
                 if let Some(&(stored_key, _)) = self.data.entries.get(p0 as usize)
-                    && self.heap.key_equals_str(stored_key, bytes)
+                    && self.heap.key_equals_str(stored_key, bytes).0
                 {
                     return Ok((Some((p0, self.value(p0)?)), true));
                 }
                 if let Some(p1) = p1
                     && let Some(&(stored_key, _)) = self.data.entries.get(p1 as usize)
-                    && self.heap.key_equals_str(stored_key, bytes)
+                    && self.heap.key_equals_str(stored_key, bytes).0
                 {
                     return Ok((Some((p1, self.value(p1)?)), true));
                 }
@@ -487,14 +488,20 @@ impl Heap {
         let len = entries.len();
         let mut work = 0;
         while work < budget && cursor.result.is_none() {
-            if cursor.offset.is_none() && cursor.entry == 0 {
-                if let Some(pos) = self.dict_fast_find_str(entries.data, cursor.key) {
-                    work += 1;
+            if cursor.offset.is_none()
+                && cursor.entry == 0
+                && entries.data.index.capacity() != 0
+                && budget > 1
+            {
+                let (pos, probe_work) = self.dict_fast_find_str(entries.data, cursor.key);
+                work = work
+                    .saturating_add(u32::try_from(probe_work).unwrap_or(u32::MAX).max(1))
+                    .min(budget);
+                if let Some(pos) = pos {
                     cursor.entry = pos;
                     cursor.result = Some(Some(entries.value(pos)?));
                     break;
                 } else {
-                    work += 1;
                     cursor.entry = len;
                     cursor.result = Some(None);
                     break;
