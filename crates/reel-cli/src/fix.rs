@@ -3,8 +3,9 @@ use crate::ReportedDiagnostic;
 use aside_compiler::{TextRange, semantic::SourceModule};
 use std::{
     collections::BTreeMap,
-    fs, io,
-    path::{Path, PathBuf},
+    fs,
+    io::{self, Write},
+    path::{Component, Path},
 };
 
 /// One diagnostic fix that was applied to a source file on disk.
@@ -32,11 +33,7 @@ pub fn apply_fixes(
         let Some(fix) = reported.diagnostic.fix.as_ref() else {
             continue;
         };
-        let source_path = reported
-            .source
-            .as_deref()
-            .or_else(|| sources.first().and_then(|s| s.source_path.as_deref()));
-        let Some(source_path) = source_path else {
+        let Some(source_path) = reported.source.as_deref() else {
             continue;
         };
         per_file.entry(source_path.to_owned()).or_default().push((
@@ -48,11 +45,38 @@ pub fn apply_fixes(
 
     let mut applied = Vec::new();
     for (rel_path, mut edits) in per_file {
-        let full_path = resolve_project_file(project_root, &rel_path);
-        let Some(full_path) = full_path else {
+        let mut matches = sources
+            .iter()
+            .filter(|s| s.source_path.as_deref() == Some(&rel_path));
+        let Some(source) = matches.next() else {
             continue;
         };
-        let original = fs::read_to_string(&full_path)?;
+        let relative = Path::new(&rel_path);
+        if matches.next().is_some()
+            || !relative.starts_with("src")
+            || relative.extension().is_none_or(|e| e != "aside")
+            || !relative
+                .components()
+                .all(|c| matches!(c, Component::Normal(_)))
+        {
+            continue;
+        }
+        let root = project_root.canonicalize()?;
+        let mut full_path = root.clone();
+        for part in relative.components() {
+            full_path.push(part);
+            if fs::symlink_metadata(&full_path)?.is_symlink() {
+                return Err(io::Error::other(format!(
+                    "refusing to edit symlink: {rel_path}"
+                )));
+            }
+        }
+        if !full_path.canonicalize()?.starts_with(&root) {
+            return Err(io::Error::other(format!(
+                "source outside project: {rel_path}"
+            )));
+        }
+        let original: &str = &source.source;
 
         // Sort ascending by (start, end) so we can greedily select non-overlapping edits.
         edits.sort_by_key(|(range, _, _)| (range.start(), range.end()));
@@ -91,13 +115,28 @@ pub fn apply_fixes(
         }
 
         // Apply back-to-front so earlier byte offsets remain valid.
-        let mut updated = original.clone();
+        let mut updated = original.to_owned();
         for (start, end, _, replacement, _) in selected.iter().rev() {
             updated.replace_range(*start..*end, replacement);
         }
 
         if updated != original {
-            fs::write(&full_path, updated)?;
+            let permissions = fs::metadata(&full_path)?.permissions();
+            if permissions.readonly() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("read-only source: {rel_path}"),
+                ));
+            }
+            let mut staged = tempfile::NamedTempFile::new_in(full_path.parent().unwrap())?;
+            staged.write_all(updated.as_bytes())?;
+            staged.as_file().set_permissions(permissions)?;
+            if crate::read_source(&full_path).map_err(io::Error::other)? != original {
+                return Err(io::Error::other(format!(
+                    "source changed during check: {rel_path}"
+                )));
+            }
+            staged.persist(&full_path).map_err(|e| e.error)?;
             for (_, _, range, replacement, message) in selected {
                 applied.push(AppliedFix {
                     source: rel_path.clone(),
@@ -112,14 +151,43 @@ pub fn apply_fixes(
     Ok(applied)
 }
 
-fn resolve_project_file(project_root: &Path, rel_path: &str) -> Option<PathBuf> {
-    let candidate = project_root.join(rel_path);
-    if candidate.is_file() {
-        return Some(candidate);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixes_do_not_guess_sources_or_overwrite_later_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("src/main.aside");
+        fs::create_dir(path.parent().unwrap()).unwrap();
+        let text = "async fn main() {}\n";
+        let sources = [SourceModule {
+            canonical_path: "main".into(),
+            source_path: Some("src/main.aside".into()),
+            version: "1".into(),
+            source: text.into(),
+        }];
+        let mut diagnostics = crate::check(text, "src/main.aside")
+            .err()
+            .unwrap()
+            .diagnostics;
+        assert!(diagnostics.iter().any(|d| d.diagnostic.fix.is_some()));
+        fs::write(&path, text).unwrap();
+        for d in &mut diagnostics {
+            d.source = None;
+        }
+        assert!(
+            apply_fixes(dir.path(), &sources, &diagnostics)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        for d in &mut diagnostics {
+            d.source = sources[0].source_path.clone();
+        }
+        let changed = "fn main() { /* edited */ }\n";
+        fs::write(&path, changed).unwrap();
+        assert!(apply_fixes(dir.path(), &sources, &diagnostics).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), changed);
     }
-    let direct = PathBuf::from(rel_path);
-    if direct.is_file() {
-        return Some(direct);
-    }
-    None
 }

@@ -11,6 +11,8 @@ Reel lets creators build visual novels, custom UI, live shader effects, meta-VN 
 - **One stage, one lifecycle**: Functions drive flow, stage nodes build visuals, activities animate properties over time, and `scope` / `reading` own temporary nodes, tasks, and dialogue state.
 - **Unrestricted composition**: Dialogue, choices, menus, custom shaders, audio, and 2D gameplay interleave freely in ordinary functions.
 
+- **Source fixes.** `reel check --fix` applies structured edits only to the project source and revision that produced each diagnostic. An ambiguous or stale edit cannot replace user text. Each changed file is published as a unit.
+
 ## 2. Crate boundaries
 
 | Layer | Crates | Responsibility |

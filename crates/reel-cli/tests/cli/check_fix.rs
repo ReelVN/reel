@@ -82,3 +82,15 @@ fn check_validates_explicit_resources_prefix_paths() {
         "{diagnostics:?}"
     );
 }
+
+#[test]
+fn check_fix_keeps_comments_between_async_and_fn() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = "async /* 中文 */ fn main() {}\n";
+    write(dir.path(), "src/main.aside", input);
+    success(command(dir.path(), &["check", "--fix", "--format", "json"]));
+    assert_eq!(
+        fs::read_to_string(dir.path().join("src/main.aside")).unwrap(),
+        "/* 中文 */ fn main() {}\n"
+    );
+}

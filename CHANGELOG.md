@@ -7,6 +7,7 @@ English · [简体中文](CHANGELOG.zh.md)
 - Rust hosts now pass `Box::new(record)` for the `record` field of `StorageJob::Save`. The on-disk save format is unchanged.
 - Video conversion checks the container header and accepts only recognized single-file formats. Playlists and manifests are rejected before FFmpeg runs.
 - The Aside language server now supports symbol renaming, folding ranges, workspace symbol search, document links and quick fixes.
+- The compiler and language server catch unsupported constructs, invalid UI properties and missing resources earlier. Use `reel check --fix` to apply structured fixes to unchanged project sources.
 - Retired object and root slots no longer reduce the number of live objects and roots an Aside VM can hold.
 
 ## 0.5.3 — 2026-12-31

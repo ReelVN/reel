@@ -326,18 +326,13 @@ pub(super) fn inferred_await_diagnostics(
             _ => true,
         }
     }
-    let mut diagnostics = Vec::new();
-    for &node in &module.inferred_awaits {
+    module.inferred_awaits.iter().filter_map(move |&node| {
         let crate::hir::Form::Unary { value, .. } = module.hir.node(node).form else {
             unreachable!("await candidate must be a prefix expression");
         };
-        if let Some(result) = module.source_types.value(value)
-            && non_awaitable(&result.ty, resolver)
-        {
-            diagnostics.push(invalid_await(&module.hir, node));
-        }
-    }
-    diagnostics.into_iter()
+        let result = module.source_types.value(value)?;
+        non_awaitable(&result.ty, resolver).then(|| invalid_await(&module.hir, node))
+    })
 }
 
 pub(super) fn invalid_await(hir: &crate::hir::Hir, node: crate::hir::NodeId) -> Diagnostic {

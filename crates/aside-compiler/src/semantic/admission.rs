@@ -79,11 +79,16 @@ pub(crate) fn check(
                         .tokens(func.node)
                         .find(|token| token.kind == K::Fn)
                         .map_or(end, |fn_tok| fn_tok.span.start());
-                    let fix_range = if trailing_end >= async_tok.span.start() {
-                        TextRange::new(async_tok.span.start(), trailing_end)
-                    } else {
-                        async_tok.span
-                    };
+                    // Keep comments and line breaks between the modifier and fn.
+                    let spaces = hir
+                        .text(TextRange::new(end, trailing_end.max(end)))
+                        .bytes()
+                        .take_while(|b| matches!(b, b' ' | b'\t'))
+                        .count();
+                    let fix_range = TextRange::new(
+                        async_tok.span.start(),
+                        end + crate::TextSize::from(spaces as u32),
+                    );
                     diagnostic.range = async_tok.span;
                     diagnostic.fix = Some(Fix {
                         range: fix_range,
