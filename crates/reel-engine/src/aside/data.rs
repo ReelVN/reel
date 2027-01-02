@@ -471,11 +471,17 @@ impl Edit {
         root: RootToken,
     ) -> Result<Materializer, AdapterError> {
         let mut existing = BTreeMap::new();
+        // Capture assigns each original source at most one new ordinal.
+        // Reject conflicting writes before creating or modifying any objects.
+        let mut claimed = vec![false; original.sources.len()];
         for &(next, old) in &self.retained {
             let i = original
                 .sources
                 .binary_search_by_key(&old, |s| s.object)
                 .map_err(|_| AdapterError::Input("missing data reference"))?;
+            if std::mem::replace(&mut claimed[i], true) {
+                return Err(AdapterError::Input("duplicate retained source"));
+            }
             let value = original.sources[i].value;
             let kind = vm.heap().info(value)?.kind;
             let compatible = match (self.data.objects.get(next as usize), kind) {
@@ -1680,6 +1686,22 @@ mod tests {
         assert!(dup_edit
             .apply(&mut vm, owner, &original, state_root)
             .is_err());
+
+        // A retained object has one identity, even if two paths lead to it.
+        // Two different saved IDs must never both overwrite the same live object.
+        let aliased = Edit {
+            data: Arc::new(DataDocument {
+                root: Atom::Object(0),
+                objects: vec![
+                    Object::Dict(vec![(Atom::Int(1), Atom::Object(1))]),
+                    Object::Dict(vec![]),
+                ],
+                payload_bytes: 0,
+            }),
+            retained: vec![(0, root_old), (1, root_old)],
+        };
+        assert!(aliased.apply(&mut vm, owner, &original, state_root).is_err());
+        assert!(original.unchanged(vm.heap()));
 
         // Mismatched edit root is rejected before materialization.
         let bad_root_edit = Edit {

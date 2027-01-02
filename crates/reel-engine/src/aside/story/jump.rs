@@ -55,6 +55,14 @@ impl Session {
         self.story.jump.as_ref().is_some_and(|j| j.ready)
     }
 
+    #[cfg(test)]
+    pub(in crate::aside) fn applying_replay_edit(&self) -> bool {
+        self.story
+            .jump
+            .as_ref()
+            .is_some_and(|j| j.pending_edit.is_some())
+    }
+
     /// Whether a story jump is actively replaying toward its target interaction.
     pub fn is_replaying(&self) -> bool {
         self.jumping() && !self.jump_ready()

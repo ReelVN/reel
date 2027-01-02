@@ -765,18 +765,28 @@ fn large_edit_replay_yields_to_slice_budget_and_releases_roots_on_abort() {
     // Abort mid-replay while pending_edit is in-flight and verify heap roots do not leak.
     let roots_before = vm.vm.heap().stats().roots;
     vm.begin_jump(&mut None, save).unwrap();
-    let mut tick = 0u64;
+    // Allow a single replay turn per call. The first turns start the
+    // chapter, so aborting after just one call would miss the edit entirely.
     let budget = SliceBudget {
         work: 16,
-        deadline_ns: Some(2),
+        deadline_ns: Some(1),
         ..Default::default()
     };
-    let _ = vm
-        .advance_jump(&mut None, "en", budget, || {
-            tick += 1;
-            tick
-        })
-        .unwrap();
+    for _ in 0..5000 {
+        let mut first = true;
+        if vm.applying_replay_edit() {
+            break;
+        }
+        let ready = vm
+            .advance_jump(&mut None, "en", budget, || {
+                u64::from(!std::mem::take(&mut first))
+            })
+            .unwrap();
+        assert!(!ready);
+    }
+    assert!(vm.applying_replay_edit());
+    assert!(!vm.advance_jump(&mut None, "en", budget, || 1).unwrap());
+    assert!(vm.applying_replay_edit());
     vm.abort_jump(&mut None).unwrap();
     assert_eq!(vm.vm.heap().stats().roots, roots_before);
 }
