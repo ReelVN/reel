@@ -9,7 +9,7 @@ use std::{
     },
 };
 
-/// Maximum admitted byte length of a single JSONL translation line.
+/// Maximum buffered length of a JSONL translation line after leading whitespace.
 pub const MAX_LINE_BYTES: usize = 64 << 10;
 /// Maximum admitted translation rows per table.
 pub const MAX_TABLE_ROWS: usize = 250_000;
@@ -112,7 +112,9 @@ fn reserve_resident(counter: &AtomicUsize, additional: usize) -> io::Result<()> 
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!("translation tables exceed resident limit of {MAX_RESIDENT_BYTES} bytes"),
+                    format!(
+                        "translation tables exceed resident limit of {MAX_RESIDENT_BYTES} bytes"
+                    ),
                 )
             })?;
         match counter.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
@@ -240,9 +242,15 @@ impl Indexer {
                     } else {
                         let value = text.unwrap_or_default();
                         if let Some(existing_len) = table.text.get(&key).map(String::len) {
-                            let delta = value.len().saturating_sub(existing_len);
-                            table.charge(delta)?;
+                            let released = existing_len.saturating_sub(value.len());
+                            table.charge(value.len().saturating_sub(existing_len))?;
                             table.text.insert(key, value);
+                            if released != 0 {
+                                table.charged_bytes -= released;
+                                if let Some(counter) = &table.resident_bytes {
+                                    counter.fetch_sub(released, Ordering::Relaxed);
+                                }
+                            }
                         } else {
                             if table.text.len() >= MAX_TABLE_ROWS {
                                 return Err(io::Error::new(
@@ -405,13 +413,12 @@ impl IndexedTable {
                         format!("paged translation row exceeds {MAX_LINE_BYTES} bytes"),
                     )
                 })?;
-            let _reservation =
-                TempReservation::acquire(self.resident_bytes.as_deref(), row_len)?;
+            let _reservation = TempReservation::acquire(self.resident_bytes.as_deref(), row_len)?;
             let bytes = read(at, row_len)?;
-            if bytes.len() > MAX_LINE_BYTES {
+            if bytes.len() != row_len {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!("paged translation row exceeds {MAX_LINE_BYTES} bytes"),
+                    "incorrect translation range length",
                 ));
             }
             let Line(original, text, _) = serde_json::from_slice(&bytes)?;
@@ -523,7 +530,13 @@ impl Tables {
     }
 
     #[cfg(test)]
-    pub(crate) fn push_forged_paged_row(&mut self, tag: &str, key: &str, len: u32, read: Arc<ReadAt>) {
+    pub(crate) fn push_forged_paged_row(
+        &mut self,
+        tag: &str,
+        key: &str,
+        len: u32,
+        read: Arc<ReadAt>,
+    ) {
         let mut indexed = IndexedTable::with_accounting(Some(read), self.resident_bytes.clone());
         indexed.rows.push((hash(key), 0, len));
         self.tables.push(Table {
@@ -534,3 +547,35 @@ impl Tables {
 }
 
 pub(crate) type Misses = HashMap<(usize, u64), String>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replacing_shorter_translations_returns_resident_bytes() {
+        let used = Arc::new(AtomicUsize::new(0));
+        let mut table = IndexedTable::with_accounting(None, used.clone());
+        let row = b"[\"k\",\"v\"]\n";
+        let data = b"[\"k\",\"longer\"]\n[\"k\",null]\n";
+        let mut indexer = Indexer::new("tl/en.jsonl".into(), (row.len() + data.len()) as u64);
+        indexer.feed(&mut table, row).unwrap();
+        let original = used.load(Ordering::Relaxed);
+        indexer.feed(&mut table, data).unwrap();
+        assert_eq!(used.load(Ordering::Relaxed), original - 1);
+        drop(table);
+        assert_eq!(used.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn paged_lookup_rejects_short_reads_even_for_complete_json() {
+        let mut tables = Tables::default();
+        tables.push_forged_paged_row(
+            "en",
+            "k",
+            20,
+            Arc::new(|_, _| Ok(b"[\"k\",\"v\"]".to_vec())),
+        );
+        assert!(tables.get("en", "k", &mut Misses::default()).is_err());
+    }
+}
