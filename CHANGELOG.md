@@ -4,6 +4,7 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Video conversion checks the container header and accepts only recognized single-file formats. Playlists and manifests are rejected before FFmpeg runs.
 - The Aside language server now supports symbol renaming, folding ranges, workspace symbol search, document links and quick fixes.
 - Retired object and root slots no longer reduce the number of live objects and roots an Aside VM can hold.
 
