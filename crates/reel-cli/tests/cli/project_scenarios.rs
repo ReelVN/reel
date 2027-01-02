@@ -1032,7 +1032,11 @@ fn main() {
                 && !clicked_load
                 && !game.session.has_save_requests()
                 && !game.session.save_results_pending()
-                && elapsed > Duration::from_millis(80)
+                // A frame can be accepted before the asynchronous mode read
+                // creates the title button. Wait for the actual input target.
+                && let Some(view) = bridge.accepted_key().and_then(|key| bridge.accepted_geometry(key))
+                && let Some(hit) = view.hit_test(reel_ui::kurbo::Point::new(240., 20.))
+                && view.get(hit).is_some_and(|node| node.size == reel_ui::kurbo::Size::new(90., 48.))
             {
                 clicked_load = true;
                 for event in support::click_events(240.0, 20., reel_ui::core::PointerType::Mouse) {

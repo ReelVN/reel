@@ -125,6 +125,13 @@ impl DirectoryIo {
     }
 }
 impl PackIo {
+    // Priority-order tests gate the only worker before filling the queue.
+    #[cfg(test)]
+    pub(super) fn single_worker(mut self) -> Self {
+        self.0.worker = self.0.worker.with_parallelism(1);
+        self
+    }
+
     /// Transfer already opened volumes and the optional directory overlay to the worker.
     /// Compressed entries share one fixed workspace charged to `temporary` until
     /// the IO worker exits. Raw-only mounts allocate no decoding workspace.
