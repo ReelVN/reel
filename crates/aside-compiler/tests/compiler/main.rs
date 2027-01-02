@@ -1,3 +1,4 @@
+mod admission_and_diagnostics;
 mod classes;
 mod deep_process;
 mod execution;
@@ -5,7 +6,6 @@ mod format;
 mod frontend;
 mod lowering;
 mod lowering_modules;
-mod phase_a1;
 mod semantic_depth;
 mod semantic_modules;
 mod semantics;

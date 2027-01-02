@@ -13,8 +13,8 @@ use std::{str::FromStr, time::Duration};
 mod builtin_methods;
 mod dx_upgrades;
 mod editor_feedback;
+mod enum_and_navigation;
 mod module_navigation;
-mod phase_a1;
 mod source_inference;
 
 #[test]
