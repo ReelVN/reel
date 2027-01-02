@@ -372,6 +372,47 @@ where
         self.presentation.invalidate();
     }
 
+    /// Hot-reload the active story with a newly compiled story and asset mount,
+    /// restoring chapter progress under [`crate::session::ReloadPolicy::BestEffortNearestSite`].
+    pub fn hot_reload(
+        &mut self,
+        host: &mut impl Host,
+        story: reel_engine::aside::source::CompiledStory,
+        assets: crate::assets::Assets,
+        translations: Arc<reel_engine::localization::Tables>,
+        options: &PlayerOptions,
+        media_factory: Option<Box<dyn Fn() -> Box<dyn reel_engine::media::MediaBackend>>>,
+    ) -> Result<crate::session::HotReloadReport, Error> {
+        let Some(game) = self.content.as_deref_mut() else {
+            return Err("player has no active story to reload".into());
+        };
+        let old_assets = game.assets();
+        let now_ns = host.monotonic_now().0;
+        let report = game.hot_reload_with_media(
+            story,
+            assets,
+            translations,
+            options,
+            now_ns,
+            media_factory,
+        )?;
+        game.set_resource_waker(host.wake_callback());
+        game.set_frame_capture_enabled(true);
+        game.set_window_control_enabled(true);
+        self.ui_animation.reset();
+        self.pixel_recovery.cancel(&old_assets);
+        self.backend.prepare_images(self.root_id, &[])?;
+        self.presentation.cancel_preparation(&mut self.backend);
+        self.fonts.clear();
+        self.active_fonts.clear();
+        self.font_requests.clear();
+        self.resources.clear();
+        self.game = None;
+        self.invalidate();
+        host.request_redraw();
+        Ok(report)
+    }
+
     /// Next story or capture wake in the host's monotonic time domain.
     pub fn story_deadline(&self, now: MonoTime) -> Option<MonoTime> {
         self.story_wake(now).map(|(deadline, _)| deadline)

@@ -15,6 +15,9 @@ pub(super) struct Duck {
 }
 
 impl Duck {
+    pub(super) fn target(&self) -> MediaId {
+        self.target
+    }
     pub(super) fn transfer(&mut self, held: MediaId, continuing: MediaId) {
         if self.target == held {
             self.target = continuing;
@@ -41,8 +44,8 @@ impl Session {
                 "audio duck requires distinct playbacks and gain in 0..1",
             ));
         }
-        let target = active_audio(&self.fg.media.live, heap, args[0])?;
-        let voice = active_audio(&self.fg.media.live, heap, args[1])?;
+        let target = active_audio(&self.fg.media.live, &self.fg.media.virtual_live, heap, args[0])?;
+        let voice = active_audio(&self.fg.media.live, &self.fg.media.virtual_live, heap, args[1])?;
         if heap.host_payload(args[0], Slot::Started as u32)?.tag() == ValueTag::Null
             || heap.host_payload(args[1], Slot::Started as u32)?.tag() == ValueTag::Null
         {
@@ -102,10 +105,22 @@ impl Media {
         Ok(())
     }
 
-    fn duck_target_live(&self, id: MediaId) -> bool {
-        self.live
-            .iter()
-            .any(|live| live.id == id && matches!(live.transport, Transport::Audio { .. }))
+    pub(super) fn duck_target_live(&self, id: MediaId) -> bool {
+        if super::virtualize::is_virtual(id) {
+            self.virtual_live.has_live_audio(id)
+        } else {
+            self.live
+                .iter()
+                .any(|live| live.id == id && matches!(live.transport, Transport::Audio { .. }))
+        }
+    }
+
+    pub(super) fn reapply_duck_target(
+        &mut self,
+        devices: &mut MediaOutput,
+        target: MediaId,
+    ) -> Result<(), AdapterError> {
+        self.target_duck(devices, target, None, 1., Duration::ZERO)
     }
 
     fn target_duck(
@@ -116,6 +131,9 @@ impl Media {
         gain: f64,
         duration: Duration,
     ) -> Result<(), AdapterError> {
+        if super::virtualize::is_virtual(target) {
+            return Ok(());
+        }
         let volume = self
             .ducks
             .iter()

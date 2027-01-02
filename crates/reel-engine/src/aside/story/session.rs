@@ -77,6 +77,8 @@ impl Session {
             allow_rollback: true,
             history: VecDeque::new(),
             chapter_start: 0,
+            #[cfg(test)]
+            state_hashes: 0,
         };
         Ok((chapter, task))
     }
@@ -316,6 +318,7 @@ impl Session {
             return Ok(false);
         };
         let is_seeking = self.story.jump.is_some();
+        let fresh_entry = self.story.jump.as_ref().is_some_and(|j| j.fresh_entry);
         let symbol = binding.contract.symbol.as_str();
         let args = self.vm.host_arguments(ticket)?;
         let arg = args.first().copied();
@@ -408,10 +411,23 @@ impl Session {
         } else {
             String::new()
         };
-        let site = c.site(&self.vm, ticket, symbol, &key)?;
-        if is_seeking {
+        let skip_state_hash = self
+            .story
+            .jump
+            .as_ref()
+            .is_some_and(|j| j.rollback)
+            && c.setup_task.is_none()
+            && c.cursor < c.events.len();
+        let site = c.site(&self.vm, ticket, symbol, &key, skip_state_hash)?;
+        if is_seeking && !fresh_entry {
             let event = c.events.get(c.cursor);
-            let Some(event) = event.filter(|e| e.site == site) else {
+            let Some(event) = event.filter(|e| {
+                if skip_state_hash {
+                    e.site.matches_without_state(&site)
+                } else {
+                    e.site == site
+                }
+            }) else {
                 return Err(site.mismatch(c.cursor, event.map(|e| &e.site)));
             };
             let owner = self.fg.root_owner;
@@ -466,7 +482,9 @@ impl Session {
         ticket: HostTicket,
         response: &mut HostResponse<'_>,
     ) -> Result<()> {
-        if self.story.jump.is_some() || self.task() != Some(ticket.task) {
+        if self.story.jump.as_ref().is_some_and(|j| !j.fresh_entry)
+            || self.task() != Some(ticket.task)
+        {
             return Ok(());
         }
         let Some(c) = &mut self.fg.story.active else {
@@ -562,11 +580,18 @@ impl Session {
                 format!("{ids:?}")
             }
         };
+        let skip_state_hash = self
+            .story
+            .jump
+            .as_ref()
+            .is_some_and(|j| j.rollback)
+            && c.cursor < c.events.len();
         let site = c.site(
             &self.vm,
             ticket,
             &self.natives.binding(ticket).contract.symbol,
             &key,
+            skip_state_hash,
         )?;
         if self.fg.story.track_history && matches!(input, story_wait::StoryInput::Advance(_)) {
             c.history.push_back((interaction.generation(), c.cursor));

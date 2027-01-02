@@ -5,6 +5,7 @@ mod init;
 mod progress;
 mod serve;
 mod source;
+mod watch;
 use clap::Parser;
 use commands::{Cli, Command};
 use reel_cli::package_limits_json;
@@ -102,6 +103,9 @@ fn output_label(path: &Path) -> std::path::Display<'_> {
 }
 
 fn run_package(args: commands::Run) -> io::Result<u8> {
+    if args.watch {
+        return watch::run_watch(args);
+    }
     let source = if let Some(source) = args.source {
         source
     } else {

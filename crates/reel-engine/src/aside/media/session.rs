@@ -128,6 +128,7 @@ impl Session {
                 self.fg.media.position_cursor += 1;
             }
         }
+        self.fg.media.sample_ended_virtual(self.vm.heap_mut())?;
         self.fg.media.cue_remaining = self.fg.media.cues.len();
         Ok(self.settle_media_cues()?
             | self.complete_media_waits()?
@@ -178,9 +179,16 @@ impl Session {
         ticket: HostTicket,
     ) -> Result<(), AdapterError> {
         let args = self.vm.host_arguments(ticket)?;
-        let level = match active_audio(&self.fg.media.live, self.vm.heap(), args[0])? {
-            Some(id) => devices.as_deref().expect("live media backend").level(id),
-            None => 0.,
+        let level = match active_audio(
+            &self.fg.media.live,
+            &self.fg.media.virtual_live,
+            self.vm.heap(),
+            args[0],
+        )? {
+            Some(id) if !virtualize::is_virtual(id) => {
+                devices.as_deref().expect("live media backend").level(id)
+            }
+            _ => 0.,
         };
         self.respond_ready(ticket, Value::float(f64::from(level)))
     }
@@ -417,7 +425,12 @@ impl Session {
         playback: Value,
         item: crate::audio::AudioQueueItem,
     ) -> Result<(), AdapterError> {
-        let Some(id) = active_audio(&self.fg.media.live, self.vm.heap(), playback)? else {
+        let Some(id) = active_audio(
+            &self.fg.media.live,
+            &self.fg.media.virtual_live,
+            self.vm.heap(),
+            playback,
+        )? else {
             let reason = if response(self.vm.heap(), playback)?.is_some() {
                 "audio has ended"
             } else {
@@ -425,7 +438,15 @@ impl Session {
             };
             return self.media_error(ticket, reason);
         };
-        let backend = devices.as_deref_mut().expect("live media backend");
+        let Some(backend) = devices.as_deref_mut() else {
+            return self.media_error(ticket, "media output is not installed");
+        };
+        if virtualize::is_virtual(id) {
+            return match self.fg.media.queue_virtual_audio(backend, id, item) {
+                Ok(()) => self.respond_ready(ticket, Value::NULL),
+                Err(error) => self.media_error(ticket, &error),
+            };
+        }
         match backend.queue_audio(id, item) {
             Ok(()) => self.respond_ready(ticket, Value::NULL),
             Err(error) => self.media_error(ticket, &error),
@@ -479,6 +500,28 @@ impl Session {
         let seek = matches!(command, MediaCommand::Seek(_));
         if response(self.vm.heap(), value)?.is_none() {
             let id = playback_id(self.vm.heap(), value)?;
+            if virtualize::is_virtual(id) {
+                if self.fg.media.pending_terminals != 0
+                    && self
+                        .fg
+                        .media
+                        .virtual_live
+                        .find(id)
+                        .is_some_and(virtualize::VirtualLive::ended)
+                {
+                    return self.respond_ready(ticket, if seek { Value::NULL } else { value });
+                }
+                match self.fg.media.command_virtual(devices, id, command) {
+                    Ok(Some(position)) => {
+                        self.settle_source_cues(value)?;
+                        publish_position(self.vm.heap_mut(), value, position)?;
+                        self.settle_source_cues(value)?;
+                    }
+                    Ok(None) => (),
+                    Err(error) => return self.media_error(ticket, &error),
+                }
+                return self.respond_ready(ticket, if seek { Value::NULL } else { value });
+            }
             if self.fg.media.pending_terminals != 0
                 && self
                     .fg
@@ -673,19 +716,22 @@ impl Session {
             .host_payload(value, Slot::Id as u32)?
             .as_int()
             .map(|id| MediaId(id as u64));
-        if let Some(id) = id
-            && self
+        if let Some(id) = id {
+            if virtualize::is_virtual(id) {
+                let _ = self.fg.media.command_virtual(devices, id, MediaCommand::Stop);
+            } else if self
                 .fg
                 .media
                 .live
                 .iter()
                 .any(|live| live.id == id && !live.ended())
-        {
-            devices
-                .as_deref_mut()
-                .expect("live media backend")
-                .command(id, MediaCommand::Stop)
-                .map_err(AdapterError::Asset)?;
+            {
+                devices
+                    .as_deref_mut()
+                    .expect("live media backend")
+                    .command(id, MediaCommand::Stop)
+                    .map_err(AdapterError::Asset)?;
+            }
         }
         Ok(())
     }
@@ -705,16 +751,23 @@ impl Session {
         let value = self.playback_value(start, owner_value, target, Value::NULL)?;
         let seeking = self.jumping();
         let one_shot = matches!(&request,StartRequest::Audio(a,_) if a.group!=AudioGroup::Music && a.loop_region.is_none());
+        let spec = LiveSpec {
+            owner: self.fg.root_owner,
+            value,
+            latest_position: start,
+            playback: self.fg.story.next_playback(group),
+            one_shot,
+        };
+        if self.fg.story.replaying_past(seeking) {
+            self.fg
+                .media
+                .start_virtual(devices, self.vm.heap_mut(), task, spec, request, paused)?;
+            return Ok(value);
+        }
         self.fg.media.start_live(
             devices,
             self.vm.heap_mut(),
-            LiveSpec {
-                owner: self.fg.root_owner,
-                value,
-                latest_position: start,
-                playback: self.fg.story.next_playback(group),
-                one_shot,
-            },
+            spec,
             |media, devices, heap| media.open(devices, heap, task, request, paused, seeking),
         )?;
         Ok(value)
