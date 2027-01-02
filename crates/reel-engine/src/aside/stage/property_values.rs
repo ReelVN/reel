@@ -85,9 +85,7 @@ pub(in crate::aside) fn read_source_rect(
         return Ok(None);
     }
     let invalid = || {
-        AdapterError::Input(
-            "image source_rect requires null or a finite (x, y, width, height) tuple with positive dimensions and finite float32 endpoints",
-        )
+        AdapterError::Input("source_rect needs null or positive (x, y, w, h) tuple")
     };
     let info = heap.info(value)?;
     if info.kind != ObjectKind::Tuple || info.len != 4 {
@@ -133,7 +131,7 @@ pub(super) fn read_image_corners(
         return Ok(None);
     }
     let invalid =
-        || AdapterError::Input("image corners require four finite (x, y) points in outline order");
+        || AdapterError::Input("image corners need four finite (x, y) points");
     let info = heap.info(value)?;
     if info.kind != ObjectKind::Tuple || info.len != 4 {
         return Err(invalid());
@@ -197,13 +195,9 @@ pub(in crate::aside) fn read_slice(
         let border = nonnegative(heap, value)?;
         return Ok(Some(Insets::uniform(border)));
     }
-    if !matches!(
-        heap.info(value)?.kind,
-        ObjectKind::Array | ObjectKind::Tuple
-    ) || heap.sequence_len(value)? != 4
-    {
+    if heap.info(value)?.kind != ObjectKind::Tuple || heap.sequence_len(value)? != 4 {
         return Err(AdapterError::Input(
-            "image slice requires null, a nonnegative number, or [left, top, right, bottom]",
+            "slice needs null, nonnegative number, or 4-tuple",
         ));
     }
     Ok(Some(Insets::new(
@@ -264,13 +258,9 @@ pub(in crate::aside) fn read_corner_colors(
     if value.tag() == ValueTag::Null {
         return Ok(None);
     }
-    if !matches!(
-        heap.info(value)?.kind,
-        ObjectKind::Array | ObjectKind::Tuple
-    ) || heap.sequence_len(value)? != 4
-    {
+    if heap.info(value)?.kind != ObjectKind::Tuple || heap.sequence_len(value)? != 4 {
         return Err(AdapterError::Input(
-            "image corner_colors requires null or [top_left, top_right, bottom_right, bottom_left]",
+            "corner_colors needs null or 4-tuple of hex colors",
         ));
     }
     let mut colors = [reel_ui::peniko::Color::WHITE; 4];
@@ -292,7 +282,7 @@ pub(in crate::aside) fn drawing_component(
     let component = value as f32;
     if !component.is_finite() || nonnegative && value < 0. {
         return Err(AdapterError::Input(
-            "image color adjustment requires finite float32 values; saturation and brightness must be nonnegative",
+            "color adjustment needs finite float32 values",
         ));
     }
     Ok(component)
@@ -306,13 +296,9 @@ pub(in crate::aside) fn drawing_rgb(
     if matches!(value.tag(), ValueTag::Int | ValueTag::Float) {
         return Ok([drawing_component(heap, value, nonnegative)?; 3]);
     }
-    if !matches!(
-        heap.info(value)?.kind,
-        ObjectKind::Array | ObjectKind::Tuple
-    ) || heap.sequence_len(value)? != 3
-    {
+    if heap.info(value)?.kind != ObjectKind::Tuple || heap.sequence_len(value)? != 3 {
         return Err(AdapterError::Input(
-            "image color adjustment requires a number or [red, green, blue]",
+            "color adjustment needs a number or (r, g, b) tuple",
         ));
     }
     let mut rgb = [0.; 3];
@@ -352,7 +338,7 @@ pub(super) fn validate_label(heap: &Heap, value: Value) -> Result<(), HeapError>
     {
         Ok(())
     } else {
-        Err(HeapError::TypeMismatch)
+        Err(HeapError::PropertyInput("label must be null or string"))
     }
 }
 
@@ -362,7 +348,7 @@ pub(in crate::aside) fn validate_callback(heap: &Heap, value: Value) -> Result<(
     {
         Ok(())
     } else {
-        Err(HeapError::TypeMismatch)
+        Err(HeapError::PropertyInput("callback must be null or closure"))
     }
 }
 
@@ -427,9 +413,7 @@ pub(in crate::aside) fn color(heap: &Heap, value: Value) -> Result<[u8; 4], Adap
     Ok(result)
 }
 pub(super) fn validate_text_source(heap: &Heap, value: Value) -> Result<(), HeapError> {
-    super::super::rich_text::source(heap, value)
-        .map(|_| ())
-        .map_err(|_| HeapError::TypeMismatch)
+    validation(super::super::rich_text::source(heap, value))
 }
 pub(in crate::aside) fn validate_layout_property(
     heap: &Heap,
@@ -450,6 +434,7 @@ pub(in crate::aside) fn validate_layout_property(
 }
 pub(in crate::aside) fn validation<T>(result: Result<T, AdapterError>) -> Result<(), HeapError> {
     result.map(|_| ()).map_err(|error| match error {
+        AdapterError::Input(message) => HeapError::PropertyInput(message),
         AdapterError::Heap(error) => error,
         _ => HeapError::TypeMismatch,
     })
@@ -487,7 +472,10 @@ text::word_options! {
     }
 }
 pub(in crate::aside) fn validate_blend(heap: &Heap, value: Value) -> Result<(), HeapError> {
-    blend(heap, value).map(|_| ())
+    validation(text::enum_input(
+        blend(heap, value),
+        "blend must be a valid blend mode",
+    ))
 }
 pub(in crate::aside) fn validate_opacity(heap: &Heap, value: Value) -> Result<(), HeapError> {
     validation(opacity(heap, value))
@@ -600,7 +588,7 @@ pub(in crate::aside) fn validate_text_props(
     }
     if matches!(kind, NodeKind::TextInput { .. }) && props.writing_mode.is_vertical() {
         return Err(AdapterError::Input(
-            "writing_mode for editable text must be horizontal-tb",
+            "writing_mode for editable text must be horizontal_tb",
         ));
     }
     let source = match kind {
@@ -644,7 +632,9 @@ pub(in crate::aside) fn validate_byte_index(heap: &Heap, value: Value) -> Result
     {
         Ok(())
     } else {
-        Err(HeapError::TypeMismatch)
+        Err(HeapError::PropertyInput(
+            "byte index must be a nonnegative integer",
+        ))
     }
 }
 pub(in crate::aside) fn validate_reveal(heap: &Heap, value: Value) -> Result<(), HeapError> {
@@ -655,19 +645,24 @@ pub(in crate::aside) fn validate_reveal(heap: &Heap, value: Value) -> Result<(),
     {
         Ok(())
     } else {
-        Err(HeapError::TypeMismatch)
+        Err(HeapError::PropertyInput(
+            "reveal must be null or a nonnegative integer",
+        ))
     }
 }
 
 text::word_options! {
     WRITING_MODE_CHOICES, writing_mode_word, pub(in crate::aside) fn writing_mode -> reel_ui::WritingMode {
-        b"horizontal-tb" => reel_ui::WritingMode::HorizontalTb,
-        b"vertical-rl" => reel_ui::WritingMode::VerticalRl,
-        b"vertical-lr" => reel_ui::WritingMode::VerticalLr,
+        b"horizontal_tb" => reel_ui::WritingMode::HorizontalTb,
+        b"vertical_rl" => reel_ui::WritingMode::VerticalRl,
+        b"vertical_lr" => reel_ui::WritingMode::VerticalLr,
     }
 }
 pub(in crate::aside) fn validate_writing_mode(heap: &Heap, value: Value) -> Result<(), HeapError> {
-    writing_mode(heap, value).map(|_| ())
+    validation(text::enum_input(
+        writing_mode(heap, value),
+        "writing_mode must be horizontal_tb, vertical_rl or vertical_lr",
+    ))
 }
 
 text::word_options! {
@@ -681,7 +676,10 @@ text::word_options! {
     }
 }
 pub(in crate::aside) fn validate_text_align(heap: &Heap, value: Value) -> Result<(), HeapError> {
-    text_align(heap, value).map(|_| ())
+    validation(text::enum_input(
+        text_align(heap, value),
+        "text_align must be start, end, left, right, center or justify",
+    ))
 }
 // Only the two shrinking modes need to read min_font_size from the stage.
 type ShrinkMode = fn(f32) -> TextFit;
@@ -693,7 +691,10 @@ text::word_options! {
     }
 }
 pub(in crate::aside) fn validate_text_fit(heap: &Heap, value: Value) -> Result<(), HeapError> {
-    text_fit(heap, value).map(|_| ())
+    validation(text::enum_input(
+        text_fit(heap, value),
+        "text_fit must be none, shrink or wrap_shrink",
+    ))
 }
 text::word_options! {
     STRETCH_CHOICES, stretch_word, pub(in crate::aside) fn stretch -> reel_ui::stage::Stretch {
@@ -704,7 +705,10 @@ text::word_options! {
     }
 }
 pub(in crate::aside) fn validate_stretch(heap: &Heap, value: Value) -> Result<(), HeapError> {
-    stretch(heap, value).map(|_| ())
+    validation(text::enum_input(
+        stretch(heap, value),
+        "stretch must be none, x, y or both",
+    ))
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MaskSource {
@@ -874,7 +878,7 @@ pub(super) fn read_props(
             P::WritingMode => {
                 props.writing_mode = text::enum_input(
                     writing_mode(heap, value),
-                    "writing_mode must be horizontal-tb, vertical-rl or vertical-lr",
+                    "writing_mode must be horizontal_tb, vertical_rl or vertical_lr",
                 )?
             }
             P::TextWrap => props.text_wrap = boolean(value)?,

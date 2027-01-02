@@ -245,12 +245,12 @@ pub(super) enum NodeProperty {
     /// Uniform shadow color, independent of rich span colors and subject to text reveal.
     #[aside(name = "text_shadow_color", ty = String, default = "#000000", validate = validate_color)]
     TextShadowColor,
-    /// Paragraph flow: horizontal-tb (default), vertical-rl or vertical-lr.
+    /// Paragraph flow: horizontal_tb (default), vertical_rl or vertical_lr.
     /// Vertical text wraps at height, uses line_height for column spacing and
     /// keeps source-order reveal, right-side ruby and link geometry. CJK glyphs
     /// stay upright; Latin words rotate clockwise. text_align follows the inline
-    /// axis. text_input and text_area accept only horizontal-tb.
-    #[aside(name = "writing_mode", ty = String, default = "horizontal-tb", validate = validate_writing_mode)]
+    /// axis. text_input and text_area accept only horizontal_tb.
+    #[aside(name = "writing_mode", ty = String, default = "horizontal_tb", validate = validate_writing_mode)]
     WritingMode,
     /// Apply a compiled drawing function to this node's completed subtree, before
     /// opacity, mask and blend. Null preserves the subtree's original colors.
@@ -556,6 +556,23 @@ impl StageBinding {
         self.effect_products = products;
         self.effect_projection = projection;
         Ok(())
+    }
+    pub(super) fn project_mask_effect(
+        &mut self,
+        heap: &Heap,
+        value: Value,
+    ) -> Result<Arc<reel_ui::stage::effect::EffectInstance>, AdapterError> {
+        let key = super::effects::stamp(heap, value)?;
+        let instance = self
+            .effect_projection
+            .project(heap, key, &self.effect_products)?;
+        let program = instance.program();
+        if program.nodes()[program.output().0 as usize].ty
+            != reel_ui::stage::effect::EffectType::Float
+        {
+            return Err(AdapterError::Input("mask requires a scalar effect"));
+        }
+        Ok(instance)
     }
     pub(super) fn replace_view(
         &mut self,

@@ -539,7 +539,13 @@ fn validate_image_property_literal(hir: &Hir, prop: &str, value: NodeId) -> Opti
                         None,
                     ));
                 }
-            } else if matches!(node.kind, HirKind::Array | HirKind::Tuple) {
+            } else if node.kind == HirKind::Array {
+                return Some(invalid_prop(
+                    span,
+                    "slice requires null, a nonnegative number, or a 4-tuple (left, top, right, bottom), not an array".into(),
+                    None,
+                ));
+            } else if node.kind == HirKind::Tuple {
                 let items: Vec<NodeId> = hir.children(value).collect();
                 if items
                     .iter()
@@ -551,7 +557,7 @@ fn validate_image_property_literal(hir: &Hir, prop: &str, value: NodeId) -> Opti
                     return Some(invalid_prop(
                         span,
                         format!(
-                            "slice requires a nonnegative number or 4 insets [left, top, right, bottom], got {} elements",
+                            "slice requires a nonnegative number or 4 insets (left, top, right, bottom), got {} elements",
                             items.len()
                         ),
                         None,
@@ -581,16 +587,38 @@ fn validate_image_property_literal(hir: &Hir, prop: &str, value: NodeId) -> Opti
                 ));
             }
         }
-        "saturation" | "brightness" => {
+        "saturation" => {
+            if let Some(num) = static_number(hir, value)
+                && (!num.is_finite() || num < 0.0)
+            {
+                return Some(invalid_prop(
+                    span,
+                    format!("saturation must be nonnegative, got {num}"),
+                    None,
+                ));
+            }
+        }
+        "brightness" | "color_offset" => {
+            let nonnegative = prop == "brightness";
             if let Some(num) = static_number(hir, value) {
-                if !num.is_finite() || num < 0.0 {
+                if !num.is_finite() || (nonnegative && num < 0.0) {
                     return Some(invalid_prop(
                         span,
-                        format!("{prop} must be nonnegative, got {num}"),
+                        if nonnegative {
+                            format!("{prop} must be nonnegative, got {num}")
+                        } else {
+                            format!("{prop} must be finite, got {num}")
+                        },
                         None,
                     ));
                 }
-            } else if matches!(node.kind, HirKind::Array | HirKind::Tuple) {
+            } else if node.kind == HirKind::Array {
+                return Some(invalid_prop(
+                    span,
+                    format!("{prop} requires a number or a 3-tuple (red, green, blue), not an array"),
+                    None,
+                ));
+            } else if node.kind == HirKind::Tuple {
                 let items: Vec<NodeId> = hir.children(value).collect();
                 if !items
                     .iter()
@@ -600,7 +628,7 @@ fn validate_image_property_literal(hir: &Hir, prop: &str, value: NodeId) -> Opti
                         return Some(invalid_prop(
                             span,
                             format!(
-                                "{prop} requires a nonnegative number or [red, green, blue], got {} elements",
+                                "{prop} requires a number or (red, green, blue), got {} elements",
                                 items.len()
                             ),
                             None,
@@ -608,11 +636,15 @@ fn validate_image_property_literal(hir: &Hir, prop: &str, value: NodeId) -> Opti
                     }
                     for item in items {
                         if let Some(n) = static_number(hir, item)
-                            && (!n.is_finite() || n < 0.0)
+                            && (!n.is_finite() || (nonnegative && n < 0.0))
                         {
                             return Some(invalid_prop(
                                 hir.node(item).span,
-                                format!("{prop} channel must be nonnegative, got {n}"),
+                                if nonnegative {
+                                    format!("{prop} channel must be nonnegative, got {n}")
+                                } else {
+                                    format!("{prop} channel must be finite, got {n}")
+                                },
                                 None,
                             ));
                         }
@@ -621,7 +653,13 @@ fn validate_image_property_literal(hir: &Hir, prop: &str, value: NodeId) -> Opti
             }
         }
         "corner_colors" => {
-            if matches!(node.kind, HirKind::Array | HirKind::Tuple) {
+            if node.kind == HirKind::Array {
+                return Some(invalid_prop(
+                    span,
+                    "corner_colors requires null or a 4-tuple (top_left, top_right, bottom_right, bottom_left), not an array".into(),
+                    None,
+                ));
+            } else if node.kind == HirKind::Tuple {
                 let items: Vec<NodeId> = hir.children(value).collect();
                 if !items
                     .iter()
@@ -631,7 +669,7 @@ fn validate_image_property_literal(hir: &Hir, prop: &str, value: NodeId) -> Opti
                         return Some(invalid_prop(
                             span,
                             format!(
-                                "corner_colors requires 4 hex colors [top_left, top_right, bottom_right, bottom_left], got {} elements",
+                                "corner_colors requires 4 hex colors (top_left, top_right, bottom_right, bottom_left), got {} elements",
                                 items.len()
                             ),
                             None,
@@ -718,7 +756,10 @@ fn validate_host_call_param(
                 None,
             ))
         }
-        ("reel::audio" | "reel::video", "play", "volume" | "start" | "fade_in") if num < 0.0 => {
+        ("reel::audio" | "reel::video", "play", "volume" | "start" | "fade_in")
+        | ("reel::audio", "stop", "fade_out")
+            if num < 0.0 =>
+        {
             Some(invalid_prop(
                 span,
                 format!("{param_name} must be nonnegative, got {num}"),
@@ -743,8 +784,7 @@ fn check_image_mutual_exclusions<'a>(
         static_text(hir, v).is_some_and(|t| matches!(t.as_str(), "x" | "y" | "both"))
     });
     let slice_active = slice_arg.is_some_and(|v| {
-        static_number(hir, v).is_some()
-            || matches!(hir.node(v).kind, HirKind::Array | HirKind::Tuple)
+        static_number(hir, v).is_some() || hir.node(v).kind == HirKind::Tuple
     });
     let corners_active = corners_arg.is_some_and(|v| hir.node(v).kind == HirKind::Tuple);
 
@@ -1378,12 +1418,19 @@ mod tests {
         fixed.replace_range(aside_compiler::byte_range(fix.range), &fix.replacement);
         compile_module(&fixed, "game::main", "src/main.aside", 1).unwrap();
 
-        let source2 = r#"fn ui() { let n = text("hi", writing_mode: "horizontal_tb"); return n; }"#;
+        let source2 = r#"fn ui() { let n = text("hi", writing_mode: "horizontal-tb"); return n; }"#;
         let diag2 = expect_prop_error(source2);
         let fix2 = diag2
             .fix
-            .expect("expected horizontal_tb -> horizontal-tb fix");
-        assert_eq!(fix2.replacement, r#""horizontal-tb""#);
+            .expect("expected horizontal-tb -> horizontal_tb fix");
+        assert_eq!(fix2.replacement, r#""horizontal_tb""#);
+
+        let source3 = r#"fn ui() { let n = popup(placement: "bottom-start"); return n; }"#;
+        let diag3 = expect_prop_error(source3);
+        let fix3 = diag3
+            .fix
+            .expect("expected bottom-start -> bottom_start fix");
+        assert_eq!(fix3.replacement, r#""bottom_start""#);
     }
 
     #[test]
@@ -1395,10 +1442,27 @@ mod tests {
             r#"fn ui() { let n = column(effect_resolution_scale: 0); return n; }"#,
             r#"fn ui() { let n = column(width: -10); return n; }"#,
             r#"fn ui() { let n = image("a.png", source_rect: (0, 0, -5, 10)); return n; }"#,
-            r#"fn ui() { let n = image("a.png", slice: [1, 2]); return n; }"#,
+            r#"fn ui() { let n = image("a.png", slice: (1, -2, 3, 4)); return n; }"#,
             r#"fn ui() { let n = image("a.png", slice: -4); return n; }"#,
+            r#"fn ui() { let n = image("a.png", brightness: (1, -0.5, 1)); return n; }"#,
+            r#"fn ui() { audio.play("a.ogg").stop(fade_out: -1); }"#,
         ] {
             let _ = expect_prop_error(bad);
+        }
+        // Wrong-arity tuples and arrays are rejected by static type checking.
+        for bad_type in [
+            r#"fn ui() { let n = image("a.png", slice: [1, 2, 3, 4]); return n; }"#,
+            r#"fn ui() { let n = image("a.png", slice: (1, 2)); return n; }"#,
+            r#"fn ui() { let n = image("a.png", brightness: [1, 1, 1]); return n; }"#,
+            r##"fn ui() { let n = image("a.png", corner_colors: ["#ffffff", "#ffffff", "#ffffff", "#ffffff"]); return n; }"##,
+        ] {
+            assert!(
+                matches!(
+                    compile_module(bad_type, "game::main", "src/main.aside", 1),
+                    Err(SourceError::Analysis(_))
+                ),
+                "expected static type error for: {bad_type}"
+            );
         }
     }
 
@@ -1509,7 +1573,7 @@ mod tests {
             r#"fn lazy_page() { return image("a.png", corners: ((0, 0), (1, 0), (1, 1), (0, 1)), slice: 4); }"#,
             r#"fn lazy_page() { return image("a.png", tile_scale: 0); }"#,
             r#"fn lazy_page() { return image("a.png", saturation: -1); }"#,
-            r##"fn lazy_page() { return image("a.png", corner_colors: ["#ffffff", "#ffffff"]); }"##,
+            r##"fn lazy_page() { return image("a.png", corner_colors: ("#ffffff", "#gggggg", "#ffffff", "#ffffff")); }"##,
             r#"fn lazy_page() { let n = stack(); spring(n, { x: 10 }, damping: 0); }"#,
             r#"fn lazy_page() { audio.play("a.ogg", rate: 0.1); }"#,
             r#"fn lazy_page() { audio.play("a.ogg", start: 5, end: 2); }"#,

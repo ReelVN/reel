@@ -22,7 +22,6 @@ fn callback() -> TypeHint {
 fn slice() -> TypeHint {
     nullable(TypeHint::Union(vec![
         number(),
-        TypeHint::Array,
         TypeHint::Tuple(vec![number(); 4]),
     ]))
 }
@@ -44,17 +43,10 @@ fn warp() -> TypeHint {
     ]))
 }
 fn colors() -> TypeHint {
-    nullable(TypeHint::Union(vec![
-        TypeHint::Array,
-        TypeHint::Tuple(vec![TypeHint::String; 4]),
-    ]))
+    nullable(TypeHint::Tuple(vec![TypeHint::String; 4]))
 }
 fn rgb() -> TypeHint {
-    TypeHint::Union(vec![
-        number(),
-        TypeHint::Array,
-        TypeHint::Tuple(vec![number(); 3]),
-    ])
+    TypeHint::Union(vec![number(), TypeHint::Tuple(vec![number(); 3])])
 }
 
 #[derive(Properties)]
@@ -87,11 +79,11 @@ pub(in crate::aside) enum ImageField {
     /// The drawing value must be finite and representable as float32.
     #[aside(name="saturation",ty=Any,doc_type=number(),default=1,validate=image::validate_saturation)]
     Saturation,
-    /// Nonnegative sRGB multiplier, as a number or [red, green, blue]; defaults to 1.
+    /// Nonnegative sRGB multiplier, as a number or (red, green, blue); defaults to 1.
     /// Applied after saturation. Components must be finite float32 drawing values.
     #[aside(name="brightness",ty=Any,doc_type=rgb(),default=1,validate=image::validate_brightness)]
     Brightness,
-    /// sRGB offset, as a number or [red, green, blue]; defaults to 0.
+    /// sRGB offset, as a number or (red, green, blue); defaults to 0.
     /// Applied after brightness and clamped to 0..1. Alpha stays unchanged.
     /// Components must be finite float32 drawing values.
     #[aside(name="color_offset",ty=Any,doc_type=rgb(),default=0,validate=image::validate_color_offset)]

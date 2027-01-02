@@ -255,6 +255,13 @@ fn awaited_blocking_call(
             }
             "stage.show"
         }
+        ("reel::stage", Some("transition")) => {
+            let change = find_call_arg(hir, args, 0, "change")?;
+            if !closure_finishes_non_awaitable(module, change, true) {
+                return None;
+            }
+            "stage.transition"
+        }
         ("reel", Some(name @ ("scope" | "reading"))) => {
             let body = find_call_arg(hir, args, 0, "body")?;
             if !closure_finishes_non_awaitable(module, body, true) {
@@ -741,6 +748,11 @@ mod tests {
             r#"
             fn lazy_page() {
                 await scope(body: |s| { s.finish(123); });
+            }
+            "#,
+            r#"
+            fn lazy_page() {
+                await stage.transition(change: || { return 123; });
             }
             "#,
             r#"

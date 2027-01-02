@@ -89,7 +89,10 @@ text::word_options! {
     }
 }
 fn validate_axis(heap: &Heap, value: Value) -> Result<(), HeapError> {
-    axis(heap, value).map(|_| ())
+    validation(text::enum_input(
+        axis(heap, value),
+        "scroll axis must be horizontal, vertical or both",
+    ))
 }
 text::word_options! {
     OVERSCROLL_CHOICES, overscroll_word, fn overscroll -> ScrollOverscroll {
@@ -98,10 +101,16 @@ text::word_options! {
     }
 }
 fn validate_overscroll(heap: &Heap, value: Value) -> Result<(), HeapError> {
-    overscroll(heap, value).map(|_| ())
+    validation(text::enum_input(
+        overscroll(heap, value),
+        "overscroll must be clamp or bounce",
+    ))
 }
 fn validate_align(heap: &Heap, value: Value) -> Result<(), HeapError> {
-    align(heap, value).map(|_| ())
+    validation(text::enum_input(
+        align(heap, value),
+        "content_align must be start, center or end",
+    ))
 }
 pub(super) fn kind(heap: &Heap, fields: Value) -> Result<NodeKind, AdapterError> {
     let get =

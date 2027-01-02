@@ -1226,7 +1226,7 @@ impl Parser<'_> {
         }
         self.start(K::IfExpr);
         self.bump();
-        self.condition(true);
+        self.condition();
         self.block();
         let missing_else = if self.eat(K::Else) {
             if self.peek() == K::If {
@@ -1248,13 +1248,9 @@ impl Parser<'_> {
             ..Expr::new(K::IfExpr)
         }
     }
-    fn condition(&mut self, allow_variants: bool) {
+    fn condition(&mut self) {
         if self.eat(K::Let) {
-            if allow_variants {
-                self.match_pattern();
-            } else {
-                self.pattern();
-            }
+            self.match_pattern();
             self.expect(K::Eq);
         }
         self.expr(0, true, true);
@@ -1268,7 +1264,7 @@ impl Parser<'_> {
         });
         self.bump();
         match keyword {
-            K::While => self.condition(false),
+            K::While => self.condition(),
             K::For => {
                 self.eat(K::Await);
                 let binding_range = self.range();

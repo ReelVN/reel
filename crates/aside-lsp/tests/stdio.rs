@@ -462,3 +462,34 @@ fn real_stdio_preserves_unicode_edits_unsaved_imports_and_shutdown() {
     );
     server.stop();
 }
+
+#[test]
+fn real_stdio_accepts_while_let_without_diagnostics_and_resolves_pattern_bindings() {
+    let uri = "untitled:while_let.aside";
+    let source = concat!(
+        "enum Step { Next(value: int), Stop }\n",
+        "fn drain(step: Step) -> int {\n",
+        "    let mut total = 0;\n",
+        "    while let Step.Next { value } = step {\n",
+        "        total += value;\n",
+        "        break;\n",
+        "    }\n",
+        "    total\n",
+        "}\n"
+    );
+    let mut server = server();
+    server.request(1, "initialize", json!({"capabilities":{}}));
+    server.notify("initialized", json!({}));
+    server.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"languageId":"aside","version":1,"text":source}}),
+    );
+    assert_eq!(server.diagnostics(uri, 1), json!([]));
+    let hover = server.request(
+        2,
+        "textDocument/hover",
+        json!({"textDocument":{"uri":uri},"position":{"line":4,"character":18}}),
+    );
+    assert!(hover.to_string().contains("int"), "{hover}");
+    server.stop();
+}

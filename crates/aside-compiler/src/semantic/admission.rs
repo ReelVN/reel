@@ -140,18 +140,6 @@ pub(crate) fn check(
                     }
                 }
                 (
-                    H::While,
-                    Form::Condition {
-                        pattern: Some(_), ..
-                    },
-                ) => {
-                    emit(Diagnostic::error(
-                        D::InvalidControl,
-                        node.span,
-                        "'while let' loops are not supported; use 'loop' with 'match' instead",
-                    ));
-                }
-                (
                     H::For,
                     Form::For {
                         asynchronous: true, ..

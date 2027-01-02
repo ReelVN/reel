@@ -43,11 +43,6 @@ fn early_lowering_admission_checks_report_during_semantic_analysis() {
             "for await",
         ),
         (
-            "fn f(x: int | null) { while let y = x { } }",
-            DiagnosticCode::InvalidControl,
-            "while let",
-        ),
-        (
             "fn f() { let [a, b] = [1, 2]; }",
             DiagnosticCode::ExpectedPattern,
             "array",

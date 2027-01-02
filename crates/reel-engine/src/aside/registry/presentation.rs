@@ -243,8 +243,8 @@ pub(super) fn register_motion(contracts: &mut Vec<Binding>) {
                     optional("mask_invert", Const::Bool(false)),
                     optional("mask_x", Const::Int(0)),
                     optional("mask_y", Const::Int(0)),
-                    nullable("owner"),
                     optional("skip", Const::Utf8("keep".into())),
+                    nullable("owner"),
                 ],
             )
         }
@@ -403,9 +403,9 @@ pub(super) fn register_timing(contracts: &mut Vec<Binding>) {
     let playback = |name| {
         vec![
             required(name),
-            nullable("owner"),
             optional("paused", Const::Bool(false)),
             optional("skip", Const::Utf8("keep".into())),
+            nullable("owner"),
         ]
     };
     contracts.push(declare!(
@@ -433,8 +433,8 @@ pub(super) fn register_timing(contracts: &mut Vec<Binding>) {
             "reel::clock",
             vec![
                 optional("interval", Const::Int(1)),
-                nullable("owner"),
                 optional("paused", Const::Bool(false)),
+                nullable("owner"),
             ],
         )
     ));

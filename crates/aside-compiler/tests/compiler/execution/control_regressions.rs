@@ -138,3 +138,51 @@ fn nested_block_returns_its_last_value_unless_terminated() {
         42,
     );
 }
+
+#[test]
+fn while_let_matches_patterns_handles_control_flow_and_per_iteration_captures() {
+    assert_source_result(
+        r#"enum Step { Next(value: int), Stop }
+        fn main() {
+            let items = [Step.Next(10), Step.Next(5), Step.Next(20), Step.Next(7), Step.Stop];
+            let mut cursor = 0;
+            fn next_step() {
+                let item = items[cursor];
+                cursor += 1;
+                item
+            }
+            let mut sum = 0;
+            let readers = [];
+            while let Step.Next { value } = next_step() {
+                if value == 5 { continue; }
+                readers.append(|| value);
+                sum += value;
+                if sum >= 30 { break; }
+            }
+            if sum != 30 || readers.len() != 2 || readers[0]() != 10 || readers[1]() != 20 {
+                throw "while let enum loop or per-iteration capture failed";
+            }
+
+            let pairs = [(1, 2), (3, 4), null];
+            let mut index = 0;
+            let mut pair_sum = 0;
+            while let (a, b) = pairs[index] {
+                index += 1;
+                pair_sum += a + b;
+            }
+            if pair_sum != 10 {
+                throw "while let tuple loop failed";
+            }
+
+            let records = [{n: 2}, null];
+            let mut r_index = 0;
+            let mut record_sum = 0;
+            while let {n} = records[r_index] {
+                r_index += 1;
+                record_sum += n;
+            }
+            sum + pair_sum + record_sum
+        }"#,
+        42,
+    );
+}

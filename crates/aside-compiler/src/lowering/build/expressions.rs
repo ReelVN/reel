@@ -260,17 +260,17 @@ impl FunctionBuilder<'_, '_> {
             (
                 H::While,
                 Form::Condition {
-                    pattern: None,
+                    pattern,
                     condition,
                     body,
                     otherwise: None,
                 },
             ) => {
-                self.loop_node(n, Some(condition), body, depth)?;
+                self.loop_node(n, pattern, Some(condition), body, depth)?;
                 Ok(None)
             }
             (H::Loop, Form::Single { child }) => {
-                self.loop_node(n, None, child, depth)?;
+                self.loop_node(n, None, None, child, depth)?;
                 Ok(None)
             }
             (
@@ -981,11 +981,13 @@ impl FunctionBuilder<'_, '_> {
     fn loop_node(
         &mut self,
         n: h::NodeId,
+        pattern: Option<h::NodeId>,
         mut condition: Option<h::NodeId>,
         body: h::NodeId,
         depth: usize,
     ) -> Result<(), Box<Error>> {
-        if !self.preserve_expressions
+        if pattern.is_none()
+            && !self.preserve_expressions
             && let Some(cond) = condition
             && let Some(constant) = self.l.constant_condition(cond)?
         {
@@ -1012,7 +1014,18 @@ impl FunctionBuilder<'_, '_> {
             },
         )?;
         if let Some(condition) = condition {
-            if !self.branch_to(condition, n, body_block, end, depth)? {
+            if let Some(pattern) = pattern {
+                let Some(value) = self.value(condition, depth)? else {
+                    let target = self.loops.pop().expect("installed loop target");
+                    if target.has_break {
+                        self.start(end)?;
+                    }
+                    return Ok(());
+                };
+                self.bind_match_pattern(pattern, pattern, value, end, depth, false)?;
+                self.release(value);
+                self.terminate(Terminator::Jump(body_block), n)?;
+            } else if !self.branch_to(condition, n, body_block, end, depth)? {
                 let target = self.loops.pop().expect("installed loop target");
                 if target.has_break {
                     self.start(end)?;
@@ -1024,13 +1037,16 @@ impl FunctionBuilder<'_, '_> {
         }
         // A single-block test can be the loop latch. Initial entry still
         // jumps to the test, while the body falls straight into it.
-        let tail = self.ir.layout.len() == first + 1 && condition.is_some();
+        let tail = self.ir.layout.len() == first + 1 && condition.is_some() && pattern.is_none();
         if tail {
             self.ir.layout.pop();
         }
         self.start(body_block)?;
         self.discard(body, depth)?;
         if self.current.is_some() {
+            if let Some(pattern) = pattern {
+                self.close_scope(pattern, n)?;
+            }
             self.terminate(Terminator::Jump(head), n)?;
         }
         if tail {

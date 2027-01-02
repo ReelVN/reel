@@ -17,7 +17,7 @@ fn popup_scope_overlays_base_modals_and_keeps_its_parent_and_callback() {
             if event.reason != "back" { throw "wrong close reason"; }
             result.x += 10;
             event.target.remove();
-        }).with(placement: "top-end", offset: 4);
+        }).with(placement: "top_end", offset: 4);
         menu.add(button("choose", on_click: || { result.x += 1; }));
         stage.replace(stack {
             result;

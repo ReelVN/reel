@@ -53,7 +53,7 @@ pub(super) fn properties(shape: Option<Shape>) -> Vec<PropertyDocumentation> {
         shared[NodeProperty::TextGradient.index()].markdown =
             "Editable text has no gradient. Omit this property or use null.";
         shared[NodeProperty::WritingMode.index()].markdown =
-            "Editable text uses horizontal-tb writing mode.";
+            "Editable text uses horizontal_tb writing mode.";
         shared[NodeProperty::RevealFades.index()].markdown =
             "Editable text has no reveal fades. Omit this property or use null or an empty array.";
     }
@@ -158,7 +158,7 @@ pub(in crate::aside) fn describe(api: &mut Api) {
                     doc.property.name,
                 ) {
                     (true, "text_gradient") => TypeHint::Null,
-                    (true, "writing_mode") => TypeHint::StringLiteral("horizontal-tb".into()),
+                    (true, "writing_mode") => TypeHint::StringLiteral("horizontal_tb".into()),
                     _ => doc.property.source_type(),
                 };
                 (
@@ -206,6 +206,10 @@ pub(in crate::aside) fn describe(api: &mut Api) {
                     ("margin_start", number()),
                     ("margin_end", number()),
                     ("duration", number()),
+                    (
+                        "easing",
+                        TypeHint::Union(vec![TypeHint::String, named("std::math::Curve")]),
+                    ),
                     ("owner", crate::aside::scopes::owner_type()),
                 ],
             );

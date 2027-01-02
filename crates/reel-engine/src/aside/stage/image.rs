@@ -96,22 +96,18 @@ pub(super) fn validate_asset(heap: &Heap, value: Value) -> Result<(), HeapError>
     if matches!(info.kind, ObjectKind::String | ObjectKind::Bytes) && info.len != 0 {
         Ok(())
     } else {
-        Err(HeapError::TypeMismatch)
+        Err(HeapError::PropertyInput(
+            "image source must be a non-empty string or bytes",
+        ))
     }
 }
 
 pub(super) fn validate_fit(heap: &Heap, value: Value) -> Result<(), HeapError> {
-    read_fit(heap, value)
-        .map(|_| ())
-        .map_err(|error| match error {
-            AdapterError::Input(message) => HeapError::PropertyInput(message),
-            AdapterError::Heap(error) => error,
-            _ => HeapError::TypeMismatch,
-        })
+    validation(read_fit(heap, value))
 }
 
 fn check_type<T>(decoded: Result<T, AdapterError>) -> Result<(), HeapError> {
-    decoded.map(|_| ()).map_err(|_| HeapError::TypeMismatch)
+    validation(decoded)
 }
 
 pub(super) fn validate_slice(heap: &Heap, value: Value) -> Result<(), HeapError> {

@@ -393,10 +393,7 @@ fn patterns_or_atomic_defaults_and_assignment() {
         DiagnosticCode::ExpectedPattern,
     );
     valid("fn f(v){if let (x,y)=v {x+y;}else{null;}}");
-    rejects(
-        "fn f(v){while let (a,b)=v {break;}}",
-        DiagnosticCode::InvalidControl,
-    );
+    valid("fn f(v){while let (a,b)=v {break;}}");
     rejects(
         "fn f(v){if let x=v {} else {x;}}",
         DiagnosticCode::UnknownName,

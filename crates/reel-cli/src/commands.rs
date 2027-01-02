@@ -49,6 +49,21 @@ pub enum Command {
     Clean,
     /// Format one Aside file or every file in the current project's src directory.
     Fmt(Fmt),
+    /// Export the machine-readable Reel host API schema.
+    ApiSchema(ApiSchema),
+}
+
+#[derive(Args)]
+pub struct ApiSchema {
+    /// Output format for the exported API schema.
+    #[arg(long, value_enum, default_value = "json")]
+    pub format: ApiSchemaFormat,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum ApiSchemaFormat {
+    #[default]
+    Json,
 }
 
 #[derive(Subcommand)]

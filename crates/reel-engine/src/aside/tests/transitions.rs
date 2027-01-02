@@ -372,3 +372,51 @@ fn transition_finished_continuation_returns_after_its_target_is_retired() {
             .any(|node| node.kind == NodeKind::Text("returned after retirement".into()))
     );
 }
+
+#[test]
+fn transition_accepts_curve_easing_and_scalar_effect_mask() {
+    let code = r#"use std::math::curve;
+    use reel::types::Fragment;
+    fn wipe(pixel: Fragment) -> float {
+        let (u, _) = pixel.uv;
+        u
+    }
+    fn opening() {
+        stage.replace(text("before"));
+        let ease = curve([
+            {time: 0.0, value: 0.0},
+            {time: 0.5, value: 0.8},
+            {time: 1.0, value: 1.0},
+        ]);
+        stage.transition(
+            change: || { stage.replace(text("after")); },
+            duration: 1.0,
+            easing: ease,
+            mask: effect(wipe),
+        );
+    }"#;
+
+    let mut vm = prepared(code);
+    drive(&mut vm, false);
+    let request = request_old_drawing(&mut vm);
+    let picture = retained_picture();
+    vm.complete_transition_request(request, Ok(picture))
+        .unwrap();
+    drive(&mut vm, false);
+    let view = vm.transition_views().next().unwrap();
+    assert!(view.mask.is_none());
+    assert!(view.mask_effect.is_some());
+    let receipt = view.receipt(vm.presentation_request());
+    assert_eq!(accept(&mut vm, receipt), TransitionAcceptance::Started);
+    while vm.advance_time(0.5, 64).unwrap().pending {}
+    let mid = vm.transition_views().next().unwrap();
+    assert!((mid.progress() - 0.8).abs() < 1e-6, "progress={}", mid.progress());
+    while vm.advance_time(1.0, 64).unwrap().pending {}
+    accept_final(&mut vm);
+    drive(&mut vm, true);
+    assert!(
+        vm.stage()
+            .nodes()
+            .any(|node| node.kind == NodeKind::Text("after".into()))
+    );
+}
