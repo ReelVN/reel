@@ -821,6 +821,7 @@ struct FunctionBuilder<'b, 'a> {
     ir: Function,
     current: Option<BlockId>,
     registers: Registers,
+    reused_regs: [bool; bc::MAX_REGISTERS as usize],
     locals: Vec<Local>,
     captures: Vec<(h::SymbolId, bc::CaptureId)>,
     loops: Vec<LoopTarget>,
@@ -854,24 +855,19 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
         };
         let owned = owner.map_or(l.m.functions().len(), |id| id.0 as usize);
         let span = l.m.hir().node(node).span;
-        // Admit fixed slots before allocating their BindingDef/local tables.
-        let mut fixed = prefix;
-        l.b.work(l.owned[owned].len() as u64)?;
-        for &sym in &l.owned[owned] {
-            let symbol = &l.m.symbols()[sym.0 as usize];
-            if body_binding(symbol) {
-                l.b.span = symbol.declaration;
-                fixed += 1;
-                if fixed > l.b.limits.max_registers as usize {
-                    // Keep the first overflowing declaration as the error site.
-                    break;
-                }
-            }
-        }
-        let fixed = u32::try_from(fixed).map_err(|_| {
+        let prefix_u32 = u32::try_from(prefix).map_err(|_| {
             l.b.error(ErrorKind::Limit, "fixed register slot count overflow")
         })?;
-        let registers = Registers::new(fixed, &l.b)?;
+        // Assign local register slots by lexical scope so disjoint scopes reuse slots.
+        let local_slots = super::registers::assign_local_slots(
+            prefix_u32,
+            owner,
+            &l.owned[owned],
+            l.m,
+            &mut l.b,
+        )?;
+        let registers = Registers::new(local_slots.pinned, &l.b)?;
+        let reused_regs = local_slots.reused;
         let mut locals = Vec::new();
         let mut captures = Vec::new();
         if let Some(owner) = owner {
@@ -902,6 +898,7 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
             }
         }
         let mut super_binding = None;
+        let mut slot_index = 0usize;
         l.b.work(l.owned[owned].len() as u64)?;
         for owned_index in 0..l.owned[owned].len() {
             let sym = l.owned[owned][owned_index];
@@ -915,7 +912,8 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
             if symbol.kind == h::SymbolKind::Super {
                 super_binding = Some(id);
             }
-            let reg = bc::Reg(id.0 as u8);
+            let reg = local_slots.slots[slot_index];
+            slot_index += 1;
             l.b.push(
                 &mut def.bindings,
                 bc::BindingDef {
@@ -932,11 +930,11 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
             )?;
             l.b.push(&mut locals, (sym, id, LocalType::Unknown))?;
         }
+        l.b.release(local_slots.slots);
         let sort_work = (locals.len() + captures.len()) as u64 * (usize::BITS as u64);
         l.b.work(sort_work)?;
         locals.sort_unstable_by_key(|&(s, ..)| s);
         captures.sort_unstable_by_key(|(s, _)| *s);
-        debug_assert_eq!(def.bindings.len(), fixed as usize);
         // Schema defaults inspect source-level expressions.
         let preserve_expressions = owner.is_some_and(|id| {
             l.m.functions()[id.0 as usize].role == h::FunctionRole::FieldInitializer
@@ -954,6 +952,7 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
             },
             current: None,
             registers,
+            reused_regs,
             locals,
             captures,
             loops: Vec::new(),
@@ -1098,7 +1097,7 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
         self.registers.temp(&mut self.l.b)
     }
     fn release(&mut self, reg: bc::Reg) {
-        if reg.index() >= self.def.bindings.len() {
+        if self.registers.is_temp(reg) {
             self.registers.release(bc::RegWindow { start: reg, len: 1 });
         }
     }
@@ -1303,7 +1302,9 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
                             bc::BindingStorage::Cell(_) => {
                                 self.op(bc::Opcode::CellNew, binding.0, 0, 0, n)?
                             }
-                            bc::BindingStorage::Value(reg) if !self.loops.is_empty() => {
+                            bc::BindingStorage::Value(reg)
+                                if !self.loops.is_empty() || self.reused_regs[reg.index()] =>
+                            {
                                 self.op(bc::Opcode::LoadUninit, reg.operand(), 0, 0, n)?
                             }
                             _ => {}

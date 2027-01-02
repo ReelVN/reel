@@ -168,7 +168,22 @@ impl FunctionBuilder<'_, '_> {
                 }
                 Ok(None)
             }
-            (H::Binary, _) => self.flat_chain(n, depth, demand),
+            (H::Binary, _) => {
+                if !self.preserve_expressions
+                    && self.l.b.limits.max_registers >= 2
+                    && let Some(constant) = self.l.constant_value(n)?
+                {
+                    return if demand == Demand::Discard {
+                        if let bc::Const::Utf8(text) = constant {
+                            self.l.b.release_bytes(text.len());
+                        }
+                        Ok(None)
+                    } else {
+                        Ok(Some(self.constant_to(constant, n, demand)?))
+                    };
+                }
+                self.flat_chain(n, depth, demand)
+            }
             (
                 H::Range,
                 Form::Binary {
@@ -395,7 +410,11 @@ impl FunctionBuilder<'_, '_> {
         depth: usize,
     ) -> Result<Option<bc::Reg>, Box<Error>> {
         if let Some(initializer) = initializer {
-            let value = self.value(initializer, depth)?;
+            let value = if self.l.m.hir().node(pattern).kind == H::NamePattern {
+                self.operand(initializer, depth)?
+            } else {
+                self.value(initializer, depth)?
+            };
             let Some(value) = value else {
                 return Ok(None);
             };
@@ -443,6 +462,19 @@ impl FunctionBuilder<'_, '_> {
             let constant = self.number(self.l.m.hir().text(token.span), true)?;
             return Ok(Some(self.constant_to(constant, n, demand)?));
         }
+        if !self.preserve_expressions
+            && matches!(operator.kind, K::Minus | K::Plus | K::Bang | K::Tilde)
+            && let Some(constant) = self.l.constant_value(n)?
+        {
+            return if demand == Demand::Discard {
+                if let bc::Const::Utf8(text) = constant {
+                    self.l.b.release_bytes(text.len());
+                }
+                Ok(None)
+            } else {
+                Ok(Some(self.constant_to(constant, n, demand)?))
+            };
+        }
         let opcode = match operator.kind {
             K::Minus => bc::Opcode::Neg,
             K::Plus => bc::Opcode::Pos,
@@ -474,11 +506,13 @@ impl FunctionBuilder<'_, '_> {
         // Free temporaries and lexical scopes suffice. A later iteration may
         // also have used registers above the current high-water mark.
         let mut dead = self.registers.dead_slots();
+        let mut live_local = [false; bc::MAX_REGISTERS as usize];
         let span = self.span(n);
         self.l.b.work(self.registers.high as u64)?;
         for &(symbol, id, _) in &self.locals {
             let symbol = &self.l.m.symbols()[symbol.0 as usize];
             let scope = self.l.m.scopes()[symbol.scope.0 as usize].span;
+            let reg = self.def.bindings[id.index()].storage.reg().0 as usize;
             if scope.end() <= span.start()
                 || (scope.start() >= span.end()
                     && self
@@ -486,7 +520,14 @@ impl FunctionBuilder<'_, '_> {
                         .iter()
                         .any(|l| self.span(l.node).contains_range(scope)))
             {
-                dead[self.def.bindings[id.index()].storage.reg().0 as usize] = true;
+                dead[reg] = true;
+            } else if scope.contains_range(span) {
+                live_local[reg] = true;
+            }
+        }
+        for (d, live) in dead.iter_mut().zip(live_local) {
+            if live {
+                *d = false;
             }
         }
         let mut null = None;
@@ -534,6 +575,36 @@ impl FunctionBuilder<'_, '_> {
                 "binary operator awaits later lowering",
             )
         })?;
+        if !self.preserve_expressions {
+            if opcode == bc::Opcode::Eq
+                && let Some(constant) = self.l.constant_value(right)?
+            {
+                if matches!(constant, bc::Const::Int(_) | bc::Const::FloatBits(_)) {
+                    let id = self.constant_id(constant)?;
+                    let out = self.destination(demand)?;
+                    self.op(bc::Opcode::EqNumber, out.operand(), left.operand(), id.0, n)?;
+                    self.release(left);
+                    return Ok(Some(out));
+                }
+                if let bc::Const::Utf8(text) = constant {
+                    self.l.b.release_bytes(text.len());
+                }
+            } else if let Some(imm_op) = int_imm_opcode(opcode)
+                && let Some(constant) = self.l.constant_value(right)?
+            {
+                if let bc::Const::Int(v) = constant
+                    && let Ok(imm) = i8::try_from(v)
+                {
+                    let out = self.destination(demand)?;
+                    self.op(imm_op, out.operand(), left.operand(), imm as u8 as u32, n)?;
+                    self.release(left);
+                    return Ok(Some(out));
+                }
+                if let bc::Const::Utf8(text) = constant {
+                    self.l.b.release_bytes(text.len());
+                }
+            }
+        }
         let Some(right) = self.operand(right, depth)? else {
             self.release(left);
             return Ok(None);
@@ -553,8 +624,8 @@ impl FunctionBuilder<'_, '_> {
         // Fold two adjacent small integer loads only when the same B01
         // immediate represents the result. Errors stay at the operator.
         if !self.preserve_expressions
-            && left.index() >= self.def.bindings.len()
-            && right.index() >= self.def.bindings.len()
+            && self.registers.is_temp(left)
+            && self.registers.is_temp(right)
             && let Some(block) = self.current
             && let ops = &mut self.ir.blocks[block.0 as usize].operations
             && let [.., lhs, rhs] = ops.as_mut_slice()
@@ -597,16 +668,8 @@ impl FunctionBuilder<'_, '_> {
                 return Ok(out);
             }
         }
-        let immediate = match opcode {
-            bc::Opcode::Add => Some(bc::Opcode::AddIntImm),
-            bc::Opcode::Lt => Some(bc::Opcode::LtIntImm),
-            bc::Opcode::Mul => Some(bc::Opcode::MulIntImm),
-            bc::Opcode::Rem => Some(bc::Opcode::RemIntImm),
-            bc::Opcode::Sub => Some(bc::Opcode::SubIntImm),
-            _ => None,
-        };
-        if let Some(op) = immediate
-            && right.index() >= self.def.bindings.len()
+        if let Some(op) = int_imm_opcode(opcode)
+            && self.registers.is_temp(right)
             && let Some(block) = self.current
             && let Some(last) = self.ir.blocks[block.0 as usize].operations.last_mut()
             && last.instruction.opcode == bc::Opcode::LoadInt16 as u16
@@ -627,6 +690,71 @@ impl FunctionBuilder<'_, '_> {
                 self.release(right);
             }
             return Ok(out);
+        }
+        if matches!(opcode, bc::Opcode::Add | bc::Opcode::Mul)
+            && self.registers.is_temp(left)
+            && let Some(block) = self.current
+            && let Some(last) = self.ir.blocks[block.0 as usize].operations.last_mut()
+            && last.instruction.opcode == bc::Opcode::LoadInt16 as u16
+            && last.instruction.operands[0] == left.operand()
+            && let Ok(imm) = i8::try_from(last.instruction.operands[1] as i16)
+        {
+            let op = int_imm_opcode(opcode).expect("commutative int imm");
+            let out = if let Demand::Into(dest) = demand {
+                dest
+            } else {
+                left
+            };
+            last.instruction =
+                bc::Instruction::new(op, out.operand(), right.operand(), imm as u8 as u32);
+            last.span = span;
+            self.registers.written(op, out.operand(), 0);
+            self.release(right);
+            if out != left {
+                self.release(left);
+            }
+            return Ok(out);
+        }
+        if !self.preserve_expressions
+            && opcode == bc::Opcode::Eq
+            && self.registers.is_temp(left)
+            && let Some(block) = self.current
+            && let Some(last_op) = self.ir.blocks[block.0 as usize].operations.last()
+            && last_op.instruction.operands[0] == left.operand()
+        {
+            let numeric_const = if last_op.instruction.opcode == bc::Opcode::LoadInt16 as u16 {
+                let value = last_op.instruction.operands[1] as i16 as i64;
+                Some(self.constant_id(bc::Const::Int(value))?)
+            } else if last_op.instruction.opcode == bc::Opcode::LoadConst as u16 {
+                let id = bc::ConstId(last_op.instruction.operands[1]);
+                matches!(
+                    self.l.package.constants[id.index()],
+                    bc::Const::Int(_) | bc::Const::FloatBits(_)
+                )
+                .then_some(id)
+            } else {
+                None
+            };
+            if let Some(id) = numeric_const {
+                let out = if let Demand::Into(dest) = demand {
+                    dest
+                } else {
+                    left
+                };
+                let last = self.ir.blocks[block.0 as usize]
+                    .operations
+                    .last_mut()
+                    .expect("last load");
+                last.instruction =
+                    bc::Instruction::new(bc::Opcode::EqNumber, out.operand(), right.operand(), id.0);
+                last.span = span;
+                self.registers.written(bc::Opcode::EqNumber, out.operand(), 0);
+                self.release(right);
+                if out != left {
+                    self.release(left);
+                }
+                return Ok(out);
+            }
         }
         let out = self.destination(demand)?;
         self.op(opcode, out.operand(), left.operand(), right.operand(), n)?;
@@ -758,7 +886,7 @@ impl FunctionBuilder<'_, '_> {
             return Ok(Some(out));
         }
         self.terminate(
-            if operator == K::QuestionQuestion {
+            if operator == K::QuestionQuestion || self.is_proven_bool(right) {
                 Terminator::Jump(join)
             } else {
                 Terminator::BranchBool {
@@ -836,10 +964,19 @@ impl FunctionBuilder<'_, '_> {
     fn loop_node(
         &mut self,
         n: h::NodeId,
-        condition: Option<h::NodeId>,
+        mut condition: Option<h::NodeId>,
         body: h::NodeId,
         depth: usize,
     ) -> Result<(), Box<Error>> {
+        if !self.preserve_expressions
+            && let Some(cond) = condition
+            && let Some(constant) = self.l.constant_condition(cond)?
+        {
+            if !constant {
+                return Ok(());
+            }
+            condition = None;
+        }
         let head = self.block()?;
         let body_block = self.block()?;
         let end = self.block()?;
@@ -934,19 +1071,16 @@ impl FunctionBuilder<'_, '_> {
             self.start(block)?;
             self.close_scope(body, catch)?;
             if let Some(binding) = self.local(sym)? {
-                if matches!(
-                    self.def.bindings[binding.index()].storage,
-                    bc::BindingStorage::Cell(_)
-                ) {
-                    self.op(bc::Opcode::CellNew, binding.0, 0, 0, catch)?;
-                } else if !self.loops.is_empty() {
-                    self.op(
-                        bc::Opcode::LoadUninit,
-                        self.def.bindings[binding.index()].storage.reg().operand(),
-                        0,
-                        0,
-                        catch,
-                    )?;
+                match self.def.bindings[binding.index()].storage {
+                    bc::BindingStorage::Cell(_) => {
+                        self.op(bc::Opcode::CellNew, binding.0, 0, 0, catch)?;
+                    }
+                    bc::BindingStorage::Value(reg)
+                        if !self.loops.is_empty() || self.reused_regs[reg.index()] =>
+                    {
+                        self.op(bc::Opcode::LoadUninit, reg.operand(), 0, 0, catch)?;
+                    }
+                    _ => {}
                 }
             }
             self.write(sym, exception, true, catch)?;
@@ -1022,5 +1156,16 @@ impl FunctionBuilder<'_, '_> {
     }
     fn string_piece(&mut self, text: crate::strings::StringText<'_>) -> Result<String, Box<Error>> {
         self.l.string_piece(text)
+    }
+}
+
+fn int_imm_opcode(opcode: bc::Opcode) -> Option<bc::Opcode> {
+    match opcode {
+        bc::Opcode::Add => Some(bc::Opcode::AddIntImm),
+        bc::Opcode::Lt => Some(bc::Opcode::LtIntImm),
+        bc::Opcode::Mul => Some(bc::Opcode::MulIntImm),
+        bc::Opcode::Rem => Some(bc::Opcode::RemIntImm),
+        bc::Opcode::Sub => Some(bc::Opcode::SubIntImm),
+        _ => None,
     }
 }

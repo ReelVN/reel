@@ -39,6 +39,7 @@ pub(super) fn write(ir: &mut IrModule) -> Result<(), Box<Error>> {
     let b = &mut ir.budget;
     for mut f in ir.functions.drain(..) {
         b.span = f.span;
+        super::peephole::optimize(&mut f, b)?;
         let mut pcs = b.filled(f.blocks.len(), None)?;
         let mut boundaries = Vec::new();
         b.reserve(&mut boundaries, f.layout.len() + 1)?;

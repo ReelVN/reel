@@ -15,6 +15,25 @@ pub(super) enum LocalType {
 const LEAF_NODES: usize = 12;
 
 impl FunctionBuilder<'_, '_> {
+    pub(super) fn is_proven_bool(&self, node: h::NodeId) -> bool {
+        self.type_satisfies_builtin(
+            self.l.m.facts()[node.0 as usize].ty,
+            bc::BuiltinType::Bool,
+        )
+    }
+
+    pub(super) fn type_satisfies(&self, actual: h::TypeId, expected: h::TypeId) -> bool {
+        type_satisfies_inner(self.l.m.types(), actual, expected, 0)
+    }
+
+    pub(super) fn type_satisfies_builtin(
+        &self,
+        actual: h::TypeId,
+        expected: bc::BuiltinType,
+    ) -> bool {
+        type_satisfies_builtin_inner(self.l.m.types(), actual, expected, 0)
+    }
+
     pub(super) fn note_local(
         &mut self,
         pattern: h::NodeId,
@@ -275,9 +294,11 @@ impl FunctionBuilder<'_, '_> {
         let bc::TypeDef::Builtin(contract) = self.l.package.types[result.index()] else {
             return Ok(None);
         };
+        let expr_ty = m.facts()[expression.0 as usize].ty;
         let check = match contract {
             bc::BuiltinType::Any => None,
             bc::BuiltinType::Int if integer => None,
+            _ if self.type_satisfies_builtin(expr_ty, contract) => None,
             _ => Some(result),
         };
         aliases.sort_unstable_by_key(|a| a.0);
@@ -366,5 +387,57 @@ fn scalar_expression(
             )
         }
         _ => None,
+    }
+}
+
+const MAX_TYPE_MATCH_DEPTH: usize = 8;
+
+fn type_satisfies_inner(
+    types: &[h::Type],
+    actual: h::TypeId,
+    expected: h::TypeId,
+    depth: usize,
+) -> bool {
+    if depth >= MAX_TYPE_MATCH_DEPTH {
+        return false;
+    }
+    match (&types[actual.0 as usize], &types[expected.0 as usize]) {
+        (_, h::Type::Any) => true,
+        (h::Type::Int, h::Type::Int)
+        | (h::Type::Float, h::Type::Float)
+        | (h::Type::Bool, h::Type::Bool)
+        | (h::Type::Null, h::Type::Null)
+        | (h::Type::String | h::Type::StringLiteral(_), h::Type::String) => true,
+        (h::Type::StringLiteral(a), h::Type::StringLiteral(b)) => a == b,
+        (h::Type::Union(members), _) if !members.is_empty() => members
+            .iter()
+            .all(|&member| type_satisfies_inner(types, member, expected, depth + 1)),
+        (_, h::Type::Union(members)) => members
+            .iter()
+            .any(|&member| type_satisfies_inner(types, actual, member, depth + 1)),
+        _ => false,
+    }
+}
+
+fn type_satisfies_builtin_inner(
+    types: &[h::Type],
+    actual: h::TypeId,
+    expected: bc::BuiltinType,
+    depth: usize,
+) -> bool {
+    if depth >= MAX_TYPE_MATCH_DEPTH {
+        return false;
+    }
+    match (&types[actual.0 as usize], expected) {
+        (_, bc::BuiltinType::Any) => true,
+        (h::Type::Int, bc::BuiltinType::Int)
+        | (h::Type::Float, bc::BuiltinType::Float)
+        | (h::Type::Bool, bc::BuiltinType::Bool)
+        | (h::Type::Null, bc::BuiltinType::Null)
+        | (h::Type::String | h::Type::StringLiteral(_), bc::BuiltinType::String) => true,
+        (h::Type::Union(members), _) if !members.is_empty() => members
+            .iter()
+            .all(|&member| type_satisfies_builtin_inner(types, member, expected, depth + 1)),
+        _ => false,
     }
 }

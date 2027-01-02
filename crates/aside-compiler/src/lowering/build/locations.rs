@@ -442,6 +442,7 @@ impl FunctionBuilder<'_, '_> {
         &mut self,
         location: PreparedLocation,
         value: bc::Reg,
+        value_ty: Option<h::TypeId>,
     ) -> Result<(), Box<Error>> {
         match location {
             PreparedLocation::Name { symbol, node } => {
@@ -460,7 +461,9 @@ impl FunctionBuilder<'_, '_> {
                 symbol,
                 node,
             } => {
-                if let Some((ty, _)) = self.record_member_type(node) {
+                if let Some((ty, _)) = self.record_member_type(node)
+                    && !value_ty.is_some_and(|actual| self.type_satisfies(actual, ty))
+                {
                     self.check_member_value(value, ty, node)?;
                 }
                 self.op(
@@ -527,10 +530,16 @@ impl FunctionBuilder<'_, '_> {
             let opcode = binary(operator)
                 .ok_or_else(|| self.l.b.error(ErrorKind::Unsupported, "compound operator"))?;
             let location = *targets.last().unwrap();
-            let slot = if let PreparedLocation::Name { node, .. } = location {
-                self.local_operand(node)?
+            let (slot, binding_id) = if let PreparedLocation::Name { symbol, .. } = location {
+                if let Some(id) = self.local(symbol)?
+                    && let bc::BindingStorage::Value(reg) = self.def.bindings[id.index()].storage
+                {
+                    (Some(reg), Some(id))
+                } else {
+                    (None, None)
+                }
             } else {
-                None
+                (None, None)
             };
             let left = if let Some(reg) = slot
                 && self.plain_operand(rhs)?
@@ -546,9 +555,9 @@ impl FunctionBuilder<'_, '_> {
             };
             // A private, untyped mutable local already had its initialization
             // checked by the read. Store the arithmetic result in its register.
-            let dest = if let Some(reg) = slot
-                && self.def.bindings[reg.index()].mutable
-                && self.l.package.types[self.def.bindings[reg.index()].ty.index()]
+            let dest = if let (Some(reg), Some(id)) = (slot, binding_id)
+                && self.def.bindings[id.index()].mutable
+                && self.l.package.types[self.def.bindings[id.index()].ty.index()]
                     == bc::TypeDef::Builtin(bc::BuiltinType::Any)
             {
                 targets.pop();
@@ -558,15 +567,22 @@ impl FunctionBuilder<'_, '_> {
             };
             self.binary_op(opcode, left, right, current, dest)?
         } else {
-            let Some(value) = self.value(rhs, depth)? else {
+            let Some(value) = (if targets.len() == 1
+                && matches!(targets[0], PreparedLocation::Name { .. })
+            {
+                self.operand(rhs, depth)?
+            } else {
+                self.value(rhs, depth)?
+            }) else {
                 self.release_locations(targets)?;
                 return Ok(());
             };
             value
         };
+        let value_ty = compound.is_none().then(|| self.l.m.facts()[rhs.0 as usize].ty);
         self.l.b.work(targets.len() as u64)?;
         for &location in targets.iter().rev() {
-            self.write_location(location, value)?;
+            self.write_location(location, value, value_ty)?;
         }
         self.release(value);
         self.release_locations(targets)?;
