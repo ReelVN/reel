@@ -185,13 +185,13 @@ impl Vm {
         )
     }
 
-    fn cached_script(&self, values: [Value; 3]) -> Option<Value> {
+    pub(super) fn cached_script(&self, values: [Value; 3]) -> Option<Value> {
         let raw = self.method_bindings.get(Self::script_method_key(values))?;
         let value = Value::object(raw);
         self.heap.read_object(value).is_ok().then_some(value)
     }
 
-    fn bind_script(
+    pub(super) fn bind_script(
         &mut self,
         values: [Value; 3],
         cached: Option<Value>,

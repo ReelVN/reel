@@ -15,14 +15,16 @@ mod dict;
 
 const HOST_HEADER: u32 = 3;
 use crate::HeapBudgetUsage;
+use crate::budget::BOOK_BYTES;
 use crate::gc::Collector;
 use crate::payload::{Bytes, Dict, Payload, Values};
-use crate::budget::BOOK_BYTES;
 use crate::slots::{ObjRef, RootKey, Slots, heap_key, index};
-use crate::{GcPhase, RootHandle, HeapId, SessionEpoch, Value, WeakHandle};
+use crate::{GcPhase, HeapId, RootHandle, SessionEpoch, Value, WeakHandle};
 pub use dict::*;
 pub(crate) use properties::Batch;
-pub use properties::{PropertyBatch, PropertyBatchProgress, PropertyId, PropertyRead, PropertyWrites};
+pub use properties::{
+    PropertyBatch, PropertyBatchProgress, PropertyId, PropertyRead, PropertyWrites,
+};
 use slotmap::Key;
 use std::collections::VecDeque;
 use std::marker::PhantomData;
@@ -60,6 +62,8 @@ pub enum ObjectKind {
     CoreError,
     /// Private reactive dependency sequence; not a script-mutable array.
     Dependencies,
+    /// Private field-indexed reactive subscriber container; not script-accessible.
+    ReactiveSubscribers,
     /// Traced storage for a signed integer outside the immediate range.
     BigInt,
     /// Opaque work retained by an unfinished host configuration.
@@ -306,6 +310,7 @@ pub struct Heap {
     pub(crate) evaluation: u64,
     binding_revision: u64,
     freshness_walk: u64,
+    cycle_walk: u64,
     pub(crate) changes: changes::Changes,
     host_retirement_revision: u64,
     claim_revision: u64,
@@ -383,6 +388,7 @@ impl Heap {
             evaluation: 0,
             binding_revision: 1,
             freshness_walk: 0,
+            cycle_walk: 0,
             changes: Default::default(),
             host_retirement_revision: 0,
             claim_revision: 0,
@@ -999,6 +1005,7 @@ impl Heap {
                 obj.kind,
                 ObjectKind::Tuple
                     | ObjectKind::Dependencies
+                    | ObjectKind::ReactiveSubscribers
                     | ObjectKind::Closure
                     | ObjectKind::BoundBuiltin
                     | ObjectKind::BoundNative

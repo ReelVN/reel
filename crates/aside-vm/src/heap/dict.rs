@@ -9,6 +9,7 @@ pub struct DictRead<'a> {
     dict: Value,
     data: &'a Dict,
     content_version: u64,
+    structure_version: u64,
 }
 
 impl DictRead<'_> {
@@ -25,6 +26,44 @@ impl DictRead<'_> {
             .dict_fast_find_str(self.data, name)
             .map(|field| Ok((field, self.value(field)?)))
             .transpose()
+    }
+
+    #[inline]
+    pub(crate) fn named_field_hinted(
+        &self,
+        name: &str,
+        hint: crate::executor::DictHint,
+    ) -> Result<(Option<(u32, Value)>, bool), HeapError> {
+        match hint {
+            crate::executor::DictHint::Trusted(entry) => {
+                if entry < self.len() {
+                    return Ok((Some((entry, self.value(entry)?)), true));
+                }
+                return Ok((None, true));
+            }
+            crate::executor::DictHint::Positional(p0, p1) => {
+                let bytes = name.as_bytes();
+                if let Some(&(stored_key, _)) = self.data.entries.get(p0 as usize)
+                    && self.heap.key_equals_str(stored_key, bytes)
+                {
+                    return Ok((Some((p0, self.value(p0)?)), true));
+                }
+                if let Some(p1) = p1
+                    && let Some(&(stored_key, _)) = self.data.entries.get(p1 as usize)
+                    && self.heap.key_equals_str(stored_key, bytes)
+                {
+                    return Ok((Some((p1, self.value(p1)?)), true));
+                }
+            }
+            crate::executor::DictHint::Miss => {}
+        }
+        Ok((self.named_field(name)?, false))
+    }
+
+    /// Structural version of the dictionary, incremented when keys are added or removed.
+    #[inline]
+    pub fn structure_version(&self) -> u64 {
+        self.structure_version
     }
 
     /// Number of key/value pairs in the dictionary.
@@ -233,11 +272,13 @@ impl Heap {
         let Payload::Dict(data) = &object.payload else {
             return Err(HeapError::WrongKind);
         };
+        let (content_version, structure_version) = object.versions(&self.changes);
         Ok(DictRead {
             heap: self,
             dict,
             data,
-            content_version: object.versions(&self.changes).0,
+            content_version,
+            structure_version,
         })
     }
     /// Store at a position already resolved by the caller. Appended keys must

@@ -45,7 +45,41 @@ impl Wire for BindingInitialization {
     }
 }
 tuple_enum!(CaptureSource{0=>Binding(id),1=>Capture(id)});
-tuple_enum!(CallTarget{0=>Register(reg),1=>Function(id),2=>Native(id)});
+impl Wire for CallTarget {
+    fn put(&self, w: &mut Writer) -> Result<(), Error> {
+        match self {
+            Self::Register(reg) => {
+                0u8.put(w)?;
+                reg.put(w)
+            }
+            Self::Function(id) => {
+                1u8.put(w)?;
+                id.put(w)
+            }
+            Self::Native(id) => {
+                2u8.put(w)?;
+                id.put(w)
+            }
+            Self::Member { receiver, name } => {
+                3u8.put(w)?;
+                receiver.put(w)?;
+                name.put(w)
+            }
+        }
+    }
+    fn get(r: &mut Reader<'_>) -> Result<Self, Error> {
+        match u8::get(r)? {
+            0 => Ok(Self::Register(Wire::get(r)?)),
+            1 => Ok(Self::Function(Wire::get(r)?)),
+            2 => Ok(Self::Native(Wire::get(r)?)),
+            3 => Ok(Self::Member {
+                receiver: Wire::get(r)?,
+                name: Wire::get(r)?,
+            }),
+            _ => Err(r.error(ErrorKind::Encoding, "unknown CallTarget tag")),
+        }
+    }
+}
 tuple_enum!(Arguments{0=>Window(window),1=>Packed(reg)});
 impl Wire for Effects {
     const MIN: usize = 4;

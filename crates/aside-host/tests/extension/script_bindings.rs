@@ -89,7 +89,10 @@ fn script_method_cache_preserves_receivers_super_static_and_forwarded_call_contr
         .start(main, &[], RootOwner(1), bc::Context::Ordinary)
         .unwrap();
     assert_eq!(finish(&mut vm, task).as_int(), Some(42));
-    assert!(vm.stats().script_binding_hits >= 40);
+    // Direct calls to non-super methods (b.read(), Other.read(2)) dispatch without
+    // allocating BoundScript records; only a.read (which uses super) hits the binding cache.
+    assert!(vm.stats().script_binding_hits >= 20);
+    assert!(vm.stats().script_binding_misses <= 5);
 }
 
 #[test]
@@ -127,4 +130,97 @@ fn script_method_cache_is_weak_at_gc_cutoff() {
         .unwrap();
     collect(&mut vm);
     assert_eq!(invoke(&mut vm, "call", &[replacement]).as_int(), Some(42));
+}
+
+#[test]
+fn direct_script_method_calls_avoid_binding_cache_thrash_above_256_receivers() {
+    let (mut vm, _) = load(
+        r#"
+        class Item {
+            let value: int;
+            fn init(self, value: int) { self.value = value; }
+            fn add(self, extra: int) { self.value + extra }
+            fn doubled(self) { self.value * 2 }
+        }
+        fn setup() {
+            let items = [];
+            for i in 0..300 {
+                items.append(Item(i));
+            }
+            items
+        }
+        fn run(items) {
+            let mut total = 0;
+            for round in 0..2 {
+                for i in 0..300 {
+                    let item = items[i];
+                    total = total + item.add(1) + item.doubled();
+                }
+            }
+            total
+        }
+        fn main() { 0 }
+        "#,
+    );
+    let items = invoke(&mut vm, "setup", &[]);
+    let root = vm
+        .heap_mut()
+        .add_root(RootOwner(1), aside_vm::RootKind::Host, items)
+        .unwrap();
+
+    let stats_before = vm.stats();
+    let heap_before = vm.heap().stats();
+    let total = invoke(&mut vm, "run", &[items]);
+    // Sum_{i=0..299} (3*i + 1) = 3 * (299*300/2) + 300 = 134850; 2 rounds = 269700.
+    assert_eq!(total.as_int(), Some(269_700));
+    let stats_after = vm.stats();
+    let heap_after = vm.heap().stats();
+    assert_eq!(
+        stats_after.script_binding_misses, stats_before.script_binding_misses,
+        "direct script method calls must not allocate BoundScript"
+    );
+    assert_eq!(
+        stats_after.script_binding_hits, stats_before.script_binding_hits,
+        "direct script method calls must bypass MethodBindings"
+    );
+    assert_eq!(
+        heap_after.live_objects, heap_before.live_objects,
+        "direct script method calls across 300 instances must allocate zero heap objects"
+    );
+    vm.heap_mut().release_root(root).unwrap();
+}
+
+#[test]
+fn direct_method_call_preserves_impure_argument_evaluation_order_and_faults() {
+    let (mut vm, main) = load(
+        r#"
+        fn first(x: int) { x + 10 }
+        fn second(x: int) { x + 100 }
+        class Box {
+            let mut cb;
+            let mut touched: int;
+            fn init(self) {
+                self.cb = first;
+                self.touched = 0;
+            }
+        }
+        fn swap(b: Box) {
+            b.cb = second;
+            b.touched = b.touched + 1;
+            5
+        }
+        fn main() {
+            let b = Box();
+            // `b.cb` must be read BEFORE `swap(b)` mutates `b.cb`, so `first(5) == 15`.
+            let r1 = b.cb(swap(b));
+            // Now `b.cb` is `second`, so `second(5) == 105`.
+            let r2 = b.cb(5);
+            r1 * 1000 + r2
+        }
+        "#,
+    );
+    let task = vm
+        .start(main, &[], RootOwner(1), bc::Context::Ordinary)
+        .unwrap();
+    assert_eq!(finish(&mut vm, task).as_int(), Some(15_105));
 }

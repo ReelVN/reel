@@ -57,10 +57,16 @@ fn error_info_retains_shared_readonly_graph_with_repeatable_for_views() {
     let source = r#"
         use std::core;
         fn helper(){core.error_info()}
+        fn answer(){42}
         fn restricted(){core.error_info()}
         fn replacing(){try{return 1;}finally{throw "replacement";}}
         fn main(){
             if core.error_info()!=null {throw "outside catch";}
+            try {throw answer;} catch thrown {
+                let info = core.error_info();
+                let callback = info.value;
+                if info.value() != callback() {throw "fault call target";}
+            }
             let mut saved=null;
             try {throw "outer";} catch outer {
                 saved=helper();

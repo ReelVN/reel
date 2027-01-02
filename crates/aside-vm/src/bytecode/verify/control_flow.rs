@@ -212,7 +212,11 @@ pub(super) fn validate_instruction(
                         Opcode::CallFast => positional && call.contract.is_none(),
                         Opcode::CallNamed => window && !call.names.is_empty(),
                         Opcode::CallMethodIC => {
-                            positional && matches!(call.target, CallTarget::Register(_))
+                            positional
+                                && matches!(
+                                    call.target,
+                                    CallTarget::Register(_) | CallTarget::Member { .. }
+                                )
                         }
                         _ => true,
                     };

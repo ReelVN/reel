@@ -269,7 +269,8 @@ impl Heap {
             }
             if let (Some(function), Some(descriptor)) = (
                 self.get_field(class, ClassSlot::Function as u32)?.as_int(),
-                self.get_field(class, ClassSlot::Definition as u32)?.as_int(),
+                self.get_field(class, ClassSlot::Definition as u32)?
+                    .as_int(),
             ) {
                 let desc = &p.functions[function as usize].classes[descriptor as usize];
                 functions.extend(desc.methods.iter().map(|method| method.function));
@@ -421,6 +422,21 @@ impl Heap {
     }
 
     /// Read an initialized instance field and record its reactive dependency if evaluating.
+    pub(crate) fn peek_instance_field(
+        &self,
+        instance: Value,
+        index: u32,
+    ) -> Result<Option<Value>, HeapError> {
+        let read = self.read_object(instance)?;
+        let stored = read.field(index)?;
+        if stored.is_uninit() {
+            return Ok(None);
+        }
+        Ok(Some(
+            self.proposed_property(instance, index).unwrap_or(stored),
+        ))
+    }
+
     pub(crate) fn observed_instance_field(
         &mut self,
         instance: Value,

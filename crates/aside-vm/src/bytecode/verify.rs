@@ -55,6 +55,7 @@ struct VerifiedData {
     stats: PackageStats,
     constant_slots: program::ConstantSlots,
     external: Option<paged::Functions>,
+    external_uses_super: bool,
     limits: Limits,
     /// First bytecode function for each linked native declaration.
     native_functions: Vec<Option<FunctionId>>,
@@ -227,6 +228,11 @@ impl VerifiedProgram {
     #[inline]
     pub(crate) fn parameter_mode(&self, function: FunctionId) -> ParameterMode {
         self.0.parameter_modes[function.index()]
+    }
+
+    #[inline]
+    pub(crate) fn uses_super(&self, function: FunctionId) -> bool {
+        self.0.external_uses_super || self.0.package.functions[function.index()].code.uses_super
     }
 
     pub fn source_at(&self, function: FunctionId, pc: Pc) -> Option<SourceSpan> {
@@ -474,6 +480,13 @@ fn publish(
             package,
             stats,
             constant_slots: layouts.constant_slots,
+            // Paged functions have no resident body. Retain the conservative
+            // package-wide answer without rechecking every opcode at each call.
+            external_uses_super: external.is_some()
+                && layouts
+                    .opcode_uses
+                    .iter()
+                    .any(|u| u.opcode == Opcode::SuperRef as u16),
             external,
             limits,
             native_functions: layouts.native_functions,
@@ -870,8 +883,8 @@ fn version(
     )
 }
 
-mod program;
 mod paged;
+mod program;
 use program::validate_program;
 
 /// Resolve binding aliases iteratively before execution. No runtime object is

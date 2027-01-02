@@ -241,6 +241,7 @@ pub(crate) enum Payload {
     },
     Dict(Box<Dict>),
     Dependencies(Box<crate::dependencies::Dependencies>),
+    Subscribers(Box<crate::subscribers::ReactiveSubscribers>),
     Batch(Option<Box<crate::heap::Batch>>),
     Bytes(Bytes),
     Empty,
@@ -258,6 +259,7 @@ impl Payload {
                 size_of::<Dict>() as u64 + d.entry_bytes() + d.index.allocation_size() as u64
             }
             Self::Dependencies(d) => d.capacity_bytes(),
+            Self::Subscribers(s) => s.capacity_bytes(),
             Self::Batch(batch) => batch.as_ref().map_or(0, |b| b.capacity_bytes()),
             Self::BigInt(_) | Self::Empty => 0,
         }
@@ -284,6 +286,7 @@ impl Payload {
             Self::Instance { .. } => true,
             Self::Dict(dict) => !dict.entries.is_empty(),
             Self::Dependencies(dependencies) => dependencies.values.len() != 0,
+            Self::Subscribers(subscribers) => subscribers.has_edges(),
             Self::Batch(batch) => batch.as_ref().is_some_and(|b| b.edge_count() != 0),
             Self::Fault(_) => true,
             Self::BigInt(_) | Self::Bytes(_) | Self::Empty => false,
@@ -298,6 +301,7 @@ impl Payload {
                 return Some(&fields[cursor as usize..]);
             }
             Self::Dependencies(dependencies) => &dependencies.values,
+            Self::Subscribers(subscribers) => return subscribers.edge_segment(cursor),
             _ => return None,
         };
         (cursor < values.len()).then(|| values.segment(cursor))
@@ -311,6 +315,7 @@ impl Payload {
             Self::Instance { fields, .. } => fields.get(cursor as usize).copied(),
             Self::Dict(d) => d.edge(cursor),
             Self::Dependencies(d) => d.values.get(cursor),
+            Self::Subscribers(s) => s.edge(cursor),
             Self::Batch(Some(plan)) => plan.edge(cursor),
             Self::Fault(p) => p.edges.get(cursor as usize).copied(),
             _ => None,
@@ -325,6 +330,7 @@ impl Payload {
             Self::Instance { fields, .. } => fields.len() as u32,
             Self::Dict(d) => d.len() * 2,
             Self::Dependencies(d) => d.values.len(),
+            Self::Subscribers(s) => s.len(),
             Self::Batch(batch) => batch.as_ref().map_or(0, |b| b.edge_count()),
             Self::Fault(_) => 3,
             Self::Bytes(b) => b.len(),

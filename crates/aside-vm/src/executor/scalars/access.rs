@@ -126,9 +126,7 @@ impl Vm {
             if let Some((position, current, hit)) =
                 self.heap.dict_point(read, index, name, hint, write)
             {
-                if !hit
-                    && let Some(v) = version
-                {
+                if !hit && let Some(v) = version {
                     self.member_hints
                         .remember(frame.code.function, frame.pc, position, object, v);
                 }
@@ -328,9 +326,31 @@ impl Vm {
                 if !meter.admits(1, work, 0) {
                     return Err(Exit::Budget);
                 }
+                let mut retired = false;
                 let field = match read.host_fields() {
-                    Ok(fields) => self.heap.dict_read(fields)?.named_field(name)?,
-                    Err(HeapError::RetiredHost) => None,
+                    Ok(fields) => {
+                        let fields_read = self.heap.dict_read(fields)?;
+                        let version = fields_read.structure_version();
+                        let hint =
+                            self.member_hints
+                                .probe(frame.code.function, frame.pc, fields, version);
+                        let (found, hit) = fields_read.named_field_hinted(name, hint)?;
+                        if !hit {
+                            let entry = found.map_or(fields_read.len(), |(f, _)| f);
+                            self.member_hints.remember(
+                                frame.code.function,
+                                frame.pc,
+                                entry,
+                                fields,
+                                version,
+                            );
+                        }
+                        found
+                    }
+                    Err(HeapError::RetiredHost) => {
+                        retired = true;
+                        None
+                    }
                     Err(e) => return Err(e.into()),
                 };
                 if let Some((field, value)) = field {
@@ -342,10 +362,37 @@ impl Vm {
                     self.heap.observe_read(object, Some(field))?;
                     self.write(frame.regs, data, value)?;
                 } else {
-                    admit(meter, work, 0)?;
-                    let key = self.constants[c as usize];
-                    self.start_host_method(frame, receiver, data, key)?;
-                    return Err(Exit::Suspend);
+                    let lookup = work + self.heap.host_method_work(object)?;
+                    if !meter.admits(1, lookup, 0) {
+                        return Err(Exit::Budget);
+                    }
+                    let symbol = frame.member_symbol.unwrap_or(SymbolId(c));
+                    let function = match self.heap.shared_host_method(object, symbol) {
+                        Ok(Some(function)) => function,
+                        Ok(None) => {
+                            admit(meter, lookup, 0)?;
+                            return Err(if retired {
+                                FaultKind::InvalidState
+                            } else {
+                                FaultKind::MissingKey
+                            }
+                            .into());
+                        }
+                        Err(error) => {
+                            admit(meter, lookup, 0)?;
+                            return Err(error.into());
+                        }
+                    };
+                    let (binding_work, binding_allocation) =
+                        self.host_binding_cost(object, function);
+                    if !meter.take(1, lookup + binding_work, binding_allocation) {
+                        admit(meter, work, 0)?;
+                        let key = self.constants[c as usize];
+                        self.start_host_method(frame, receiver, data, key)?;
+                        return Err(Exit::Suspend);
+                    }
+                    let value = self.host_binding_value(object, function, frame.effects)?;
+                    self.write(frame.regs, data, value)?;
                 }
                 return Ok(());
             }

@@ -128,13 +128,57 @@ impl FunctionBuilder<'_, '_> {
             self.l.b.release(segments);
             return Ok(None);
         };
-        for &node in segments.iter().rev() {
+        let mut index = segments.len();
+        while index > 0 {
+            index -= 1;
+            let node = segments[index];
             let dest = if node == root { demand } else { Demand::Value };
             self.l.b.span = self.span(node);
             let next = match self.l.m.hir().node(node).form {
                 Form::Binary {
                     operator, right, ..
                 } => self.binary_value(node, value, operator, right, depth, dest)?,
+                Form::Member {
+                    key, chain: false, ..
+                } if index > 0
+                    && !self.preserve_expressions
+                    && !self.record_member_type_check(node)
+                    && self.literal_field(node)?.is_none()
+                    && let call_node = segments[index - 1]
+                    && let Form::Call {
+                        callee,
+                        arguments,
+                        children: None,
+                        chain: false,
+                        ..
+                    } = self.l.m.hir().node(call_node).form
+                    && callee == node
+                    && self.direct_member_call_args_pure(arguments)? =>
+                {
+                    index -= 1;
+                    let call_dest = if call_node == root {
+                        demand
+                    } else {
+                        Demand::Value
+                    };
+                    self.l.b.span = self.span(call_node);
+                    let name = self
+                        .l
+                        .name(self.l.m.hir().name(key.name.expect("member name")))?;
+                    let out = self.call_with_target(
+                        call_node,
+                        arguments,
+                        None,
+                        bc::CallTarget::Member {
+                            receiver: value,
+                            name,
+                        },
+                        depth,
+                        call_dest,
+                    )?;
+                    self.release(value);
+                    out
+                }
                 Form::Member { key, .. } => {
                     let name = self
                         .l
@@ -188,6 +232,31 @@ impl FunctionBuilder<'_, '_> {
         }
         self.l.b.release(segments);
         Ok(Some(value))
+    }
+
+    fn direct_member_call_args_pure(
+        &mut self,
+        arguments: Option<h::NodeId>,
+    ) -> Result<bool, Box<Error>> {
+        let Some(arguments) = arguments else {
+            return Ok(true);
+        };
+        let hir = self.l.m.hir();
+        let Form::Arguments(h::ArgumentLayout::Direct {
+            named_tail: None, ..
+        }) = hir.node(arguments).form
+        else {
+            return Ok(false);
+        };
+        for arg in hir.children(arguments) {
+            let Form::Argument { value, .. } = hir.node(arg).form else {
+                return Ok(false);
+            };
+            if !self.pure_method_arg(value)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     pub(super) fn optional_chain(

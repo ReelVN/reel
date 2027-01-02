@@ -7,6 +7,15 @@ enum Target {
     Native(NativeId, Option<Value>),
     Class(Value),
     Builtin(Value),
+    DirectBuiltin(Value, Builtin),
+}
+
+struct ResolvedCall {
+    target: Target,
+    extra_work: u64,
+    extra_bytes: u64,
+    observe: Option<(Value, Option<u32>)>,
+    deferred_bind: Option<([Value; 3], Option<Value>)>,
 }
 
 /// Argument address and receiver are valid only during this call admission.
@@ -39,26 +48,358 @@ impl Default for CallSites {
 impl Vm {
     #[inline(always)]
     fn call_target(
-        &self,
+        &mut self,
         caller: &ScriptFrame,
         target: CallTarget,
         op: Opcode,
-    ) -> Result<Target, FaultKind> {
+        meter: &mut Meter,
+    ) -> Result<Option<ResolvedCall>, FaultKind> {
+        let plain = |target| ResolvedCall {
+            target,
+            extra_work: 0,
+            extra_bytes: 0,
+            observe: None,
+            deferred_bind: None,
+        };
         match target {
-            CallTarget::Native(native) => Ok(Target::Native(native, None)),
-            CallTarget::Function(id) => {
-                Ok(match self.program.package().functions[id.index()].kind {
+            CallTarget::Native(native) => Ok(plain(Target::Native(native, None))),
+            CallTarget::Function(id) => Ok(plain(
+                match self.program.package().functions[id.index()].kind {
                     FunctionKind::Native(native) => Target::Native(native, None),
                     _ => Target::Function(id, None, None),
-                })
-            }
+                },
+            )),
             CallTarget::Register(reg) => {
                 let value = self.read(caller.regs, reg)?;
                 let site =
                     (op == Opcode::CallMethodIC).then_some((caller.code.function, caller.pc));
-                self.dynamic_target(value, site)
+                Ok(plain(self.dynamic_target(value, site)?))
+            }
+            CallTarget::Member { receiver, name } => {
+                return self.member_target(caller, receiver, name, meter);
             }
         }
+        .map(Some)
+    }
+
+    #[inline(always)]
+    fn member_target(
+        &mut self,
+        caller: &ScriptFrame,
+        receiver_reg: Reg,
+        symbol: SymbolId,
+        meter: &mut Meter,
+    ) -> Result<Option<ResolvedCall>, FaultKind> {
+        let object = self.read(caller.regs, receiver_reg)?;
+        if object.tag() != ValueTag::Object {
+            return Err(FaultKind::Type);
+        }
+        let read = self.heap.read_object(object).map_err(heap_fault)?;
+        let kind = read.kind();
+        let name = self.program.package().symbols[symbol.index()].as_str();
+        match kind {
+            ObjectKind::Instance | ObjectKind::Class | ObjectKind::Super => {
+                let (target, property) = self.class_read_from(object, read, symbol)?;
+                let mut extra_work = target.work();
+                if self.heap.reactive_evaluating() {
+                    extra_work += target.work();
+                }
+                match target.storage() {
+                    classes::FieldStorage::Method(values) => {
+                        let [closure, receiver_val, _owner] = values;
+                        let function = self.closure_function(closure).map_err(vm_fault)?;
+                        let f = &self.program.package().functions[function.index()];
+                        let script_receiver =
+                            (!receiver_val.same_bits(Value::NULL)).then_some(receiver_val);
+                        let needs_bound =
+                            self.init_symbol == Some(f.name) || self.program.uses_super(function);
+                        if needs_bound {
+                            if caller.effects.0 & Effects::ALLOCATE == 0 {
+                                return Err(FaultKind::Effect);
+                            }
+                            let cached = self.cached_script(values);
+                            let extra_bytes = if cached.is_none() {
+                                Values::allocation_bytes(3)
+                            } else {
+                                0
+                            };
+                            Ok(ResolvedCall {
+                                target: Target::Function(function, cached, script_receiver),
+                                extra_work,
+                                extra_bytes,
+                                observe: None,
+                                deferred_bind: Some((values, cached)),
+                            })
+                        } else {
+                            Ok(ResolvedCall {
+                                target: Target::Function(function, Some(closure), script_receiver),
+                                extra_work,
+                                extra_bytes: 0,
+                                observe: None,
+                                deferred_bind: None,
+                            })
+                        }
+                    }
+                    classes::FieldStorage::InstanceField {
+                        instance, offset, ..
+                    } => {
+                        let value = self
+                            .heap
+                            .peek_instance_field(instance, offset)
+                            .map_err(heap_fault)?
+                            .ok_or(FaultKind::UninitializedField)?;
+                        let observe = property.map(|p| (p.host, Some(p.field)));
+                        let extra_bytes = match observe {
+                            Some((host, field)) => self
+                                .heap
+                                .observation_growth(host, field)
+                                .map_err(heap_fault)?,
+                            None => 0,
+                        };
+                        Ok(ResolvedCall {
+                            target: self.dynamic_target(value, None)?,
+                            extra_work,
+                            extra_bytes,
+                            observe,
+                            deferred_bind: None,
+                        })
+                    }
+                    classes::FieldStorage::StaticCell(cell) => {
+                        let value = self
+                            .heap
+                            .peek_cell_value(cell)
+                            .map_err(heap_fault)?
+                            .ok_or(FaultKind::UninitializedField)?;
+                        let observe = property.map(|p| (p.host, Some(p.field)));
+                        let extra_bytes = match observe {
+                            Some((host, field)) => self
+                                .heap
+                                .observation_growth(host, field)
+                                .map_err(heap_fault)?,
+                            None => 0,
+                        };
+                        Ok(ResolvedCall {
+                            target: self.dynamic_target(value, None)?,
+                            extra_work,
+                            extra_bytes,
+                            observe,
+                            deferred_bind: None,
+                        })
+                    }
+                }
+            }
+            ObjectKind::Host => {
+                let work = (name.len() as u64).div_ceil(32);
+                let mut retired = false;
+                let field = match read.host_fields() {
+                    Ok(fields) => {
+                        let fields_read = self.heap.dict_read(fields).map_err(heap_fault)?;
+                        let version = fields_read.structure_version();
+                        let hint = self.member_hints.probe(
+                            caller.code.function,
+                            caller.pc,
+                            fields,
+                            version,
+                        );
+                        let (found, hit) = fields_read
+                            .named_field_hinted(name, hint)
+                            .map_err(heap_fault)?;
+                        if !hit {
+                            let entry = found.map_or(fields_read.len(), |(f, _)| f);
+                            self.member_hints.remember(
+                                caller.code.function,
+                                caller.pc,
+                                entry,
+                                fields,
+                                version,
+                            );
+                        }
+                        found
+                    }
+                    Err(HeapError::RetiredHost) => {
+                        retired = true;
+                        None
+                    }
+                    Err(e) => return Err(heap_fault(e)),
+                };
+                if let Some((field, value)) = field {
+                    let extra_bytes = self
+                        .heap
+                        .observation_growth(object, Some(field))
+                        .map_err(heap_fault)?;
+                    Ok(ResolvedCall {
+                        target: self.dynamic_target(value, None)?,
+                        extra_work: work,
+                        extra_bytes,
+                        observe: Some((object, Some(field))),
+                        deferred_bind: None,
+                    })
+                } else {
+                    let lookup = work + self.heap.host_method_work(object).map_err(heap_fault)?;
+                    let Some(function) = self
+                        .heap
+                        .shared_host_method(object, symbol)
+                        .map_err(heap_fault)?
+                    else {
+                        return Err(if retired {
+                            FaultKind::InvalidState
+                        } else {
+                            FaultKind::MissingKey
+                        });
+                    };
+                    self.validate_native_receiver(object, function)
+                        .map_err(vm_fault)?;
+                    let FunctionKind::Native(native) =
+                        self.program.package().functions[function.index()].kind
+                    else {
+                        return Err(FaultKind::Type);
+                    };
+                    Ok(ResolvedCall {
+                        target: Target::Native(native, Some(object)),
+                        extra_work: lookup,
+                        extra_bytes: 0,
+                        observe: None,
+                        deferred_bind: None,
+                    })
+                }
+            }
+            ObjectKind::Dict => {
+                let work = (name.len() / 32) as u64;
+                let version = read.info().structure_version;
+                let hint =
+                    self.member_hints
+                        .probe(caller.code.function, caller.pc, object, version);
+                if let Some((position, current, hit)) =
+                    self.heap
+                        .dict_point(read, Value::NULL, Some(name), hint, false)
+                {
+                    if !hit {
+                        self.member_hints.remember(
+                            caller.code.function,
+                            caller.pc,
+                            position,
+                            object,
+                            version,
+                        );
+                    }
+                    if let Some(value) = current {
+                        return Ok(Some(ResolvedCall {
+                            target: self.dynamic_target(value, None)?,
+                            extra_work: work,
+                            extra_bytes: 0,
+                            observe: None,
+                            deferred_bind: None,
+                        }));
+                    }
+                    let method =
+                        Builtin::lookup(ObjectKind::Dict, name).ok_or(FaultKind::MissingKey)?;
+                    return Ok(Some(ResolvedCall {
+                        target: Target::DirectBuiltin(object, method),
+                        extra_work: work,
+                        extra_bytes: 0,
+                        observe: None,
+                        deferred_bind: None,
+                    }));
+                }
+                let dict_read = self.heap.dict_read(object).map_err(heap_fault)?;
+                if let Some((field, value)) = dict_read.named_field(name).map_err(heap_fault)? {
+                    let observed_field =
+                        self.heap.model_field(object, field).map_err(heap_fault)?;
+                    let extra_bytes = self
+                        .heap
+                        .observation_growth(object, Some(observed_field))
+                        .map_err(heap_fault)?;
+                    Ok(ResolvedCall {
+                        target: self.dynamic_target(value, None)?,
+                        extra_work: work,
+                        extra_bytes,
+                        observe: Some((object, Some(observed_field))),
+                        deferred_bind: None,
+                    })
+                } else {
+                    let method =
+                        Builtin::lookup(ObjectKind::Dict, name).ok_or(FaultKind::MissingKey)?;
+                    Ok(ResolvedCall {
+                        target: Target::DirectBuiltin(object, method),
+                        extra_work: work,
+                        extra_bytes: 0,
+                        observe: None,
+                        deferred_bind: None,
+                    })
+                }
+            }
+            ObjectKind::Array
+            | ObjectKind::Tuple
+            | ObjectKind::String
+            | ObjectKind::Generator
+            | ObjectKind::Bytes => {
+                let method = Builtin::lookup(kind, name).ok_or(FaultKind::MissingKey)?;
+                Ok(ResolvedCall {
+                    target: Target::DirectBuiltin(object, method),
+                    extra_work: 0,
+                    extra_bytes: 0,
+                    observe: None,
+                    deferred_bind: None,
+                })
+            }
+            ObjectKind::PropertyRef => {
+                if name != "value" {
+                    return Err(FaultKind::MissingKey);
+                }
+                let (property, _) = self.heap.property_ref(object).map_err(heap_fault)?;
+                let value = self.heap.host_property(property).map_err(heap_fault)?;
+                let value = self
+                    .heap
+                    .map_property_value(object, value)
+                    .map_err(heap_fault)?;
+                let extra_bytes = self
+                    .heap
+                    .observation_growth(property.host, Some(property.field))
+                    .map_err(heap_fault)?;
+                Ok(ResolvedCall {
+                    target: self.dynamic_target(value, None)?,
+                    extra_work: 1,
+                    extra_bytes,
+                    observe: Some((property.host, Some(property.field))),
+                    deferred_bind: None,
+                })
+            }
+            ObjectKind::FaultEnvelope
+            | ObjectKind::FaultStack
+            | ObjectKind::FaultCause
+            | ObjectKind::CoreError => {
+                // The thrown payload and a cause's value can be callable.
+                // Use the same field projection as an ordinary member read.
+                let (work, bytes) = self
+                    .heap
+                    .fault_member_cost(object, name)
+                    .map_err(heap_fault)?;
+                if !meter.admits(1, work, bytes) {
+                    return Ok(None);
+                }
+                let target = self
+                    .heap
+                    .fault_member(object, name)
+                    .map_err(heap_fault)
+                    .and_then(|value| value.ok_or(FaultKind::MissingKey))
+                    .and_then(|value| self.dynamic_target(value, None));
+                match target {
+                    Ok(target) => Ok(ResolvedCall {
+                        target,
+                        extra_work: work,
+                        extra_bytes: bytes,
+                        observe: None,
+                        deferred_bind: None,
+                    }),
+                    Err(kind) => {
+                        meter.take(1, work, bytes);
+                        Err(kind)
+                    }
+                }
+            }
+            _ => Err(FaultKind::Type),
+        }
+        .map(Some)
     }
 
     #[inline(always)]
@@ -194,7 +535,15 @@ impl Vm {
                 descriptor,
             }
         };
-        let target = self.call_target(s, call.target, op)?;
+        let Some(resolved) = self.call_target(s, call.target, op, m)? else {
+            return Ok(false);
+        };
+        let Descriptor::Call(call) =
+            &self.functions.descriptors(s.code.function.index())[descriptor.index()]
+        else {
+            unreachable!()
+        };
+        let target = resolved.target;
         let mut positional = None;
         let (work, bytes) = match target {
             Target::Native(id, receiver) => {
@@ -221,33 +570,63 @@ impl Vm {
                 let (work, bytes) =
                     self.native_push_cost(id, if positional.is_some() { 0 } else { count });
                 (
-                    work + self.active.unwinds.data.len() as u64 + 1 + bind,
-                    bytes,
+                    work + resolved.extra_work + self.active.unwinds.data.len() as u64 + 1 + bind,
+                    bytes + resolved.extra_bytes,
                 )
             }
             Target::Function(function, closure, receiver) => {
                 let mut cost = self.script_push_cost(function, count);
-                if let Some(value) = closure
-                    && receiver.is_some()
+                if let Some(recv) = receiver
                     && self.init_symbol
                         == Some(self.program.package().functions[function.index()].name)
                 {
-                    let extra = self.initializer_cost(value).map_err(vm_fault)?;
-                    cost.0 += extra.0;
-                    cost.1 += extra.1;
+                    if let Some(value) = closure {
+                        let extra = self.initializer_cost(value).map_err(vm_fault)?;
+                        cost.0 += extra.0;
+                        cost.1 += extra.1;
+                    } else if resolved.deferred_bind.is_some() {
+                        let calls = self.heap.instance_initializers(recv).map_err(heap_fault)?;
+                        if !calls.same_bits(Value::NULL) {
+                            let len = u64::from(self.heap.info(calls).map_err(heap_fault)?.len);
+                            cost.0 += len + 3;
+                            cost.1 += self.heap.append_growth(calls, 1).map_err(heap_fault)?;
+                        }
+                    }
                 }
-                (cost.0 + self.active.unwinds.data.len() as u64, cost.1)
+                (
+                    cost.0 + resolved.extra_work + self.active.unwinds.data.len() as u64,
+                    cost.1 + resolved.extra_bytes,
+                )
             }
             Target::Class(class) => {
                 let fields = self.class_field_count(class).map_err(heap_fault)?;
-                (24, Values::allocation_bytes(u64::from(fields)))
+                (
+                    24 + resolved.extra_work,
+                    Values::allocation_bytes(u64::from(fields)) + resolved.extra_bytes,
+                )
             }
             Target::Builtin(value) => {
+                if let Some((host, field)) = resolved.observe {
+                    if !m.admits(1, 1 + resolved.extra_work, resolved.extra_bytes) {
+                        return Ok(false);
+                    }
+                    let started = self.start_builtin(s, value, descriptor, dest, count, m)?;
+                    if started {
+                        self.heap.observe_read(host, field).map_err(heap_fault)?;
+                    }
+                    return Ok(started);
+                }
                 return self.start_builtin(s, value, descriptor, dest, count, m);
+            }
+            Target::DirectBuiltin(receiver, method) => {
+                return self.start_builtin_direct(s, receiver, method, descriptor, dest, count, m);
             }
         };
         if !m.take(1, work, bytes) {
             return Ok(false);
+        }
+        if let Some((host, field)) = resolved.observe {
+            self.heap.observe_read(host, field).map_err(heap_fault)?;
         }
         let ret = ReturnTo::Register {
             frame: s.id,
@@ -262,8 +641,15 @@ impl Vm {
             s.context
         };
         match target {
-            Target::Function(function, closure, receiver) => self
-                .push_script_with_receiver(
+            Target::Function(function, closure, receiver) => {
+                let window =
+                    self.argument_window(op, call, s.regs.base, function, receiver.is_some());
+                let closure = if let Some((values, cached)) = resolved.deferred_bind {
+                    Some(self.bind_script(values, cached).map_err(heap_fault)?)
+                } else {
+                    closure
+                };
+                self.push_script_with_receiver(
                     function,
                     closure,
                     source,
@@ -271,18 +657,10 @@ impl Vm {
                     context,
                     s.effects,
                     ret,
-                    Some(ScriptCall {
-                        receiver,
-                        window: self.argument_window(
-                            op,
-                            call,
-                            s.regs.base,
-                            function,
-                            receiver.is_some(),
-                        ),
-                    }),
+                    Some(ScriptCall { receiver, window }),
                 )
-                .map_err(vm_fault)?,
+                .map_err(vm_fault)?
+            }
             Target::Native(native, receiver) => {
                 let site = NativeSite {
                     module: s.module,
@@ -298,7 +676,7 @@ impl Vm {
                 self.start_construct(s, class, dest, descriptor, count)?;
                 return Ok(true);
             }
-            Target::Builtin(_) => unreachable!(),
+            Target::Builtin(_) | Target::DirectBuiltin(_, _) => unreachable!(),
         }
         s.pc = s.instruction_end;
         Ok(true)
