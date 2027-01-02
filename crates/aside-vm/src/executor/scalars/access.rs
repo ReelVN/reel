@@ -133,7 +133,7 @@ impl Vm {
                 if let Some(value) = current {
                     let total_work = work.saturating_add(probe_work);
                     if !meter.take(1, total_work, 0) {
-                        meter.charge_extra_work(lookup.saturating_add(probe_work));
+                        meter.charge_rejected_probe(lookup.saturating_add(probe_work));
                         return Err(Exit::Budget);
                     }
                     if write {
@@ -162,7 +162,7 @@ impl Vm {
                 };
                 let total_work = work.saturating_add(probe_work).saturating_add(rehash);
                 if !meter.take(1, total_work, growth) {
-                    meter.charge_extra_work(lookup.saturating_add(probe_work));
+                    meter.charge_rejected_probe(lookup.saturating_add(probe_work));
                     return Err(Exit::Budget);
                 }
                 if write {

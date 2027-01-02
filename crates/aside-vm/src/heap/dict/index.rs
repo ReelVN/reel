@@ -191,7 +191,7 @@ impl Heap {
         if count < HASH_THRESHOLD || dict.index.capacity() >= count as usize {
             return Ok(0);
         }
-        Ok(u64::from(dict.len()))
+        Ok(u64::from(dict.len()) + dict.key_blocks)
     }
 
     // Build before publishing a new entry. Failed admission drops the new table
@@ -354,6 +354,27 @@ mod tests {
                 .unwrap();
         }
         (heap, dict)
+    }
+
+    #[test]
+    fn rehash_includes_long_keys_and_ignores_overwrites() {
+        let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
+        let mut entries = Vec::new();
+        let dict = heap.alloc_dict().unwrap();
+        let mut expected = 0;
+        for i in 0..HASH_THRESHOLD - 1 {
+            let key = heap.alloc_string(&format!("{i:064}")).unwrap();
+            entries.push((key, Value::NULL));
+            heap.dict_store(dict, i, key, Value::NULL).unwrap();
+            expected += 1 + heap.dict_key_work(key).unwrap();
+        }
+        let ordered = heap.alloc_ordered_dict(&entries).unwrap();
+        for target in [dict, ordered] {
+            heap.dict_store(target, 0, entries[0].0, Value::int(1))
+                .unwrap();
+            assert_eq!(heap.dict_rehash_work(target, false).unwrap(), 0);
+            assert_eq!(heap.dict_rehash_work(target, true).unwrap(), expected);
+        }
     }
 
     #[test]

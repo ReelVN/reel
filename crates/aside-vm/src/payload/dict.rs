@@ -65,6 +65,9 @@ pub(crate) fn fast_hash_scalar(heap: &crate::Heap, value: Value) -> Option<u64> 
 pub(crate) struct Dict {
     pub entries: Vec<(Value, Value)>,
     pub index: HashTable<u32>,
+    // Immutable byte keys contribute one extra unit per complete 32-byte block.
+    // Keep the sum in the payload so a rehash can be admitted in constant time.
+    pub key_blocks: u64,
 }
 
 /// Conservative upper bound on `hashbrown::HashTable<u32>::allocation_size`

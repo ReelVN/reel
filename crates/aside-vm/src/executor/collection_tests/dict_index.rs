@@ -284,3 +284,106 @@ fn tight_budget_yields_during_dict_probes_and_rehash_before_mutation() {
     };
     assert_eq!(vm.delivery_value(delivery).unwrap().as_int(), Some(77));
 }
+
+#[test]
+fn denied_probe_stays_within_its_slice_and_retries_the_same_instruction() {
+    let mut p = package(
+        vec![],
+        vec![op(Opcode::IndexGet, 2, 0, 1), op(Opcode::Return, 2, 0, 0)],
+        vec![],
+        3,
+    );
+    let base = p.symbols.len() as u32;
+    p.symbols.extend(["d".into(), "k".into()]);
+    p.signatures[0].parameters = (0..2)
+        .map(|i| Parameter {
+            name: SymbolId(base + i),
+            ty: TypeId(0),
+            mutable: false,
+            default: None,
+        })
+        .collect();
+    let mut vm = load(p);
+    let dict = vm.heap.alloc_dict().unwrap();
+    for i in 0..7 {
+        vm.heap
+            .dict_store(dict, i, Value::int(i.into()), Value::int(42))
+            .unwrap();
+    }
+    let task = vm
+        .start(
+            FunctionId(0),
+            &[dict, Value::int(6)],
+            RootOwner(2),
+            Context::Ordinary,
+        )
+        .unwrap();
+    let mut grant = 1;
+    let mut retried = false;
+    for _ in 0..32 {
+        let outcome = vm
+            .run_slice(
+                task,
+                SliceBudget {
+                    work: grant,
+                    ..Default::default()
+                },
+                || 0,
+            )
+            .unwrap();
+        assert!(
+            vm.last_usage.work <= grant,
+            "grant {grant}, usage {:?}",
+            vm.last_usage
+        );
+        match outcome {
+            RunOutcome::BudgetYield(usage) => {
+                retried |= usage.required_work >= 8;
+                grant = usage.required_work.max(1);
+            }
+            RunOutcome::Returned(id) => {
+                assert_eq!(vm.delivery_value(id).unwrap().as_int(), Some(42));
+                assert!(retried);
+                return;
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    panic!("probe failed to resume");
+}
+
+#[test]
+fn committed_work_is_paid_by_its_own_task_before_another_instruction() {
+    let mut vm = load(literal(8));
+    let first = vm
+        .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
+        .unwrap();
+    let other = vm
+        .start(FunctionId(0), &[], RootOwner(2), Context::Ordinary)
+        .unwrap();
+    vm.select_task(first).unwrap();
+    let grant = SliceBudget {
+        work: 3,
+        ..Default::default()
+    };
+    let mut meter = super::super::Meter::new(grant);
+    meter.charge_extra_work(8);
+    assert_eq!(meter.usage.work, 3);
+    vm.active.deferred_work = meter.deferred_work;
+    assert!(matches!(
+        vm.run_slice(other, SliceBudget::default(), || 0).unwrap(),
+        RunOutcome::Returned(_)
+    ));
+    let RunOutcome::BudgetYield(usage) = vm.run_slice(first, grant, || 0).unwrap() else {
+        panic!("task must finish its traversal accounting first");
+    };
+    assert_eq!(
+        (usage.work, usage.instructions, vm.active.deferred_work),
+        (3, 0, 2)
+    );
+    assert!(matches!(
+        vm.run_slice(first, SliceBudget::default(), || 0).unwrap(),
+        RunOutcome::Returned(_)
+    ));
+    assert_eq!(vm.active.deferred_work, 0);
+}

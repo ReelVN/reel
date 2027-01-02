@@ -565,7 +565,10 @@ impl Vm {
             if meter.admits(0, lookup + 1, 0)
                 && let Some((position, probe_work)) = self.heap.dict_index_candidate(dict, key)?
             {
-                meter.commit(0, lookup.saturating_add(probe_work), 0);
+                if !meter.take(0, lookup.saturating_add(probe_work), 0) {
+                    meter.charge_rejected_probe(lookup.saturating_add(probe_work));
+                    return Ok(false);
+                }
                 work.entry = position.min(scan_len);
                 work.matched = position < scan_len;
                 s.set_dict_work(Some(work));

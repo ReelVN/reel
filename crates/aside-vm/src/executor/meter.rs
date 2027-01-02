@@ -6,6 +6,7 @@ pub(super) struct Meter {
     pub(super) usage: SliceUsage,
     pub(super) clock_steps: u8,
     pre_admitted_invalidation: u64,
+    pub(super) deferred_work: u64,
 }
 
 impl Meter {
@@ -15,6 +16,7 @@ impl Meter {
             usage: SliceUsage::default(),
             clock_steps: 0,
             pre_admitted_invalidation: 0,
+            deferred_work: 0,
         }
     }
 
@@ -28,12 +30,23 @@ impl Meter {
         std::mem::take(&mut self.pre_admitted_invalidation)
     }
 
+    // A rejected probe leaves its instruction pending. Charge the available
+    // part of the lookup, keeping the full retry grant from admits().
+    #[inline]
+    pub(super) fn charge_rejected_probe(&mut self, work: u64) {
+        self.charge_extra_work(work.min(self.budget.work - self.usage.work));
+    }
+
     #[inline(always)]
     pub(super) fn charge_extra_work(&mut self, work: u64) {
         if work == 0 {
             return;
         }
-        self.usage.work = self.usage.work.saturating_add(work);
+        // A committed traversal can reveal its exact cost only after the step.
+        // Account for the remainder on this task before executing further code.
+        let charged = work.min(self.budget.work - self.usage.work);
+        self.usage.work += charged;
+        self.deferred_work = self.deferred_work.saturating_add(work - charged);
         if work >= 32 {
             self.clock_steps = 0;
         }

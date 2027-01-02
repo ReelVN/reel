@@ -601,9 +601,9 @@ impl Vm {
                             let hint =
                                 self.member_hints
                                     .probe(frame.code.function, Pc(pc), object, v);
-                            if let Some((position, Some(value), hit, probe_work)) =
-                                self.heap
-                                    .dict_point(read, Value::NULL, Some(name), hint, false)
+                            if let Some((position, Some(value), hit, probe_work)) = self
+                                .heap
+                                .dict_point(read, Value::NULL, Some(name), hint, false)
                             {
                                 if !hit {
                                     self.member_hints.remember(
@@ -620,13 +620,17 @@ impl Vm {
                                     advance!(next_pc);
                                 } else {
                                     flush_fuel!();
+                                    if has_deadline && !first_step {
+                                        meter.next_short_step();
+                                    }
+                                    first_step = false;
                                     if meter.take(1, 1 + extra, 0) {
                                         write_val(&mut self.active.stack, reg_base, a, value);
                                         pc = next_pc;
                                         fuel = compute_fuel(meter, false);
                                         continue;
                                     }
-                                    meter.charge_extra_work(probe_work);
+                                    meter.charge_rejected_probe(probe_work);
                                     sync_frame_pc!(next_pc, Some(SymbolId(sym)));
                                     return Ok(false);
                                 }
@@ -651,9 +655,9 @@ impl Vm {
                                 let hint =
                                     self.member_hints
                                         .probe(frame.code.function, Pc(pc), object, v);
-                                if let Some((position, Some(_), hit, probe_work)) =
-                                    self.heap
-                                        .dict_point(read, Value::NULL, Some(name), hint, true)
+                                if let Some((position, Some(_), hit, probe_work)) = self
+                                    .heap
+                                    .dict_point(read, Value::NULL, Some(name), hint, true)
                                 {
                                     if !hit {
                                         self.member_hints.remember(
@@ -675,6 +679,10 @@ impl Vm {
                                         }
                                     } else {
                                         flush_fuel!();
+                                        if has_deadline && !first_step {
+                                            meter.next_short_step();
+                                        }
+                                        first_step = false;
                                         if meter.take(1, 1 + extra, 0) {
                                             if self
                                                 .heap
@@ -686,7 +694,7 @@ impl Vm {
                                                 continue;
                                             }
                                         } else {
-                                            meter.charge_extra_work(probe_work);
+                                            meter.charge_rejected_probe(probe_work);
                                             sync_frame_pc!(next_pc, Some(SymbolId(sym)));
                                             return Ok(false);
                                         }
