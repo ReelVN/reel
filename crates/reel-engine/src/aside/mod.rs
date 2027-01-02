@@ -15,6 +15,7 @@ use budget::NativeBudget;
 use scheduler::{CallReader, CallbackTarget, NativeCall};
 pub mod capture;
 pub mod story;
+pub use story::{ReloadOutcome, ReloadPolicy};
 mod game;
 mod host_tag;
 mod input_hints;

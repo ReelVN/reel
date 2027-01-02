@@ -120,6 +120,12 @@ impl EventLog {
         }
     }
 
+    /// Remove all events from the log.
+    pub(in crate::aside) fn clear(&mut self) {
+        self.chunks.clear();
+        self.tail.clear();
+    }
+
     /// Remove and return the last event, unpacking the trailing full chunk if needed.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(in crate::aside) fn pop(&mut self) -> Option<StoryEvent> {

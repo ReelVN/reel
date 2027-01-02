@@ -383,6 +383,30 @@ impl State {
         self.player.tick(&mut self.host)?;
         self.sync_focus_pause()
     }
+    pub(crate) fn hot_reload(
+        &mut self,
+        launch: crate::distribution::FileStory,
+        wake: WakeSignal,
+    ) -> Result<crate::session::HotReloadReport, Error> {
+        let crate::distribution::FileStory {
+            story,
+            files,
+            options,
+        } = launch;
+        let assets = files
+            .open()
+            .map_err(|error| format!("cannot open reloaded story resources: {error:?}"))?;
+        let media = crate::media::desktop_media(assets.clone(), options.media.clone(), wake);
+        let translations = options.translations.clone();
+        self.player.hot_reload(
+            &mut self.host,
+            story,
+            assets,
+            translations,
+            &options,
+            Some(Box::new(media)),
+        )
+    }
     #[cfg(all(
         test,
         feature = "gpu-tests",

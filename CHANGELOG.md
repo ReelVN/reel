@@ -9,6 +9,7 @@ English · [简体中文](CHANGELOG.zh.md)
 - Native players load inactive translations on demand and limit table sizes. Desktop playback validates MP4 headers and limits video to 3840×2160. Loose resource paths and translation directories reject symbolic links on supported platforms.
 - Story jumps skip superseded media and intermediate animation work. Same-session rollback still verifies the target state. External saves retain full event verification.
 - Video conversion checks the container header and accepts only recognized single-file formats. Playlists and manifests are rejected before FFmpeg runs.
+- Desktop authors can use `reel run --watch` to rebuild on edits and resume at a compatible story interaction. Failed builds and startup faults leave the running game open.
 - The Aside language server now supports symbol renaming, folding ranges, workspace symbol search, document links and quick fixes.
 - The compiler and language server catch unsupported constructs, invalid UI properties and missing resources earlier. Use `reel check --fix` to apply structured fixes to unchanged project sources.
 - Retired object and root slots no longer reduce the number of live objects and roots an Aside VM can hold.
