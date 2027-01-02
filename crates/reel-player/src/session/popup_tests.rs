@@ -104,7 +104,7 @@ fn nonmodal_hover_popup_preserves_fixed_and_natural_anchors() {
                 data.hover=e.hover;
                 if e.hover && hint==null {
                     data.built+=1;
-                    hint=e.target.add(popup(placement:"top-start",offset:12,
+                    hint=e.target.add(popup(placement:"top_start",offset:12,
                         modal:false){
                             text(derive(||data.caption),width:120,height:60);
                             PORTAL_CONTROL
