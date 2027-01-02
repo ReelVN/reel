@@ -9,6 +9,7 @@ English · [简体中文](CHANGELOG.zh.md)
 - Video conversion checks the container header and accepts only recognized single-file formats. Playlists and manifests are rejected before FFmpeg runs.
 - The Aside language server now supports symbol renaming, folding ranges, workspace symbol search, document links and quick fixes.
 - Retired object and root slots no longer reduce the number of live objects and roots an Aside VM can hold.
+- Story jumps apply large saved edits in slices. Cancelling a jump restores the auto-advance delay and releases newly frozen collections. Invalid save keys and conflicting edit mappings are rejected before applying edits.
 
 ## 0.5.3 — 2026-12-31
 
