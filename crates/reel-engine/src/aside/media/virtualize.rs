@@ -231,6 +231,7 @@ impl Media {
 
     pub(super) fn queue_virtual_audio(
         &mut self,
+        backend: &dyn MediaBackend,
         id: MediaId,
         item: AudioQueueItem,
     ) -> Result<(), String> {
@@ -242,6 +243,8 @@ impl Media {
         }
         match &mut entry.kind {
             VirtualKind::Audio { queue, .. } => {
+                backend.check_audio_queue(queue.len())?;
+                queue.try_reserve(1).map_err(|e| e.to_string())?;
                 queue.push(item);
                 Ok(())
             }
@@ -426,6 +429,9 @@ impl Media {
         if self.virtual_live.is_empty() {
             return Ok(());
         }
+        self.live
+            .try_reserve(self.virtual_live.entries.len())
+            .map_err(|_| AdapterError::Allocation)?;
         let entries = std::mem::take(&mut self.virtual_live.entries);
         let mut materialized_targets = Vec::new();
         for mut v in entries {

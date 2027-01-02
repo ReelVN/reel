@@ -438,13 +438,15 @@ impl Session {
             };
             return self.media_error(ticket, reason);
         };
+        let Some(backend) = devices.as_deref_mut() else {
+            return self.media_error(ticket, "media output is not installed");
+        };
         if virtualize::is_virtual(id) {
-            return match self.fg.media.queue_virtual_audio(id, item) {
+            return match self.fg.media.queue_virtual_audio(backend, id, item) {
                 Ok(()) => self.respond_ready(ticket, Value::NULL),
                 Err(error) => self.media_error(ticket, &error),
             };
         }
-        let backend = devices.as_deref_mut().expect("live media backend");
         match backend.queue_audio(id, item) {
             Ok(()) => self.respond_ready(ticket, Value::NULL),
             Err(error) => self.media_error(ticket, &error),

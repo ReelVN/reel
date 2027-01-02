@@ -55,10 +55,17 @@ impl MediaBackend for Host {
         }))
     }
     fn commit_audio(&mut self, _: MediaId) {}
+    fn check_audio_queue(&self, queued: usize) -> Result<(), String> {
+        if queued >= 1 {
+            return Err("audio segment capacity exhausted".into());
+        }
+        Ok(())
+    }
     fn queue_audio(&mut self, id: MediaId, item: AudioQueueItem) -> Result<(), String> {
-        self.0.borrow_mut()[id.0 as usize - 1]
-            .queued
-            .push(item.source);
+        let mut entries = self.0.borrow_mut();
+        let queue = &mut entries[id.0 as usize - 1].queued;
+        self.check_audio_queue(queue.len())?;
+        queue.push(item.source);
         Ok(())
     }
     fn play_video(&mut self, request: VideoRequest, paused: bool) -> Result<MediaId, String> {
@@ -655,4 +662,37 @@ fn abort_jump_drops_virtualized_media_without_touching_parked_media_or_leaking_r
 
     collect(&mut vm);
     assert_eq!(vm.vm.heap().stats().roots, before_roots);
+}
+
+#[test]
+fn past_audio_reports_queue_capacity_before_the_target() {
+    let mut vm = models::prepared(r#"
+        fn opening() { story.play("scene", null); }
+        fn scene(s) {
+            let p = audio.play("theme", group: "music");
+            p.queue("first");
+            let mut full = false;
+            try { p.queue("second"); } catch error { full = true; }
+            if !full { throw "extra queue entry accepted"; }
+            narrator("past");
+            p.stop();
+            narrator("target");
+        }
+    "#);
+    let host = Host::default();
+    let mut devices: MediaOutput = Some(Box::new(host.clone()));
+    flush(&mut vm, &mut devices, 0.);
+    dialogue(&vm.reading, "past");
+    reveal_and_advance(&mut vm.reading);
+    flush(&mut vm, &mut devices, 0.);
+    dialogue(&vm.reading, "target");
+    let save = vm.story_save(&devices).unwrap();
+    vm.begin_jump(&mut devices, save).unwrap();
+    assert!(
+        vm.advance_jump(&mut devices, "en", SliceBudget::default(), || 0)
+            .unwrap()
+    );
+    vm.commit_jump(&mut devices).unwrap();
+    dialogue(&vm.reading, "target");
+    assert_eq!(host.0.borrow().len(), 1);
 }
