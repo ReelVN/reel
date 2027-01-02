@@ -98,7 +98,7 @@ impl FunctionBuilder<'_, '_> {
                 // A comparison consumed here never needs a boolean register.
                 // Retain the operator's source span for type errors.
                 let span = self.span(node);
-                if value.index() >= self.def.bindings.len()
+                if self.registers.is_temp(value)
                     && let Some(block) = self.current
                     && let ops = &mut self.ir.blocks[block.0 as usize].operations
                     && let Some(op) = ops.last()

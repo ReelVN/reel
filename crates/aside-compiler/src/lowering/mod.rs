@@ -5,6 +5,9 @@ mod constants;
 mod descriptors;
 mod emit;
 pub mod ir;
+#[cfg(test)]
+mod opt_tests;
+mod peephole;
 mod project;
 mod registers;
 mod signatures;

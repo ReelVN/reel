@@ -39,9 +39,9 @@ impl FunctionBuilder<'_, '_> {
         fields.extend(
             record
                 .iter()
-                .map(|&(name, ty)| (self.l.m.hir().name(name), ty)),
+                .map(|&(name, ty)| (self.l.m.hir().name(name), ty, false)),
         );
-        fields.sort_unstable_by_key(|&(name, _)| name);
+        fields.sort_unstable_by_key(|&(name, _, _)| name);
         let width = u32::try_from(fields.len())
             .ok()
             .and_then(|value| value.checked_mul(2))
@@ -67,24 +67,27 @@ impl FunctionBuilder<'_, '_> {
                 name
             };
             let index = fields
-                .binary_search_by_key(&name, |&(name, _)| name)
+                .binary_search_by_key(&name, |&(name, _, _)| name)
                 .expect("validated enum argument name");
-            let Some(value) = self.value(value, depth)? else {
+            if self.type_satisfies(self.l.m.facts()[value.0 as usize].ty, fields[index].1) {
+                fields[index].2 = true;
+            }
+            let slot = bc::Reg(window.start.0 + index as u8 * 2 + 1);
+            if !self.value_into(value, depth, slot)? {
                 self.registers.release(window);
                 self.l.b.release(fields);
                 return Ok(None);
-            };
-            let slot = window.start.operand() + index as u32 * 2 + 1;
-            self.op(bc::Opcode::Move, slot, value.operand(), 0, argument)?;
-            self.release(value);
+            }
         }
         let mut pairs = Vec::new();
         self.l.b.reserve(&mut pairs, fields.len())?;
-        for (index, &(name, ty)) in fields.iter().enumerate() {
+        for (index, &(name, ty, checked)) in fields.iter().enumerate() {
             let key = bc::Reg(window.start.0 + index as u8 * 2);
             let value = bc::Reg(key.0 + 1);
-            let ty = self.l.ty(ty, 0)?;
-            self.op(bc::Opcode::CheckType, value.operand(), ty.0, 0, node)?;
+            if !checked && self.l.m.types()[ty.0 as usize] != h::Type::Any {
+                let ty = self.l.ty(ty, 0)?;
+                self.op(bc::Opcode::CheckType, value.operand(), ty.0, 0, node)?;
+            }
             let name = self.l.b.string(name)?;
             let name = self.constant_id(bc::Const::Utf8(name.into()))?;
             self.op(bc::Opcode::LoadConst, key.operand(), name.0, 0, node)?;
