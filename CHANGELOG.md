@@ -6,6 +6,7 @@ English · [简体中文](CHANGELOG.zh.md)
 
 - Rust hosts receive the work consumed by derived property commits from `Vm::respond_derive`. Dictionary lookups, index rebuilds and reactive updates count toward VM slice budgets.
 - Rust hosts now pass `Box::new(record)` for the `record` field of `StorageJob::Save`. The on-disk save format is unchanged.
+- Use `reel render` to capture a PNG or inspect a stage layout as JSON without opening a window. The software renderer provides an approximate preview when GPU rendering is unavailable.
 - Native players load inactive translations on demand and limit table sizes. Desktop playback validates MP4 headers and limits video to 3840×2160. Loose resource paths and translation directories reject symbolic links on supported platforms.
 - Story jumps skip superseded media and intermediate animation work. Same-session rollback still verifies the target state. External saves retain full event verification.
 - Video conversion checks the container header and accepts only recognized single-file formats. Playlists and manifests are rejected before FFmpeg runs.

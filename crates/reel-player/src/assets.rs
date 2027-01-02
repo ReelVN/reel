@@ -220,10 +220,20 @@ impl Load {
 
 type Notify = Arc<Mutex<Arc<dyn Fn() + Send + Sync>>>;
 
+/// Synchronous artwork decoder for offline project inspection only.
+/// The byte slice is an admitted input. Charge temporary work to the first
+/// pool and return pixels owned by the second. None selects packaged decoding.
+pub type SourceImageDecoder = fn(
+    &[u8],
+    &BudgetPool,
+    &BudgetPool,
+) -> Result<Option<(reel_ui::resources::ImageDescriptor, OwnedBytes)>, String>;
+
 /// Budgets and resident resources outlive adapter shutdown. Existing leases
 /// and streams can still return their reservations after the service closes.
 struct AssetStorage {
     prefixed_images: bool,
+    source_decoder: Option<SourceImageDecoder>,
     upload_pending: bool,
     options: AssetOptions,
     input: BudgetPool,
@@ -275,6 +285,17 @@ impl Assets {
             Ok::<_, std::convert::Infallible>(Box::new(DirectoryIo::new(directory, limits, wake)))
         })
         .unwrap()
+    }
+    /// Open a loose source project for offline inspection. Only requested
+    /// images pass through the authoring decoder. Other resources use normal IO.
+    pub fn source_directory(
+        options: AssetOptions,
+        directory: ResourceDirectory,
+        decoder: SourceImageDecoder,
+    ) -> Self {
+        let assets = Self::directory(options, directory);
+        assets.0.borrow_mut().storage.source_decoder = Some(decoder);
+        assets
     }
     /// Mount only the selected physical files, without a fallback directory.
     pub fn selected(options: AssetOptions, files: BTreeMap<String, PathBuf>) -> Self {
@@ -332,6 +353,7 @@ impl Assets {
         let decoder = decode::ImageDecoder::new(limits, wake.clone(), image_workers);
         let storage = AssetStorage {
             prefixed_images: true,
+            source_decoder: None,
             upload_pending: false,
             input: BudgetPool::new(options.ordinary_input_bytes()),
             stream_input: BudgetPool::new(options.stream_input_bytes()),
@@ -755,6 +777,18 @@ impl AssetStorage {
 
     fn prepare(&mut self, load: &Load, mut data: OwnedBytes) -> Result<Phase, String> {
         if load.kind == AssetKind::Image {
+            if load.reloadable
+                && let Some(decode) = self.source_decoder
+                && let Some((descriptor, pixels)) =
+                    decode(data.as_slice(), &self.temporary, &self.output)?
+            {
+                let lease = ResourceLease::from_decoded(load.version(), descriptor, pixels)
+                    .map_err(|e| format!("source image: {e:?}"))?;
+                if load.image_use != ImageUse::Reload {
+                    self.origins.remember(load.kind, &lease);
+                }
+                return Ok(Phase::Done(Ok(lease)));
+            }
             return Artwork::open(data, load.reloadable && self.prefixed_images).map(Phase::Image);
         }
         if let Some(lease) = self.origins.shared(load) {

@@ -305,6 +305,11 @@ pub fn render_story(
                     .canvas_size
                     .unwrap_or([DEFAULT_WIDTH, DEFAULT_HEIGHT])
             });
+            if target_size.iter().any(|&d| d == 0 || d > MAX_VIEWPORT_DIMENSION) {
+                return Err(HeadlessError::InvalidOption(format!(
+                    "story canvas {target_size:?} exceeds the supported viewport"
+                )));
+            }
             if current_size != target_size {
                 bridge.handle_window_event(WindowEvent::Resize(PhysicalSize::new(
                     target_size[0],

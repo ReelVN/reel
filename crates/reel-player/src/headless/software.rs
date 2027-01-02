@@ -7,7 +7,7 @@ use reel_ui::{
     imaging::record::{Clip, Geometry},
     kurbo::{Affine, BezPath, PathEl, Point, Rect, RoundedRect, Shape, Stroke, Vec2},
     peniko::{Brush, Color, Fill, Gradient, GradientKind, ImageBrush, color::DynamicColor},
-    resources::{ResourceHandle, ResourceSnapshot},
+    resources::{ResourceHandle, ResourcePixels, ResourceSnapshot},
 };
 
 /// Maximum clip/group nesting depth honored during software rasterization.
@@ -582,7 +582,7 @@ enum BrushKind<'a> {
     Image {
         width: u32,
         height: u32,
-        pixels: Vec<u8>,
+        pixels: ResourcePixels,
         tint: [f32; 4],
     },
 }
@@ -664,6 +664,7 @@ impl<'a> BrushSampler<'a> {
                     return [0, 0, 0, 0];
                 }
                 let idx = (y as usize * *width as usize + x as usize) * 4;
+                let pixels = pixels.bytes();
                 if idx + 4 > pixels.len() {
                     return [0, 0, 0, 0];
                 }
@@ -680,15 +681,14 @@ impl<'a> BrushSampler<'a> {
 fn read_image_pixels(
     resources: &ResourceSnapshot,
     handle: ResourceHandle,
-) -> Option<(u32, u32, Vec<u8>)> {
+) -> Option<(u32, u32, ResourcePixels)> {
     let lease = resources.lease(handle)?;
     let desc = lease.image_descriptor()?;
     let pixels = lease.read_pixels()?;
-    let blob = pixels.blob();
     Some((
         desc.layout.storage_size[0],
         desc.layout.storage_size[1],
-        blob.data().to_vec(),
+        pixels,
     ))
 }
 

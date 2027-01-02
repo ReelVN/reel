@@ -109,8 +109,7 @@ fn render_headless_secondary_entry_writes_valid_png_and_layout_tree() {
     assert_eq!(buttons[1]["kind"], "button");
     assert_eq!(buttons[1]["text"], "Scene 2");
     assert!(
-        buttons[1]["bounds"]["y"].as_f64().unwrap()
-            > buttons[0]["bounds"]["y"].as_f64().unwrap()
+        buttons[1]["bounds"]["y"].as_f64().unwrap() > buttons[0]["bounds"]["y"].as_f64().unwrap()
     );
 }
 
@@ -240,4 +239,74 @@ fn render_errors_on_missing_entry_invalid_size_missing_outputs_and_runtime_fault
     );
     assert_eq!(fault["status"], "error");
     assert_eq!(fault["stage"], "runtime");
+}
+
+#[test]
+fn render_preflights_both_outputs_before_replacing_any_file() {
+    let dir = create_project();
+    let input = dir.path().join("src/main.aside");
+    let source = fs::read(&input).unwrap();
+    let png = dir.path().join("preview.png");
+    fs::write(&png, b"old").unwrap();
+    for tree in [
+        "src/main.aside",
+        "resources/art.png",
+        "reel.toml",
+        "./preview.png",
+        "other/../preview.png",
+    ] {
+        let out = command(
+            dir.path(),
+            &["render", "--screenshot", "preview.png", "--dump-tree", tree],
+        );
+        assert_eq!(out.status.code(), Some(2), "{tree}");
+        assert_eq!(fs::read(&png).unwrap(), b"old");
+        assert_eq!(fs::read(&input).unwrap(), source);
+    }
+}
+
+#[test]
+fn render_keeps_image_pixels_for_repeated_draws() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("resources")).unwrap();
+    for name in ["green.jpg", "green.webp"] {
+        image::RgbImage::from_pixel(8, 8, image::Rgb([0x22, 0xcc, 0x33]))
+            .save(dir.path().join("resources").join(name))
+            .unwrap();
+    }
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([0xe8, 0x41, 0x35, 0xff]))
+        .save(dir.path().join("resources/marker.png"))
+        .unwrap();
+    write(
+        dir.path(),
+        "src/main.aside",
+        r#"fn main() {
+            stage.replace(stack(width: 64, height: 32) {
+                image("marker.png", x: 4, y: 4, width: 8, height: 8);
+                image("marker.png", x: 32, y: 12, width: 8, height: 8);
+                image("green.jpg", x: 4, y: 20, width: 8, height: 8);
+                image("green.webp", x: 48, y: 12, width: 8, height: 8);
+            });
+        }"#,
+    );
+    let output = command(
+        dir.path(),
+        &["render", "--size", "64x32", "--screenshot", "image.png"],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let pixels = image::open(dir.path().join("image.png"))
+        .unwrap()
+        .to_rgba8();
+    for (x, y) in [(8, 8), (36, 16)] {
+        assert_eq!(pixels.get_pixel(x, y).0, [0xe8, 0x41, 0x35, 0xff]);
+    }
+    for (x, y) in [(8, 24), (52, 16)] {
+        let [r, g, b, a] = pixels.get_pixel(x, y).0;
+        assert!(r < 48 && g > 190 && b < 66 && a == 255, "{x}, {y}");
+    }
+    assert_ne!(pixels.get_pixel(20, 10), pixels.get_pixel(8, 8));
 }

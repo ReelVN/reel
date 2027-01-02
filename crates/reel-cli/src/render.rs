@@ -37,6 +37,10 @@ pub(super) fn run(args: commands::Render) -> io::Result<u8> {
         Ok(loaded) => loaded,
         Err(error) => return source::load_error(json_format, error),
     };
+    if let Err(error) = validate_outputs(&args, &loaded) {
+        failure(json_format, "output", None, &error.to_string())?;
+        return Ok(2);
+    }
     let checked = match loaded.check_with_progress(&args.resource_target, &mut |_| {}) {
         Ok(checked) => checked,
         Err(error) => {
@@ -58,9 +62,10 @@ pub(super) fn run(args: commands::Render) -> io::Result<u8> {
         entry: FunctionId(entry_id),
         effects: checked.effects,
     };
-    let assets = Assets::directory(
+    let assets = Assets::source_directory(
         AssetOptions::default(),
         args.resource_target.clone().directory(loaded.assets()),
+        decode_source_image,
     );
     let options = HeadlessOptions {
         size: args.size,
@@ -151,6 +156,108 @@ pub(super) fn run(args: commands::Render) -> io::Result<u8> {
     }
 
     Ok(0)
+}
+
+fn decode_source_image(
+    bytes: &[u8],
+    temporary: &reel_core::budget::BudgetPool,
+    output: &reel_core::budget::BudgetPool,
+) -> Result<
+    Option<(
+        reel_ui::resources::ImageDescriptor,
+        reel_core::budget::OwnedBytes,
+    )>,
+    String,
+> {
+    use image::{ImageFormat, ImageReader};
+    use reel_core::{
+        budget::{Domain, OwnedBytes},
+        texture::ImageLayout,
+    };
+    use reel_ui::{
+        peniko::ImageAlphaType,
+        resources::{ColorEncoding, ImageDescriptor},
+    };
+    let Ok(format @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)) =
+        image::guess_format(bytes)
+    else {
+        return Ok(None);
+    };
+    let reader = || ImageReader::with_format(io::Cursor::new(bytes), format);
+    let (width, height) = reader().into_dimensions().map_err(|e| e.to_string())?;
+    let size = [width, height];
+    let rgba = u64::from(width)
+        .checked_mul(u64::from(height))
+        .and_then(|n| n.checked_mul(4))
+        .ok_or("source image size overflow")?;
+    if rgba > output.available(Domain::Image) {
+        return Err("source image exceeds resident image budget".into());
+    }
+    // A source decoder may hold a 16-bit RGBA raster alongside converted pixels.
+    let workspace = rgba.saturating_mul(3).saturating_add(1 << 20);
+    temporary
+        .try_reserve(Domain::Decode, workspace)
+        .map_err(|e| e.message)?;
+    let mut input = reader();
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(workspace);
+    input.limits(limits);
+    let decoded = input.decode().map(|image| image.into_rgba8().into_raw());
+    temporary.release(Domain::Decode, workspace);
+    let pixels = OwnedBytes::new(decoded.map_err(|e| e.to_string())?, output, Domain::Image)
+        .map_err(|e| e.reason.message)?;
+    let descriptor = ImageDescriptor {
+        layout: ImageLayout::identity(size),
+        alpha_type: ImageAlphaType::Alpha,
+        encoding: ColorEncoding::Srgb,
+    };
+    Ok(Some((descriptor, pixels)))
+}
+
+fn validate_outputs(args: &commands::Render, project: &project::Loaded) -> io::Result<()> {
+    let tree = args.dump_tree.as_deref().filter(|p| *p != Path::new("-"));
+    let root = project.project_root.canonicalize()?;
+    let mut first = None;
+    for path in [args.screenshot.as_deref(), tree].into_iter().flatten() {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)?;
+        }
+        let target = reel_cli::output::target(path, &project.input)?;
+        let target = if target.exists() {
+            target.canonicalize()?
+        } else {
+            target
+        };
+        let key = |p: &Path| {
+            if cfg!(windows) {
+                p.to_string_lossy().to_lowercase().into()
+            } else {
+                p.to_path_buf()
+            }
+        };
+        let key_path = key(&target);
+        let key_root = key(&root);
+        if ["src", "resources", "tl"]
+            .iter()
+            .any(|dir| key_path.starts_with(key_root.join(dir)))
+            || ["reel.toml", "distribution.toml"]
+                .iter()
+                .any(|file| key_path == key_root.join(file))
+        {
+            return Err(io::Error::other(
+                "render output must not replace project inputs",
+            ));
+        }
+        if let Some(ref prev) = first
+            && (key_path.starts_with(prev) || Path::new(prev).starts_with(&key_path))
+        {
+            return Err(io::Error::other(
+                "screenshot and tree need distinct output paths",
+            ));
+        }
+        first = Some(key_path);
+    }
+    Ok(())
 }
 
 fn normalize_entry(entry: Option<&str>) -> String {
