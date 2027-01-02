@@ -209,13 +209,17 @@ impl StorageSize for Arc<mesh::Mesh> {
         self.as_ref().bytes() as u64
     }
 }
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Keep uncached quads inline in draw batches to avoid a heap allocation per mesh"
+)]
 pub(crate) enum Reference {
-    Owned(Box<mesh::Mesh>),
+    Owned(mesh::Mesh),
     Shared(Arc<mesh::Mesh>),
 }
 impl From<mesh::Mesh> for Reference {
     fn from(mesh: mesh::Mesh) -> Self {
-        Self::Owned(Box::new(mesh))
+        Self::Owned(mesh)
     }
 }
 impl From<Arc<mesh::Mesh>> for Reference {
