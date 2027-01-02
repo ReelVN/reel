@@ -91,6 +91,7 @@ impl Session {
             }
             if locale != self.locale() {
                 observable::changed(self.vm.heap_mut(), self.fg.roots.language)?;
+                self.translations.tables.preload(&locale);
             }
             self.translations.locale = Some(locale);
             return self.respond_ready(ticket, Value::NULL);

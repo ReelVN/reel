@@ -277,24 +277,83 @@ impl Resources {
         })
     }
 
-    pub async fn translations(&self) -> Result<reel_engine::localization::Tables, JsValue> {
-        use reel_engine::localization::{Tables, language};
+    pub async fn translations(
+        &self,
+        locale: &str,
+    ) -> Result<reel_engine::localization::Tables, JsValue> {
+        use reel_engine::localization::{Tables, language, matches_locale};
+        use std::collections::VecDeque;
+
+        struct InFlightChunk {
+            abort: AbortController,
+            response: JsFuture,
+            size: usize,
+            completed: bool,
+        }
+        impl Drop for InFlightChunk {
+            fn drop(&mut self) {
+                if !self.completed {
+                    self.abort.abort();
+                }
+            }
+        }
+
         let mut tables = Tables::default();
         for a in self.assets.iter().filter(|a| language(&a.key).is_some()) {
+            let tag = language(&a.key).unwrap();
             let read = Arc::new(a.clone().reader(self.loader.clone()));
+            if !matches_locale(tag, locale) {
+                let loader = self.loader.clone();
+                let digest = a.hash;
+                tables.defer(
+                    &a.key,
+                    a.length,
+                    CHUNK,
+                    Some(*digest.as_bytes()),
+                    read,
+                    move || {
+                        let _ = loader.invalidate(digest.to_hex().as_str());
+                    },
+                );
+                continue;
+            }
             let mut index = tables.index(&a.key, a.length, read);
             let mut hash = blake3::Hasher::new();
-            for at in (0..a.length).step_by(CHUNK) {
-                let size = (a.length - at).min(CHUNK as u64) as usize;
-                let (_, response) = a.download(&self.loader, at, size)?;
-                let bytes = JsFuture::from(response)
+            let mut in_flight = VecDeque::with_capacity(MAX_IN_FLIGHT);
+            let mut next_offset = 0u64;
+            loop {
+                while in_flight.len() < MAX_IN_FLIGHT && next_offset < a.length {
+                    let size = (a.length - next_offset).min(CHUNK as u64) as usize;
+                    let (abort, promise) = a.download(&self.loader, next_offset, size)?;
+                    // Attach both handlers immediately, even if an earlier chunk
+                    // is slow or fails and the remaining requests get aborted.
+                    in_flight.push_back(InFlightChunk {
+                        abort,
+                        response: JsFuture::from(promise),
+                        size,
+                        completed: false,
+                    });
+                    next_offset += size as u64;
+                }
+                let Some(mut chunk) = in_flight.pop_front() else {
+                    break;
+                };
+                let bytes = (&mut chunk.response)
                     .await?
                     .dyn_into::<Uint8Array>()?
                     .to_vec();
+                chunk.completed = true;
+                if bytes.len() != chunk.size {
+                    return Err("Translation range response has the wrong length".into());
+                }
                 hash.update(&bytes);
-                index(&bytes).map_err(crate::preview::js_error)?;
+                index(&bytes).map_err(|error| {
+                    let _ = self.loader.invalidate(a.hash.to_hex().as_str());
+                    crate::preview::js_error(error)
+                })?;
             }
             if hash.finalize() != a.hash {
+                let _ = self.loader.invalidate(a.hash.to_hex().as_str());
                 return Err("Translation digest mismatch".into());
             }
         }

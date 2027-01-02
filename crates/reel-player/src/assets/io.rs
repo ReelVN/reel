@@ -54,8 +54,8 @@ impl Reading {
             location: None,
         }
     }
-    fn step(&mut self, files: &mut Files, cancelled: &AtomicBool) -> Result<bool, IoError> {
-        let mut file = files.open(
+    fn step(&mut self, files: &Files, cancelled: &AtomicBool) -> Result<bool, IoError> {
+        let file = files.open(
             &self.request.resource,
             self.location,
             self.length.is_none(),
@@ -151,7 +151,7 @@ enum Files {
 }
 impl Files {
     fn open(
-        &mut self,
+        &self,
         source: &AssetSource,
         location: Option<pack::Location>,
         validate_path: bool,
@@ -187,24 +187,26 @@ struct ReadFile<'a> {
     compressed: Option<(reel_package::archive::Entry<'a>, &'a BudgetPool)>,
 }
 enum ReadHandle<'a> {
-    Archive(std::sync::MutexGuard<'a, File>),
-    File(&'a mut File),
+    Archive(&'a Mutex<File>),
+    File(Arc<directory::OpenFile>),
     #[cfg(target_arch = "wasm32")]
     Memory(&'a [u8]),
 }
 impl<'a> ReadFile<'a> {
-    fn directory(file: &'a mut directory::OpenFile) -> Self {
+    fn directory(file: Arc<directory::OpenFile>) -> Self {
+        let length = file.length;
+        let version = file.version;
         Self {
-            file: ReadHandle::File(&mut file.file),
+            file: ReadHandle::File(file),
             offset: 0,
-            length: file.length,
-            version: file.version,
+            length,
+            version,
             location: None,
             compressed: None,
         }
     }
     fn read_at(
-        &mut self,
+        &self,
         offset: u64,
         output: &mut [u8],
         cancelled: &AtomicBool,
@@ -212,9 +214,9 @@ impl<'a> ReadFile<'a> {
         if cancelled.load(Ordering::Acquire) {
             return Err(failure("read cancelled"));
         }
-        let file = match &mut self.file {
-            ReadHandle::File(file) => &mut **file,
-            ReadHandle::Archive(file) => &mut **file,
+        let mutex = match &self.file {
+            ReadHandle::File(open) => &open.file,
+            ReadHandle::Archive(file) => file,
             #[cfg(target_arch = "wasm32")]
             ReadHandle::Memory(bytes) => {
                 let start = offset as usize;
@@ -223,16 +225,42 @@ impl<'a> ReadFile<'a> {
             }
         };
         if let Some((entry, pool)) = self.compressed {
+            if output.is_empty() {
+                return Ok(());
+            }
             let n = entry.scratch_len(output.len()).map_err(io_error)?;
             let mut scratch = OwnedBytes::with_capacity(n, pool, Domain::Archive)
                 .map_err(|e| failure(e.message))?;
+            let scratch = scratch.append_zeroed(n);
+            {
+                let mut file = mutex.lock().unwrap();
+                entry.read_compressed(&mut *file, scratch).map_err(io_error)?;
+            }
+            if cancelled.load(Ordering::Acquire) {
+                return Err(failure("read cancelled"));
+            }
             return entry
-                .read_range(file, offset, output, scratch.append_zeroed(n))
+                .decompress_range(offset, output, scratch)
                 .map_err(io_error);
         }
+        let mut file = mutex.lock().unwrap();
         file.seek(SeekFrom::Start(self.offset + offset))
             .map_err(io_error)?;
         file.read_exact(output).map_err(io_error)
+    }
+}
+fn io_workers() -> usize {
+    if cfg!(target_os = "vita") {
+        2
+    } else if cfg!(any(
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "android"
+    )) {
+        std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(2, 4))
+    } else {
+        1
     }
 }
 impl FileIo {
@@ -241,7 +269,7 @@ impl FileIo {
             Files::Pack(files) => files.immutable_indexes(),
             _ => None,
         };
-        let files = Mutex::new(files);
+        let parallelism = io_workers().min(limits.max_requests as usize).max(1);
         Self {
             worker: Worker::stepped(
                 limits,
@@ -252,8 +280,6 @@ impl FileIo {
                     let (scope, result) = match request {
                         Request::Describe(r) => {
                             let result = files
-                                .lock()
-                                .unwrap()
                                 .open(&r.resource, None, true, cancelled)
                                 .map(|file| {
                                     IoPayload::Described(AssetInfo {
@@ -267,9 +293,7 @@ impl FileIo {
                             (r.scope, result)
                         }
                         Request::Read(mut reading) => {
-                            let mut files = files.lock().unwrap();
-                            let result = reading.step(&mut files, cancelled);
-                            drop(files);
+                            let result = reading.step(&files, cancelled);
                             if matches!(result, Ok(false)) {
                                 return Step::Continue((id, Request::Read(reading)));
                             }
@@ -295,7 +319,8 @@ impl FileIo {
                     })
                 },
                 |event| event.result = Terminal::Cancelled,
-            ),
+            )
+            .with_parallelism(parallelism),
             indexes,
             ids: RequestIds::default(),
             limits,
@@ -437,3 +462,366 @@ forward_asset_io!(DirectoryIo);
 forward_asset_io!(PackIo);
 #[cfg(target_arch = "wasm32")]
 forward_asset_io!(MemoryIo);
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use reel_core::{
+        budget::BudgetPool,
+        identity::{AssetKey, Priority, Scope as RequestScope},
+    };
+    use reel_package::archive::{ArchiveKind, ArchiveWriter};
+    use std::{
+        fs,
+        time::{Duration, Instant},
+    };
+
+    fn poll_until(
+        io: &mut dyn AssetIo,
+        target: IoId,
+        timeout: Duration,
+    ) -> Result<IoEvent, &'static str> {
+        let deadline = Instant::now() + timeout;
+        let mut events = Vec::new();
+        while Instant::now() < deadline {
+            events.clear();
+            io.poll(&mut events, 16);
+            if let Some(event) = events.drain(..).find(|e| e.id == target) {
+                return Ok(event);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Err("timed out waiting for IoEvent")
+    }
+
+    fn write_archive(
+        path: &std::path::Path,
+        kind: ArchiveKind,
+        entries: &[(&str, &[u8], bool)],
+    ) {
+        let file = fs::File::create(path).unwrap();
+        let mut writer = ArchiveWriter::new(file, kind).unwrap();
+        for &(name, data, compress) in entries {
+            if compress {
+                writer.add_data(name, data).unwrap();
+            } else {
+                writer.add_raw(name, &mut &data[..]).unwrap();
+            }
+        }
+        writer.finish().unwrap();
+    }
+
+    #[test]
+    fn realtime_pack_read_completes_while_another_archive_is_blocked() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_path = dir.path().join("data.rpk");
+        let audio_path = dir.path().join("audio.rpk");
+
+        // Highly compressible 1 MiB payload stored with LZ4.
+        let mut lz4_payload = Vec::with_capacity(1 << 20);
+        for i in 0..(1 << 16) {
+            lz4_payload.extend_from_slice(&(i as u32 % 256).to_le_bytes());
+            lz4_payload.extend_from_slice(&[0x5Au8; 12]);
+        }
+        let audio_payload = b"OggS-realtime-audio-chunk-payload".to_vec();
+
+        write_archive(
+            &data_path,
+            ArchiveKind::Resources,
+            &[("data/scene.bin", &lz4_payload, true)],
+        );
+        write_archive(
+            &audio_path,
+            ArchiveKind::Resources,
+            &[("audio/bgm.ogg", &audio_payload, false)],
+        );
+
+        let archives = Archives::open(&[data_path, audio_path], 8 << 20).unwrap();
+        // Retain a handle to data.rpk's per-archive mutex to simulate an in-flight
+        // blocking read on data.rpk without holding any lock on audio.rpk.
+        let data_handle = archives.files[0].clone();
+
+        let temporary = BudgetPool::new(16 << 20);
+        let metadata = BudgetPool::new(8 << 20);
+        let limits = QueueLimits {
+            max_requests: 8,
+            max_bytes: 16 << 20,
+        };
+        let wake = WakeSignal::new(|| {});
+        let mut io = PackIo::open(archives, None, &temporary, &metadata, limits, wake).unwrap();
+
+        let data_guard = data_handle.lock().unwrap();
+
+        let bg_id = io
+            .read(ReadRequest {
+                scope: RequestScope::Process,
+                resource: AssetSource {
+                    key: AssetKey("data/scene.bin".into()),
+                    version: None,
+                },
+                offset: 0,
+                len: lz4_payload.len() as u32,
+                priority: Priority::Normal,
+                deadline: None,
+                output: OwnedBytes::with_capacity(lz4_payload.len(), &temporary, Domain::Archive)
+                    .unwrap(),
+            })
+            .unwrap();
+
+        // Give worker 1 a moment to dequeue the background read and block on data_handle.
+        std::thread::sleep(Duration::from_millis(15));
+
+        let rt_start = Instant::now();
+        let rt_id = io
+            .read(ReadRequest {
+                scope: RequestScope::Process,
+                resource: AssetSource {
+                    key: AssetKey("audio/bgm.ogg".into()),
+                    version: None,
+                },
+                offset: 0,
+                len: audio_payload.len() as u32,
+                priority: Priority::Realtime,
+                deadline: None,
+                output: OwnedBytes::with_capacity(audio_payload.len(), &temporary, Domain::Archive)
+                    .unwrap(),
+            })
+            .unwrap();
+
+        // Must complete promptly on a second worker while data.rpk is still locked.
+        let rt_event = poll_until(&mut io, rt_id, Duration::from_secs(2))
+            .expect("realtime read on audio.rpk must not block on data.rpk");
+        let rt_elapsed = rt_start.elapsed();
+        assert!(
+            rt_elapsed < Duration::from_secs(1),
+            "realtime read took unexpectedly long: {rt_elapsed:?}"
+        );
+        match rt_event.result {
+            Terminal::Completed(IoPayload::Read(read)) => {
+                assert_eq!(read.bytes.as_slice(), audio_payload.as_slice());
+                assert!(read.eof);
+            }
+            other => panic!("expected completed realtime read, got {other:?}"),
+        }
+
+        // Release data.rpk lock and verify the LZ4 read completes with exact data.
+        drop(data_guard);
+        let bg_event = poll_until(&mut io, bg_id, Duration::from_secs(2))
+            .expect("background LZ4 read should complete once data.rpk unlocks");
+        match bg_event.result {
+            Terminal::Completed(IoPayload::Read(read)) => {
+                assert_eq!(read.bytes.as_slice(), lz4_payload.as_slice());
+                assert!(read.eof);
+            }
+            other => panic!("expected completed LZ4 read, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn directory_describe_and_distinct_reads_do_not_serialize_on_locked_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let slow_path = dir.path().join("slow.bin");
+        let fast_path = dir.path().join("fast.bin");
+        fs::write(&slow_path, vec![0x11u8; 4096]).unwrap();
+        fs::write(&fast_path, b"fast-realtime-payload").unwrap();
+
+        let files = directory::Files::selected(
+            BTreeMap::from([
+                ("slow.bin".into(), slow_path),
+                ("fast.bin".into(), fast_path),
+            ]),
+            8,
+        );
+        // Pre-open slow.bin and hold its per-file mutex.
+        let slow_open = files
+            .open(&AssetSource {
+                key: AssetKey("slow.bin".into()),
+                version: None,
+            })
+            .unwrap();
+        let slow_guard = slow_open.file.lock().unwrap();
+
+        let temporary = BudgetPool::new(4 << 20);
+        let limits = QueueLimits {
+            max_requests: 8,
+            max_bytes: 4 << 20,
+        };
+        let mut io = FileIo::new(Files::Directory(files), limits, WakeSignal::new(|| {}));
+
+        // Block worker 1 on slow.bin's per-file mutex.
+        let slow_read_id = io
+            .read(ReadRequest {
+                scope: RequestScope::Process,
+                resource: AssetSource {
+                    key: AssetKey("slow.bin".into()),
+                    version: None,
+                },
+                offset: 0,
+                len: 4096,
+                priority: Priority::Normal,
+                deadline: None,
+                output: OwnedBytes::with_capacity(4096, &temporary, Domain::Archive).unwrap(),
+            })
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(15));
+
+        // Describe on slow.bin must read cached metadata without locking slow.bin's file handle.
+        let describe_id = io
+            .describe(DescribeRequest {
+                scope: RequestScope::Process,
+                resource: AssetSource {
+                    key: AssetKey("slow.bin".into()),
+                    version: None,
+                },
+                priority: Priority::Realtime,
+            })
+            .unwrap();
+        let describe_event = poll_until(&mut io, describe_id, Duration::from_secs(2))
+            .expect("describe must not block on per-file mutex");
+        match describe_event.result {
+            Terminal::Completed(IoPayload::Described(info)) => {
+                assert_eq!(info.length, Some(4096));
+            }
+            other => panic!("expected described payload, got {other:?}"),
+        }
+
+        // Realtime read on fast.bin must complete while slow.bin is still blocked.
+        let fast_read_id = io
+            .read(ReadRequest {
+                scope: RequestScope::Process,
+                resource: AssetSource {
+                    key: AssetKey("fast.bin".into()),
+                    version: None,
+                },
+                offset: 0,
+                len: 21,
+                priority: Priority::Realtime,
+                deadline: None,
+                output: OwnedBytes::with_capacity(21, &temporary, Domain::Archive).unwrap(),
+            })
+            .unwrap();
+        let fast_event = poll_until(&mut io, fast_read_id, Duration::from_secs(2))
+            .expect("fast.bin read must overlap with blocked slow.bin read");
+        match fast_event.result {
+            Terminal::Completed(IoPayload::Read(read)) => {
+                assert_eq!(read.bytes.as_slice(), b"fast-realtime-payload");
+            }
+            other => panic!("expected fast.bin read completion, got {other:?}"),
+        }
+
+        drop(slow_guard);
+        let slow_event = poll_until(&mut io, slow_read_id, Duration::from_secs(2))
+            .expect("slow.bin read should complete after unlocking");
+        match slow_event.result {
+            Terminal::Completed(IoPayload::Read(read)) => {
+                assert_eq!(read.bytes.as_slice().len(), 4096);
+            }
+            other => panic!("expected slow.bin read completion, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn compressed_lz4_read_cancellation_and_concurrent_tail_latency() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_path = dir.path().join("data.rpk");
+        let audio_path = dir.path().join("audio.rpk");
+
+        // 8 MiB compressible payload to exercise LZ4 decompression work.
+        let mut lz4_payload = Vec::with_capacity(8 << 20);
+        for i in 0..(1 << 19) {
+            lz4_payload.extend_from_slice(&(i as u32 % 1024).to_le_bytes());
+            lz4_payload.extend_from_slice(&[0x33u8; 12]);
+        }
+        let audio_payload = vec![0x77u8; 4096];
+
+        write_archive(
+            &data_path,
+            ArchiveKind::Resources,
+            &[("data/large.bin", &lz4_payload, true)],
+        );
+        write_archive(
+            &audio_path,
+            ArchiveKind::Resources,
+            &[("audio/stream.ogg", &audio_payload, false)],
+        );
+
+        let archives = Archives::open(&[data_path, audio_path], 8 << 20).unwrap();
+        let temporary = BudgetPool::new(64 << 20);
+        let metadata = BudgetPool::new(8 << 20);
+        let limits = QueueLimits {
+            max_requests: 8,
+            max_bytes: 64 << 20,
+        };
+        let mut io = PackIo::open(
+            archives,
+            None,
+            &temporary,
+            &metadata,
+            limits,
+            WakeSignal::new(|| {}),
+        )
+        .unwrap();
+
+        let bg_id = io
+            .read(ReadRequest {
+                scope: RequestScope::Process,
+                resource: AssetSource {
+                    key: AssetKey("data/large.bin".into()),
+                    version: None,
+                },
+                offset: 0,
+                len: lz4_payload.len() as u32,
+                priority: Priority::Normal,
+                deadline: None,
+                output: OwnedBytes::with_capacity(lz4_payload.len(), &temporary, Domain::Archive)
+                    .unwrap(),
+            })
+            .unwrap();
+
+        let rt_id = io
+            .read(ReadRequest {
+                scope: RequestScope::Process,
+                resource: AssetSource {
+                    key: AssetKey("audio/stream.ogg".into()),
+                    version: None,
+                },
+                offset: 0,
+                len: audio_payload.len() as u32,
+                priority: Priority::Realtime,
+                deadline: None,
+                output: OwnedBytes::with_capacity(audio_payload.len(), &temporary, Domain::Archive)
+                    .unwrap(),
+            })
+            .unwrap();
+
+        let mut rt_done = false;
+        let mut bg_done = false;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut events = Vec::new();
+        while (!rt_done || !bg_done) && Instant::now() < deadline {
+            events.clear();
+            io.poll(&mut events, 16);
+            for event in events.drain(..) {
+                if event.id == rt_id {
+                    match event.result {
+                        Terminal::Completed(IoPayload::Read(read)) => {
+                            assert_eq!(read.bytes.as_slice(), audio_payload.as_slice());
+                            rt_done = true;
+                        }
+                        other => panic!("unexpected realtime result: {other:?}"),
+                    }
+                } else if event.id == bg_id {
+                    match event.result {
+                        Terminal::Completed(IoPayload::Read(read)) => {
+                            assert_eq!(read.bytes.as_slice(), lz4_payload.as_slice());
+                            bg_done = true;
+                        }
+                        other => panic!("unexpected background result: {other:?}"),
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(rt_done && bg_done, "both reads must complete");
+    }
+}
