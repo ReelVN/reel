@@ -633,3 +633,150 @@ fn cross_chapter_load_replaces_active_chapter_and_returns_to_parent() {
         matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "done:ch2")
     );
 }
+
+#[test]
+fn aborted_jump_restores_auto_delay_and_unfreezes_newly_frozen_globals() {
+    let source = r#"
+        let shared = [1];
+        fn opening() {
+            story.configure(game_id: "demo");
+            game.reading().set_auto(delay: 3.0);
+            story.play("ch_a", {});
+            shared.append(2);
+            narrator(f"after:{game.reading().delay}:{shared.len()}");
+        }
+        fn ch_a(state) {
+            narrator("in_a");
+        }
+        fn ch_b(state) {
+            game.reading().set_auto(delay: 0.5);
+            narrator(f"in_b:{shared[0]}");
+        }"#;
+    let source_for_save = r#"
+        let shared = [1];
+        fn opening() {
+            story.configure(game_id: "demo");
+            story.play("ch_b", {});
+        }
+        fn ch_a(state) {
+            narrator("in_a");
+        }
+        fn ch_b(state) {
+            game.reading().set_auto(delay: 0.5);
+            narrator(f"in_b:{shared[0]}");
+        }"#;
+
+    let mut saver = prepared(source_for_save);
+    drive(&mut saver, false);
+    let save_b = saver.story_save(&None).unwrap();
+
+    let mut vm = prepared(source);
+    drive(&mut vm, false);
+    assert_eq!(vm.reading.reading().delay(), std::time::Duration::from_secs(3));
+
+    vm.begin_jump(&mut None, save_b).unwrap();
+    assert!(vm.is_replaying());
+    assert!(vm
+        .advance_jump(&mut None, "en", SliceBudget::default(), || 0)
+        .unwrap());
+    assert!(!vm.is_replaying());
+    assert_eq!(
+        vm.reading.reading().delay(),
+        std::time::Duration::from_millis(500)
+    );
+
+    // Abort before commit: auto_delay, narrative model delay, and `shared` mutability must all be restored.
+    vm.abort_jump(&mut None).unwrap();
+    assert!(!vm.jumping());
+    assert!(!vm.is_replaying());
+    assert_eq!(
+        vm.reading.reading().delay(),
+        std::time::Duration::from_secs(3)
+    );
+
+    models::advance_dialogue(&mut vm);
+    assert!(
+        matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "after:3:2"),
+        "expected restored delay 3 and mutable shared array len 2, got {:?}",
+        vm.reading.view().interaction
+    );
+}
+
+#[test]
+fn large_edit_replay_yields_to_slice_budget_and_releases_roots_on_abort() {
+    let source = r#"
+        fn opening() {
+            story.play("ch", { items: [] });
+        }
+        fn ch(s) {
+            spawn(|| {
+                await wait(0.05);
+                for i in 0..600 {
+                    s.items.append(i);
+                }
+            });
+            narrator("first");
+            narrator(f"count:{s.items.len()}");
+        }"#;
+    let mut vm = prepared(source);
+    drive(&mut vm, false);
+    activities::advance_clock(&mut vm, 0.1, 32);
+    drive(&mut vm, false);
+    models::advance_dialogue(&mut vm);
+    assert!(
+        matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "count:600")
+    );
+    let save = vm.story_save(&None).unwrap();
+
+    // Replay with a tiny work + tight deadline budget and verify it yields multiple times before completing.
+    vm.begin_jump(&mut None, save.clone()).unwrap();
+    let mut yielded = 0usize;
+    let mut clock = 0u64;
+    loop {
+        assert!(vm.is_replaying());
+        let deadline = clock + 2;
+        let budget = SliceBudget {
+            work: 32,
+            deadline_ns: Some(deadline),
+            ..Default::default()
+        };
+        let ready = vm
+            .advance_jump(&mut None, "en", budget, || {
+                clock += 1;
+                clock
+            })
+            .unwrap();
+        if ready {
+            break;
+        }
+        yielded += 1;
+        assert!(yielded < 5000, "budgeted replay failed to converge");
+    }
+    assert!(
+        yielded > 0,
+        "expected large edit replay to yield at least once under tight SliceBudget"
+    );
+    assert!(!vm.is_replaying());
+    vm.commit_jump(&mut None).unwrap();
+    assert!(
+        matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "count:600")
+    );
+
+    // Abort mid-replay while pending_edit is in-flight and verify heap roots do not leak.
+    let roots_before = vm.vm.heap().stats().roots;
+    vm.begin_jump(&mut None, save).unwrap();
+    let mut tick = 0u64;
+    let budget = SliceBudget {
+        work: 16,
+        deadline_ns: Some(2),
+        ..Default::default()
+    };
+    let _ = vm
+        .advance_jump(&mut None, "en", budget, || {
+            tick += 1;
+            tick
+        })
+        .unwrap();
+    vm.abort_jump(&mut None).unwrap();
+    assert_eq!(vm.vm.heap().stats().roots, roots_before);
+}
