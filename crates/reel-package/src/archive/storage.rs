@@ -42,6 +42,61 @@ impl Entry<'_> {
             .ok_or_else(|| invalid("archive read exceeds addressable memory"))
     }
 
+    /// Read the stored LZ4 block into caller-owned scratch memory.
+    pub fn read_compressed(
+        &self,
+        input: &mut (impl Read + Seek),
+        scratch: &mut [u8],
+    ) -> io::Result<()> {
+        if self.storage != EntryStorage::Lz4 {
+            return Err(invalid("archive entry is not LZ4-compressed"));
+        }
+        let encoded = scratch
+            .get_mut(..self.stored_length as usize)
+            .ok_or_else(|| invalid("archive read requires more workspace"))?;
+        input.seek(SeekFrom::Start(self.offset))?;
+        input.read_exact(encoded)
+    }
+
+    /// Decompress a previously read LZ4 block from scratch memory into the requested logical range.
+    pub fn decompress_range(
+        &self,
+        start: u64,
+        output: &mut [u8],
+        scratch: &mut [u8],
+    ) -> io::Result<()> {
+        if start
+            .checked_add(output.len() as u64)
+            .is_none_or(|end| end > self.length)
+        {
+            return Err(invalid("archive read exceeds entry length"));
+        }
+        if output.is_empty() {
+            return Ok(());
+        }
+        if self.storage != EntryStorage::Lz4 {
+            return Err(invalid("archive entry is not LZ4-compressed"));
+        }
+        let scratch = scratch
+            .get_mut(..self.scratch_len(output.len())?)
+            .ok_or_else(|| invalid("archive read requires more workspace"))?;
+        let (encoded, full) = scratch.split_at_mut(self.stored_length as usize);
+        let dest = if full.is_empty() {
+            &mut output[..]
+        } else {
+            &mut full[..]
+        };
+        let n = lz4_flex::block::decompress_into(encoded, dest).map_err(io::Error::other)?;
+        if n as u64 != self.length {
+            return Err(invalid("LZ4 entry has wrong length"));
+        }
+        if !full.is_empty() {
+            let start = start as usize;
+            output.copy_from_slice(&full[start..start + output.len()]);
+        }
+        Ok(())
+    }
+
     /// Read a logical range with caller-owned temporary storage.
     pub fn read_range(
         &self,
@@ -66,22 +121,7 @@ impl Entry<'_> {
         let scratch = scratch
             .get_mut(..self.scratch_len(output.len())?)
             .ok_or_else(|| invalid("archive read requires more workspace"))?;
-        let (encoded, full) = scratch.split_at_mut(self.stored_length as usize);
-        input.seek(SeekFrom::Start(self.offset))?;
-        input.read_exact(encoded)?;
-        let dest = if full.is_empty() {
-            &mut output[..]
-        } else {
-            &mut full[..]
-        };
-        let n = lz4_flex::block::decompress_into(encoded, dest).map_err(io::Error::other)?;
-        if n as u64 != self.length {
-            return Err(invalid("LZ4 entry has wrong length"));
-        }
-        if !full.is_empty() {
-            let start = start as usize;
-            output.copy_from_slice(&full[start..start + output.len()]);
-        }
-        Ok(())
+        self.read_compressed(input, scratch)?;
+        self.decompress_range(start, output, scratch)
     }
 }

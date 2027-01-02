@@ -68,15 +68,6 @@ async function readBytes(response, signal, limit, progress) {
     }
 }
 
-async function downloadGameFile(url, signal, limit, progress) {
-    const response = await fetch(url, { signal, redirect: "error", cache: "no-cache" });
-    if (response.status !== 200 || !response.body) {
-        response.body?.cancel().catch(() => {});
-        throw new Error(`Could not load ${url.pathname} (HTTP ${response.status}).`);
-    }
-    return readBytes(response, signal, limit, progress);
-}
-
 async function downloadRange(code, range, signal, progress) {
     const { file, fileOffset: start, fileSize: total, length } = range;
     const url = file ? gameFile(code, file) : code;
@@ -112,6 +103,58 @@ function rangeLoader(code, lifetime) {
         return globalThis.caches?.open("reel-ranges-v1");
     }
     const storage = openCache().catch(() => null);
+    const pendingWrites = new Map();
+    let evicting = false;
+    let recheck = false;
+
+    function scheduleEviction(cache) {
+        if (evicting) {
+            recheck = true;
+            return;
+        }
+        evicting = true;
+        (async () => {
+            try {
+                do {
+                    recheck = false;
+                    const keys = await cache.keys();
+                    if (keys.length > 256) {
+                        await Promise.all(
+                            keys.slice(0, keys.length - 224).map((old) => cache.delete(old)),
+                        );
+                    }
+                } while (recheck);
+            } catch {
+                // Best-effort eviction; ignore storage errors.
+            } finally {
+                evicting = false;
+            }
+        })();
+    }
+
+    function persistChunk(cache, hash, key, response) {
+        let active = pendingWrites.get(hash);
+        if (!active) {
+            active = new Set();
+            pendingWrites.set(hash, active);
+        }
+        const write = (async () => {
+            try {
+                // Cache Storage rejects 206 responses. Store each chunk as a
+                // complete response. Check after insertion so concurrent tabs
+                // share the same limit. Evict the oldest keys in batches.
+                await cache.put(key, response);
+                scheduleEviction(cache);
+            } catch {
+                // A quota error must not discard the bytes already fetched.
+            }
+        })();
+        active.add(write);
+        write.finally(() => {
+            active.delete(write);
+            if (active.size === 0) pendingWrites.delete(hash);
+        });
+    }
 
     async function load(range, request) {
         const { hash, assetOffset, length } = range;
@@ -132,31 +175,27 @@ function rangeLoader(code, lifetime) {
         }
         signal.throwIfAborted();
         const bytes = await downloadRange(code, range, signal);
-        if (cache && length <= (1 << 20)) {
-            try {
-                // Cache Storage rejects 206 responses. Store each chunk as a
-                // complete response. Check after insertion so concurrent tabs
-                // share the same limit. Evict the oldest keys in batches.
-                await cache.put(key, new Response(bytes));
-                const keys = await cache.keys();
-                if (keys.length > 256) {
-                    for (const old of keys.slice(0, keys.length - 224)) await cache.delete(old);
-                }
-            } catch {
-                // A quota error must not discard the bytes already fetched.
-            }
-        }
         signal.throwIfAborted();
+        if (cache && length <= (1 << 20)) {
+            persistChunk(cache, hash, key, new Response(bytes));
+        }
         return bytes;
     }
 
     async function invalidate(hash) {
         const cache = await storage;
         if (!cache) return;
+        while (true) {
+            const active = pendingWrites.get(hash);
+            if (!active || active.size === 0) break;
+            await Promise.allSettled([...active]);
+        }
         try {
-            for (const key of await cache.keys()) {
-                if (key.url.startsWith(`${prefix}?reel=${hash}&`)) await cache.delete(key);
-            }
+            const keys = await cache.keys();
+            const match = `${prefix}?reel=${hash}&`;
+            await Promise.all(
+                keys.filter((key) => key.url.startsWith(match)).map((key) => cache.delete(key)),
+            );
         } catch {
             // Corrupt content is rejected by the engine even if deletion fails.
         }
@@ -274,6 +313,7 @@ function mediaSession(document, code, files, signal, options) {
 
 async function archiveIndexes(code, names, ranges, limit, signal) {
     const headerBytes = 160; // REELPAK
+    const maxConcurrency = 6;
     if (!Array.isArray(ranges) || ranges.length !== names.length) throw new Error("Web index ranges do not match the archive list");
     let remaining = limit;
     for (const [size, length] of ranges) {
@@ -281,21 +321,42 @@ async function archiveIndexes(code, names, ranges, limit, signal) {
         if (!Number.isSafeInteger(size) || !Number.isSafeInteger(length) ||
             length < 0 || length > size - headerBytes || remaining < 0) throw new Error("Invalid Web index range");
     }
-    const indexes = [];
+    const indexes = names.map((_, i) => new Uint8Array(headerBytes + ranges[i][1]));
+    const tasks = [];
     for (const [i, file] of names.entries()) {
         const [fileSize, length] = ranges[i];
-        const read = (fileOffset, length) => downloadRange(code, { file, fileSize, fileOffset, length }, signal);
-        const [header, tail] = await Promise.all([read(0, headerBytes), length ? read(fileSize - length, length) : new Uint8Array()]);
-        const bytes = new Uint8Array(headerBytes + length);
-        bytes.set(header);
-        bytes.set(tail, headerBytes);
-        indexes.push(bytes);
+        tasks.push({ file, fileSize, fileOffset: 0, length: headerBytes, target: indexes[i], destOffset: 0 });
+        if (length > 0) {
+            tasks.push({ file, fileSize, fileOffset: fileSize - length, length, target: indexes[i], destOffset: headerBytes });
+        }
+    }
+    const local = new AbortController();
+    const taskSignal = AbortSignal.any([signal, local.signal]);
+    let next = 0;
+    async function worker() {
+        while (next < tasks.length) {
+            taskSignal.throwIfAborted();
+            const task = tasks[next++];
+            const bytes = await downloadRange(
+                code,
+                { file: task.file, fileSize: task.fileSize, fileOffset: task.fileOffset, length: task.length },
+                taskSignal,
+            );
+            task.target.set(bytes, task.destOffset);
+        }
+    }
+    try {
+        await Promise.all(Array.from({ length: Math.min(maxConcurrency, tasks.length) }, worker));
+    } catch (error) {
+        local.abort();
+        throw error;
     }
     return indexes;
 }
 
 export async function mountGame(canvas, options = {}) {
     const { code = "game.asb", locale, onError, onExit, onProgress } = options;
+    const activeLocale = locale ?? "en";
     const url = new URL(code, canvas.ownerDocument.baseURI);
     if (url.protocol !== "https:" && url.protocol !== "http:") {
         throw new Error("Serve Reel games over HTTPS or localhost.");
@@ -310,11 +371,34 @@ export async function mountGame(canvas, options = {}) {
     const view = canvas.ownerDocument.defaultView;
     view.addEventListener("pagehide", dispose, { signal });
     let game;
+    let player;
     try {
+        const manifestUrl = gameFile(url, "game.web.json");
+        const manifestPromise = fetch(manifestUrl, { signal, redirect: "error", cache: "no-cache" });
+        manifestPromise.then((response) => {
+            if (signal.aborted) response.body?.cancel().catch(() => {});
+        }, () => {});
+
         await initialize();
         signal.throwIfAborted();
+
+        const playerPromise = WebPreview.create(canvas, activeLocale).then((created) => {
+            if (signal.aborted) {
+                created.free();
+                return undefined;
+            }
+            player = created;
+            return created;
+        });
+        playerPromise.catch(() => {});
+
         const progress = { loaded: 0, notify: onProgress };
-        const index = await downloadGameFile(gameFile(url, "game.web.json"), signal, WebGame.manifestLimit(), progress);
+        const manifestResponse = await manifestPromise;
+        if (manifestResponse.status !== 200 || !manifestResponse.body) {
+            manifestResponse.body?.cancel().catch(() => {});
+            throw new Error(`Could not load ${manifestUrl.pathname} (HTTP ${manifestResponse.status}).`);
+        }
+        const index = await readBytes(manifestResponse, signal, WebGame.manifestLimit(), progress);
         const json = new TextDecoder("utf-8", { fatal: true }).decode(index);
         const { code: [fileSize, length], ranges } = JSON.parse(json);
         if (!Number.isSafeInteger(fileSize) || fileSize > 0x7fffffff ||
@@ -325,10 +409,13 @@ export async function mountGame(canvas, options = {}) {
         const prefix = await downloadRange(url, { fileOffset: 0, fileSize, length }, signal, progress);
         game = new WebGame(prefix, fileSize, loader);
         const indexes = await archiveIndexes(url, game.archiveNames(), ranges, WebGame.manifestLimit(), signal);
-        await game.setResources(json, indexes, loader);
+        await game.setResources(json, indexes, loader, activeLocale);
         const media = mediaSession(canvas.ownerDocument, url, game.mediaFiles(), signal, options);
+        const createdPlayer = await playerPromise;
+        signal.throwIfAborted();
+        player = undefined; // mountPlayer takes ownership of createdPlayer.
         await mountPlayer(canvas, {
-            locale, signal,
+            locale: activeLocale, signal,
             onError(error) {
                 dispose();
                 (onError ?? console.error)(error);
@@ -337,15 +424,16 @@ export async function mountGame(canvas, options = {}) {
                 dispose();
                 onExit?.();
             },
-        }, (player) => {
+        }, (readyPlayer) => {
             const release = game;
             game = undefined; // wasm-bindgen transfers ownership even if startup fails.
-            player.startGame(release, saveKey, media.getAudioContext, media.getMediaElement, media.playMedia);
-        });
+            readyPlayer.startGame(release, saveKey, media.getAudioContext, media.getMediaElement, media.playMedia);
+        }, createdPlayer);
         return { dispose };
     } catch (error) {
         dispose();
         game?.free();
+        player?.free();
         throw error;
     }
 }
@@ -357,17 +445,24 @@ export function mountPreview(canvas, options = {}) {
     return mountPlayer(canvas, options);
 }
 
-async function mountPlayer(canvas, options, startGame) {
+async function mountPlayer(canvas, options, startGame, existingPlayer) {
     const { assets = {}, locale = "en", onError = console.error, onExit, signal } = options;
-    signal?.throwIfAborted();
-    const [, inputs] = await Promise.all([
-        initialize(),
-        Promise.all(Object.entries(assets).map(async ([path, source]) => [
-            path, await loadAsset(source, signal),
-        ])),
-    ]);
-    signal?.throwIfAborted();
-    const player = await WebPreview.create(canvas, locale);
+    let player = existingPlayer;
+    let inputs;
+    try {
+        signal?.throwIfAborted();
+        [, inputs] = await Promise.all([
+            initialize(),
+            Promise.all(Object.entries(assets).map(async ([path, source]) => [
+                path, await loadAsset(source, signal),
+            ])),
+        ]);
+        signal?.throwIfAborted();
+        player ??= await WebPreview.create(canvas, locale);
+    } catch (error) {
+        player?.free();
+        throw error;
+    }
 
     const lifetime = new AbortController();
     const view = canvas.ownerDocument.defaultView;

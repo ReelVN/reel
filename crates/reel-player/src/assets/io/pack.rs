@@ -119,12 +119,12 @@ impl Files {
         self.overlay.is_none().then(|| self.indexes.clone())
     }
     pub(super) fn entry(
-        &mut self,
+        &self,
         source: &AssetSource,
         location: Option<Location>,
     ) -> Result<ReadFile<'_>, IoError> {
         let immutable = self.overlay.is_none();
-        if let Some(overlay) = &mut self.overlay {
+        if let Some(overlay) = &self.overlay {
             match overlay.open(source) {
                 Ok(file) => return Ok(ReadFile::directory(file)),
                 Err(error) if error.code == IoErrorCode::NotFound => {}
@@ -141,7 +141,7 @@ impl Files {
         let compressed =
             (descriptor.storage == EntryStorage::Lz4).then_some((descriptor, &self.temporary));
         Ok(ReadFile {
-            file: ReadHandle::Archive(self.files[location.archive].lock().unwrap()),
+            file: ReadHandle::Archive(&self.files[location.archive]),
             offset: descriptor.offset,
             length: descriptor.length,
             version: ContentVersion(descriptor.version),

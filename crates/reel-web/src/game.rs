@@ -77,11 +77,13 @@ impl WebGame {
         manifest_json: &str,
         indexes: js_sys::Array,
         loader: RangeLoader,
+        locale: Option<String>,
     ) -> Result<(), JsValue> {
         let distribution = self.package.distribution().unwrap();
         let resources =
             Resources::new(manifest_json, indexes, distribution, loader).map_err(js_error)?;
-        self.translations = resources.translations().await?;
+        let active_locale = locale.as_deref().unwrap_or("en");
+        self.translations = resources.translations(active_locale).await?;
         self.resources = Some(resources);
         Ok(())
     }

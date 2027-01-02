@@ -11,16 +11,17 @@ use std::{
     collections::BTreeMap,
     num::NonZeroUsize,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
 };
 
 pub(super) struct OpenFile {
-    pub file: File,
+    pub file: Mutex<File>,
     pub length: u64,
     pub version: ContentVersion,
 }
 
 pub(super) struct Files {
-    open: lru::LruCache<String, OpenFile>,
+    open: Mutex<lru::LruCache<String, Arc<OpenFile>>>,
     source: Source,
 }
 enum Source {
@@ -53,26 +54,33 @@ impl Files {
     fn from_source(source: Source, capacity: usize) -> Self {
         Self {
             source,
-            open: lru::LruCache::new(NonZeroUsize::new(capacity.max(1)).unwrap()),
+            open: Mutex::new(lru::LruCache::new(
+                NonZeroUsize::new(capacity.max(1)).unwrap(),
+            )),
         }
     }
-    pub(super) fn open(&mut self, source: &AssetSource) -> Result<&mut OpenFile, IoError> {
-        self.open
-            .try_get_or_insert_mut_ref(source.key.0.as_str(), || {
-                let path = self.source.resolve(&source.key.0)?;
-                let file = File::open(&path).map_err(io_error)?;
-                let length = file.metadata().map_err(io_error)?.len();
-                // Only the path is hashed. Opening a stream reads no payload bytes.
-                let mut hash = blake3::Hasher::new();
-                hash.update(b"reel/fixed-file/v1\0");
-                hash.update(path.as_os_str().as_encoded_bytes());
-                let file = OpenFile {
-                    file,
-                    length,
-                    version: ContentVersion(*hash.finalize().as_bytes()),
-                };
-                Ok(file)
-            })
+    pub(super) fn open(&self, source: &AssetSource) -> Result<Arc<OpenFile>, IoError> {
+        if let Some(existing) = self.open.lock().unwrap().get(source.key.0.as_str()).cloned() {
+            return Ok(existing);
+        }
+        let path = self.source.resolve(&source.key.0)?;
+        let file = File::open(&path).map_err(io_error)?;
+        let length = file.metadata().map_err(io_error)?.len();
+        // Only the path is hashed. Opening a stream reads no payload bytes.
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"reel/fixed-file/v1\0");
+        hash.update(path.as_os_str().as_encoded_bytes());
+        let file = Arc::new(OpenFile {
+            file: Mutex::new(file),
+            length,
+            version: ContentVersion(*hash.finalize().as_bytes()),
+        });
+        let mut open = self.open.lock().unwrap();
+        if let Some(existing) = open.get(source.key.0.as_str()) {
+            return Ok(existing.clone());
+        }
+        open.put(source.key.0.clone(), file.clone());
+        Ok(file)
     }
 }
 pub(super) fn changed() -> IoError {
@@ -111,7 +119,7 @@ mod tests {
             let target = ResourceTarget::parse(name).unwrap();
             Files::new(target.directory(root.to_owned()), 1)
         };
-        let mut files = mount("vita");
+        let files = mount("vita");
         let source = |key: &str| AssetSource {
             key: AssetKey(key.into()),
             version: None,
@@ -119,42 +127,43 @@ mod tests {
         let large = files.open(&source("large.bin")).unwrap();
         assert_eq!(large.length, 8 << 20);
         assert_eq!(
-            large.file.stream_position().unwrap(),
+            large.file.lock().unwrap().stream_position().unwrap(),
             0,
             "describe reads no payload"
         );
-        let read = |files: &mut Files, key: &str| {
+        let read = |files: &Files, key: &str| {
             let opened = files.open(&source(key))?;
-            assert_eq!(opened.file.stream_position().map_err(io_error)?, 0);
-            opened.file.seek(SeekFrom::Start(0)).map_err(io_error)?;
+            let mut file = opened.file.lock().unwrap();
+            assert_eq!(file.stream_position().map_err(io_error)?, 0);
+            file.seek(SeekFrom::Start(0)).map_err(io_error)?;
             let mut bytes = Vec::new();
-            opened.file.read_to_end(&mut bytes).map_err(io_error)?;
+            file.read_to_end(&mut bytes).map_err(io_error)?;
             Ok::<_, IoError>((bytes, opened.version))
         };
-        let (room, identity) = read(&mut files, "bg/room.bin").unwrap();
+        let (room, identity) = read(&files, "bg/room.bin").unwrap();
         assert_eq!(room, b"target");
-        assert_eq!(read(&mut files, "only.bin").unwrap().0, b"target only");
-        assert_eq!(read(&mut files, "bg/room.bin").unwrap(), (room, identity));
+        assert_eq!(read(&files, "only.bin").unwrap().0, b"target only");
+        assert_eq!(read(&files, "bg/room.bin").unwrap(), (room, identity));
         assert_eq!(
-            read(&mut files, "secret.bin").unwrap_err().code,
+            read(&files, "secret.bin").unwrap_err().code,
             IoErrorCode::NotFound
         );
         assert_eq!(
-            read(&mut files, "@other/secret.bin").unwrap_err().code,
+            read(&files, "@other/secret.bin").unwrap_err().code,
             IoErrorCode::NotFound
         );
         drop(files);
-        let mut common = mount("windows");
-        let (room, common_identity) = read(&mut common, "bg/room.bin").unwrap();
+        let common = mount("windows");
+        let (room, common_identity) = read(&common, "bg/room.bin").unwrap();
         assert_eq!(room, b"common");
         assert_ne!(identity, common_identity);
         fs::create_dir_all(root.join("@desktop/bg")).unwrap();
         fs::write(root.join("@desktop/bg/room.bin"), b"shared").unwrap();
         common.open(&source("large.bin")).unwrap(); // evict the room descriptor
-        assert_eq!(read(&mut common, "bg/room.bin").unwrap().0, b"common");
+        assert_eq!(read(&common, "bg/room.bin").unwrap().0, b"common");
         drop(common);
-        let mut reopened = mount("windows");
-        assert_eq!(read(&mut reopened, "bg/room.bin").unwrap().0, b"shared");
+        let reopened = mount("windows");
+        assert_eq!(read(&reopened, "bg/room.bin").unwrap().0, b"shared");
         drop(reopened);
         directory.close().unwrap();
     }
