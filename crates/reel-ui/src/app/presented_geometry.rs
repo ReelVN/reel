@@ -118,14 +118,20 @@ type Page = Arc<Vec<GeometryRecord>>;
 pub(crate) struct GeometryCache {
     latest: std::sync::Weak<GeometryStorage>,
     changed: hashbrown::HashSet<WidgetId>,
+    revision: u64,
 }
 
 impl GeometryCache {
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
     pub(crate) fn clear(&mut self) {
         self.latest = Default::default();
         self.changed.clear();
+        self.revision = self.revision.wrapping_add(1);
     }
     pub(crate) fn mark(&mut self, id: WidgetId) {
+        self.revision = self.revision.wrapping_add(1);
         if self.latest.strong_count() != 0 {
             self.changed.insert(id);
         }
@@ -421,6 +427,11 @@ impl GeometryRef<'_> {
     }
 }
 impl RenderRoot {
+    /// Monotonic revision bumped whenever layout, topology, or transforms invalidate geometry.
+    pub(crate) fn geometry_revision(&self) -> u64 {
+        self.global_state.geometry.borrow().revision()
+    }
+
     /// Export the composed tree, reusing unchanged pages shared by accepted frames.
     pub fn capture_presented_geometry(&self) -> PresentedGeometryView {
         let mut cache = self.global_state.geometry.borrow_mut();

@@ -26,6 +26,7 @@ use std::{
 };
 
 mod commands;
+pub(crate) use build::CompiledFragmentCache;
 pub(crate) use commands::Buffer;
 pub use commands::{CommandRef, Commands, FrameOpHeader, OpRef};
 mod archive;
@@ -393,11 +394,25 @@ struct FrameData {
     transition_roots: Vec<Option<WidgetId>>,
     body_end: usize,
 }
+/// Precomputed per-fragment image and glyph demand summary for fast renderer planning.
+#[derive(Clone, Debug)]
+pub struct FragmentSummary {
+    /// Command range of this fragment inside `FrameDrawing::commands`.
+    pub commands: Range<usize>,
+    /// Unique image handles referenced in this fragment paired with their command index.
+    pub image_handles: smallvec::SmallVec<[(ResourceHandle, usize); 2]>,
+    /// Command indices of `FrameDraw::GlyphRun` operations in this fragment.
+    pub glyph_runs: smallvec::SmallVec<[usize; 2]>,
+    /// Whether this fragment contains any `PushGroup`, `PopGroup`, or masks.
+    pub has_groups_or_masks: bool,
+}
+
 /// Immutable drawing and resource ownership, independent of frame acceptance and input.
 #[derive(Debug)]
 pub struct FrameDrawing {
     commands: Buffer,
     recordings: Vec<Option<RecordingSource>>,
+    fragments: Vec<FragmentSummary>,
     capture_exclusions: Vec<Range<usize>>,
     masks: BTreeMap<u32, Arc<FrameMask>>,
     resources: ResourceSnapshot,
@@ -433,6 +448,10 @@ impl FrameDrawing {
     pub fn recording(&self, origin: CommandOrigin) -> Option<(&RecordingSource, LocalId)> {
         let source = self.recordings.get(origin.source as usize)?.as_ref()?;
         (origin.local != LocalId::None && source.is_live()).then_some((source, origin.local))
+    }
+    /// Per-fragment image and glyph demand summaries in paint order (empty for restored/retained drawings).
+    pub fn fragments(&self) -> &[FragmentSummary] {
+        &self.fragments
     }
     /// Sorted balanced command intervals omitted only during capture replay.
     pub fn capture_exclusions(&self) -> &[Range<usize>] {

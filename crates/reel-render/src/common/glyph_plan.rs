@@ -2,7 +2,7 @@
 use super::{GpuError, glyph};
 use reel_ui::{
     frame::{
-        FrameDraw, FrameDrawing, FrameGlyphRun, FrameGroup, FrameOp, InkBounds, RecordLocation,
+        CommandOrigin, FrameDraw, FrameDrawing, FrameGlyphRun, FrameGroup, FrameOp, InkBounds,
         RenderFrame,
     },
     imaging::record::Geometry,
@@ -18,7 +18,7 @@ pub(crate) trait Prepare {
         drawing: &FrameDrawing,
         run: &FrameGlyphRun,
         density: f64,
-        at: RecordLocation,
+        origin: CommandOrigin,
         measure_ink: bool,
     ) -> Result<InkBounds, GpuError>;
 }
@@ -65,17 +65,24 @@ impl Plan {
             frames.find_map(|frame| {
                 let drawing = frame.drawing();
                 // Visual-only drawings already have finite, compiled ink.
-                if drawing.transitions().is_empty()
-                    && drawing.masks().is_empty()
-                    && drawing.commands().iter().all(|command| match command.op {
+                if drawing.transitions().is_empty() && drawing.masks().is_empty() {
+                    if !drawing.fragments().is_empty() {
+                        if drawing
+                            .fragments()
+                            .iter()
+                            .all(|frag| frag.glyph_runs.is_empty() && !frag.has_groups_or_masks)
+                        {
+                            return None;
+                        }
+                    } else if drawing.commands().iter().all(|command| match command.op {
                         FrameOp::Draw(FrameDraw::GlyphRun(_)) => false,
                         FrameOp::PushGroup(group) => {
                             !matches!(group.ink_bounds, InkBounds::Unbounded)
                         }
                         _ => true,
-                    })
-                {
-                    return None;
+                    }) {
+                        return None;
+                    }
                 }
                 Some(Stream {
                     drawing,
@@ -90,10 +97,50 @@ impl Plan {
             let mut scopes = smallvec::SmallVec::<[Scope; 4]>::new();
             let mut clip_depth = 0usize;
             let mut next = 0;
+            let mut frag_idx = 0usize;
+            let fragments = if stream.offset == Some(0) {
+                stream.drawing.fragments()
+            } else {
+                &[]
+            };
             let mut transition = stream.drawing.transitions().partition_point(|definition| {
                 definition.commands.start < stream.offset.unwrap_or(0)
             });
             loop {
+                if !fragments.is_empty() && scopes.is_empty() {
+                    while frag_idx < fragments.len() && fragments[frag_idx].commands.end <= next {
+                        frag_idx += 1;
+                    }
+                    if let Some(frag) = fragments.get(frag_idx)
+                        && frag.commands.start == next
+                        && !frag.has_groups_or_masks
+                        && (!stream.transitions
+                            || !overlaps_transition(stream.drawing.transitions(), &frag.commands))
+                        && (!capture
+                            || !overlaps_range(
+                                stream.drawing.capture_exclusions(),
+                                &frag.commands,
+                            ))
+                        && selection.range_selected(stream.drawing, frag.commands.clone())
+                    {
+                        for &cmd_idx in &frag.glyph_runs {
+                            let command = stream.commands.at(cmd_idx);
+                            if let FrameOp::Draw(FrameDraw::GlyphRun(run)) = command.op {
+                                let density = glyph::raster_density(outer * run.transform);
+                                prepare.run(
+                                    stream.drawing,
+                                    run,
+                                    density,
+                                    command.origin,
+                                    false,
+                                )?;
+                            }
+                        }
+                        next = frag.commands.end;
+                        frag_idx += 1;
+                        continue;
+                    }
+                }
                 if let Some(offset) = stream.offset {
                     let at = offset + next;
                     if stream.transitions
@@ -255,7 +302,7 @@ impl Plan {
                                     stream.drawing,
                                     run,
                                     density,
-                                    command.origin.at,
+                                    command.origin,
                                     measure,
                                 )?;
                                 if !measure {
@@ -323,6 +370,30 @@ impl Plan {
             .binary_search_by_key(&key, |entry| entry.0)
             .map_or(group.ink_bounds, |index| self.groups[index].1)
     }
+}
+
+fn overlaps_range(
+    ranges: &[std::ops::Range<usize>],
+    target: &std::ops::Range<usize>,
+) -> bool {
+    if ranges.is_empty() || target.is_empty() {
+        return false;
+    }
+    let idx = ranges.partition_point(|r| r.end <= target.start);
+    ranges.get(idx).is_some_and(|r| r.start < target.end)
+}
+
+fn overlaps_transition(
+    transitions: &[reel_ui::frame::SceneTransition],
+    target: &std::ops::Range<usize>,
+) -> bool {
+    if transitions.is_empty() || target.is_empty() {
+        return false;
+    }
+    let idx = transitions.partition_point(|t| t.commands.end <= target.start);
+    transitions
+        .get(idx)
+        .is_some_and(|t| t.commands.start < target.end)
 }
 
 /// The same quad bounds used by both backend glyph draws; glyph transforms and

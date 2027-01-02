@@ -64,7 +64,7 @@ pub struct LayerMetadata {
     pub(crate) image: crate::frame::ImagePaint,
 }
 /// Dynamic scope metadata stays inline; cached widget metadata shares its owner.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum VisualLayerMetadata {
     Inline {
         groups: Vec<GroupMetadata>,
@@ -149,7 +149,7 @@ impl VisualLayerPlan {
 ///
 /// The retained scene is stored in layer-local coordinates. Apply [`transform`](Self::transform)
 /// to composite it into window space, including for the base layer.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct VisualLayer {
     /// The visual content represented by this layer.
     pub kind: VisualLayerKind,
@@ -180,7 +180,7 @@ impl VisualLayer {
 }
 
 /// The content represented by a visual layer.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum VisualLayerKind {
     /// Immutable widget paint shared by recordings in layer-local coordinates.
     /// Repainting replaces the producer's scene; existing candidates retain its old content.

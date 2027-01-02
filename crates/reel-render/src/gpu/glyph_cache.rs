@@ -6,10 +6,13 @@ use guillotiere::{AllocId, AtlasAllocator, size2};
 use hashbrown::{HashMap, HashSet};
 use reel_core::budget::{BudgetPool, Domain};
 use reel_ui::{
-    frame::{FrameDrawing, FrameGlyphRun, InkBounds, RecordLocation},
+    frame::{CommandOrigin, FrameDrawing, FrameGlyphRun, InkBounds, LocalId, RecordingSource},
     resources::ResourceWeak,
 };
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{
+    Arc, Mutex, Weak,
+    atomic::{AtomicU64, Ordering},
+};
 
 mod upload;
 
@@ -51,11 +54,27 @@ impl Drop for Glyph {
         }
     }
 }
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct PreparedRunKey {
+    source: RecordingSource,
+    local: LocalId,
+    density_bits: u64,
+}
+
+struct CachedPreparedRun {
+    generation: u64,
+    run_key: RunKey,
+    glyphs: Arc<[(u32, Weak<Glyph>)]>,
+    ink: Option<InkBounds>,
+}
+
 #[derive(Default)]
 pub(super) struct GlyphCache {
     entries: Mutex<HashMap<RunKey, CachedRun<Arc<Glyph>>>>,
     pages: Mutex<Vec<Weak<Page>>>,
     raster: glyph::Rasterizers,
+    atlas_generation: AtomicU64,
+    prepared_runs: Mutex<HashMap<PreparedRunKey, CachedPreparedRun>>,
 }
 #[derive(Default)]
 pub(super) struct FrameGlyphs {
@@ -94,9 +113,72 @@ impl crate::common::glyph_plan::Prepare for Preparation<'_> {
         drawing: &FrameDrawing,
         run: &FrameGlyphRun,
         density: f64,
-        at: RecordLocation,
+        origin: CommandOrigin,
         measure_ink: bool,
     ) -> Result<InkBounds, GpuError> {
+        let density_bits = density.to_bits();
+        let recording = drawing.recording(origin);
+        let generation = self.cache.atlas_generation.load(Ordering::Relaxed);
+        if let Some((source, local)) = recording {
+            let prep_key = PreparedRunKey {
+                source: source.clone(),
+                local,
+                density_bits,
+            };
+            let hit = {
+                let prepared = self.cache.prepared_runs.lock().unwrap();
+                prepared
+                    .get(&prep_key)
+                    .filter(|entry| entry.generation == generation)
+                    .map(|entry| (entry.run_key.clone(), entry.glyphs.clone(), entry.ink))
+            };
+            if let Some((run_key, weak_glyphs, cached_ink)) = hit {
+                let mut upgraded =
+                    smallvec::SmallVec::<[(u32, Arc<Glyph>); 32]>::with_capacity(weak_glyphs.len());
+                let mut all_live = true;
+                for (id, weak) in weak_glyphs.iter() {
+                    if let Some(glyph) = weak.upgrade() {
+                        upgraded.push((*id, glyph));
+                    } else {
+                        all_live = false;
+                        break;
+                    }
+                }
+                if all_live {
+                    let frame = self.frame.entries.entry(run_key).or_default();
+                    for (id, glyph) in upgraded {
+                        frame.glyphs.entry(id).or_insert(glyph);
+                    }
+                    if !measure_ink {
+                        return Ok(InkBounds::Empty);
+                    }
+                    if let Some(ink) = cached_ink {
+                        return Ok(ink);
+                    }
+                    let mut ink = InkBounds::Empty;
+                    for position in &run.glyphs {
+                        let glyph = &frame.glyphs[&position.id];
+                        if let Glyph::Image { offset, size, .. } = glyph.as_ref() {
+                            ink = crate::common::glyph_plan::union(
+                                ink,
+                                InkBounds::Rect(crate::common::glyph_plan::bitmap_bounds(
+                                    [position.x, position.y],
+                                    *offset,
+                                    *size,
+                                    density,
+                                )),
+                            );
+                        }
+                    }
+                    if let Some(entry) = self.cache.prepared_runs.lock().unwrap().get_mut(&prep_key)
+                    {
+                        entry.ink = Some(ink);
+                    }
+                    return Ok(ink);
+                }
+            }
+        }
+        let at = origin.at;
         let key = RunKey::new(run, density);
         let mut ink = InkBounds::Empty;
         let frame = self.frame.entries.entry_ref(&key).or_default();
@@ -138,8 +220,8 @@ impl crate::common::glyph_plan::Prepare for Preparation<'_> {
                 }
             }
         }
+        let frame = self.frame.entries.get(&key).unwrap();
         if measure_ink {
-            let frame = self.frame.entries.get(&key).unwrap();
             for position in &run.glyphs {
                 let glyph = &frame.glyphs[&position.id];
                 if let Glyph::Image { offset, size, .. } = glyph.as_ref() {
@@ -154,6 +236,35 @@ impl crate::common::glyph_plan::Prepare for Preparation<'_> {
                     );
                 }
             }
+        }
+        if let Some((source, local)) = recording {
+            let mut seen_ids = HashSet::new();
+            let mut weak_glyphs: Vec<(u32, Weak<Glyph>)> = Vec::new();
+            for position in &run.glyphs {
+                if seen_ids.insert(position.id)
+                    && let Some(glyph) = frame.glyphs.get(&position.id)
+                {
+                    weak_glyphs.push((position.id, Arc::downgrade(glyph)));
+                }
+            }
+            let gen_now = self.cache.atlas_generation.load(Ordering::Relaxed);
+            let mut prepared = self.cache.prepared_runs.lock().unwrap();
+            if prepared.len() >= 512 {
+                prepared.retain(|k, _| k.source.is_live());
+            }
+            prepared.insert(
+                PreparedRunKey {
+                    source: source.clone(),
+                    local,
+                    density_bits,
+                },
+                CachedPreparedRun {
+                    generation: gen_now,
+                    run_key: key,
+                    glyphs: Arc::from(weak_glyphs),
+                    ink: measure_ink.then_some(ink),
+                },
+            );
         }
         Ok(ink)
     }
@@ -200,10 +311,32 @@ impl Preparation<'_> {
 
 impl GlyphCache {
     pub(super) fn prune_idle(&self) {
-        self.entries
+        let mut evicted_glyphs = Vec::new();
+        let mut evicted_runs = Vec::new();
+        {
+            let mut entries = self.entries.lock().unwrap();
+            for run in entries.values_mut() {
+                evicted_glyphs.extend(
+                    run.glyphs
+                        .extract_if(|_, glyph| Arc::strong_count(glyph) == 1)
+                        .map(|(_, glyph)| glyph),
+                );
+            }
+            evicted_runs.extend(
+                entries
+                    .extract_if(|_, run| run.glyphs.is_empty())
+                    .map(|(_, run)| run),
+            );
+        }
+        if !evicted_glyphs.is_empty() || !evicted_runs.is_empty() {
+            self.atlas_generation.fetch_add(1, Ordering::Relaxed);
+        }
+        self.prepared_runs
             .lock()
             .unwrap()
-            .retain(|_, run| run.retain(|glyph| Arc::strong_count(glyph) > 1));
+            .retain(|k, _| k.source.is_live());
+        drop(evicted_glyphs);
+        drop(evicted_runs);
     }
     pub fn publish(&self, frame: &mut FrameGlyphs) {
         for (key, run) in &mut frame.entries {
@@ -222,18 +355,42 @@ impl GlyphCache {
         }
     }
     pub fn prune(&self) {
-        self.entries
+        let evicted: Vec<_> = {
+            let mut entries = self.entries.lock().unwrap();
+            entries
+                .extract_if(|_, run| run.source.is_released())
+                .map(|(_, run)| run)
+                .collect()
+        };
+        if !evicted.is_empty() {
+            self.atlas_generation.fetch_add(1, Ordering::Relaxed);
+        }
+        self.prepared_runs
             .lock()
             .unwrap()
-            .retain(|_, run| !run.source.is_released());
+            .retain(|k, _| k.source.is_live());
+        drop(evicted);
     }
     pub fn make_room(&self, pool: &BudgetPool, cost: u64) {
         if cost > pool.available(Domain::Texture) {
+            let mut evicted = false;
             self.entries.lock().unwrap().retain(|_, run| {
-                run.retain(|glyph| {
-                    cost <= pool.available(Domain::Texture) || Arc::strong_count(glyph) > 1
-                })
+                let keep = run.retain(|glyph| {
+                    let keep_glyph =
+                        cost <= pool.available(Domain::Texture) || Arc::strong_count(glyph) > 1;
+                    if !keep_glyph {
+                        evicted = true;
+                    }
+                    keep_glyph
+                });
+                if !keep {
+                    evicted = true;
+                }
+                keep
             });
+            if evicted {
+                self.atlas_generation.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
     pub fn upload(

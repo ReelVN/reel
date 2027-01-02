@@ -10,7 +10,9 @@ use crate::app::{
     CommandOwnerRange, GroupMetadata, RenderRoot, RenderRootState, SubtreePaint, VisualLayer,
     VisualLayerKind, VisualLayerMetadata, VisualLayerPlan,
 };
-use crate::core::recorded_paint::{CachedPaint, RecordingSink, record_owner_range};
+use crate::core::recorded_paint::{
+    CachedPaint, CachedSubtree, CachedViewport, RecordingSink, SubtreePaintKey, record_owner_range,
+};
 use crate::core::{
     DefaultProperties, PaintCtx, PaintLayerMode, PropertiesRef, WidgetArenaNode, WidgetId,
     WidgetState,
@@ -254,6 +256,7 @@ fn paint_widget(
     layer_collector: &mut LayerCollector,
     cursor_layers: &mut Vec<CursorPaint>,
     in_cursor: bool,
+    is_layer_root: bool,
     border_box_to_layer_transform: Affine,
     parent_viewport: Rect,
     node: ArenaMut<'_, WidgetArenaNode>,
@@ -277,6 +280,7 @@ fn paint_widget(
             &mut collector,
             cursor_layers,
             true,
+            false,
             transform,
             Rect::new(0., 0., size.width, size.height),
             node,
@@ -304,12 +308,77 @@ fn paint_widget(
         }
         return;
     }
+
+    let subtree_key = (!in_cursor).then(|| SubtreePaintKey {
+        layer_transform: layer_collector.transform.as_coeffs().map(f64::to_bits),
+        border_box_to_layer: border_box_to_layer_transform.as_coeffs().map(f64::to_bits),
+        parent_viewport: [
+            parent_viewport.x0.to_bits(),
+            parent_viewport.y0.to_bits(),
+            parent_viewport.x1.to_bits(),
+            parent_viewport.y1.to_bits(),
+        ],
+        suppress_output: layer_collector.suppress_output,
+        capture_included: layer_collector.capture_included,
+        current_owner_id: layer_collector.current_owner_id,
+        debug_paint: global_state.debug_paint,
+        hovered_widget: global_state.inspector_state.hovered_widget,
+    });
+
+    if let Some(key) = subtree_key
+        && !node.item.state.needs_paint
+        && let Some(cached) = node.item.paint.subtree.as_deref()
+        && cached.key == key
+    {
+        debug_assert!(!node.item.state.request_pre_paint);
+        debug_assert!(!node.item.state.request_paint);
+        debug_assert!(!node.item.state.request_post_paint);
+        layer_collector.finish_current_layer(false);
+        let base = layer_collector.commands_before_layer;
+        layer_collector.layers.extend(cached.layers.iter().cloned());
+        layer_collector
+            .subtrees
+            .extend(cached.subtrees.iter().map(|subtree| SubtreePaint {
+                widget: subtree.widget,
+                commands: (subtree.commands.start + base)..(subtree.commands.end + base),
+                suppressed_by_ancestor: subtree.suppressed_by_ancestor,
+                capture_included: subtree.capture_included,
+            }));
+        for range in &cached.capture_exclusions {
+            let range = (range.start + base)..(range.end + base);
+            if let Some(last) = layer_collector.capture_exclusions.last_mut()
+                && last.end == range.start
+            {
+                last.end = range.end;
+            } else {
+                layer_collector.capture_exclusions.push(range);
+            }
+        }
+        layer_collector.commands_before_layer += cached.commands;
+        return;
+    }
+
     let mut children = node.children;
     let widget = &mut *node.item.widget;
     let state = &mut node.item.state;
     let properties = &mut node.item.properties;
     let class_set = &node.item.class_set;
     let id = state.id;
+
+    let cache_subtree = subtree_key
+        .filter(|_| is_layer_root || !widget.children_ids().is_empty());
+    let subtree_capture = cache_subtree.map(|key| {
+        layer_collector.finish_current_layer(false);
+        (
+            key,
+            layer_collector.commands_before_layer,
+            layer_collector.layers.len(),
+            layer_collector.subtrees.len(),
+            layer_collector.capture_exclusions.len(),
+            layer_collector.capture_exclusions.last().map(|r| r.end),
+            cursor_layers.len(),
+        )
+    });
 
     let trace = global_state.trace.paint;
     let _span = enter_span_if(trace, state);
@@ -327,14 +396,19 @@ fn paint_widget(
         border_box_to_window,
         content_to_window,
     );
+    let paint = &mut node.item.paint;
+    paint.subtree = None;
     if !is_stashed {
-        state.request_paint |= widget.set_paint_viewport(viewport, content_to_window);
+        let viewport_key = CachedViewport::new(viewport, content_to_window);
+        if state.request_paint || paint.viewport != Some(viewport_key) {
+            state.request_paint |= widget.set_paint_viewport(viewport, content_to_window);
+            paint.viewport = Some(viewport_key);
+        }
     }
 
     // TODO - Handle damage regions
     // https://github.com/linebender/xilem/issues/789
 
-    let paint = &mut node.item.paint;
     let invalidated = state.request_pre_paint || state.request_paint || state.request_post_paint;
     if is_stashed && invalidated {
         // Invalidated hidden content must release cached brushes and resources.
@@ -409,6 +483,7 @@ fn paint_widget(
                 if next != viewport {
                     viewport = next;
                     state.request_paint |= widget.set_paint_viewport(viewport, content_to_window);
+                    paint.viewport = Some(CachedViewport::new(viewport, content_to_window));
                 }
             }
         }
@@ -532,6 +607,7 @@ fn paint_widget(
             layer_collector,
             cursor_layers,
             in_cursor,
+            false,
             border_box_to_layer_transform * node.item.state.compose_local_transform(),
             viewport,
             node.reborrow_mut(),
@@ -624,6 +700,51 @@ fn paint_widget(
 
     layer_collector.current_owner_id = previous_owner_id;
     layer_collector.suppress_output = previous_suppression;
+
+    if let Some((
+        key,
+        start_cmd,
+        start_layer,
+        start_subtree,
+        start_excl,
+        prev_last_excl_end,
+        start_cursors,
+    )) = subtree_capture
+        && cursor_layers.len() == start_cursors
+        && !state.needs_paint
+    {
+        layer_collector.finish_current_layer(false);
+        let end_cmd = layer_collector.commands_before_layer;
+        let mut capture_exclusions = Vec::new();
+        if start_excl > 0
+            && let Some(prev_end) = prev_last_excl_end
+        {
+            let cur_end = layer_collector.capture_exclusions[start_excl - 1].end;
+            if cur_end > prev_end {
+                capture_exclusions.push((prev_end - start_cmd)..(cur_end - start_cmd));
+            }
+        }
+        for range in &layer_collector.capture_exclusions[start_excl..] {
+            capture_exclusions.push((range.start - start_cmd)..(range.end - start_cmd));
+        }
+        let subtrees = layer_collector.subtrees[start_subtree..]
+            .iter()
+            .map(|subtree| SubtreePaint {
+                widget: subtree.widget,
+                commands: (subtree.commands.start - start_cmd)..(subtree.commands.end - start_cmd),
+                suppressed_by_ancestor: subtree.suppressed_by_ancestor,
+                capture_included: subtree.capture_included,
+            })
+            .collect();
+        let layers = layer_collector.layers[start_layer..].to_vec();
+        paint.subtree = Some(Box::new(CachedSubtree {
+            key,
+            layers,
+            subtrees,
+            capture_exclusions,
+            commands: end_cmd - start_cmd,
+        }));
+    }
 }
 
 // --- MARK: ROOT
@@ -668,6 +789,7 @@ pub(crate) fn run_paint_pass(root: &mut RenderRoot) -> VisualLayerPlan {
             &mut collector,
             &mut cursor_layers,
             false,
+            true,
             Affine::IDENTITY,
             viewport,
             layer,

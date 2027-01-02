@@ -3,7 +3,7 @@ use crate::test_support::r01_fixture;
 use reel_core::identity::{AssetKey, ContentVersion, FrameId, ResourceVersion};
 use reel_ui::{
     app::{RenderRoot, RenderRootOptions, VisualLayerKind, WindowSizePolicy},
-    core::{DefaultProperties, NewWidget, StyleProperty},
+    core::{DefaultProperties, NewWidget, StyleProperty, Widget},
     dpi::PhysicalSize,
     imaging::{
         Composite,
@@ -29,7 +29,7 @@ impl Prepare for Probe {
         _: &FrameDrawing,
         run: &FrameGlyphRun,
         density: f64,
-        _: RecordLocation,
+        _: CommandOrigin,
         measure_ink: bool,
     ) -> Result<InkBounds, GpuError> {
         self.glyphs += run.glyphs.len();
@@ -263,4 +263,118 @@ fn finite_visuals_reuse_compiled_ink_without_preparation_storage() {
             assert_eq!(plan.group_ink(group), group.ink_bounds);
         }
     }
+}
+
+#[test]
+fn multi_fragment_glyph_plan_skips_clean_non_text_fragments_and_prepares_text() {
+    let font = Blob::from(
+        include_bytes!(
+            "../../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
+        )
+        .to_vec(),
+    );
+    let mut registry = ResourceRegistry::new(1).unwrap();
+    let handle = registry
+        .register(
+            ResourceVersion {
+                key: AssetKey("glyph-plan-multi-frag-font".into()),
+                version: ContentVersion([2; 32]),
+            },
+            ResourceData::Font(font.clone()),
+        )
+        .unwrap();
+    let mut label_root = RenderRoot::new(
+        NewWidget::new(Label::new("Hello").with_style(StyleProperty::FontSize(20.))),
+        |_| {},
+        RenderRootOptions {
+            default_properties: Arc::new(DefaultProperties::new()),
+            use_system_fonts: false,
+            size_policy: WindowSizePolicy::User,
+            size: PhysicalSize::new(200, 100),
+            scale_factor: 1.,
+            default_font: Some(font),
+        },
+    );
+    let (layers, _) = label_root.redraw();
+    let mut text_scene = Scene::new();
+    let mut expected_glyphs = 0usize;
+    for layer in &layers.layers {
+        let VisualLayerKind::Scene(source) = &layer.kind else {
+            continue;
+        };
+        for command in source.commands().iter() {
+            if let Command::Draw(id) = command
+                && let Draw::GlyphRun(run) = source.draw_op(*id)
+            {
+                expected_glyphs += run.glyphs.len();
+                text_scene.draw(Draw::GlyphRun(run.clone()));
+            }
+        }
+    }
+    assert!(expected_glyphs > 0);
+
+    let mut fill_scene = Scene::new();
+    for i in 0..16 {
+        fill_scene.draw(Draw::Fill {
+            transform: Affine::translate((i as f64 * 10., 0.)),
+            fill_rule: Default::default(),
+            brush: Color::WHITE.into(),
+            brush_transform: None,
+            shape: Geometry::Rect(Rect::new(0., 0., 8., 8.)),
+            composite: Default::default(),
+        });
+    }
+
+    let mut root = r01_fixture::RecordWidget::new(Scene::new());
+    root.clip = false;
+    let mut clean_fill = r01_fixture::RecordWidget::new(fill_scene);
+    clean_fill.clip = false;
+    let mut clean_text = r01_fixture::RecordWidget::new(text_scene);
+    clean_text.clip = false;
+    root.inner.add(
+        clean_fill.prepare(),
+        reel_ui::kurbo::Point::ZERO,
+        reel_ui::kurbo::Size::new(200., 50.),
+    );
+    root.inner.add(
+        clean_text.prepare(),
+        reel_ui::kurbo::Point::new(0., 50.),
+        reel_ui::kurbo::Size::new(200., 50.),
+    );
+
+    let mut bridge = r01_fixture::widget_bridge(root, Affine::IDENTITY);
+    let lease = registry.acquire(handle).unwrap();
+    let snapshot = reel_ui::resources::ResourceSnapshot::capture(
+        std::iter::once(Ok(lease)),
+    )
+    .unwrap();
+    let frame = r01_fixture::build(bridge.record(FrameId(1)).unwrap(), snapshot);
+    assert!(
+        frame
+            .drawing()
+            .fragments()
+            .iter()
+            .any(|f| !f.has_groups_or_masks && f.glyph_runs.is_empty()),
+        "expected a clean non-text fragment"
+    );
+    assert!(
+        frame
+            .drawing()
+            .fragments()
+            .iter()
+            .any(|f| !f.has_groups_or_masks && !f.glyph_runs.is_empty()),
+        "expected a clean text fragment"
+    );
+
+    let mut probe = Probe::default();
+    let _plan = Plan::collect(
+        std::iter::once(&frame),
+        Affine::IDENTITY,
+        4096,
+        false,
+        &Default::default(),
+        &mut probe,
+    )
+    .unwrap();
+    assert_eq!(probe.glyphs, expected_glyphs);
 }

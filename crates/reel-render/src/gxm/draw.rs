@@ -273,9 +273,10 @@ impl crate::common::glyph_plan::Prepare for Context<'_> {
         frame: &FrameDrawing,
         run: &FrameGlyphRun,
         density: f64,
-        at: RecordLocation,
+        origin: reel_ui::frame::CommandOrigin,
         measure_ink: bool,
     ) -> Result<InkBounds, GpuError> {
+        let at = origin.at;
         let key = RunKey::new(run, density);
         let mut raster = None;
         let mut ink = InkBounds::Empty;

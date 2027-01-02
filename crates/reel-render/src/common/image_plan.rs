@@ -108,80 +108,81 @@ pub(crate) fn collect<'a>(
             }
         }
         while let Some((commands, offset)) = streams.pop() {
-            let mut index = 0;
-            while index < commands.len() {
-                if capture
-                    && let Some(offset) = offset
-                    && let Some(end) = frame.capture_exclusion_end(offset + index)
-                {
-                    index = (end - offset).min(commands.len());
-                    continue;
-                }
-                let command = commands.at(index);
-                index += 1;
-                if let Some(offset) = offset
-                    && !selection.selected(frame, offset + index - 1)
-                {
-                    continue;
-                }
-                let at = command.origin.at;
-                let handles: &[ResourceHandle] = match command.op {
-                    FrameOp::Draw(
-                        FrameDraw::Fill {
-                            brush: Brush::Image(brush),
-                            ..
-                        }
-                        | FrameDraw::Stroke {
-                            brush: Brush::Image(brush),
-                            ..
-                        },
-                    ) => std::slice::from_ref(&brush.image.resource),
-                    FrameOp::Draw(FrameDraw::Sprites(s)) => {
-                        std::slice::from_ref(&s.brush.image.resource)
+            if offset == Some(0) && !frame.fragments().is_empty() {
+                let mut cursor = 0usize;
+                for frag in frame.fragments() {
+                    if frag.commands.start > cursor {
+                        collect_image_range(
+                            frame,
+                            commands,
+                            Some(0),
+                            cursor..frag.commands.start,
+                            capture,
+                            selection,
+                            &mut seen,
+                            &mut used,
+                            &mut visited,
+                            &mut plan.masks,
+                            &mut streams,
+                        )?;
                     }
-                    FrameOp::Draw(FrameDraw::Mesh(mesh)) => {
-                        std::slice::from_ref(&mesh.brush.image.resource)
-                    }
-                    FrameOp::Draw(FrameDraw::GlyphRun(g)) => match &g.brush {
-                        Brush::Image(brush) => std::slice::from_ref(&brush.image.resource),
-                        _ => &[],
-                    },
-                    FrameOp::PushGroup(group) => {
-                        for effect in group.effect.iter().chain(group.mask_effect.iter()) {
-                            for &handle in &effect.images {
-                                if seen.insert(handle) {
-                                    used.push((handle, at));
-                                }
+                    let fast = !frag.has_groups_or_masks
+                        && (!capture
+                            || !overlaps_any(frame.capture_exclusions(), &frag.commands))
+                        && selection.range_selected(frame, frag.commands.clone());
+                    if fast {
+                        for &(handle, cmd_idx) in &frag.image_handles {
+                            if seen.insert(handle) {
+                                used.push((handle, commands.at(cmd_idx).origin.at));
                             }
                         }
-                        if let Some(mask) = group.mask
-                            && visited.insert(mask.mask)
-                        {
-                            let definition =
-                                frame.masks().get(&mask.mask).ok_or(GpuError::Unsupported {
-                                    at,
-                                    record: "missing mask",
-                                })?;
-                            streams.push((definition.commands(), None));
-                        }
-                        if let Some(mask) = &group.image_mask {
-                            plan.masks.push(Mask {
-                                definition: mask,
-                                at,
-                            });
-                            &mask.images
-                        } else {
-                            &[]
-                        }
+                    } else {
+                        collect_image_range(
+                            frame,
+                            commands,
+                            Some(0),
+                            frag.commands.clone(),
+                            capture,
+                            selection,
+                            &mut seen,
+                            &mut used,
+                            &mut visited,
+                            &mut plan.masks,
+                            &mut streams,
+                        )?;
                     }
-                    _ => continue,
-                };
-                for &handle in handles {
-                    if seen.insert(handle) {
-                        used.push((handle, at));
-                    }
+                    cursor = frag.commands.end;
                 }
+                if cursor < commands.len() {
+                    collect_image_range(
+                        frame,
+                        commands,
+                        Some(0),
+                        cursor..commands.len(),
+                        capture,
+                        selection,
+                        &mut seen,
+                        &mut used,
+                        &mut visited,
+                        &mut plan.masks,
+                        &mut streams,
+                    )?;
+                }
+                continue;
             }
+            collect_image_range(
+                frame,
+                commands,
+                offset,
+                0..commands.len(),
+                capture,
+                selection,
+                &mut seen,
+                &mut used,
+                &mut visited,
+                &mut plan.masks,
+                &mut streams,
+            )?;
         }
         for (handle, at) in used {
             let source = resources.lease(handle).ok_or(GpuError::Unsupported {
@@ -205,6 +206,109 @@ pub(crate) fn collect<'a>(
         }
     }
     Ok(plan)
+}
+
+fn overlaps_any(
+    ranges: &[std::ops::Range<usize>],
+    target: &std::ops::Range<usize>,
+) -> bool {
+    if ranges.is_empty() || target.is_empty() {
+        return false;
+    }
+    let idx = ranges.partition_point(|r| r.end <= target.start);
+    ranges.get(idx).is_some_and(|r| r.start < target.end)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_image_range<'a>(
+    frame: &'a reel_ui::frame::FrameDrawing,
+    commands: reel_ui::frame::Commands<'a>,
+    offset: Option<usize>,
+    range: std::ops::Range<usize>,
+    capture: bool,
+    selection: &super::retained::Plan,
+    seen: &mut HashSet<ResourceHandle>,
+    used: &mut SmallVec<[(ResourceHandle, RecordLocation); 8]>,
+    visited: &mut HashSet<u32>,
+    masks: &mut Vec<Mask<'a>>,
+    streams: &mut SmallVec<[(reel_ui::frame::Commands<'a>, Option<usize>); 4]>,
+) -> Result<(), GpuError> {
+    let mut index = range.start;
+    let limit = range.end.min(commands.len());
+    while index < limit {
+        if capture
+            && let Some(offset) = offset
+            && let Some(end) = frame.capture_exclusion_end(offset + index)
+        {
+            index = (end - offset).min(limit);
+            continue;
+        }
+        let command = commands.at(index);
+        index += 1;
+        if let Some(offset) = offset
+            && !selection.selected(frame, offset + index - 1)
+        {
+            continue;
+        }
+        let at = command.origin.at;
+        let handles: &[ResourceHandle] = match command.op {
+            FrameOp::Draw(
+                FrameDraw::Fill {
+                    brush: Brush::Image(brush),
+                    ..
+                }
+                | FrameDraw::Stroke {
+                    brush: Brush::Image(brush),
+                    ..
+                },
+            ) => std::slice::from_ref(&brush.image.resource),
+            FrameOp::Draw(FrameDraw::Sprites(s)) => {
+                std::slice::from_ref(&s.brush.image.resource)
+            }
+            FrameOp::Draw(FrameDraw::Mesh(mesh)) => {
+                std::slice::from_ref(&mesh.brush.image.resource)
+            }
+            FrameOp::Draw(FrameDraw::GlyphRun(g)) => match &g.brush {
+                Brush::Image(brush) => std::slice::from_ref(&brush.image.resource),
+                _ => &[],
+            },
+            FrameOp::PushGroup(group) => {
+                for effect in group.effect.iter().chain(group.mask_effect.iter()) {
+                    for &handle in &effect.images {
+                        if seen.insert(handle) {
+                            used.push((handle, at));
+                        }
+                    }
+                }
+                if let Some(mask) = group.mask
+                    && visited.insert(mask.mask)
+                {
+                    let definition =
+                        frame.masks().get(&mask.mask).ok_or(GpuError::Unsupported {
+                            at,
+                            record: "missing mask",
+                        })?;
+                    streams.push((definition.commands(), None));
+                }
+                if let Some(mask) = &group.image_mask {
+                    masks.push(Mask {
+                        definition: mask,
+                        at,
+                    });
+                    &mask.images
+                } else {
+                    &[]
+                }
+            }
+            _ => continue,
+        };
+        for &handle in handles {
+            if seen.insert(handle) {
+                used.push((handle, at));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Report exactly the missing sources. The common resident path allocates nothing.

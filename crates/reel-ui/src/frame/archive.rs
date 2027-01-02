@@ -461,6 +461,7 @@ impl Building {
         Arc::new(FrameDrawing {
             commands: self.commands,
             recordings: Vec::new(),
+            fragments: Vec::new(),
             capture_exclusions: self.capture_exclusions,
             masks: self.masks,
             transitions: self.transitions,

@@ -49,6 +49,15 @@ impl<T> CachedImages<T> {
             .retain(|handle, (_, image)| keep(handle, image));
     }
 
+    pub(crate) fn extract_if(
+        &mut self,
+        mut remove: impl FnMut(&ResourceHandle, &mut T) -> bool,
+    ) -> impl Iterator<Item = T> {
+        self.entries
+            .extract_if(move |handle, (_, image)| remove(handle, image))
+            .map(|(_, (_, image))| image)
+    }
+
     pub(crate) fn retire(
         &mut self,
         mut stale: impl FnMut(&mut T) -> bool,
@@ -300,13 +309,20 @@ impl<T> Default for RetiredImages<T> {
     }
 }
 impl<T> RetiredImages<T> {
+    #[allow(dead_code)]
     pub(crate) fn put(&mut self, image: T, uses: u8) {
-        self.slots[self.next] = Some(RetiredImage {
-            value: image,
-            age: 0,
-            uses,
-        });
+        let _ = self.put_displaced(image, uses);
+    }
+    pub(crate) fn put_displaced(&mut self, image: T, uses: u8) -> Option<T> {
+        let displaced = self.slots[self.next]
+            .replace(RetiredImage {
+                value: image,
+                age: 0,
+                uses,
+            })
+            .map(|slot| slot.value);
         self.next = (self.next + 1) % self.slots.len();
+        displaced
     }
     pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
         self.slots.iter().flatten().map(|slot| &slot.value)
@@ -327,6 +343,7 @@ impl<T> RetiredImages<T> {
     }
     /// A cold pool reference retires only after external readers and the source
     /// lease have released it. Other readers keep their independent ownership.
+    #[allow(dead_code)]
     pub(crate) fn prune_cold(&mut self, reusable: impl Fn(&T) -> bool) {
         for slot in &mut self.slots {
             if slot.as_ref().is_some_and(|entry| {
@@ -336,6 +353,20 @@ impl<T> RetiredImages<T> {
                 *slot = None;
             }
         }
+    }
+
+    pub(crate) fn take_cold(&mut self, reusable: impl Fn(&T) -> bool) -> Vec<T> {
+        let mut evicted = Vec::new();
+        for slot in &mut self.slots {
+            if slot.as_ref().is_some_and(|entry| {
+                let retention = 2 + entry.uses.saturating_mul(2).min(30);
+                entry.age >= retention && reusable(&entry.value)
+            }) && let Some(entry) = slot.take()
+            {
+                evicted.push(entry.value);
+            }
+        }
+        evicted
     }
 
     pub(crate) fn reclaim(&mut self, pool: &BudgetPool, cost: u64, idle: impl Fn(&T) -> bool) {
@@ -353,6 +384,7 @@ impl<T> RetiredImages<T> {
             self.slots[index] = None;
         }
     }
+    #[allow(dead_code)]
     pub(crate) fn clear(&mut self) {
         *self = Self::default();
     }

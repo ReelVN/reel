@@ -127,9 +127,11 @@ impl TargetCache {
     }
 
     pub(super) fn release_idle(&self) {
-        self.0
+        let evicted = self
+            .0
             .lock()
             .unwrap()
-            .release_idle(|target| Arc::strong_count(target) == 1);
+            .take_idle(|target| Arc::strong_count(target) == 1);
+        drop(evicted);
     }
 }

@@ -51,7 +51,7 @@ fn append<T>(items: &mut Vec<T>, item: T) -> u32 {
 impl Buffer {
     pub fn prepare(mut self, [ops, clips, groups, contexts, draws]: [usize; 5]) -> Self {
         fn fit<T>(items: &mut Vec<T>, n: usize) {
-            if items.capacity() != n {
+            if items.capacity() < n || items.capacity() > n.saturating_mul(2).max(64) {
                 *items = Vec::with_capacity(n);
             }
         }
@@ -61,6 +61,27 @@ impl Buffer {
         fit(&mut self.contexts, contexts);
         fit(&mut self.draws, draws);
         self
+    }
+    pub fn splice_from(&mut self, fragment: &Self, source: u32, fragment_index: usize) {
+        let clip_base = self.clips.len() as u32;
+        let group_base = self.groups.len() as u32;
+        let context_base = self.contexts.len() as u32;
+        let draw_base = self.draws.len() as u32;
+        self.clips.extend_from_slice(&fragment.clips);
+        self.groups.extend_from_slice(&fragment.groups);
+        self.contexts.extend_from_slice(&fragment.contexts);
+        self.draws.extend_from_slice(&fragment.draws);
+        self.ops.extend(fragment.ops.iter().map(|&header| {
+            let mut header = header.map(
+                |i| i + clip_base,
+                |i| i + group_base,
+                |i| i + context_base,
+                |i| i + draw_base,
+            );
+            header.origin.source = source;
+            header.origin.at.fragment = fragment_index;
+            header
+        }));
     }
     pub fn push(&mut self, command: FrameCommand) {
         self.ops.push(command.map(

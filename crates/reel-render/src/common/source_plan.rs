@@ -5,6 +5,7 @@ use reel_ui::{
     kurbo::Affine,
     stage::effect::EffectType,
 };
+use std::ops::Range;
 
 #[derive(Clone, Copy)]
 struct Entry {
@@ -31,6 +32,14 @@ impl Plan {
         for frame in frames {
             let drawing = frame.drawing();
             if !drawing.transitions().is_empty() || !drawing.capture_exclusions().is_empty() {
+                continue;
+            }
+            if !drawing.fragments().is_empty()
+                && drawing
+                    .fragments()
+                    .iter()
+                    .all(|frag| !frag.has_groups_or_masks)
+            {
                 continue;
             }
             let commands = drawing.commands();
@@ -88,6 +97,24 @@ impl Plan {
         self.preceding(drawing, push)
             .filter(|entry| entry.push == push)
             .map(|entry| entry.end)
+    }
+    pub(crate) fn range_selected(&self, drawing: &FrameDrawing, range: Range<usize>) -> bool {
+        if self.entries.is_empty() || range.is_empty() {
+            return true;
+        }
+        let drawing_id = drawing as *const _ as usize;
+        let idx = self
+            .entries
+            .partition_point(|entry| (entry.drawing, entry.end) <= (drawing_id, range.start + 1));
+        for entry in &self.entries[idx..] {
+            if entry.drawing != drawing_id || entry.push + 1 >= range.end {
+                break;
+            }
+            if entry.end.saturating_sub(1) > entry.push + 1 {
+                return false;
+            }
+        }
+        true
     }
     pub(crate) fn selected(&self, drawing: &FrameDrawing, command: usize) -> bool {
         self.preceding(drawing, command)

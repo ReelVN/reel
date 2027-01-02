@@ -138,15 +138,23 @@ impl ImageCache {
         [cached, retired, readers]
     }
     pub(super) fn retain_demand(&self, required: &[image_plan::Required<'_>]) {
-        self.images.lock().unwrap().retain(|handle, entry| {
-            Arc::strong_count(&entry.image) > 1
-                || required.iter().any(|item| item.source.handle() == *handle)
-        });
-        self.retired.lock().unwrap().clear();
+        let evicted: Vec<_> = {
+            let mut cache = self.images.lock().unwrap();
+            cache
+                .extract_if(|handle, entry| {
+                    Arc::strong_count(&entry.image) == 1
+                        && !required.iter().any(|item| item.source.handle() == *handle)
+                })
+                .collect()
+        };
+        let retired = std::mem::take(&mut *self.retired.lock().unwrap());
+        drop(evicted);
+        drop(retired);
     }
     pub(super) fn clear_staging_and_retired(&self) {
         self.staging.lock().unwrap().clear();
-        self.retired.lock().unwrap().clear();
+        let retired = std::mem::take(&mut *self.retired.lock().unwrap());
+        drop(retired);
     }
     pub(super) fn release_idle(&mut self) {
         // A displayed frame can own its source even after submission completes
@@ -161,18 +169,37 @@ impl ImageCache {
         self.clear_staging_and_retired();
     }
     pub(super) fn prune(&self) {
-        self.uploads.lock().unwrap().prune();
-        let mut cache = self.images.lock().unwrap();
-        let mut retired = self.retired.lock().unwrap();
-        for entry in cache.retire(|entry| {
-            entry.release_retired_source();
-            entry.image.source.as_ref().unwrap().is_released()
-        }) {
-            let image = entry.image;
-            let uses = image.reuse_count;
-            retired.put(image, uses);
+        let pruned_partials: Vec<_> = {
+            let mut uploads = self.uploads.lock().unwrap();
+            uploads
+                .partial
+                .extract_if(|_, pending| pending.image.source.as_ref().unwrap().is_released())
+                .map(|(_, pending)| pending)
+                .collect()
+        };
+        let newly_retired: Vec<_> = {
+            let mut cache = self.images.lock().unwrap();
+            cache
+                .retire(|entry| {
+                    entry.release_retired_source();
+                    entry.image.source.as_ref().unwrap().is_released()
+                })
+                .collect()
+        };
+        let mut dropped_retired = Vec::new();
+        {
+            let mut retired = self.retired.lock().unwrap();
+            for entry in newly_retired {
+                let image = entry.image;
+                let uses = image.reuse_count;
+                if let Some(displaced) = retired.put_displaced(image, uses) {
+                    dropped_retired.push(displaced);
+                }
+            }
+            dropped_retired.extend(retired.take_cold(reusable));
         }
-        retired.prune_cold(reusable);
+        drop(pruned_partials);
+        drop(dropped_retired);
     }
 
     pub(super) fn stage<'a>(

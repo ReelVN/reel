@@ -582,6 +582,29 @@ impl Plan {
         }
         bytes
     }
+    pub(crate) fn range_selected(&self, drawing: &FrameDrawing, range: Range<usize>) -> bool {
+        if range.is_empty() {
+            return true;
+        }
+        if !self.sources.range_selected(drawing, range.clone()) {
+            return false;
+        }
+        if !self.enabled {
+            return true;
+        }
+        let identity = drawing as *const _ as usize;
+        if self.spans.len() <= 8 {
+            return self.spans.iter().any(|(id, span)| {
+                *id == identity && span.start <= range.start && range.end <= span.end
+            });
+        }
+        let index = self
+            .spans
+            .partition_point(|(id, span)| (*id, span.start) <= (identity, range.start));
+        index != 0
+            && self.spans[index - 1].0 == identity
+            && range.end <= self.spans[index - 1].1.end
+    }
     pub(crate) fn selected(&self, drawing: &FrameDrawing, command: usize) -> bool {
         if !self.sources.selected(drawing, command) {
             return false;

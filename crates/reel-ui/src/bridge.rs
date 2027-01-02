@@ -55,6 +55,7 @@ pub(crate) struct Candidate {
 #[derive(Debug)]
 pub struct RecordedSource {
     pub(crate) reusable: crate::frame::Buffer,
+    pub(crate) fragment_cache: Arc<std::sync::Mutex<crate::frame::CompiledFragmentCache>>,
     pub(super) candidate: Arc<Candidate>,
     pub(super) key: CandidateKey,
     pub(super) plan: VisualLayerPlan,
@@ -153,6 +154,8 @@ impl Pending {
 /// Owns the accepted input policy and exposes live widget edits and input dispatch.
 pub struct PresentationBridge {
     pub(crate) reusable: crate::frame::Buffer,
+    fragment_cache: Arc<std::sync::Mutex<crate::frame::CompiledFragmentCache>>,
+    last_geometry: Option<(u64, Arc<PresentedGeometryView>)>,
     root: RenderRoot,
     epoch: SurfaceEpoch,
     last_issued: Option<FrameId>,
@@ -175,6 +178,8 @@ impl PresentationBridge {
             unpublished_tree: None,
             accepted: None,
             reusable: Default::default(),
+            fragment_cache: Default::default(),
+            last_geometry: None,
             pending: Vec::new(),
             max_candidates: max_candidates as usize,
             route_depth: 0,
@@ -279,7 +284,15 @@ impl PresentationBridge {
         }
         let (plan, accessibility) = self.root.redraw();
         self.unpublished_tree = accessibility.as_ref().map(|_| frame);
-        let geometry = Arc::new(self.root.capture_presented_geometry());
+        let revision = self.root.geometry_revision();
+        let geometry = match &self.last_geometry {
+            Some((cached_rev, cached_view)) if *cached_rev == revision => cached_view.clone(),
+            _ => {
+                let view = Arc::new(self.root.capture_presented_geometry());
+                self.last_geometry = Some((revision, view.clone()));
+                view
+            }
+        };
         if geometry.max_depth() > self.route_depth {
             self.root.configure_input_path_storage(geometry.max_depth());
             self.route_depth = geometry.max_depth();
@@ -300,6 +313,7 @@ impl PresentationBridge {
         self.last_issued = Some(frame);
         Ok(RecordedSource {
             reusable: std::mem::take(&mut self.reusable),
+            fragment_cache: self.fragment_cache.clone(),
             candidate,
             key,
             plan,
