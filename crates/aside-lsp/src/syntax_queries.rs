@@ -1,11 +1,19 @@
-//! Document navigation and edits from the current buffer's lossless tree.
-use aside_compiler::{DiagnosticCode, SyntaxKind as K, SyntaxNode, SyntaxToken, TextRange};
+//! Document and workspace symbol queries from lossless syntax trees.
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
+
+use aside_compiler::{SyntaxKind as K, SyntaxNode, SyntaxToken, TextRange};
 use lsp_types::*;
 
 use crate::{
     position::Encoding,
-    workspace::{Source, Workspace},
+    workspace::{Source, Workspace, file_uri, source_key},
 };
+
+const MAX_WORKSPACE_FILES: usize = 256;
+const MAX_WORKSPACE_SYMBOLS: usize = 500;
 
 impl Workspace {
     pub(crate) fn document_symbols(
@@ -24,70 +32,135 @@ impl Workspace {
         Ok(DocumentSymbolResponse::Flat(flat))
     }
 
-    pub(crate) fn quick_fixes(
+    /// Search declarations across open documents and indexed project `.aside` files.
+    pub(crate) fn workspace_symbols(
         &mut self,
-        params: CodeActionParams,
+        query: &str,
         encoding: Encoding,
-    ) -> Result<CodeActionResponse, String> {
-        let uri = params.text_document.uri;
-        if uri.as_str().starts_with("aside-native:")
-            || params
-                .context
-                .only
-                .as_ref()
-                .is_some_and(|kinds| !kinds.contains(&CodeActionKind::QUICKFIX))
-        {
-            return Ok(Vec::new());
+    ) -> Result<Vec<SymbolInformation>, String> {
+        let mut sources: BTreeMap<String, Source> = BTreeMap::new();
+        let mut roots = BTreeSet::new();
+
+        for source in self.open_sources() {
+            if source.uri.as_str().starts_with("aside-native:") {
+                continue;
+            }
+            sources.insert(source_key(&source.uri), source.clone());
+            let (effective, _) = self.effective_roots(&source.uri);
+            for root in effective {
+                roots.insert(root.path);
+            }
         }
-        let snapshot = self.snapshot(&uri)?;
-        let source = snapshot.source();
-        let range = |bytes| source.lines.range(&source.text, bytes, encoding);
-        Ok(snapshot
-            .source_diagnostics(&snapshot.entry)
-            .filter_map(|diagnostic| {
-                let fix = diagnostic.fix.as_ref()?;
-                let diagnostic_range = range(diagnostic.range);
-                if params.range.end < diagnostic_range.start
-                    || diagnostic_range.end < params.range.start
-                {
-                    return None;
+
+        let mut disk_files = Vec::new();
+        for root in roots {
+            collect_aside_files(&root, &mut disk_files, MAX_WORKSPACE_FILES);
+            if disk_files.len() >= MAX_WORKSPACE_FILES {
+                break;
+            }
+        }
+
+        for path in disk_files {
+            let Ok(uri) = file_uri(&path) else {
+                continue;
+            };
+            let key = source_key(&uri);
+            if sources.contains_key(&key) {
+                continue;
+            }
+            if let Ok(Some(source)) = self.file_source(&path, uri, &key) {
+                sources.insert(key, source);
+            }
+        }
+
+        let mut matched: Vec<(u8, SymbolInformation)> = Vec::new();
+        for source in sources.values() {
+            let symbols = Outline { source, encoding }.children(&source.parsed.syntax(), false);
+            let mut flat = Vec::new();
+            flatten(symbols, &source.uri, None, &mut flat);
+            for symbol in flat {
+                if let Some(rank) = match_rank(&symbol.name, query) {
+                    matched.push((rank, symbol));
                 }
-                let code = NumberOrString::String(diagnostic.code.as_str().into());
-                let matched = params.context.diagnostics.iter().find(|reported| {
-                    reported.range == diagnostic_range
-                        && reported.code.as_ref() == Some(&code)
-                        && reported.source.as_deref() == Some("aside")
-                });
-                let edit = TextDocumentEdit {
-                    text_document: OptionalVersionedTextDocumentIdentifier {
-                        uri: uri.clone(),
-                        version: source.version,
-                    },
-                    edits: vec![OneOf::Left(TextEdit {
-                        range: range(fix.range),
-                        new_text: fix.replacement.clone(),
-                    })],
-                };
-                Some(CodeActionOrCommand::CodeAction(CodeAction {
-                    title: match diagnostic.code {
-                        DiagnosticCode::MissingSemicolon => "Insert missing semicolon".into(),
-                        DiagnosticCode::TypeMismatch => "Remove unnecessary await".into(),
-                        DiagnosticCode::InvalidCall => {
-                            format!("Rename argument to `{}`", fix.replacement)
-                        }
-                        _ => format!("Fix: {}", diagnostic.message),
-                    },
-                    kind: Some(CodeActionKind::QUICKFIX),
-                    diagnostics: matched.map(|reported| vec![reported.clone()]),
-                    edit: Some(WorkspaceEdit {
-                        document_changes: Some(DocumentChanges::Edits(vec![edit])),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                }))
-            })
-            .collect())
+            }
+        }
+
+        matched.sort_by(|(left_rank, left), (right_rank, right)| {
+            (
+                left_rank,
+                left.name.as_str(),
+                left.location.uri.as_str(),
+                left.location.range.start,
+            )
+                .cmp(&(
+                    right_rank,
+                    right.name.as_str(),
+                    right.location.uri.as_str(),
+                    right.location.range.start,
+                ))
+        });
+        matched.truncate(MAX_WORKSPACE_SYMBOLS);
+        Ok(matched.into_iter().map(|(_, symbol)| symbol).collect())
     }
+}
+
+fn collect_aside_files(directory: &Path, out: &mut Vec<PathBuf>, limit: usize) {
+    if out.len() >= limit {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    // Never follow links into another project or back to an ancestor.
+    let mut paths: Vec<_> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let kind = entry.file_type().ok()?;
+            (kind.is_dir() || kind.is_file()).then(|| (entry.path(), kind.is_dir()))
+        })
+        .collect();
+    paths.sort();
+    for (path, is_dir) in paths {
+        if out.len() >= limit {
+            break;
+        }
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') || matches!(name, "target" | "node_modules") {
+            continue;
+        }
+        if is_dir {
+            collect_aside_files(&path, out, limit);
+        } else if path
+            .extension()
+            .is_some_and(|extension| extension == "aside")
+        {
+            out.push(path);
+        }
+    }
+}
+
+/// Rank how well `name` matches `query` (0 = exact/prefix, 1 = substring, 2 = subsequence).
+fn match_rank(name: &str, query: &str) -> Option<u8> {
+    if query.is_empty() {
+        return Some(0);
+    }
+    let name_lower = name.to_lowercase();
+    let query_lower = query.to_lowercase();
+    if name_lower.starts_with(&query_lower) {
+        return Some(0);
+    }
+    if name_lower.contains(&query_lower) {
+        return Some(1);
+    }
+    let mut chars = name_lower.chars();
+    for expected in query_lower.chars() {
+        if !chars.any(|ch| ch == expected) {
+            return None;
+        }
+    }
+    Some(2)
 }
 
 struct Outline<'a> {
@@ -125,6 +198,31 @@ impl Outline<'_> {
                         Some(self.children(&declaration, true)),
                     )
                 })),
+                K::EnumDecl => symbols.extend(ident(&declaration).map(|name| {
+                    let variants = declaration
+                        .children()
+                        .filter(|child| child.kind() == K::EnumVariant)
+                        .filter_map(|variant| {
+                            ident(&variant).map(|variant_name| {
+                                self.symbol(
+                                    variant_name,
+                                    SymbolKind::ENUM_MEMBER,
+                                    variant.text_range(),
+                                    None,
+                                )
+                            })
+                        })
+                        .collect();
+                    self.symbol(name, SymbolKind::ENUM, range, Some(variants))
+                })),
+                K::TypeAliasDecl => symbols.extend(
+                    declaration
+                        .children_with_tokens()
+                        .filter_map(|element| element.into_token())
+                        .filter(|token| token.kind() == K::Ident)
+                        .nth(1)
+                        .map(|name| self.symbol(name, SymbolKind::TYPE_PARAMETER, range, None)),
+                ),
                 K::LetDecl => {
                     let kind = if member {
                         SymbolKind::FIELD

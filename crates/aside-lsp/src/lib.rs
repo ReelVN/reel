@@ -1,6 +1,9 @@
 //! Aside v1 editor services over the shared lossless and semantic frontend.
 //! Host names, types and declaration documents are injected by the embedding tool.
+mod code_actions;
 mod document;
+mod document_links;
+mod folding;
 mod host;
 mod position;
 mod queries;

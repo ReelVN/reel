@@ -4,6 +4,7 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- The Aside language server now supports symbol renaming, folding ranges, workspace symbol search, document links and quick fixes.
 - Retired object and root slots no longer reduce the number of live objects and roots an Aside VM can hold.
 
 ## 0.5.3 — 2026-12-31
