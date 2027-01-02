@@ -308,6 +308,7 @@ impl Session {
                         owner,
                         paused,
                         skip,
+                        force_finish: self.fg.story.replaying_past(self.jumping()),
                     };
                     self.fg.activities.begin_run(
                         self.vm.heap_mut(),
@@ -330,13 +331,21 @@ impl Session {
                     if command == activity::Command::Await {
                         Self::check_wait_context(ticket)?;
                     }
+                    let seeking = self.story.jump_in_progress();
+                    let replay = if self.fg.story.replaying_past(seeking) {
+                        activity::ReplayMode::ReplayingPast
+                    } else if seeking {
+                        activity::ReplayMode::Seeking
+                    } else {
+                        activity::ReplayMode::Live
+                    };
                     self.fg.activities.begin_command(
                         self.vm.heap_mut(),
                         self.fg.root_owner,
                         ticket.task,
                         target,
                         command,
-                        self.story.jump_in_progress(),
+                        replay,
                     )?;
                 }
             }

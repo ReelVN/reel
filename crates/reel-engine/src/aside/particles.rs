@@ -270,6 +270,7 @@ struct Live {
     sequence: u64,
     config: ParticleConfig,
     frame: ParticleFrame,
+    deferred_prewarm: f64,
     started: f64,
     paused: bool,
     completion: Option<Completion>,
@@ -354,6 +355,30 @@ impl Particles {
         self.remaining = 0;
         self.woke = false;
     }
+
+    /// Apply any prewarm deferred during past replay to surviving emissions.
+    pub(super) fn materialize_deferred_prewarm(
+        &mut self,
+        stage: &mut stage::StageBinding,
+    ) -> Result<(), AdapterError> {
+        let mut materialized = false;
+        for live in self.live.iter_mut() {
+            if live.deferred_prewarm <= 0. {
+                continue;
+            }
+            live.frame.elapsed += live.deferred_prewarm;
+            live.deferred_prewarm = 0.;
+            if stage.scene.node(live.target).is_some() {
+                let batches = Self::project(stage, live.target, live.sequence, Some(live.projection()));
+                stage.scene.set_particle_batches(live.target, batches)?;
+            }
+            materialized = true;
+        }
+        if materialized {
+            self.remaining = self.live.len();
+        }
+        Ok(())
+    }
 }
 
 impl Session {
@@ -364,6 +389,7 @@ impl Session {
         if self.fg.particles.remaining == 0 {
             self.fg.particles.remaining = self.fg.particles.live.len();
         }
+        let replaying_past = self.fg.story.replaying_past(self.jumping());
         let mut work = 0;
         while work < budget && self.fg.particles.remaining != 0 {
             let live = &mut self.fg.particles.live[0];
@@ -386,12 +412,16 @@ impl Session {
                         self.fg.particles.time - live.started
                     };
                 if let Some(completion) = &mut live.completion {
-                    work += completion.advance(&live.config, budget - work).max(1);
-                    pending_completion = completion.next != 0;
-                    if !pending_completion && elapsed >= completion.end {
-                        terminal = Some(results::TaskResult::Returned(
-                            self.vm.heap_mut().alloc_string("Completed")?,
-                        ));
+                    if replaying_past {
+                        work += 1;
+                    } else {
+                        work += completion.advance(&live.config, budget - work).max(1);
+                        pending_completion = completion.next != 0;
+                        if !pending_completion && elapsed >= completion.end {
+                            terminal = Some(results::TaskResult::Returned(
+                                self.vm.heap_mut().alloc_string("Completed")?,
+                            ));
+                        }
                     }
                 } else {
                     work += 1;
@@ -557,9 +587,10 @@ impl Session {
         } else {
             None
         };
+        let defer_prewarm = self.fg.story.replaying_past(self.jumping()) && prewarm > 0.;
         let frame = ParticleFrame {
             origin,
-            elapsed: prewarm,
+            elapsed: if defer_prewarm { 0. } else { prewarm },
             duration,
             extent,
         };
@@ -610,6 +641,7 @@ impl Session {
                 sequence,
                 config,
                 frame,
+                deferred_prewarm: if defer_prewarm { prewarm } else { 0. },
                 started: self.fg.particles.time,
                 paused: false,
                 completion,

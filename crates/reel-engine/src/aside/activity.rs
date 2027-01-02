@@ -413,6 +413,12 @@ pub(super) enum Command {
     Finish,
     Await,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReplayMode {
+    Live,
+    Seeking,
+    ReplayingPast,
+}
 #[derive(Clone, Copy)]
 pub(super) enum Start {
     Run,
@@ -444,6 +450,7 @@ pub(super) struct Launch {
     pub owner: Value,
     pub paused: Value,
     pub skip: Option<(Value, ReadingId)>,
+    pub force_finish: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

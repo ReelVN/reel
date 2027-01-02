@@ -226,7 +226,7 @@ impl DataDocument {
 /// between sites, so an unchanged graph needs no allocation or serialization.
 pub(super) struct StateIndex {
     sources: Vec<Source>,
-    pub digest: [u8; 32],
+    pub digest: Option<[u8; 32]>,
     _charge: HeapReservation,
 }
 impl StateIndex {
@@ -242,7 +242,22 @@ impl StateIndex {
         charge.resize((sources.capacity() * size_of::<Source>()) as u64)?;
         Ok(Self {
             sources,
-            digest,
+            digest: Some(digest),
+            _charge: charge,
+        })
+    }
+    pub fn capture_sources(heap: &Heap, root: RootToken) -> Result<Self, AdapterError> {
+        let Capture {
+            document,
+            sources,
+            mut charge,
+            ..
+        } = Capture::chapter(heap, root)?;
+        drop(document);
+        charge.resize((sources.capacity() * size_of::<Source>()) as u64)?;
+        Ok(Self {
+            sources,
+            digest: None,
             _charge: charge,
         })
     }
@@ -268,7 +283,7 @@ impl Edit {
         original: &StateIndex,
         before: [u8; 32],
     ) -> Result<Option<Self>, AdapterError> {
-        if original.digest == before && original.unchanged(heap) {
+        if original.digest == Some(before) && original.unchanged(heap) {
             return Ok(None);
         }
         let capture = Capture::chapter(heap, root)?;
@@ -889,7 +904,7 @@ mod tests {
             let replay = StateIndex::capture(&heap, state).unwrap();
             assert_eq!(original.digest, replay.digest);
             assert!(
-                Edit::capture(&heap, state, &original, original.digest)
+                Edit::capture(&heap, state, &original, original.digest.unwrap())
                     .unwrap()
                     .is_none()
             );
@@ -901,7 +916,7 @@ mod tests {
                 StateIndex::capture(&heap, state).unwrap().digest
             );
             assert!(
-                Edit::capture(&heap, state, &original, original.digest)
+                Edit::capture(&heap, state, &original, original.digest.unwrap())
                     .unwrap()
                     .is_some()
             );
@@ -927,7 +942,7 @@ mod tests {
         );
         heap.set_field(child, 0, Value::NULL).unwrap();
         assert!(!before.unchanged(&heap));
-        let edit = Edit::capture(&heap, state, &before, before.digest)
+        let edit = Edit::capture(&heap, state, &before, before.digest.unwrap())
             .unwrap()
             .unwrap();
         let &(next, old) = edit

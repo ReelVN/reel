@@ -633,3 +633,141 @@ fn cross_chapter_load_replaces_active_chapter_and_returns_to_parent() {
         matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "done:ch2")
     );
 }
+
+#[test]
+fn replay_defers_particle_prewarm_and_finishes_skip_finish_animations_immediately() {
+    let source = r#"
+        fn opening() { story.play("stage_scene", {}); }
+        fn stage_scene(s) {
+            saves.track_history(true);
+            let root = stack();
+            let transient_snow = particles("flake.png");
+            let surviving_snow = particles("flake.png");
+            let mover = text("mover", x: 0);
+            let keeper = text("keeper", x: 0);
+            let target_mover = text("target_mover", x: 0);
+            root.add(transient_snow);
+            root.add(surviving_snow);
+            root.add(mover);
+            root.add(keeper);
+            root.add(target_mover);
+            stage.replace(root);
+
+            emit(transient_snow, rate: 500, lifetime: 2, lifetime_spread: 0.5, duration: 4, prewarm: 2);
+            emit(surviving_snow, rate: 100, lifetime: 2, prewarm: 3.5);
+            let finished = tween(mover, x: 120, duration: 5).run(skip: "finish");
+            let kept = tween(keeper, x: 80, duration: 5).run(skip: "keep");
+            narrator("past");
+
+            transient_snow.remove();
+            let target_anim = tween(target_mover, x: 200, duration: 5).run(skip: "finish");
+            narrator("target");
+        }
+    "#;
+    let mut vm = prepared(source);
+    drive(&mut vm, false);
+    models::advance_dialogue(&mut vm);
+    assert!(matches!(
+        vm.reading.view().interaction,
+        Some(crate::InteractionView::Dialogue(d)) if d.text() == "target"
+    ));
+
+    let group = vm.reading.view().history[1].interaction_id().generation();
+    vm.history_jump(&mut None, group).unwrap();
+    assert!(
+        (0..16).any(|_| vm
+            .advance_jump(&mut None, "en", SliceBudget::default(), || 0)
+            .unwrap())
+    );
+    vm.commit_jump(&mut None).unwrap();
+
+    // Surviving prewarmed particle emitter must have its prewarm materialized at target.
+    let particle_nodes: Vec<_> = vm
+        .stage()
+        .nodes()
+        .filter_map(|n| match &n.kind {
+            reel_ui::stage::NodeKind::Particles(p) => Some(p),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(particle_nodes.len(), 1);
+    assert_eq!(particle_nodes[0].batches.len(), 1);
+    assert_eq!(particle_nodes[0].batches[0].frame.elapsed, 3.5);
+
+    // Check text node x values:
+    // - mover (past skip: "finish") settled immediately to x == 120
+    // - keeper (past skip: "keep") was NOT forced (x == 0)
+    // - target_mover (target skip: "finish") was NOT prematurely forced (x == 0)
+    let x_of = |label: &str| {
+        vm.stage()
+            .nodes()
+            .find_map(|n| match &n.kind {
+                reel_ui::stage::NodeKind::Text(t) if t.as_ref() == label => Some(n.props.x),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert_eq!(x_of("mover"), 120.);
+    assert_eq!(x_of("keeper"), 0.);
+    assert_eq!(x_of("target_mover"), 0.);
+}
+
+#[test]
+fn same_session_rollback_skips_intermediate_state_hashes_but_verifies_target() {
+    let source = r#"
+        fn opening() { story.play("count", { n: 0 }); }
+        fn count(s) {
+            saves.track_history(true);
+            s.n += 1;
+            narrator("step1");
+            s.n += 1;
+            narrator("step2");
+            s.n += 1;
+            narrator("step3");
+            s.n += 1;
+            narrator("step4");
+        }
+    "#;
+    let mut vm = prepared(source);
+    drive(&mut vm, false);
+    for _ in 0..3 {
+        models::advance_dialogue(&mut vm);
+    }
+    assert!(matches!(
+        vm.reading.view().interaction,
+        Some(crate::InteractionView::Dialogue(d)) if d.text() == "step4"
+    ));
+
+    // Same-session rollback to step4 (3 past interactions + 1 target = 4 sites with mutated state):
+    // should only compute BLAKE3 state hash ONCE at the target interaction.
+    let group = vm.reading.view().history[3].interaction_id().generation();
+    vm.history_jump(&mut None, group).unwrap();
+    assert!(
+        vm.advance_jump(&mut None, "en", SliceBudget::default(), || 0)
+            .unwrap()
+    );
+    assert_eq!(vm.fg.story.state_hash_count(), 1);
+    vm.commit_jump(&mut None).unwrap();
+
+    // External / cross-session save load (`begin_jump`, rollback == false) must still hash all 4 sites.
+    let save = vm.story_save(&None).unwrap();
+    vm.begin_jump(&mut None, save.clone()).unwrap();
+    assert!(
+        vm.advance_jump(&mut None, "en", SliceBudget::default(), || 0)
+            .unwrap()
+    );
+    assert_eq!(vm.fg.story.state_hash_count(), 4);
+    vm.commit_jump(&mut None).unwrap();
+
+    // Even when rollback == true, a tampered target state hash must still be rejected deterministically.
+    let mut bad_target = save;
+    bad_target.corrupt_target_state();
+    vm.begin_jump(&mut None, bad_target).unwrap();
+    vm.story.set_rollback(true);
+    let err = vm
+        .advance_jump(&mut None, "en", SliceBudget::default(), || 0)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("chapter state changed"), "{err}");
+    assert!(!vm.jumping());
+}
