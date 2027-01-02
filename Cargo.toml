@@ -34,7 +34,6 @@ inherits = "dev"
 
 [profile.release]
 lto = "thin"
-codegen-units = 1
 
 [profile.release.package.reel-android]
 strip = "symbols"
