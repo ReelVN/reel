@@ -48,7 +48,8 @@ impl Vm {
     }
 
     fn resume_step(&mut self, s: &mut ScriptFrame, m: &mut Meter) -> Result<bool, VmError> {
-        Ok(match s.pending().unwrap() {
+        let traversal_before = self.heap.property_traversal_work();
+        let progressed = match s.pending().unwrap() {
             Pending::Arguments(_) => unreachable!(),
             Pending::Exit {
                 origin,
@@ -76,9 +77,10 @@ impl Vm {
             } => self.literal_step(s, dest, descriptor, index, m)?,
             Pending::Constant(mut work) => {
                 match self.constant_step(s.env, [1, 2], &mut work, m)? {
-                    constants::ConstantStep::Blocked => return Ok(false),
+                    constants::ConstantStep::Blocked => false,
                     constants::ConstantStep::Pending => {
-                        s.set_pending(Some(Pending::Constant(work)))
+                        s.set_pending(Some(Pending::Constant(work)));
+                        true
                     }
                     constants::ConstantStep::Ready(value) => {
                         match self.write(s.regs, work.dest, value) {
@@ -89,10 +91,13 @@ impl Vm {
                             }
                             Err(kind) => self.collection_fault(s, kind)?,
                         }
+                        true
                     }
-                    constants::ConstantStep::Fault(kind) => self.collection_fault(s, kind)?,
+                    constants::ConstantStep::Fault(kind) => {
+                        self.collection_fault(s, kind)?;
+                        true
+                    }
                 }
-                true
             }
             Pending::Spread(work) => self.spread_step(s, work, m)?,
             Pending::DictSpread(work) => self.dict_spread_step(s, work, m)?,
@@ -122,7 +127,14 @@ impl Vm {
                 offset,
             } => self.concat_step(s, dest, left, right, offset, m)?,
             Pending::Equality { dest, negated } => self.compare_values(s, dest, negated, m)?,
-        })
+        };
+        let traversal_delta = self
+            .heap
+            .property_traversal_work()
+            .saturating_sub(traversal_before);
+        let extra = traversal_delta.saturating_sub(m.take_pre_admitted_invalidation());
+        m.charge_extra_work(extra);
+        Ok(progressed)
     }
 
     fn resume_exit(
@@ -199,20 +211,23 @@ impl Vm {
         b: u32,
         c: u32,
         plan: &mut Option<constants::ConstantLoad>,
-    ) -> Result<(u64, u64), VmError> {
+    ) -> Result<(u64, u64, u64), VmError> {
         let f = &self.program.package().functions[s.code.function.index()];
         Ok(match op {
             Opcode::LoadConst => {
                 let load = self.plan_constant(ConstId(b));
                 let bytes = load.allocation_bytes(&self.heap);
                 *plan = Some(load);
-                (1, bytes)
+                (1, bytes, 0)
             }
             Opcode::CellWrite => {
-                let contract = self.heap.cell_info(self.value(s.regs, _a)?)?.contract;
+                let cell = self.value(s.regs, _a)?;
+                let contract = self.heap.cell_info(cell)?.contract;
+                let inv = self.heap.reactive_invalidation_work(cell, Some(0))?;
                 (
                     1 + contract.type_id.map_or(0, |ty| self.type_checks.extra(ty)),
                     0,
+                    inv,
                 )
             }
             Opcode::Await => {
@@ -231,11 +246,15 @@ impl Vm {
                         }
                         + 1,
                     cost.1,
+                    0,
                 )
             }
-            Opcode::GeneratorReady => generators::creation_cost(),
-            Opcode::CellNew => (1 + self.upvalue_work(s), crate::cell::CELL_BYTES),
-            Opcode::CloseUpvalues => (1 + self.upvalue_work(s), 0),
+            Opcode::GeneratorReady => {
+                let (w, a) = generators::creation_cost();
+                (w, a, 0)
+            }
+            Opcode::CellNew => (1 + self.upvalue_work(s), crate::cell::CELL_BYTES, 0),
+            Opcode::CloseUpvalues => (1 + self.upvalue_work(s), 0, 0),
             Opcode::MakeClosure => {
                 let Descriptor::Closure { function, captures } =
                     &self.functions.descriptors(s.code.function.index())[b as usize]
@@ -246,16 +265,17 @@ impl Vm {
                     self.program.package().functions[function.index()].kind,
                     FunctionKind::Native(_)
                 ) {
-                    (self.native_values.data.len().ilog2() as u64 + 2, 0)
+                    (self.native_values.data.len().ilog2() as u64 + 2, 0, 0)
                 } else {
                     (
                         captures.len() as u64 + 1,
                         Values::allocation_bytes(captures.len() as u64 + 1),
+                        0,
                     )
                 }
             }
             Opcode::MakeConstArray | Opcode::MakeConstTable => {
-                (1, self.heap.object_allocation_bytes(1))
+                (1, self.heap.object_allocation_bytes(1), 0)
             }
             Opcode::MakeTuple | Opcode::MakeArray => {
                 let Descriptor::Sequence(window, item) =
@@ -266,13 +286,14 @@ impl Vm {
                 // A verified window never spans more than 255 registers.
                 let count = u64::from(window.len);
                 let check = item.map_or(0, |ty| 1 + self.type_checks.extra(ty));
-                (1 + count * (1 + check), Values::allocation_bytes(count))
+                (1 + count * (1 + check), Values::allocation_bytes(count), 0)
             }
             Opcode::Throw | Opcode::Rethrow => (
                 f.regions.len() as u64 + self.active.caught.data.len() as u64 + 3,
                 0,
+                0,
             ),
-            Opcode::EndFinally => (1, 0),
+            Opcode::EndFinally => (1, 0, 0),
             Opcode::GlobalRead | Opcode::GlobalInit | Opcode::GlobalWrite => {
                 let Descriptor::Global { module, global } =
                     self.functions.descriptors(s.code.function.index())[b as usize]
@@ -285,10 +306,16 @@ impl Vm {
                 } else {
                     self.type_checks.extra(binding.ty)
                 };
-                (1 + extra, 0)
+                let inv = if op == Opcode::GlobalRead || binding.imported {
+                    0
+                } else {
+                    let cell = self.globals[binding.offset as usize];
+                    self.heap.reactive_invalidation_work(cell, Some(0))?
+                };
+                (1 + extra, 0, inv)
             }
-            Opcode::MakeClass => (24, Values::allocation_bytes(9)),
-            Opcode::SuperRef => (4, Values::allocation_bytes(2)),
+            Opcode::MakeClass => (24, Values::allocation_bytes(9), 0),
+            Opcode::SuperRef => (4, Values::allocation_bytes(2), 0),
             Opcode::PropertyRef => {
                 let object = self.value(s.regs, b)?;
                 let (key, fields) =
@@ -312,12 +339,13 @@ impl Vm {
                     (
                         self.type_checks.symbol_work(bytes) + self.class_member_cost(object)?,
                         Values::allocation_bytes(fields),
+                        0,
                     )
                 } else {
-                    (1, Values::allocation_bytes(fields))
+                    (1, Values::allocation_bytes(fields), 0)
                 }
             }
-            Opcode::ArgsNew => (1, 0),
+            Opcode::ArgsNew => (1, 0, 0),
             Opcode::IterNext => {
                 let next = self
                     .read(s.regs, Reg(b as u8))
@@ -329,6 +357,7 @@ impl Vm {
                 (
                     4,
                     Values::allocation_bytes(2) + self.heap.object_allocation_bytes(1 + extra),
+                    0,
                 )
             }
             Opcode::IterInit | Opcode::MakeRange | Opcode::MakeRangeInclusive => {
@@ -337,26 +366,33 @@ impl Vm {
                 } else {
                     0
                 };
-                (4, Values::allocation_bytes(3) + growth)
+                (4, Values::allocation_bytes(3) + growth, 0)
             }
             Opcode::ChildrenPush | Opcode::ArrayPush => {
                 let array = self.value(s.regs, _a)?;
                 let value = self.value(s.regs, b)?;
+                let will_push = op == Opcode::ArrayPush || !value.same_bits(Value::NULL);
+                let inv = if will_push {
+                    self.heap.reactive_invalidation_work(array, None)?
+                } else {
+                    0
+                };
                 (
                     1 + self.heap.array_item_work(array)?,
-                    if op == Opcode::ArrayPush || !value.same_bits(Value::NULL) {
+                    if will_push {
                         self.heap.append_growth(array, 1)?
                     } else {
                         0
                     },
+                    inv,
                 )
             }
             Opcode::ArgsPush | Opcode::ArgsNamed => {
                 let packed = self.value(s.regs, _a)?;
                 self.heap.packed_array_len(packed)?;
-                (2, self.heap.append_growth(packed, 2)?)
+                (2, self.heap.append_growth(packed, 2)?, 0)
             }
-            _ => (1, 0),
+            _ => (1, 0, 0),
         })
     }
 }

@@ -11,6 +11,18 @@ Repository checks write logs under `target/reel-artifacts/`. Commands that take 
 | `package-size INPUT.asb OUTPUT.json [--resources DATA_ROOT]` | Report static bytecode sizes and optional exported archive index usage |
 | `save-inspect --saves DIRECTORY [--slot ID]` | Inspect committed logical saves as JSON without starting a story |
 
+Run the CI verification gate locally (mirroring `.github/workflows/ci.yml`; on Linux this requires `pkg-config`, `libasound2-dev`, and `libudev-dev`):
+
+```sh
+cargo clippy --locked --profile ci --workspace --all-targets -- -D warnings
+cargo clippy --locked --profile ci -p reel-render --features wgpu --all-targets -- -D warnings
+cargo test --locked --profile ci --workspace
+cargo test --locked --profile ci -p reel-render --features wgpu
+cargo run --locked --profile ci -p reel-dev --example source_size -- --check-limits
+```
+
+In Linux environments without `libasound2-dev`, run `cargo clippy --locked --profile ci --workspace --exclude reel-media --all-targets -- -D warnings` and `cargo clippy --locked --profile ci -p reel-media --no-default-features --all-targets -- -D warnings`.
+
 Run the underlying checks directly with Cargo.
 
 ```sh

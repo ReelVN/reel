@@ -251,7 +251,10 @@ impl Session {
             ListScrollTo => self.dispatch_list_scroll_to(ticket)?,
             Geometry => self.dispatch_geometry(ticket)?,
             ScrollReveal => self.dispatch_scroll_reveal(ticket)?,
-            Derive => call.deliver(Vm::respond_derive)?,
+            Derive => {
+                let work = call.deliver(Vm::respond_derive)?;
+                return Ok(NativeDispatch::Ready { work });
+            }
             Model => {
                 let work = call.deliver(|vm, ticket| vm.respond_model(ticket, work))?;
                 return Ok(NativeDispatch::Ready { work });

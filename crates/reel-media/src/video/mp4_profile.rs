@@ -3,12 +3,15 @@ use super::h264::sequence_color;
 use mp4::{Mp4Reader, Mp4Track, TrackType};
 use std::io::{Read, Seek};
 
+/// Maximum visible dimensions of the desktop software decoder profile.
+pub const DESKTOP_VIDEO_DIMENSIONS: [u32; 2] = [3840, 2160];
+
 /// Maximum visible dimensions of the Vita hardware decoder profile.
 pub const VITA_VIDEO_DIMENSIONS: [u32; 2] = [960, 544];
 
 /// Inspect the MP4 index and the selected AVC and optional AAC configurations.
 pub fn validate_desktop_mp4(reader: impl Read + Seek, size: u64) -> Result<(), String> {
-    let movie = Mp4Reader::read_header(reader, size).map_err(|error| error.to_string())?;
+    let movie = crate::mp4_bounds::read_bounded_mp4_header(reader, size)?;
     check_sequence(baseline_track(&movie)?)?;
     aac_lc_track(&movie)?;
     Ok(())
@@ -18,7 +21,7 @@ pub fn validate_desktop_mp4(reader: impl Read + Seek, size: u64) -> Result<(), S
 /// The MP4 parser exposes AVC1 but not AVC3 sample descriptions. Unknown video
 /// descriptions and playback timeline details remain subject to native admission.
 pub fn validate_vita_mp4(reader: impl Read + Seek, size: u64) -> Result<(), String> {
-    let movie = Mp4Reader::read_header(reader, size).map_err(|error| error.to_string())?;
+    let movie = crate::mp4_bounds::read_bounded_mp4_header(reader, size)?;
     if movie.is_fragmented() || movie.moov.mvex.is_some() {
         return Err("the Vita player requires a non-fragmented MP4".into());
     }
@@ -82,7 +85,7 @@ pub(super) fn baseline_track<R: Read + Seek>(movie: &Mp4Reader<R>) -> Result<&Mp
         .filter(|track| track.track_type().ok() == Some(TrackType::Video))
         .min_by_key(|track| track.track_id())
         .ok_or("media has no video track")?;
-    let avc = &track
+    let avc1 = track
         .trak
         .mdia
         .minf
@@ -90,8 +93,17 @@ pub(super) fn baseline_track<R: Read + Seek>(movie: &Mp4Reader<R>) -> Result<&Mp
         .stsd
         .avc1
         .as_ref()
-        .ok_or("the desktop player requires an H.264 video track")?
-        .avcc;
+        .ok_or("the desktop player requires an H.264 video track")?;
+    let [max_width, max_height] = DESKTOP_VIDEO_DIMENSIONS;
+    let width = u32::from(avc1.width);
+    let height = u32::from(avc1.height);
+    if width == 0 || height == 0 || width > max_width || height > max_height {
+        return Err(format!(
+            "MP4 video is {width}x{height}; the desktop player requires positive dimensions up to {max_width}x{max_height}"
+        ));
+    }
+    validate_sync_samples(track)?;
+    let avc = &avc1.avcc;
     check_profile(avc.avc_profile_indication)?;
     let (first, rest) = avc
         .sequence_parameter_sets
@@ -146,6 +158,26 @@ pub(super) fn aac_lc_track<R: Read + Seek>(
         (descriptor.freq_index << 7) | (descriptor.chan_conf << 3),
     ];
     Ok(Some((track, rate, config)))
+}
+
+pub(super) fn validate_sync_samples(track: &Mp4Track) -> Result<(), String> {
+    let Some(sync) = &track.trak.mdia.minf.stbl.stss else {
+        return Ok(());
+    };
+    let sample_count = track.sample_count();
+    let mut prev = 0_u32;
+    for &entry in &sync.entries {
+        if entry == 0 || entry > sample_count {
+            return Err(format!(
+                "MP4 sync sample index {entry} is outside 1..={sample_count}"
+            ));
+        }
+        if prev != 0 && entry <= prev {
+            return Err("MP4 sync sample table is not in strictly ascending order".into());
+        }
+        prev = entry;
+    }
+    Ok(())
 }
 
 fn check_profile(profile: u8) -> Result<(), String> {
@@ -238,5 +270,92 @@ mod tests {
                 "this MP4 decoder supports mono/stereo AAC-LC audio"
             );
         }
+    }
+
+    #[test]
+    fn desktop_mp4_rejects_zero_and_oversized_dimensions() {
+        let bytes = include_bytes!("../../tests/fixtures/baseline-aac.mp4");
+        let source = Mp4Reader::read_header(Cursor::new(bytes), bytes.len() as u64).unwrap();
+        let track = baseline_track(&source).unwrap();
+        let sps = track.sequence_parameter_set().unwrap().to_vec();
+        let pps = track.picture_parameter_set().unwrap().to_vec();
+        let build = |width: u16, height: u16| {
+            let mut movie = Mp4Writer::write_start(
+                Cursor::new(Vec::new()),
+                &Mp4Config {
+                    major_brand: "isom".parse().unwrap(),
+                    minor_version: 0,
+                    compatible_brands: vec!["isom".parse().unwrap()],
+                    timescale: 1000,
+                },
+            )
+            .unwrap();
+            movie
+                .add_track(
+                    &AvcConfig {
+                        width,
+                        height,
+                        seq_param_set: sps.clone(),
+                        pic_param_set: pps.clone(),
+                    }
+                    .into(),
+                )
+                .unwrap();
+            movie.write_end().unwrap();
+            movie.into_writer().into_inner()
+        };
+        for [w, h] in [
+            [0, 720],
+            [1280, 0],
+            [DESKTOP_VIDEO_DIMENSIONS[0] as u16 + 1, 720],
+            [1280, DESKTOP_VIDEO_DIMENSIONS[1] as u16 + 1],
+        ] {
+            let data = build(w, h);
+            let err = validate_desktop_mp4(Cursor::new(&data), data.len() as u64).unwrap_err();
+            assert!(
+                err.contains("requires positive dimensions"),
+                "unexpected error for {w}x{h}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_sync_samples_rejects_zero_out_of_range_and_unsorted_entries() {
+        let bytes = include_bytes!("../../tests/fixtures/baseline-aac.mp4");
+        let movie = Mp4Reader::read_header(Cursor::new(bytes), bytes.len() as u64).unwrap();
+        let source = baseline_track(&movie).unwrap();
+        let sample_count = source.sample_count();
+        assert!(sample_count >= 2);
+
+        let mut track = Mp4Track {
+            trak: source.trak.clone(),
+            trafs: Vec::new(),
+            default_sample_duration: 0,
+        };
+        let mut stss = track.trak.mdia.minf.stbl.stss.clone().unwrap();
+
+        stss.entries = vec![0];
+        track.trak.mdia.minf.stbl.stss = Some(stss.clone());
+        assert!(validate_sync_samples(&track).is_err());
+
+        stss.entries = vec![sample_count + 1];
+        track.trak.mdia.minf.stbl.stss = Some(stss.clone());
+        assert!(validate_sync_samples(&track).is_err());
+
+        stss.entries = vec![2, 1];
+        track.trak.mdia.minf.stbl.stss = Some(stss.clone());
+        assert!(validate_sync_samples(&track).is_err());
+
+        stss.entries = vec![1, 1];
+        track.trak.mdia.minf.stbl.stss = Some(stss.clone());
+        assert!(validate_sync_samples(&track).is_err());
+
+        stss.entries = vec![];
+        track.trak.mdia.minf.stbl.stss = Some(stss.clone());
+        assert!(validate_sync_samples(&track).is_ok());
+
+        stss.entries = vec![1, sample_count];
+        track.trak.mdia.minf.stbl.stss = Some(stss);
+        assert!(validate_sync_samples(&track).is_ok());
     }
 }

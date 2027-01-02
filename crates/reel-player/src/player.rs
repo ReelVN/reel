@@ -485,10 +485,7 @@ where
         let game = self.content.as_deref_mut().unwrap();
         if advance_story {
             let now = || host.monotonic_now().0;
-            let budget = reel_engine::aside::SliceBudget {
-                deadline_ns: Some(now().saturating_add(2_000_000)),
-                ..Default::default()
-            };
+            let budget = frame_slice_budget(now(), game.session.is_replaying());
             let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Session);
             game.tick_for_frame(budget, production, now)?;
         }
@@ -1147,6 +1144,24 @@ pub(crate) const DRAWING_STEP: StepBudget = StepBudget {
     max_units: 8192,
 };
 
+const INTERACTIVE_SLICE_BUDGET_NS: u64 = 2_000_000;
+const REPLAY_SLICE_BUDGET_NS: u64 = 14_000_000;
+
+pub(crate) fn frame_slice_budget(
+    now_ns: u64,
+    replaying: bool,
+) -> reel_engine::aside::SliceBudget {
+    let duration_ns = if replaying {
+        REPLAY_SLICE_BUDGET_NS
+    } else {
+        INTERACTIVE_SLICE_BUDGET_NS
+    };
+    reel_engine::aside::SliceBudget {
+        deadline_ns: Some(now_ns.saturating_add(duration_ns)),
+        ..Default::default()
+    }
+}
+
 pub(crate) fn record_failure(error: reel_ui::bridge::RecordError) -> Error {
     match error {
         reel_ui::bridge::RecordError::FrameOrder => "out-of-order frame".into(),
@@ -1223,4 +1238,27 @@ pub(crate) fn build_frame(
         receipt.frame_transitions.clear();
     }
     Ok(Some((frame, projection)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{INTERACTIVE_SLICE_BUDGET_NS, REPLAY_SLICE_BUDGET_NS, frame_slice_budget};
+
+    #[test]
+    fn frame_slice_budget_adapts_between_interactive_and_replay_modes() {
+        let now = 1_000_000_000;
+        let interactive = frame_slice_budget(now, false);
+        assert_eq!(
+            interactive.deadline_ns,
+            Some(now + INTERACTIVE_SLICE_BUDGET_NS)
+        );
+        assert_eq!(INTERACTIVE_SLICE_BUDGET_NS, 2_000_000);
+
+        let replay = frame_slice_budget(now, true);
+        assert_eq!(replay.deadline_ns, Some(now + REPLAY_SLICE_BUDGET_NS));
+        assert!((12_000_000..=16_000_000).contains(&REPLAY_SLICE_BUDGET_NS));
+
+        let saturated = frame_slice_budget(u64::MAX - 10, true);
+        assert_eq!(saturated.deadline_ns, Some(u64::MAX));
+    }
 }

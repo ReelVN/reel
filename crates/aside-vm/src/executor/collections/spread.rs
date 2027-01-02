@@ -86,17 +86,23 @@ impl Vm {
         } else {
             0
         };
-        let contract = if !changed
+        let (contract, inv) = if !changed
             && work.index < work.len
             && matches!(work.kind, CaptureKind::Elements | CaptureKind::Children)
         {
-            self.heap.array_item_work(target)?
+            let inv = if current_child.is_some_and(|child| child.same_bits(Value::NULL)) {
+                0
+            } else {
+                self.heap.reactive_invalidation_work(target, None)?
+            };
+            (self.heap.array_item_work(target)?, inv)
         } else {
-            0
+            (0, 0)
         };
-        if !meter.take(0, 2 + contract, extra) {
+        if !meter.take(0, 2 + contract.saturating_add(inv), extra) {
             return Ok(false);
         }
+        meter.note_invalidation(inv);
         if changed {
             self.collection_fault(s, FaultKind::ConcurrentModification)?;
         } else if work.index == work.len {
@@ -178,14 +184,19 @@ impl Vm {
         let destination = self.heap.info(target)?;
         let changed = destination.content_version != work.destination_version
             || self.heap.info(source)?.content_version != work.version;
-        let extra = if !changed && work.prefix_len == 0 && work.index < work.len {
-            self.heap.append_growth(target, 2)?
+        let (extra, rehash, inv) = if !changed && work.prefix_len == 0 && work.index < work.len {
+            (
+                self.heap.append_growth(target, 2)?,
+                self.heap.dict_rehash_work(target, true)?,
+                self.heap.reactive_invalidation_work(target, Some(u32::MAX))?,
+            )
         } else {
-            0
+            (0, 0, 0)
         };
-        if !meter.take(0, 2, extra) {
+        if !meter.take(0, 2 + rehash.saturating_add(inv), extra) {
             return Ok(false);
         }
+        meter.note_invalidation(inv);
         if changed {
             self.collection_fault(s, FaultKind::ConcurrentModification)?;
         } else if work.index == work.len {

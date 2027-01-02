@@ -330,9 +330,15 @@ impl Vm {
         } else {
             0
         };
-        if !meter.take(0, 3 + validation, extra) {
+        let inv = if matches!(call.method, Builtin::Pop | Builtin::Swap) || appending {
+            self.heap.reactive_invalidation_work(receiver, None)?
+        } else {
+            0
+        };
+        if !meter.take(0, 3 + validation.saturating_add(inv), extra) {
             return Ok(false);
         }
+        meter.note_invalidation(inv);
         let result = match call.method {
             Builtin::GeneratorNext | Builtin::GeneratorClose => {
                 let action = if call.method == Builtin::GeneratorNext {

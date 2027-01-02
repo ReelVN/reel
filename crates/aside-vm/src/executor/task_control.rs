@@ -24,6 +24,7 @@ impl TaskState {
             fault_build: None,
             blocked: None,
             model_copy: None,
+            deferred_work: 0,
         })
     }
 }
@@ -197,6 +198,7 @@ impl Vm {
         debug_assert!(self.active.caught.data.is_empty());
         debug_assert!(self.active.equality_cursors.data.is_empty());
         debug_assert!(self.active.model_copy.is_none());
+        self.active.deferred_work = 0;
         let task = self.active.identity.take().expect("active task");
         let index = self
             .task_index

@@ -176,8 +176,10 @@ impl Vm {
     }
 
     /// Evaluate the standard read-only observer and publish the callback result.
-    pub fn respond_derive(&mut self, ticket: HostTicket) -> Result<(), VmError> {
+    /// Returns consumed work units (at least 1) covering derived commit traversal.
+    pub fn respond_derive(&mut self, ticket: HostTicket) -> Result<u32, VmError> {
         let native = self.select_ticket(ticket)?;
+        let traversal_before = self.heap.property_traversal_work();
         match ticket.input {
             NativeInput::Entry => {
                 let closure = native.bound_arguments(&self.active.stack)?[0];
@@ -233,7 +235,11 @@ impl Vm {
             }
             _ => return Err(VmError::InvalidTicket),
         }
-        Ok(())
+        let delta = self
+            .heap
+            .property_traversal_work()
+            .saturating_sub(traversal_before);
+        Ok(u32::try_from(delta).unwrap_or(u32::MAX).max(1))
     }
 
     pub fn reactive_output(&self, ticket: HostTicket) -> Result<Option<Value>, VmError> {

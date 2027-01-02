@@ -623,7 +623,7 @@ fn chapter_function(
     name: &str,
     context: Option<FunctionId>,
     state: &DataDocument,
-) -> Result<FunctionId> {
+) -> Result<(FunctionId, Vec<Value>)> {
     let program = vm.program();
     let p = program.package();
     let (path, fn_name) = name.rsplit_once("::").ok_or(MISMATCH)?;
@@ -770,12 +770,25 @@ fn chapter_function(
     }
     // No alias changes until the reachable graph has passed admission. Frozen
     // collections are shared directly on later visits, including through cycles.
+    let mut frozen = Vec::new();
     for object in objects {
-        if !matches!(vm.heap().info(object)?.kind,
-            aside_vm::ObjectKind::Class | aside_vm::ObjectKind::Instance)
-        {
-            vm.heap_mut().freeze_collection(object)?;
+        if !matches!(
+            vm.heap().info(object)?.kind,
+            aside_vm::ObjectKind::Class | aside_vm::ObjectKind::Instance
+        ) {
+            if let Err(error) = vm.heap_mut().freeze_collection(object) {
+                let _ = unfreeze_collections(vm.heap_mut(), &frozen);
+                return Err(error.into());
+            }
+            frozen.push(object);
         }
     }
-    Ok(entry)
+    Ok((entry, frozen))
+}
+
+fn unfreeze_collections(heap: &mut Heap, collections: &[Value]) -> Result<()> {
+    for &collection in collections {
+        heap.unfreeze_collection(collection)?;
+    }
+    Ok(())
 }

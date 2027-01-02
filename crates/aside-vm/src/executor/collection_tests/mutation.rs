@@ -314,8 +314,16 @@ fn collection_copy_cost_is_linear_and_allocates_only_payload_chunks() {
             );
             measurements.push(work);
         }
-        assert_eq!(measurements[1] - measurements[0], 2 * (4096 - 1024));
-        assert_eq!(measurements[2] - measurements[1], 2 * (16384 - 4096));
+        if dict {
+            let d1 = measurements[1] - measurements[0];
+            let d2 = measurements[2] - measurements[1];
+            // Dict spread charges 2 work per entry plus amortized geometric rehash work.
+            assert!(d1 > 2 * (4096 - 1024), "{d1}");
+            assert_eq!(d2, d1 * 4);
+        } else {
+            assert_eq!(measurements[1] - measurements[0], 2 * (4096 - 1024));
+            assert_eq!(measurements[2] - measurements[1], 2 * (16384 - 4096));
+        }
     }
 }
 
