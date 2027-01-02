@@ -8,17 +8,18 @@ use std::{
 
 /// Both paths are explicit. Validation and compilation happen before this call.
 pub fn write(path: &Path, source: &Path, bytes: &[u8], overwrite: bool) -> io::Result<Published> {
-    let target = target(path, source)?;
-    publish(&target, overwrite, |file| file.write_all(bytes))
-}
-
-fn target(path: &Path, source: &Path) -> io::Result<PathBuf> {
     if path.extension().is_none_or(|extension| extension != "asb") {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "output must be an explicit .asb file path",
         ));
     }
+    let target = target(path, source)?;
+    publish(&target, overwrite, |file| file.write_all(bytes))
+}
+
+/// Resolve an output path and reject special files, symlinks and the source itself.
+pub fn target(path: &Path, source: &Path) -> io::Result<PathBuf> {
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "output filename is missing"))?;

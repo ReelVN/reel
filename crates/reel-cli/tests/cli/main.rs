@@ -32,3 +32,4 @@ mod format;
 mod large_script;
 mod project_scenarios;
 mod project_workflow;
+mod render;

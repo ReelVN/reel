@@ -10,6 +10,7 @@
 mod demand;
 pub mod distribution;
 pub mod hal;
+pub mod headless;
 #[cfg(feature = "profiling")]
 pub mod performance;
 pub mod platform;

@@ -37,6 +37,8 @@ pub enum Command {
     Source(SourceCommand),
     /// Play an ASB, including its embedded distribution, without recompiling.
     Run(Run),
+    /// Render an entry function headlessly to capture a PNG screenshot and/or UI layout tree.
+    Render(Render),
     /// Preview a Web export at a local address. Stop with Ctrl+C.
     Serve {
         /// Exported site. Defaults to dist/web/release in the current project.
@@ -251,6 +253,87 @@ pub struct Run {
     /// Watch project scripts and resources and live-reload the running player on changes.
     #[arg(long, conflicts_with = "source")]
     pub watch: bool,
+}
+
+#[derive(Args)]
+pub struct Render {
+    /// Search for the project starting in this directory.
+    #[arg(value_name = "PROJECT_DIR", default_value = ".")]
+    pub project: PathBuf,
+    /// Run without creating a desktop window (default for `reel render`).
+    #[arg(long)]
+    pub headless: bool,
+    /// Entry function name (e.g. `main`, `cg_gallery`, or `ui::cg_gallery`).
+    #[arg(long, value_name = "FUNCTION")]
+    pub entry: Option<String>,
+    /// Viewport size in logical pixels (e.g. `1280x720`). Defaults to project config or `1280x720`.
+    #[arg(long, value_name = "WxH", value_parser = viewport_size)]
+    pub size: Option<[u32; 2]>,
+    /// Number of frames to advance so layout and animations settle.
+    #[arg(
+        long,
+        visible_alias = "settle-frames",
+        value_name = "N",
+        default_value_t = reel_player::headless::DEFAULT_SETTLE_FRAMES,
+        value_parser = settle_frames
+    )]
+    pub frames: u32,
+    /// Write the rendered PNG screenshot to this path.
+    #[arg(long, value_name = "PATH.png")]
+    pub screenshot: Option<PathBuf>,
+    /// Write the laid-out UI/stage tree as JSON to this path (or `-` for stdout).
+    #[arg(long, value_name = "PATH.json")]
+    pub dump_tree: Option<PathBuf>,
+    /// Select the compile-time build target and resource overlays.
+    #[arg(
+        long,
+        short = 't',
+        visible_alias = "target",
+        value_name = "NAME",
+        default_value = std::env::consts::OS,
+        value_parser = resource_target
+    )]
+    pub resource_target: ResourceTarget,
+    /// Summary output format.
+    #[arg(long, value_enum, default_value = "human")]
+    pub format: Format,
+}
+
+fn viewport_size(value: &str) -> Result<[u32; 2], String> {
+    let (w, h) = value
+        .split_once(['x', 'X'])
+        .ok_or_else(|| format!("invalid size '{value}': expected WIDTHxHEIGHT (e.g. 1280x720)"))?;
+    let width: u32 = w
+        .parse()
+        .map_err(|_| format!("invalid width '{w}' in size '{value}'"))?;
+    let height: u32 = h
+        .parse()
+        .map_err(|_| format!("invalid height '{h}' in size '{value}'"))?;
+    let max = reel_player::headless::MAX_VIEWPORT_DIMENSION;
+    if width == 0 || height == 0 {
+        return Err(format!(
+            "invalid size '{value}': width and height must be greater than 0"
+        ));
+    }
+    if width > max || height > max {
+        return Err(format!(
+            "invalid size '{value}': dimensions must be at most {max}"
+        ));
+    }
+    Ok([width, height])
+}
+
+fn settle_frames(value: &str) -> Result<u32, String> {
+    let frames: u32 = value
+        .parse()
+        .map_err(|_| format!("invalid frame count '{value}': expected positive integer"))?;
+    let max = reel_player::headless::MAX_SETTLE_FRAMES;
+    if frames == 0 || frames > max {
+        return Err(format!(
+            "invalid frame count '{value}': expected value in 1..={max}"
+        ));
+    }
+    Ok(frames)
 }
 
 /// Invalid commands still honor machine-readable diagnostics. This only selects

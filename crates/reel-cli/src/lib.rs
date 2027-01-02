@@ -12,7 +12,7 @@ mod prepare_audio;
 mod prepare_media;
 pub use artifact::{
     Artifact, BuildProfile, PreparedCode, build, build_export, build_with_profile,
-    package_limits_json, prepare_build,
+    package_limits_json, prepare_build, resolve_entry,
 };
 pub mod distribution;
 pub mod editor;

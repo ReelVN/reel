@@ -52,6 +52,19 @@ pub(crate) fn entry_parts(name: &str) -> Option<(&str, &str)> {
         .then_some((module, function))
 }
 
+/// Resolve and validate a story entry function name to its bytecode function ID.
+pub fn resolve_entry(checked: &Checked, entry: &str) -> Result<u32, Failure> {
+    select_entry(checked, Some(entry))?
+        .ok_or_else(|| {
+            error(
+                "entry",
+                DiagnosticCode::InvalidHir,
+                TextRange::empty(0.into()),
+                format!("story entry {entry} was not found"),
+            )
+        })
+}
+
 pub(crate) fn select_entry(checked: &Checked, entry: Option<&str>) -> Result<Option<u32>, Failure> {
     let Some(name) = entry else { return Ok(None) };
     let p = checked.compilation.program.package();
