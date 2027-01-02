@@ -233,16 +233,14 @@ impl<P: Clone + Deref, G: Clone + Deref> Cache<GlyphDependency, Glyphs<P, G>> {
         let density = super::glyph::raster_density(transform);
         let viewport = Rect::new(0., 0., f64::from(size[0]), f64::from(size[1]));
         let mut pages = SmallVec::<[(mesh::Mesh, P); 1]>::new();
-        let mut leases = Vec::new();
+        let mut lease_ids = SmallVec::<[u32; 64]>::new();
         for pos in &run.glyphs {
             let item = glyph(&pos.id).ok_or(GpuError::Unsupported {
                 at: origin.at,
                 record: "glyph missing from preparation",
             })?;
-            if slot.is_some()
-                && let Err(index) = leases.binary_search_by_key(&pos.id, |(id, _)| *id)
-            {
-                leases.insert(index, (pos.id, item.clone()));
+            if slot.is_some() {
+                lease_ids.push(pos.id);
             }
             let Some(tile) = tile(item) else { continue };
             let bounds =
@@ -280,6 +278,12 @@ impl<P: Clone + Deref, G: Clone + Deref> Cache<GlyphDependency, Glyphs<P, G>> {
             result.push((reference, page));
         }
         if let Some(slot) = slot {
+            lease_ids.sort_unstable();
+            lease_ids.dedup();
+            let leases = lease_ids
+                .into_iter()
+                .map(|id| (id, glyph(&id).expect("validated glyph lease").clone()))
+                .collect();
             *slot = Some(Glyphs { segments, leases });
         }
         Ok(result)

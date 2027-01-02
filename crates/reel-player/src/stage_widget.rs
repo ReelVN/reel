@@ -116,6 +116,8 @@ struct SceneNode {
     images: Arc<SceneImages>,
 }
 static NO_IMAGES: LazyLock<Arc<SceneImages>> = LazyLock::new(Arc::default);
+static EMPTY_CHILDREN: LazyLock<Arc<[Arc<SceneNode>]>> = LazyLock::new(Arc::default);
+static EMPTY_RESOURCES: LazyLock<Arc<[ResourceLease]>> = LazyLock::new(Arc::default);
 #[derive(Clone)]
 struct ResolvedEffect {
     shader: ResourceLease,
@@ -173,6 +175,17 @@ struct SceneImages {
     layout_size: Option<Size>,
 }
 impl SceneImages {
+    fn empty() -> Self {
+        Self {
+            effect: None,
+            mask_effect: None,
+            image_resource: None,
+            strip: NO_IMAGES.strip.clone(),
+            mask_images: NO_IMAGES.mask_images.clone(),
+            layout_size: None,
+        }
+    }
+
     fn same_effects(&self, other: &Self) -> bool {
         self.effect == other.effect
             && self.mask_effect == other.mask_effect
@@ -211,6 +224,14 @@ impl PartialEq for SceneImages {
     }
 }
 impl SceneNode {
+    fn has_own_resources(&self) -> bool {
+        matches!(
+            self.node.kind,
+            NodeKind::Image { .. } | NodeKind::ImageStrip(_) | NodeKind::Particles(_)
+        ) || self.node.props.mask.is_some()
+            || self.node.props.effect.is_some()
+            || self.node.props.mask_effect.is_some()
+    }
     fn has_fixed_image_size(&self) -> bool {
         match self.node.kind {
             NodeKind::Image { source_rect, .. } => {
@@ -339,7 +360,7 @@ impl StageView {
             } else {
                 let source = stage.node(id).expect("mounted stage node");
                 if source.children.is_empty() {
-                    Arc::default()
+                    EMPTY_CHILDREN.clone()
                 } else {
                     let reordered = old
                         .filter(|old| {
@@ -352,7 +373,7 @@ impl StageView {
                             old.children
                                 .iter()
                                 .map(|n| (n.node.id, n))
-                                .collect::<BTreeMap<_, _>>()
+                                .collect::<hashbrown::HashMap<_, _>>()
                         });
                     source
                         .children
@@ -420,11 +441,11 @@ impl StageView {
                 {
                     let resolved = Arc::make_mut(&mut images);
                     resolved.image_resource = None;
-                    resolved.strip = Arc::default();
+                    resolved.strip = NO_IMAGES.strip.clone();
                     resolved.layout_size = None;
                 }
                 if node.props.mask.is_none() && !images.mask_images.is_empty() {
-                    Arc::make_mut(&mut images).mask_images = Arc::default();
+                    Arc::make_mut(&mut images).mask_images = NO_IMAGES.mask_images.clone();
                 }
                 if node.props.effect.is_none() && images.effect.is_some() {
                     Arc::make_mut(&mut images).effect = None;
@@ -477,7 +498,8 @@ impl StageView {
             popups,
             image_index,
             layout_images,
-            resources: previous.map_or_else(|| Arc::from([]), |view| view.resources.clone()),
+            resources: previous
+                .map_or_else(|| EMPTY_RESOURCES.clone(), |view| view.resources.clone()),
         }
     }
     pub fn input_scope(&self) -> (Option<NodeId>, Option<NodeId>) {
@@ -514,17 +536,14 @@ impl StageView {
     }
     fn resolve_metadata_for(&mut self, images: &crate::images::Images, required_only: bool) {
         let mut leases = Vec::new();
-        let mut resources = std::collections::BTreeSet::new();
+        let mut resources = hashbrown::HashSet::new();
         let mut retain = |lease: &ResourceLease| {
             if resources.insert(lease.handle()) {
                 leases.push(lease.clone());
             }
         };
-        resolve_image_nodes(&mut self.root, |node, visible| {
-            let mut resolved = SceneImages::default();
-            if !visible {
-                return resolved;
-            }
+        resolve_image_nodes(&mut self.root, |node| {
+            let mut resolved = SceneImages::empty();
             for (effect, destination) in [
                 (&node.node.props.effect, &mut resolved.effect),
                 (&node.node.props.mask_effect, &mut resolved.mask_effect),
@@ -580,7 +599,11 @@ impl StageView {
             }
             resolved
         });
-        self.resources = leases.into();
+        self.resources = if leases.is_empty() {
+            EMPTY_RESOURCES.clone()
+        } else {
+            leases.into()
+        };
         self.refresh_popups();
         self.layout_images = LayoutImages::Resolved(images.content_revision, images.shader_format);
     }
@@ -589,14 +612,14 @@ impl StageView {
 /// Resource changes use the same persistent tree but remain independent of script revisions.
 fn resolve_image_nodes(
     root: &mut Option<Arc<SceneNode>>,
-    mut resolve: impl FnMut(&SceneNode, bool) -> SceneImages,
+    mut resolve: impl FnMut(&SceneNode) -> SceneImages,
 ) {
     fn visit(
         node: &Arc<SceneNode>,
         parent_visible: bool,
         parent_enabled: bool,
         has_parent: bool,
-        resolve: &mut impl FnMut(&SceneNode, bool) -> SceneImages,
+        resolve: &mut impl FnMut(&SceneNode) -> SceneImages,
     ) -> Option<Arc<SceneNode>> {
         if !node.image_branch {
             return None;
@@ -605,7 +628,20 @@ fn resolve_image_nodes(
         let enabled = parent_enabled
             && node.node.props.enabled
             && !matches!(node.node.kind, NodeKind::Cursor);
-        let images = resolve(node, visible);
+        let next_images = if visible && node.has_own_resources() {
+            let images = resolve(node);
+            if images == *node.images {
+                None
+            } else if images == **NO_IMAGES {
+                Some(NO_IMAGES.clone())
+            } else {
+                Some(Arc::new(images))
+            }
+        } else if Arc::ptr_eq(&node.images, &NO_IMAGES) || *node.images == **NO_IMAGES {
+            None
+        } else {
+            Some(NO_IMAGES.clone())
+        };
         let mut children = None;
         for (index, child) in node.children.iter().enumerate() {
             if !child.image_branch {
@@ -616,17 +652,10 @@ fn resolve_image_nodes(
                 Arc::make_mut(changed)[index] = next;
             }
         }
-        let same_images = images == *node.images;
-        if same_images && children.is_none() {
+        if next_images.is_none() && children.is_none() {
             return None;
         }
-        let images = if same_images {
-            node.images.clone()
-        } else if images == **NO_IMAGES {
-            NO_IMAGES.clone()
-        } else {
-            Arc::new(images)
-        };
+        let images = next_images.unwrap_or_else(|| node.images.clone());
         Some(Arc::new(SceneNode {
             node: node.node.clone(),
             revision: node.revision,
@@ -667,7 +696,7 @@ fn image_resource(kind: &NodeKind) -> Option<&ResourceLease> {
 }
 
 pub(crate) struct StageWidget {
-    nodes: BTreeMap<NodeId, WidgetId>,
+    nodes: hashbrown::HashMap<NodeId, WidgetId>,
     root: Option<WidgetPod<SceneWidget>>,
     root_node: Option<Arc<SceneProperties>>,
     pub(crate) identity: Option<StageIdentity>,
@@ -684,7 +713,7 @@ impl StageWidget {
         let root = view
             .and_then(|view| view.root.as_ref())
             .filter(|root| portal || !matches!(root.node.kind, NodeKind::Popup(_)));
-        let mut nodes = BTreeMap::new();
+        let mut nodes = hashbrown::HashMap::new();
         let root_pod = root.map(|node| SceneWidget::new_pod(node, &mut nodes));
         Self {
             nodes,

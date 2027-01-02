@@ -142,8 +142,10 @@ impl ArchiveIndex {
     /// Find an entry's ordinal for subsequent reads through the same immutable index.
     #[inline]
     pub fn index_of(&self, path: &str) -> Option<usize> {
+        let paths = self.paths.as_bytes();
+        let target = path.as_bytes();
         self.entries
-            .binary_search_by(|e| self.paths[e.path.clone()].cmp(path))
+            .binary_search_by(|e| paths[e.path.clone()].cmp(target))
             .ok()
     }
     /// Resolve an ordinal returned by [`Self::index_of`] on this index.
