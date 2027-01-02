@@ -19,6 +19,7 @@ mod api;
 mod ducking;
 mod session;
 mod startup;
+mod virtualize;
 pub(super) use api::describe;
 
 const TAG: i64 = super::host_tag::HostTag::Media as i64;
@@ -141,6 +142,7 @@ impl Live {
 #[derive(Default)]
 pub(super) struct Media {
     live: Vec<Live>,
+    virtual_live: virtualize::VirtualMedia,
     owner_revision: Option<(u64, u64)>,
     owner_scan_remaining: usize,
     waits: ChargedQueue<(WaitId, Value)>,
@@ -240,23 +242,10 @@ impl Media {
             } => {
                 // A replaced movie cannot keep a poster edge to this node or
                 // consume the only transport slot while its result awaits publication.
-                for live in self
-                    .live
-                    .iter_mut()
-                    .filter(|live| live.target() == Some(target))
-                {
-                    if !live.ended() {
-                        let completion = backend
-                            .take_result(live.id)
-                            .or_else(|| backend.retire(live.id, MediaRetirement::Replaced))
-                            .ok_or(AdapterError::Input("media transport missing"))?;
-                        live.finish(completion);
-                        self.pending_terminals += 1;
-                    }
-                    live.detach_poster();
-                    let value = heap.root_value(live.root)?;
-                    heap.set_host_payload(value, Slot::Target as u32, Value::NULL)?;
-                }
+                self.replace_video_target(devices, heap, target)?;
+                let backend = devices
+                    .as_deref_mut()
+                    .ok_or_else(|| AdapterError::Asset("media output is not installed".into()))?;
                 let id = backend
                     .play_video(request, paused || seeking)
                     .map_err(AdapterError::Asset)?;
@@ -285,6 +274,7 @@ impl Media {
         if self.owner_revision != Some(revision) {
             self.owner_revision = Some(revision);
             self.owner_scan_remaining = self.live.len();
+            self.retire_unowned_virtual(heap, stage)?;
         }
 
         // Scan backwards: publishing a terminal can swap a checked entry into
@@ -331,6 +321,7 @@ impl Media {
         commit: bool,
         seeking: bool,
     ) {
+        self.finish_virtual_batch(task, commit);
         for live in &mut self.live {
             let Transport::Audio { pending_start, .. } = &mut live.transport else {
                 continue;
@@ -398,6 +389,7 @@ fn playback_id(heap: &Heap, value: Value) -> Result<MediaId, AdapterError> {
 
 fn active_audio(
     live: &[Live],
+    virtual_live: &virtualize::VirtualMedia,
     heap: &Heap,
     value: Value,
 ) -> Result<Option<MediaId>, AdapterError> {
@@ -411,12 +403,15 @@ fn active_audio(
         .host_payload(value, Slot::Id as u32)?
         .as_int()
         .map(|id| MediaId(id as u64));
-    Ok(id
-        .and_then(|id| {
+    Ok(id.and_then(|id| {
+        if virtualize::is_virtual(id) {
+            virtual_live.has_live_audio(id).then_some(id)
+        } else {
             live.iter()
                 .find(|entry| entry.id == id && matches!(entry.transport, Transport::Audio { .. }))
-        })
-        .map(|entry| entry.id))
+                .map(|entry| entry.id)
+        }
+    }))
 }
 fn position(heap: &Heap, value: Value) -> Result<Value, AdapterError> {
     let record = heap.host_payload(value, Slot::Position as u32)?;
@@ -557,11 +552,12 @@ fn omit_during_skip(heap: &Heap, policy: Value) -> Result<bool, AdapterError> {
 
 impl Media {
     pub fn active(&self) -> bool {
-        !self.live.is_empty()
+        !self.live.is_empty() || !self.virtual_live.is_empty()
     }
     pub(super) fn close(&mut self) {
         self.waits = Default::default();
         self.live.clear(); // Reading owner scan releases the retained heap roots.
+        self.virtual_live.clear();
         self.ducks = Default::default();
         self.cues = Default::default();
         self.cue_remaining = 0;

@@ -77,16 +77,18 @@ pub(super) struct Build {
     pub parts: Vec<Part>,
     pub paused: Option<f64>,
     pub skip: Option<ReadingId>,
+    pub force_finish: bool,
     branches: Vec<Branch>,
     compiled: HashMap<aside_vm::RootHandle, usize>,
 }
 
 impl Build {
-    pub fn new(paused: Option<f64>, skip: Option<ReadingId>) -> Self {
+    pub fn new(paused: Option<f64>, skip: Option<ReadingId>, force_finish: bool) -> Self {
         Self {
             parts: Vec::new(),
             paused,
             skip,
+            force_finish,
             branches: Vec::new(),
             compiled: HashMap::new(),
         }

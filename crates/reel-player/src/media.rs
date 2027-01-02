@@ -156,6 +156,16 @@ pub struct MediaPlayer {
     profile_at: std::time::Instant,
 }
 impl MediaPlayer {
+    fn queue_limit(&self) -> usize {
+        // A held voice cannot consume anything until its entire initial
+        // batch has entered the mixer. Never promise more than the ring fits.
+        self
+            .options
+            .mixer
+            .max_queued_segments
+            .min(self.options.max_items.saturating_sub(1) as usize)
+    }
+
     /// Prepare a session and its output once. If the device is unavailable,
     /// silent content remains usable and audio requests report the error.
     pub fn new(
@@ -428,7 +438,14 @@ impl MediaBackend for MediaPlayer {
             entry.commit();
         }
     }
+    fn check_audio_queue(&self, queued: usize) -> Result<(), String> {
+        if queued >= self.queue_limit() {
+            return Err("audio segment capacity exhausted".into());
+        }
+        Ok(())
+    }
     fn queue_audio(&mut self, id: MediaId, request: AudioQueueItem) -> Result<(), String> {
+        let limit = self.queue_limit();
         if !self.item_available(&self.audio_usage()) {
             return Err("audio segment capacity exhausted".into());
         }
@@ -436,13 +453,6 @@ impl MediaBackend for MediaPlayer {
             .entries
             .get_mut(&id)
             .ok_or("audio activity is no longer retained")?;
-        // A held voice cannot consume anything until its entire initial
-        // batch has entered the mixer. Never promise more than the ring fits.
-        let limit = self
-            .options
-            .mixer
-            .max_queued_segments
-            .min(self.options.max_items.saturating_sub(1) as usize);
         let key = self.next.checked_add(1).ok_or("audio identity exhausted")?;
         entry.enqueue(request, key, limit, &mut self.audio)?;
         self.next = key;
