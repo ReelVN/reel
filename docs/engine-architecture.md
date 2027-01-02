@@ -30,6 +30,8 @@ Reel lets creators build visual novels, custom UI, live shader effects, meta-VN 
 - Platform adapters own native handles. `aside-vm` and `reel-ui` currently forbid unsafe Rust.
 - Borrowed upstream bases (`reel-ui` from Masonry, `reel-text` from Parley, `reel-audio` from Kira, `aside-syntax` from Rowan) stay in dedicated crates with preserved licenses and provenance.
 
+- **Desktop hot reload.** `reel run --watch` watches project inputs and keeps only the latest completed build for the next player update. Compilation or candidate startup failure leaves the running session intact. Only authoring reloads may fall back from an exact story site to a compatible earlier site or chapter entry. Ordinary saves keep strict validation.
+
 ## 3. Runtime architecture
 
 The v2 host boundary has one owner per layer. A live game uses the same path as the session diagnostic.

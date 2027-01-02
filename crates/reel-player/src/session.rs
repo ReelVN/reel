@@ -3,7 +3,9 @@ mod clock;
 mod schedule;
 mod projection;
 mod start;
+mod reload;
 mod saves;
+pub use reload::{HotReloadReport, ReloadOutcome, ReloadPolicy};
 #[cfg(feature = "profiling")]
 mod profile_output;
 #[cfg(test)]

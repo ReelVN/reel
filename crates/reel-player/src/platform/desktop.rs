@@ -49,9 +49,48 @@ pub fn run_session_host() -> Result<(), Error> {
     run_diagnostic(diagnostic::Kind::Session)
 }
 
+/// One pending desktop build, shared by the watcher and event loop.
+/// A suspended player retains only the newest successfully compiled story.
+#[derive(Clone, Default)]
+pub struct ReloadSlot(std::sync::Arc<std::sync::Mutex<Option<FileStory>>>);
+
+impl ReloadSlot {
+    /// Replace a pending build. Drop any superseded story outside the lock.
+    pub fn publish(&self, story: FileStory) {
+        let previous = self.0.lock().expect("reload slot").replace(story);
+        drop(previous);
+    }
+
+    /// Take the pending build at most once, without waiting for compilation.
+    pub fn take(&self) -> Option<FileStory> {
+        self.0.lock().expect("reload slot").take()
+    }
+}
+
 /// Run a prepared story using the production window and presented-input path.
 /// On close, VM task and root retirement finishes before the native window exits.
 pub fn run_story(launch: FileStory) -> Result<(), Error> {
+    run_story_inner(launch, None, |_| {})
+}
+
+/// Run a prepared story with live-reload support.
+/// Whenever a newly compiled [`FileStory`] arrives on `reloads`, the player
+/// captures a [`reel_engine::aside::story::StorySave`] and hot-reloads under
+/// [`crate::session::ReloadPolicy::BestEffortNearestSite`].
+/// `on_wake` receives the event-loop [`WakeSignal`] before the loop starts.
+pub fn run_story_with_reloads(
+    launch: FileStory,
+    reloads: ReloadSlot,
+    on_wake: impl FnOnce(WakeSignal),
+) -> Result<(), Error> {
+    run_story_inner(launch, Some(reloads), on_wake)
+}
+
+fn run_story_inner(
+    launch: FileStory,
+    reloads: Option<ReloadSlot>,
+    on_wake: impl FnOnce(WakeSignal),
+) -> Result<(), Error> {
     let FileStory {
         story,
         files,
@@ -80,6 +119,8 @@ pub fn run_story(launch: FileStory) -> Result<(), Error> {
     run_mode_recorded(
         mode,
         options,
+        reloads,
+        on_wake,
         #[cfg(feature = "performance")]
         capture,
     )
@@ -113,6 +154,8 @@ fn run_diagnostic(kind: diagnostic::Kind) -> Result<(), Error> {
     run_mode_recorded(
         Mode::Diagnostic(kind),
         kind.options(),
+        None,
+        |_| {},
         #[cfg(feature = "performance")]
         None,
     )
@@ -121,6 +164,8 @@ fn run_diagnostic(kind: diagnostic::Kind) -> Result<(), Error> {
 fn run_mode_recorded(
     mode: Mode,
     options: PlayerOptions,
+    reloads: Option<ReloadSlot>,
+    on_wake: impl FnOnce(WakeSignal),
     #[cfg(feature = "performance")] mut capture: Option<performance::Capture>,
 ) -> Result<(), Error> {
     let event_loop = match EventLoop::new() {
@@ -133,12 +178,15 @@ fn run_mode_recorded(
             return Err(error.into());
         }
     };
+    let wake = event_wake(event_loop.create_proxy());
+    on_wake(wake.clone());
     let mut app = App {
-        wake: event_wake(event_loop.create_proxy()),
+        wake,
         state: None,
         error: None,
         next_generation: 1,
         mode: Some((mode, options)),
+        reloads,
         closing: false,
         #[cfg(feature = "performance")]
         capture,
@@ -186,6 +234,7 @@ struct App {
     error: Option<String>,
     next_generation: u64,
     mode: Option<(Mode, PlayerOptions)>,
+    reloads: Option<ReloadSlot>,
     closing: bool,
     #[cfg(feature = "performance")]
     capture: Option<performance::Capture>,
@@ -488,6 +537,14 @@ impl ApplicationHandler for App {
                     capture.wait(None, performance::Reason::Suspended);
                 }
                 return;
+            }
+            if let Some(story) = self.reloads.as_ref().and_then(ReloadSlot::take) {
+                match state.hot_reload(story, self.wake.clone()) {
+                    Ok(report) => eprintln!("[watch] {report}"),
+                    Err(error) => {
+                        eprintln!("[watch] live reload failed: {error}")
+                    }
+                }
             }
             if let Err(error) = state.tick_gamepads() {
                 self.fail(event_loop, error);

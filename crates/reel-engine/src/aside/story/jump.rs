@@ -8,6 +8,12 @@ pub(super) struct Jump {
     ready: bool,
     pub(super) rollback: bool,
     pub(super) text_speed: f64,
+    pub(super) policy: ReloadPolicy,
+    pub(super) fresh_entry: bool,
+    original_events: Vec<StoryEvent>,
+    target_index: Option<usize>,
+    fallback_reason: Option<String>,
+    outcome: ReloadOutcome,
     auto_delay: std::time::Duration,
     frozen_collections: Vec<Value>,
     pending_edit: Option<data::Materializer>,
@@ -73,9 +79,94 @@ impl Session {
         self.jumping() && self.fg.saves.active()
     }
 
-    /// Park the current foreground and start replay in the same VM. Version
-    /// checks precede allocation, and live tasks retain their original waits.
-    pub fn begin_jump(&mut self, devices: &mut MediaOutput, mut save: StorySave) -> Result<()> {
+    /// Outcome of the currently active jump, if one is in progress.
+    pub fn jump_outcome(&self) -> Option<&ReloadOutcome> {
+        self.story.jump.as_ref().map(|j| &j.outcome)
+    }
+
+    /// Park the current foreground and start replay in the same VM using
+    /// [`ReloadPolicy::Strict`]. Version checks precede allocation, and live
+    /// tasks retain their original waits.
+    pub fn begin_jump(&mut self, devices: &mut MediaOutput, save: StorySave) -> Result<()> {
+        self.begin_jump_with_policy(devices, save, ReloadPolicy::Strict)
+    }
+
+    /// Park the current foreground and start replay in the same VM under the
+    /// requested [`ReloadPolicy`].
+    pub fn begin_jump_with_policy(
+        &mut self,
+        devices: &mut MediaOutput,
+        mut save: StorySave,
+        policy: ReloadPolicy,
+    ) -> Result<()> {
+        let original_events = if policy == ReloadPolicy::BestEffortNearestSite {
+            save.events.clone()
+        } else {
+            Vec::new()
+        };
+        let mut fresh_entry = false;
+        let mut fallback_reason = None;
+        if policy == ReloadPolicy::BestEffortNearestSite
+            && let Some(current_ver) = self.current_story_ver()
+            && current_ver != save.story_ver
+        {
+            fresh_entry = true;
+            fallback_reason = Some(format!(
+                "story version changed from {} to {current_ver}",
+                save.story_ver
+            ));
+            save.events.clear();
+            save.pending_edits = None;
+            save.reading_presentation.clear();
+            save.positions.clear();
+        }
+        let outcome = if fresh_entry {
+            ReloadOutcome::ChapterEntry {
+                chapter_id: save.chapter_id.clone(),
+                reason: fallback_reason.clone().unwrap_or_default(),
+            }
+        } else {
+            ReloadOutcome::ExactSite {
+                site: save.pending_target.site_id.clone(),
+                events_replayed: save.events.len(),
+            }
+        };
+        self.start_jump(
+            devices,
+            save,
+            policy,
+            fresh_entry,
+            if fresh_entry {
+                Vec::new()
+            } else {
+                original_events
+            },
+            None,
+            fallback_reason,
+            outcome,
+        )
+    }
+
+    fn current_story_ver(&self) -> Option<i64> {
+        if let Some(chapter) = &self.fg.story.active {
+            Some(chapter.play.story_ver)
+        } else {
+            self.story.config.as_ref().map(|cfg| cfg.story_ver)
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_jump(
+        &mut self,
+        devices: &mut MediaOutput,
+        mut save: StorySave,
+        policy: ReloadPolicy,
+        fresh_entry: bool,
+        original_events: Vec<StoryEvent>,
+        target_index: Option<usize>,
+        fallback_reason: Option<String>,
+        outcome: ReloadOutcome,
+    ) -> Result<()> {
         self.live()?;
         if self.jumping() {
             return Err(AdapterError::Input("a story jump is already in progress"));
@@ -104,7 +195,7 @@ impl Session {
         if game_id != &save.game_id {
             return Err(AdapterError::Input("save belongs to a different game"));
         }
-        if story_ver != save.story_ver {
+        if policy == ReloadPolicy::Strict && story_ver != save.story_ver {
             return Err(AdapterError::Replay(format!(
                 "save uses story version {}, this game uses {story_ver}",
                 save.story_ver
@@ -164,6 +255,12 @@ impl Session {
             ready: false,
             rollback: false,
             text_speed: self.game.text_speed,
+            policy,
+            fresh_entry,
+            original_events,
+            target_index,
+            fallback_reason,
+            outcome,
             auto_delay,
             frozen_collections,
             pending_edit: None,
@@ -194,11 +291,101 @@ impl Session {
         if !self.jumping() {
             return Err(MISMATCH);
         }
-        let result = self.replay(devices, locale, budget, &mut now);
-        if result.is_err() {
-            self.abort_jump(devices)?;
+        loop {
+            let result = self.replay(devices, locale, budget, &mut now);
+            match result {
+                Ok(ready) => return Ok(ready),
+                Err(error) => {
+                    let can_fallback = self
+                        .story
+                        .jump
+                        .as_ref()
+                        .is_some_and(|j| j.policy == ReloadPolicy::BestEffortNearestSite && !j.fresh_entry);
+                    if !can_fallback {
+                        self.abort_jump(devices)?;
+                        return Err(error);
+                    }
+                    self.fallback_jump(devices, error)?;
+                    if budget.deadline_ns.is_some_and(|end| now() >= end) {
+                        return Ok(false);
+                    }
+                }
+            }
         }
-        result
+    }
+
+    fn fallback_jump(&mut self, devices: &mut MediaOutput, error: AdapterError) -> Result<()> {
+        let failed_cursor = self.fg.story.event_index();
+        let jump = self.story.jump.as_mut().unwrap();
+        let original_events = std::mem::take(&mut jump.original_events);
+        let prev_target = jump.target_index;
+        let reason = jump
+            .fallback_reason
+            .take()
+            .unwrap_or_else(|| error.to_string());
+        let mut base_save = StorySave {
+            game_id: jump.save.game_id.clone(),
+            format_ver: jump.save.format_ver,
+            story_ver: jump.save.story_ver,
+            chapter_id: jump.save.chapter_id.clone(),
+            entry_state: jump.save.entry_state.clone(),
+            events: Vec::new(),
+            pending_target: jump.save.pending_target.clone(),
+            pending_edits: None,
+            chapter_start: jump.save.chapter_start,
+            reading_presentation: Vec::new(),
+            positions: Vec::new(),
+            history_prefix: jump.save.history_prefix.clone(),
+        };
+        self.abort_jump(devices)?;
+
+        let limit = match prev_target {
+            Some(prev) => failed_cursor.min(prev),
+            None => failed_cursor.min(original_events.len()),
+        };
+        let next_interaction = (0..limit).rev().find(|&i| {
+            matches!(
+                original_events[i].outcome_or_err,
+                Outcome::Advance | Outcome::Selected(_)
+            )
+        });
+        if let Some(idx) = next_interaction {
+            let site = original_events[idx].site.clone();
+            let dropped_events = original_events.len().saturating_sub(idx);
+            base_save.events = original_events[..idx].to_vec();
+            base_save.pending_target = site.clone();
+            let outcome = ReloadOutcome::NearestSite {
+                site: site.site_id,
+                events_replayed: idx,
+                dropped_events,
+                reason: reason.clone(),
+            };
+            self.start_jump(
+                devices,
+                base_save,
+                ReloadPolicy::BestEffortNearestSite,
+                false,
+                original_events,
+                Some(idx),
+                Some(reason),
+                outcome,
+            )
+        } else {
+            let outcome = ReloadOutcome::ChapterEntry {
+                chapter_id: base_save.chapter_id.clone(),
+                reason: reason.clone(),
+            };
+            self.start_jump(
+                devices,
+                base_save,
+                ReloadPolicy::BestEffortNearestSite,
+                true,
+                Vec::new(),
+                None,
+                Some(reason),
+                outcome,
+            )
+        }
     }
 
     fn replay(
@@ -341,6 +528,11 @@ impl Session {
             return Ok(());
         };
         let jump = self.story.jump.as_mut().unwrap();
+        if jump.fresh_entry {
+            c.trim(&self.reading);
+            self.sample_media_positions()?;
+            return Ok(());
+        }
         let save = &jump.save;
         let event = c.events.get(c.cursor);
         let expected = event.map(|e| &e.site).unwrap_or(&save.pending_target);
@@ -455,6 +647,11 @@ impl Session {
 
     /// Hand off the prepared chapter after the host accepts its frame.
     pub fn commit_jump(&mut self, devices: &mut MediaOutput) -> Result<()> {
+        self.commit_jump_with_outcome(devices).map(drop)
+    }
+
+    /// Hand off the prepared chapter and return where replay landed.
+    pub fn commit_jump_with_outcome(&mut self, devices: &mut MediaOutput) -> Result<ReloadOutcome> {
         if !self.jump_ready() {
             return Err(MISMATCH);
         }
@@ -477,7 +674,7 @@ impl Session {
         if jump.text_speed != self.game.text_speed {
             Arc::make_mut(&mut self.game).text_speed = jump.text_speed;
         }
-        Ok(())
+        Ok(jump.outcome)
     }
 
     pub(in crate::aside) fn close_chapter(&mut self, devices: &mut MediaOutput) -> Result<()> {
