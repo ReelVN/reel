@@ -229,7 +229,7 @@ mod tests {
         fn unique_views(&self) -> SmallVec<[&u32; 20]> {
             let mut out = SmallVec::<[&u32; 20]>::new();
             for view in &self.views {
-                if !out.iter().any(|existing| *existing == view) {
+                if !out.contains(&view) {
                     out.push(view);
                 }
             }

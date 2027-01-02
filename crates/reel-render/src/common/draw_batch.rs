@@ -165,16 +165,22 @@ fn packing_rebases_adjacent_meshes_at_the_u16_boundary() {
             expected.push(0);
             assert!(
                 packed
-                    .chunks_exact(2)
-                    .map(|b| u16::from_le_bytes(b.try_into().unwrap()) as u32)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(|b| u16::from_le_bytes(b) as u32)
                     .eq(expected)
             );
         } else {
             assert_eq!(capacity.index_format, Format::U32);
             assert!(
                 packed
-                    .chunks_exact(4)
-                    .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(u32::from_le_bytes)
                     .eq(expected)
             );
         }

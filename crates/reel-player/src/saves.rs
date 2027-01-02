@@ -493,7 +493,7 @@ pub enum StorageJob {
         title: String,
         thumbnail: Option<Arc<DataDocument>>,
         /// The storage job retains both the detached data and its memory charge.
-        record: StorySave,
+        record: Box<StorySave>,
     },
     Load(String),
     Delete(String),

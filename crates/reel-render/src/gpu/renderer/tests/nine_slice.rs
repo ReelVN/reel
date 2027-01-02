@@ -72,7 +72,7 @@ fn packed_alpha_frame(
         registry
             .register_image(
                 version,
-                OwnedBytes::new(pixels, &pool, reel_core::budget::Domain::Image).unwrap(),
+                OwnedBytes::new(pixels, pool, reel_core::budget::Domain::Image).unwrap(),
                 [8, 8],
                 ImageAlphaType::Alpha,
                 if transfer == reel_core::image::YuvTransfer::Srgb {

@@ -198,7 +198,11 @@ impl GroupEffects for Context<'_> {
             effect.images.len() * 32,
         ])?;
         coords.copy_from_slice(bytes);
-        for (value, slot) in effect.values.iter().zip(params.chunks_exact_mut(16)) {
+        for (value, slot) in effect
+            .values
+            .iter()
+            .zip(params.as_chunks_mut::<16>().0.iter_mut())
+        {
             slot.copy_from_slice(bytemuck::cast_slice(&effect_plan::slot(*value)));
         }
         let mut textures = super::bindings::Textures::new(&compiled.shader.layout);
@@ -209,7 +213,7 @@ impl GroupEffects for Context<'_> {
         for (i, (handle, dst)) in effect
             .images
             .iter()
-            .zip(metadata.chunks_exact_mut(32))
+            .zip(metadata.as_chunks_mut::<32>().0.iter_mut())
             .enumerate()
         {
             let image = self.images.get(handle).ok_or(GpuError::InvalidRecord {

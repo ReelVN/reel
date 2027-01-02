@@ -278,9 +278,11 @@ fn exhausted_unwind_records_preserve_the_complete_fault_until_hard_teardown() {
             finally: Some(range(2, 5)),
         },
     ];
-    let mut limits = VmLimits::default();
     // Leave space for the first finally, but not its nested handler.
-    limits.max_unwinds = 1;
+    let limits = VmLimits {
+        max_unwinds: 1,
+        ..Default::default()
+    };
     let mut v = Vm::load(
         verify(p, Limits::default()).unwrap(),
         RuntimeSupport::default(),

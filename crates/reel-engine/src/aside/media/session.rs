@@ -708,11 +708,13 @@ impl Session {
         self.fg.media.start_live(
             devices,
             self.vm.heap_mut(),
-            self.fg.root_owner,
-            value,
-            start,
-            self.fg.story.next_playback(group),
-            one_shot,
+            LiveSpec {
+                owner: self.fg.root_owner,
+                value,
+                latest_position: start,
+                playback: self.fg.story.next_playback(group),
+                one_shot,
+            },
             |media, devices, heap| media.open(devices, heap, task, request, paused, seeking),
         )?;
         Ok(value)

@@ -118,6 +118,25 @@ fn events(
     }
     out
 }
+// Concurrent reads can complete in any order. Match each result to the
+// submitted request, keeping the priority test's raw event order intact.
+fn read_batch<const N: usize>(
+    io: &mut dyn AssetIo,
+    wake: &WakeSignal,
+    receiver: &mpsc::Receiver<()>,
+    requests: [ReadRequest; N],
+) -> [IoEvent; N] {
+    let ids = requests.map(|request| io.read(request).unwrap());
+    let mut replies = events(io, wake, receiver, N);
+    ids.map(|id| {
+        let index = replies
+            .iter()
+            .position(|event| event.id == id)
+            .expect("missing read result");
+        replies.swap_remove(index)
+    })
+}
+
 fn bytes(event: &IoEvent) -> &[u8] {
     let Terminal::Completed(IoPayload::Read(read)) = &event.result else {
         panic!("{:?}", event.result)
@@ -225,39 +244,44 @@ fn pack_mount_order_explicit_overlay_and_range_versions_use_one_io_contract() {
         assert_eq!(info.length, Some(expected.len() as u64));
         assert!(info.range_read && info.seekable);
         drop(described);
-        io.read(requests.read("asset", 2, 3, Some(version), Priority::Normal))
-            .unwrap();
-        io.read(requests.read("base-only", 0, 100, None, Priority::Normal))
-            .unwrap();
-        io.read(requests.read("locale/chapter.txt", 0, 100, None, Priority::Normal))
-            .unwrap();
-        let reads = events(&mut io, &wake, &receiver, 3);
+        let reads = read_batch(
+            &mut io,
+            &wake,
+            &receiver,
+            [
+                requests.read("asset", 2, 3, Some(version), Priority::Normal),
+                requests.read("base-only", 0, 100, None, Priority::Normal),
+                requests.read("locale/chapter.txt", 0, 100, None, Priority::Normal),
+            ],
+        );
         assert_eq!(bytes(&reads[0]), &expected[2..5]);
         assert_eq!(bytes(&reads[1]), b"base");
         assert_eq!(bytes(&reads[2]), b"chapter = translation");
         drop(reads);
         // A pinned version never selects an older pack or bypasses an overriding loose file.
-        io.read(requests.read("asset", 0, 1, Some(original), Priority::Normal))
-            .unwrap();
-        io.read(requests.read("../asset", 0, 1, None, Priority::Normal))
-            .unwrap();
-        io.read(requests.read(
-            "asset",
-            expected.len() as u64 + 1,
-            1,
-            None,
-            Priority::Normal,
-        ))
-        .unwrap();
-        io.read(requests.read(
-            "asset",
-            expected.len() as u64,
-            1,
-            Some(version),
-            Priority::Normal,
-        ))
-        .unwrap();
-        let failures = events(&mut io, &wake, &receiver, 4);
+        let failures = read_batch(
+            &mut io,
+            &wake,
+            &receiver,
+            [
+                requests.read("asset", 0, 1, Some(original), Priority::Normal),
+                requests.read("../asset", 0, 1, None, Priority::Normal),
+                requests.read(
+                    "asset",
+                    expected.len() as u64 + 1,
+                    1,
+                    None,
+                    Priority::Normal,
+                ),
+                requests.read(
+                    "asset",
+                    expected.len() as u64,
+                    1,
+                    Some(version),
+                    Priority::Normal,
+                ),
+            ],
+        );
         assert!(
             matches!(&failures[0].result, Terminal::Failed(e) if e.code == IoErrorCode::VersionUnavailable)
         );
@@ -307,7 +331,8 @@ fn packed_reads_preserve_priority_cancel_queue_backpressure_and_budget_ownership
         },
         wake.clone(),
     )
-    .unwrap();
+    .unwrap()
+    .single_worker();
     io.describe(requests.describe("asset")).unwrap();
     receiver.recv_timeout(Duration::from_secs(10)).unwrap();
     drop(events(&mut io, &wake, &receiver, 1));

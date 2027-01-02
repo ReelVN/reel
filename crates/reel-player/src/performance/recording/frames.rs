@@ -91,7 +91,6 @@ impl Frames {
     }
     /// Capture only at submission boundaries. The cumulative snapshot includes
     /// every intervening maintenance loop and host-side frame-slot API access.
-
     pub(super) fn record(&mut self, title: &str, row: &Row) {
         if self.labels.back().is_none_or(|(_, label)| label != title) {
             self.discarded_loops += self.pending.loops;

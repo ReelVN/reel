@@ -58,7 +58,7 @@ fn paged_choices_resume_at_the_requested_label_and_return_the_original_key() {
     let file = Arc::new(data);
     let source = file.clone();
     let read = move |at: u64, len| {
-        if count.fetch_add(1, Ordering::Relaxed) % 2 == 0 {
+        if count.fetch_add(1, Ordering::Relaxed).is_multiple_of(2) {
             return Err(std::io::ErrorKind::WouldBlock.into());
         }
         Ok(source[at as usize..at as usize + len].to_vec())

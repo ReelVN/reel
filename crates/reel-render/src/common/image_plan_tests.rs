@@ -24,7 +24,7 @@ fn image(
                 key: AssetKey(format!("image-{key}")),
                 version: ContentVersion([key; 32]),
             },
-            OwnedBytes::new(vec![255; 4], &pool, reel_core::budget::Domain::Image).unwrap(),
+            OwnedBytes::new(vec![255; 4], pool, reel_core::budget::Domain::Image).unwrap(),
             [1, 1],
             ImageAlphaType::Alpha,
             ColorEncoding::Srgb,

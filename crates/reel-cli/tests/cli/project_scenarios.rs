@@ -1032,7 +1032,11 @@ fn main() {
                 && !clicked_load
                 && !game.session.has_save_requests()
                 && !game.session.save_results_pending()
-                && elapsed > Duration::from_millis(80)
+                // A frame can be accepted before the asynchronous mode read
+                // creates the title button. Wait for the actual input target.
+                && let Some(view) = bridge.accepted_key().and_then(|key| bridge.accepted_geometry(key))
+                && let Some(hit) = view.hit_test(reel_ui::kurbo::Point::new(240., 20.))
+                && view.get(hit).is_some_and(|node| node.size == reel_ui::kurbo::Size::new(90., 48.))
             {
                 clicked_load = true;
                 for event in support::click_events(240.0, 20., reel_ui::core::PointerType::Mouse) {
@@ -1040,28 +1044,28 @@ fn main() {
                 }
                 game.wake_input();
             }
-            if accepted && !game.session.jumping() {
-                if let Some(InteractionView::Dialogue(line)) =
+            if accepted
+                && !game.session.jumping()
+                && let Some(InteractionView::Dialogue(line)) =
                     game.session.reader().view().interaction
-                    && line.lines().iter().all(|l| l.playback_complete())
-                {
-                    if line.text() == "first:ch1:v2" && !clicked_first {
-                        clicked_first = true;
-                        for event in
-                            support::click_events(550.0, 20., reel_ui::core::PointerType::Mouse)
-                        {
-                            game.handle_pointer(&mut bridge, event).unwrap();
-                        }
-                        game.wake_input();
-                    } else if line.text() == "second:15:v2" && !saw_second_v2 {
-                        saw_second_v2 = true;
-                        for event in
-                            support::click_events(550.0, 20., reel_ui::core::PointerType::Mouse)
-                        {
-                            game.handle_pointer(&mut bridge, event).unwrap();
-                        }
-                        game.wake_input();
+                && line.lines().iter().all(|l| l.playback_complete())
+            {
+                if line.text() == "first:ch1:v2" && !clicked_first {
+                    clicked_first = true;
+                    for event in
+                        support::click_events(550.0, 20., reel_ui::core::PointerType::Mouse)
+                    {
+                        game.handle_pointer(&mut bridge, event).unwrap();
                     }
+                    game.wake_input();
+                } else if line.text() == "second:15:v2" && !saw_second_v2 {
+                    saw_second_v2 = true;
+                    for event in
+                        support::click_events(550.0, 20., reel_ui::core::PointerType::Mouse)
+                    {
+                        game.handle_pointer(&mut bridge, event).unwrap();
+                    }
+                    game.wake_input();
                 }
             }
             if game.session.state() != StoryState::Running {

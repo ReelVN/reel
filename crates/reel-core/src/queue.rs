@@ -135,8 +135,10 @@ impl<R, E> Queue<R, E> {
 
     /// Current request and terminal counts.
     pub fn usage(&self) -> QueueUsage {
-        let mut usage = QueueUsage::default();
-        usage.bytes = self.bytes;
+        let mut usage = QueueUsage {
+            bytes: self.bytes,
+            ..Default::default()
+        };
         for job in &self.jobs {
             usage.requests += 1;
             match job.step {

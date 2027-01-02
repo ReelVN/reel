@@ -154,7 +154,7 @@ fn queued_segments_are_gapless_and_retire_outside_the_callback() {
     callback(|| {
         output.render(&mut pcm, TIMING);
     });
-    for (index, frame) in pcm[..512].chunks_exact(2).enumerate() {
+    for (index, frame) in pcm[..512].as_chunks::<2>().0.iter().enumerate() {
         let amplitude = (index / 64 + 1) as f32 / 10.;
         assert!(
             (frame[0] - amplitude).abs() < 1e-6 && (frame[1] + amplitude).abs() < 1e-6,
@@ -390,7 +390,7 @@ fn surround_resampling_keeps_the_callback_allocation_free() {
             output.render(&mut data, timing);
             *elapsed = start.elapsed().as_nanos() as u64;
         });
-        for frame in data.chunks_exact(8).skip(8) {
+        for frame in data.as_chunks::<8>().0.iter().skip(8) {
             assert_eq!(frame, &[i16::MAX, i16::MIN, 0, 0, 0, 0, 0, 0]);
         }
     }

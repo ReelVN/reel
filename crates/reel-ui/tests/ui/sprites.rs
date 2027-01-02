@@ -20,7 +20,7 @@ fn resource(pool: &BudgetPool) -> (ResourceRegistry, ResourceLease) {
             },
             OwnedBytes::new(
                 vec![255; 16 * 8 * 4],
-                &pool,
+                pool,
                 reel_core::budget::Domain::Image,
             )
             .unwrap(),
