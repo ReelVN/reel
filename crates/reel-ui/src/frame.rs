@@ -14,9 +14,7 @@ use crate::{
     kurbo::{Affine, PathEl, Rect, Stroke, Vec2},
     peniko::{self, Brush, Gradient, ImageBrush, Style},
 };
-use reel_core::{
-    identity::{FrameId, SurfaceEpoch},
-};
+use reel_core::identity::{FrameId, SurfaceEpoch};
 use std::{
     collections::BTreeMap,
     hash::{Hash, Hasher},
@@ -26,6 +24,7 @@ use std::{
 };
 
 mod commands;
+pub(crate) use build::CompiledFragmentCache;
 pub(crate) use commands::Buffer;
 pub use commands::{CommandRef, Commands, FrameOpHeader, OpRef};
 mod archive;
@@ -393,11 +392,25 @@ struct FrameData {
     transition_roots: Vec<Option<WidgetId>>,
     body_end: usize,
 }
+/// Precomputed per-fragment image and glyph demand summary for fast renderer planning.
+#[derive(Clone, Debug)]
+pub struct FragmentSummary {
+    /// Command range of this fragment inside `FrameDrawing::commands`.
+    pub commands: Range<usize>,
+    /// Unique image handles referenced in this fragment paired with their command index.
+    pub image_handles: smallvec::SmallVec<[(ResourceHandle, usize); 2]>,
+    /// Command indices of `FrameDraw::GlyphRun` operations in this fragment.
+    pub glyph_runs: smallvec::SmallVec<[usize; 2]>,
+    /// Whether this fragment contains any `PushGroup`, `PopGroup`, or masks.
+    pub has_groups_or_masks: bool,
+}
+
 /// Immutable drawing and resource ownership, independent of frame acceptance and input.
 #[derive(Debug)]
 pub struct FrameDrawing {
     commands: Buffer,
     recordings: Vec<Option<RecordingSource>>,
+    fragments: Vec<FragmentSummary>,
     capture_exclusions: Vec<Range<usize>>,
     masks: BTreeMap<u32, Arc<FrameMask>>,
     resources: ResourceSnapshot,
@@ -433,6 +446,10 @@ impl FrameDrawing {
     pub fn recording(&self, origin: CommandOrigin) -> Option<(&RecordingSource, LocalId)> {
         let source = self.recordings.get(origin.source as usize)?.as_ref()?;
         (origin.local != LocalId::None && source.is_live()).then_some((source, origin.local))
+    }
+    /// Per-fragment image and glyph demand summaries in paint order (empty for restored/retained drawings).
+    pub fn fragments(&self) -> &[FragmentSummary] {
+        &self.fragments
     }
     /// Sorted balanced command intervals omitted only during capture replay.
     pub fn capture_exclusions(&self) -> &[Range<usize>] {
@@ -523,6 +540,20 @@ impl RenderFrame {
             + size_of::<FrameDrawing>()
             + self.inner.subtrees.capacity() * size_of::<FrameSubtree>()
             + self.inner.transition_roots.capacity() * size_of::<Option<WidgetId>>()
+            + d.fragments.capacity() * size_of::<FragmentSummary>()
+            + d.fragments
+                .iter()
+                .map(|f| {
+                    let mut bytes = 0;
+                    if f.image_handles.spilled() {
+                        bytes += f.image_handles.capacity() * size_of::<(ResourceHandle, usize)>();
+                    }
+                    if f.glyph_runs.spilled() {
+                        bytes += f.glyph_runs.capacity() * size_of::<usize>();
+                    }
+                    bytes
+                })
+                .sum::<usize>()
             + d.recordings.capacity() * size_of::<Option<RecordingSource>>()
             + d.recordings
                 .iter()

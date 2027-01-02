@@ -6,9 +6,9 @@ use reel_core::{
     identity::{AssetKey, ContentVersion, FrameId, ResourceVersion},
 };
 use reel_ui::{
-    core::PaintImageMask,
+    core::{PaintImageMask, Widget},
     imaging::record::Scene,
-    kurbo::{Affine, Rect},
+    kurbo::{Affine, Point, Rect, Size},
     peniko::{ImageAlphaType},
     resources::{ColorEncoding, ResourceRegistry, ResourceSnapshot},
 };
@@ -109,4 +109,65 @@ fn missing_pixel_demand_retains_only_absent_sources() {
     let demand = missing_pixels([&present, &missing, &missing].into_iter()).unwrap();
     assert_eq!(demand.resources().len(), 1);
     assert_eq!(demand.resources()[0].handle(), missing.handle());
+}
+
+#[test]
+fn multi_fragment_image_demand_collects_clean_and_grouped_fragments() {
+    let pool = pool();
+    let mut registry = ResourceRegistry::new(3).unwrap();
+    let img_a = image(&mut registry, 11, &pool);
+    let img_b = image(&mut registry, 12, &pool);
+    let mask_img = image(&mut registry, 13, &pool);
+
+    let mut root = RecordWidget::new(Scene::new());
+    root.clip = false;
+
+    let clean_child = widget(&img_a).prepare();
+    let mut grouped_child = widget(&img_b);
+    grouped_child.mask = Some(PaintImageMask {
+        program: reel_ui::stage::MaskProgram::image("mask".into()),
+        images: vec![mask_img.clone()].into(),
+        bounds: Rect::new(0., 0., 200., 200.),
+        parameters: [0.5, 0., 0., 0., 0.],
+    });
+    root.inner
+        .add(clean_child, Point::ZERO, Size::new(200., 200.));
+    root.inner.add(
+        grouped_child.prepare(),
+        Point::new(200., 0.),
+        Size::new(200., 200.),
+    );
+
+    let mut bridge = widget_bridge(root, Affine::IDENTITY);
+    let snapshot = ResourceSnapshot::capture(
+        [img_a.clone(), img_b.clone(), mask_img.clone()]
+            .into_iter()
+            .map(Ok),
+    )
+    .unwrap();
+    let frame = build(bridge.record(FrameId(1)).unwrap(), snapshot);
+    assert!(
+        frame
+            .drawing()
+            .fragments()
+            .iter()
+            .any(|f| !f.has_groups_or_masks && !f.image_handles.is_empty()),
+        "expected a clean fragment with image handles for fast-path coverage"
+    );
+    assert!(
+        frame
+            .drawing()
+            .fragments()
+            .iter()
+            .any(|f| f.has_groups_or_masks),
+        "expected a grouped fragment for fallback coverage"
+    );
+
+    let plan = collect(std::iter::once(&frame), 4096, false, &Default::default()).unwrap();
+    assert_eq!(plan.images.len(), 3);
+    assert_eq!(plan.masks.len(), 1);
+    let handles: HashSet<_> = plan.images.iter().map(|r| r.source.handle()).collect();
+    assert!(handles.contains(&img_a.handle()));
+    assert!(handles.contains(&img_b.handle()));
+    assert!(handles.contains(&mask_img.handle()));
 }

@@ -719,16 +719,28 @@ mod tests;
 pub struct ResourceSnapshot {
     pub(crate) leases: Vec<ResourceLease>,
     handle_order: Vec<usize>,
+    fingerprint: u64,
 }
 impl ResourceSnapshot {
+    pub(crate) fn fingerprint(&self) -> u64 {
+        self.fingerprint
+    }
+
     pub(crate) fn retain_in_drawing(mut leases: Vec<ResourceLease>) -> Self {
         // Blob-backed sources sort first by blob ID, which matching() binary-searches.
         leases.sort_unstable_by_key(|r| (r.snapshot_source_key(), r.handle()));
         let mut handle_order: Vec<_> = (0..leases.len()).collect();
         handle_order.sort_unstable_by_key(|&i| leases[i].handle());
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        use std::hash::{Hash, Hasher};
+        leases.len().hash(&mut hasher);
+        for &i in &handle_order {
+            leases[i].handle().hash(&mut hasher);
+        }
         Self {
             leases,
             handle_order,
+            fingerprint: hasher.finish(),
         }
     }
 

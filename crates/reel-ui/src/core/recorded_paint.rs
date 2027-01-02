@@ -11,14 +11,59 @@ use crate::{
 };
 use std::{cell::Cell, sync::Arc};
 
+/// Memoized `set_paint_viewport` inputs using exact bit equality.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CachedViewport {
+    pub viewport: [u64; 4],
+    pub content_to_window: [u64; 6],
+}
+
+impl CachedViewport {
+    pub fn new(viewport: crate::kurbo::Rect, content_to_window: crate::kurbo::Affine) -> Self {
+        Self {
+            viewport: [
+                viewport.x0.to_bits(),
+                viewport.y0.to_bits(),
+                viewport.x1.to_bits(),
+                viewport.y1.to_bits(),
+            ],
+            content_to_window: content_to_window.as_coeffs().map(f64::to_bits),
+        }
+    }
+}
+
+/// Exact ancestor & global inputs that determine a clean subtree's painted output.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SubtreePaintKey {
+    pub layer_transform: [u64; 6],
+    pub border_box_to_layer: [u64; 6],
+    pub parent_viewport: [u64; 4],
+    pub suppress_output: bool,
+    pub capture_included: bool,
+    pub current_owner_id: WidgetId,
+    pub debug_paint: bool,
+    pub hovered_widget: Option<WidgetId>,
+}
+
+/// Cached output of a clean non-cursor subtree, with 0-based command offsets.
+pub(crate) struct CachedSubtree {
+    pub key: SubtreePaintKey,
+    pub layers: Vec<crate::app::VisualLayer>,
+    pub subtrees: Vec<crate::app::SubtreePaint>,
+    pub capture_exclusions: Vec<std::ops::Range<usize>>,
+    pub commands: usize,
+}
+
 /// Only phases that emitted commands retain a scene. The widget owns them
 /// until invalidation or removal. Recorded frames hold independent Arc leases.
 #[derive(Default)]
 pub(crate) struct WidgetPaint {
     pub recorded: bool,
+    pub viewport: Option<CachedViewport>,
     pub pre: Option<Box<CachedPaint>>,
     pub content: Option<Box<CachedPaint>>,
     pub post: Option<Box<CachedPaint>>,
+    pub subtree: Option<Box<CachedSubtree>>,
 }
 
 #[derive(Default)]

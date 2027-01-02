@@ -195,6 +195,7 @@ fn retained(leases: Vec<ResourceLease>, transitions: Vec<SceneTransition>) -> Re
         drawing: Arc::new(FrameDrawing {
             capture_exclusions: Vec::new(),
             recordings: Vec::new(),
+            fragments: Vec::new(),
             commands: Default::default(),
             masks: BTreeMap::new(),
             resources: ResourceSnapshot::capture(leases.into_iter().map(Ok)).unwrap(),
@@ -358,6 +359,7 @@ fn image_color_appearance_restores_with_one_shared_resource() {
         drawing: Arc::new(FrameDrawing {
             commands,
             recordings: Vec::new(),
+            fragments: Vec::new(),
             capture_exclusions: Vec::new(),
             masks: BTreeMap::new(),
             transitions: Vec::new(),

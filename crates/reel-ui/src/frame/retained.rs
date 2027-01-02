@@ -436,6 +436,7 @@ impl Retaining {
             drawing: Arc::new(FrameDrawing {
                 commands: self.commands,
                 recordings: self.recordings,
+                fragments: Vec::new(),
                 capture_exclusions: self.capture_exclusions,
                 masks: self.masks,
                 resources,

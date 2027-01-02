@@ -28,7 +28,215 @@ impl StepBudget {
     }
 }
 
-use crate::app::VisualLayer;
+use crate::app::{LayerMetadata, VisualLayer, VisualLayerMetadata};
+
+const MAX_CACHED_FRAGMENTS: usize = 2048;
+
+#[derive(Clone)]
+struct FragmentCacheKey {
+    scene: Weak<Scene>,
+    transform: [u64; 6],
+    widget_id: WidgetId,
+    metadata: Option<Weak<LayerMetadata>>,
+    aa: u64,
+}
+
+impl FragmentCacheKey {
+    fn from_layer(layer: &VisualLayer, aa: f64) -> Option<Self> {
+        let VisualLayerKind::Scene(scene) = &layer.kind else {
+            return None;
+        };
+        let metadata = match &layer.metadata {
+            None => None,
+            Some(VisualLayerMetadata::Shared(meta)) => Some(Arc::downgrade(meta)),
+            Some(VisualLayerMetadata::Inline { .. }) => return None,
+        };
+        Some(Self {
+            scene: Arc::downgrade(scene),
+            transform: layer.transform.as_coeffs().map(f64::to_bits),
+            widget_id: layer.widget_id,
+            metadata,
+            aa: aa.to_bits(),
+        })
+    }
+
+    fn is_live(&self) -> bool {
+        self.scene.strong_count() != 0
+            && self.metadata.as_ref().is_none_or(|m| m.strong_count() != 0)
+    }
+}
+
+impl PartialEq for FragmentCacheKey {
+    fn eq(&self, other: &Self) -> bool {
+        Weak::ptr_eq(&self.scene, &other.scene)
+            && self.transform == other.transform
+            && self.widget_id == other.widget_id
+            && self.aa == other.aa
+            && match (&self.metadata, &other.metadata) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Weak::ptr_eq(a, b),
+                _ => false,
+            }
+    }
+}
+impl Eq for FragmentCacheKey {}
+
+impl Hash for FragmentCacheKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.scene.as_ptr().hash(state);
+        self.transform.hash(state);
+        self.widget_id.hash(state);
+        self.aa.hash(state);
+        self.metadata.as_ref().map(Weak::as_ptr).hash(state);
+    }
+}
+
+struct CompiledFragment {
+    snapshot_fingerprint: u64,
+    used_handles: smallvec::SmallVec<[ResourceHandle; 4]>,
+    counts: [usize; 5],
+    buffer: Buffer,
+    top_level_ink: InkBounds,
+    summary: FragmentSummary,
+}
+
+#[derive(Default)]
+pub(crate) struct CompiledFragmentCache {
+    entries: hashbrown::HashMap<FragmentCacheKey, Arc<CompiledFragment>>,
+}
+
+impl std::fmt::Debug for CompiledFragmentCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CompiledFragmentCache")
+            .field("len", &self.entries.len())
+            .finish()
+    }
+}
+
+impl CompiledFragmentCache {
+    fn get(
+        &self,
+        key: &FragmentCacheKey,
+        resources: &ResourceSnapshot,
+    ) -> Option<Arc<CompiledFragment>> {
+        let entry = self.entries.get(key)?;
+        if entry.snapshot_fingerprint == resources.fingerprint()
+            || entry
+                .used_handles
+                .iter()
+                .all(|&handle| resources.lease(handle).is_some())
+        {
+            Some(entry.clone())
+        } else {
+            None
+        }
+    }
+
+    fn insert_batch(&mut self, batch: Vec<(FragmentCacheKey, Arc<CompiledFragment>)>) {
+        if self.entries.len() + batch.len() > MAX_CACHED_FRAGMENTS {
+            self.entries.retain(|key, _| key.is_live());
+            if self.entries.len() + batch.len() > MAX_CACHED_FRAGMENTS {
+                self.entries.clear();
+            }
+        }
+        for (key, value) in batch {
+            self.entries.insert(key, value);
+        }
+    }
+}
+
+fn summarize_range(
+    commands: Commands<'_>,
+    base_offset: usize,
+) -> (FragmentSummary, smallvec::SmallVec<[ResourceHandle; 4]>) {
+    let mut image_handles = smallvec::SmallVec::<[(ResourceHandle, usize); 2]>::new();
+    let mut glyph_runs = smallvec::SmallVec::<[usize; 2]>::new();
+    let mut used_handles = smallvec::SmallVec::<[ResourceHandle; 4]>::new();
+    let mut has_groups_or_masks = false;
+
+    let mut push_used = |handle: ResourceHandle| {
+        if !used_handles.contains(&handle) {
+            used_handles.push(handle);
+        }
+    };
+    let mut push_image = |handle: ResourceHandle, idx: usize| {
+        if !image_handles
+            .iter()
+            .any(|(existing, _)| *existing == handle)
+        {
+            image_handles.push((handle, idx));
+        }
+    };
+
+    for (local_idx, cmd) in commands.iter().enumerate() {
+        let idx = base_offset + local_idx;
+        match cmd.op {
+            FrameOp::PushGroup(group) => {
+                has_groups_or_masks = true;
+                for effect in group.effect.iter().chain(group.mask_effect.iter()) {
+                    push_used(effect.shader);
+                    for &handle in &effect.images {
+                        push_used(handle);
+                        push_image(handle, idx);
+                    }
+                }
+                if let Some(mask) = &group.image_mask {
+                    for &handle in &mask.images {
+                        push_used(handle);
+                        push_image(handle, idx);
+                    }
+                }
+            }
+            FrameOp::PopGroup => {
+                has_groups_or_masks = true;
+            }
+            FrameOp::Draw(draw) => match draw {
+                FrameDraw::Fill {
+                    brush: Brush::Image(brush),
+                    ..
+                }
+                | FrameDraw::Stroke {
+                    brush: Brush::Image(brush),
+                    ..
+                } => {
+                    push_used(brush.image.resource);
+                    push_image(brush.image.resource, idx);
+                }
+                FrameDraw::Sprites(s) => {
+                    push_used(s.brush.image.resource);
+                    push_image(s.brush.image.resource, idx);
+                }
+                FrameDraw::Mesh(mesh) => {
+                    push_used(mesh.brush.image.resource);
+                    push_image(mesh.brush.image.resource, idx);
+                }
+                FrameDraw::GlyphRun(g) => {
+                    glyph_runs.push(idx);
+                    push_used(g.font);
+                    if let Brush::Image(brush) = &g.brush {
+                        push_used(brush.image.resource);
+                        push_image(brush.image.resource, idx);
+                    }
+                }
+                FrameDraw::External(ext) => {
+                    push_used(ext.resource);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    (
+        FragmentSummary {
+            commands: base_offset..(base_offset + commands.len()),
+            image_handles,
+            glyph_runs,
+            has_groups_or_masks,
+        },
+        used_handles,
+    )
+}
 
 #[derive(Default)]
 struct Layout {
@@ -107,25 +315,90 @@ fn compile(
         return Err(error(BuildErrorKind::InvalidRecord));
     }
     let roots = u32::try_from(layers.len()).map_err(|_| error(BuildErrorKind::Capacity))?;
+    let aa = 1. / source.candidate.geometry.scale_factor();
+
+    let mut cache_keys: Vec<Option<FragmentCacheKey>> = Vec::with_capacity(layers.len());
+    let mut cached_fragments: Vec<Option<Arc<CompiledFragment>>> = Vec::with_capacity(layers.len());
+    {
+        let cache = source.fragment_cache.lock().unwrap();
+        for layer in layers {
+            let key = FragmentCacheKey::from_layer(layer, aa);
+            let hit = key.as_ref().and_then(|k| cache.get(k, &resources));
+            cache_keys.push(key);
+            cached_fragments.push(hit);
+        }
+    }
+
     let mut layout = Layout::default();
+    let mut layer_counts: Vec<[usize; 5]> = Vec::with_capacity(layers.len());
     for (i, layer) in layers.iter().enumerate() {
-        layout.layer(layer).map_err(|kind| BuildError {
-            at: RecordLocation {
-                fragment: i,
-                owner: layer.widget_id,
-                ..at
-            },
-            kind,
-        })?;
+        if let Some(frag) = &cached_fragments[i] {
+            for (dst, &src) in layout.counts.iter_mut().zip(&frag.counts) {
+                *dst = dst.checked_add(src).ok_or(BuildError {
+                    at: RecordLocation {
+                        fragment: i,
+                        owner: layer.widget_id,
+                        ..at
+                    },
+                    kind: BuildErrorKind::Capacity,
+                })?;
+            }
+            if layout.counts[0] > u32::MAX as usize {
+                return Err(BuildError {
+                    at: RecordLocation {
+                        fragment: i,
+                        owner: layer.widget_id,
+                        ..at
+                    },
+                    kind: BuildErrorKind::Capacity,
+                });
+            }
+            layer_counts.push(frag.counts);
+        } else {
+            let mut single = Layout::default();
+            single.layer(layer).map_err(|kind| BuildError {
+                at: RecordLocation {
+                    fragment: i,
+                    owner: layer.widget_id,
+                    ..at
+                },
+                kind,
+            })?;
+            for (dst, &src) in layout.counts.iter_mut().zip(&single.counts) {
+                *dst = dst.checked_add(src).ok_or(BuildError {
+                    at: RecordLocation {
+                        fragment: i,
+                        owner: layer.widget_id,
+                        ..at
+                    },
+                    kind: BuildErrorKind::Capacity,
+                })?;
+            }
+            if layout.counts[0] > u32::MAX as usize {
+                return Err(BuildError {
+                    at: RecordLocation {
+                        fragment: i,
+                        owner: layer.widget_id,
+                        ..at
+                    },
+                    kind: BuildErrorKind::Capacity,
+                });
+            }
+            layer_counts.push(single.counts);
+        }
     }
     let mut recordings = layers
         .iter()
         .map(|layer| match &layer.kind {
-            VisualLayerKind::Scene(s) => Some(RecordingSource {
-                root: Arc::downgrade(s),
-                mask_path: Vec::new(),
-            }),
-            VisualLayerKind::External { .. } => None,
+            VisualLayerKind::Scene(s)
+                if !matches!(layer.metadata, Some(VisualLayerMetadata::Inline { .. })) =>
+            {
+                Some(RecordingSource {
+                    root: Arc::downgrade(s),
+                    mask_path: Vec::new(),
+                })
+            }
+            _ => None,
         })
         .collect();
     let mut compiler = Compiler {
@@ -137,16 +410,110 @@ fn compile(
     };
     let mut main = Stream {
         commands: std::mem::take(&mut source.reusable).prepare(layout.counts),
-        aa: 1. / source.candidate.geometry.scale_factor(),
+        aa,
         ..Default::default()
     };
+    let mut fragments = Vec::with_capacity(layers.len());
+    let mut newly_compiled = Vec::new();
     for (i, layer) in layers.iter().enumerate() {
         at.fragment = i;
         at.owner = layer.widget_id;
         at.command = 0;
+        let cmd_base = main.commands.ops.len();
+        if let Some(frag) = &cached_fragments[i] {
+            main.commands.splice_from(&frag.buffer, i as u32, i);
+            main.add_ink(frag.top_level_ink);
+            let mut summary = FragmentSummary {
+                commands: cmd_base..(cmd_base + frag.summary.commands.end),
+                image_handles: smallvec::SmallVec::with_capacity(frag.summary.image_handles.len()),
+                glyph_runs: smallvec::SmallVec::with_capacity(frag.summary.glyph_runs.len()),
+                has_groups_or_masks: frag.summary.has_groups_or_masks,
+            };
+            for &(handle, local_idx) in &frag.summary.image_handles {
+                summary.image_handles.push((handle, cmd_base + local_idx));
+            }
+            for &local_idx in &frag.summary.glyph_runs {
+                summary.glyph_runs.push(cmd_base + local_idx);
+            }
+            fragments.push(summary);
+            continue;
+        }
         match &layer.kind {
             VisualLayerKind::Scene(s) => {
-                compiler.scene(&mut main, s, Some(layer), i as u32, &mut at)?
+                let pending_before = compiler.pending.len();
+                if newly_compiled.len() < MAX_CACHED_FRAGMENTS
+                    && let Some(cache_key) = cache_keys[i].take()
+                    && !s.commands().is_empty()
+                {
+                    let mut local = Stream {
+                        commands: Buffer::default().prepare(layer_counts[i]),
+                        aa,
+                        track_top_level_ink: true,
+                        ..Default::default()
+                    };
+                    let mut local_at = at;
+                    match compiler.scene(&mut local, s, Some(layer), i as u32, &mut local_at) {
+                        Ok(())
+                            if local.scopes.is_empty()
+                                && local.contexts == 0
+                                && compiler.pending.len() == pending_before =>
+                        {
+                            at = local_at;
+                            let top_level_ink = local.top_level_ink;
+                            let buf = local.commands;
+                            let (local_summary, used_handles) = summarize_range(buf.view(), 0);
+                            main.commands.splice_from(&buf, i as u32, i);
+                            main.add_ink(top_level_ink);
+                            let mut summary = FragmentSummary {
+                                commands: cmd_base..(cmd_base + local_summary.commands.end),
+                                image_handles: smallvec::SmallVec::with_capacity(
+                                    local_summary.image_handles.len(),
+                                ),
+                                glyph_runs: smallvec::SmallVec::with_capacity(
+                                    local_summary.glyph_runs.len(),
+                                ),
+                                has_groups_or_masks: local_summary.has_groups_or_masks,
+                            };
+                            for &(handle, local_idx) in &local_summary.image_handles {
+                                summary.image_handles.push((handle, cmd_base + local_idx));
+                            }
+                            for &local_idx in &local_summary.glyph_runs {
+                                summary.glyph_runs.push(cmd_base + local_idx);
+                            }
+                            fragments.push(summary);
+                            newly_compiled.push((
+                                cache_key,
+                                Arc::new(CompiledFragment {
+                                    snapshot_fingerprint: resources.fingerprint(),
+                                    used_handles,
+                                    counts: layer_counts[i],
+                                    buffer: buf,
+                                    top_level_ink,
+                                    summary: local_summary,
+                                }),
+                            ));
+                            continue;
+                        }
+                        Err(err) if main.scopes.is_empty() && main.contexts == 0 => {
+                            return Err(err);
+                        }
+                        _ => {
+                            // Unbalanced scope across fragments or contains masks: fall back to direct compilation.
+                            compiler.pending.truncate(pending_before);
+                            compiler
+                                .recordings
+                                .truncate(roots as usize + pending_before);
+                            compiler.ids.retain(|_, id| (*id as usize) < pending_before);
+                        }
+                    }
+                }
+                compiler.scene(&mut main, s, Some(layer), i as u32, &mut at)?;
+                let slice = main
+                    .commands
+                    .view()
+                    .slice(cmd_base..main.commands.ops.len());
+                let (summary, _) = summarize_range(slice, cmd_base);
+                fragments.push(summary);
             }
             VisualLayerKind::External {
                 token,
@@ -182,8 +549,21 @@ fn compile(
                         content_to_window: transform,
                     })),
                 });
+                fragments.push(FragmentSummary {
+                    commands: cmd_base..(cmd_base + 1),
+                    image_handles: Default::default(),
+                    glyph_runs: Default::default(),
+                    has_groups_or_masks: false,
+                });
             }
         }
+    }
+    if !newly_compiled.is_empty() {
+        source
+            .fragment_cache
+            .lock()
+            .unwrap()
+            .insert_batch(newly_compiled);
     }
     let commands = main.finish(at)?;
     // Assign mask IDs in encounter order. Each new definition can append its
@@ -247,6 +627,7 @@ fn compile(
             drawing: Arc::new(FrameDrawing {
                 commands,
                 recordings,
+                fragments,
                 capture_exclusions,
                 masks,
                 resources,
@@ -388,12 +769,25 @@ impl<'a> Compiler<'a, '_> {
     }
 }
 
-#[derive(Default)]
 struct Stream {
     commands: Buffer,
     scopes: Vec<Scope>,
     contexts: usize,
     aa: f64,
+    top_level_ink: InkBounds,
+    track_top_level_ink: bool,
+}
+impl Default for Stream {
+    fn default() -> Self {
+        Self {
+            commands: Buffer::default(),
+            scopes: Vec::new(),
+            contexts: 0,
+            aa: 0.,
+            top_level_ink: InkBounds::Empty,
+            track_top_level_ink: false,
+        }
+    }
 }
 struct Scope {
     kind: ScopeKind,
@@ -414,6 +808,8 @@ impl Stream {
     fn add_ink(&mut self, ink: InkBounds) {
         if let Some(scope) = self.scopes.last_mut() {
             scope.ink = scope.ink.union(ink);
+        } else if self.track_top_level_ink {
+            self.top_level_ink = self.top_level_ink.union(ink);
         }
     }
     fn emit(&mut self, command: FrameCommand) -> Result<(), BuildError> {
@@ -470,7 +866,7 @@ impl Stream {
                     kind: BuildErrorKind::InvalidRecord,
                 })?
             }
-            FrameOp::Draw(draw) if !self.scopes.is_empty() => {
+            FrameOp::Draw(draw) if self.track_top_level_ink || !self.scopes.is_empty() => {
                 // Local masks can be sampled with multiple target transforms.
                 self.add_ink(if at.mask_depth > 0 {
                     InkBounds::Unbounded

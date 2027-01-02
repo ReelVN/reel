@@ -441,6 +441,7 @@ fn update_stashed_for_widget(
         };
         widget.update(&mut ctx, &mut props, &Update::StashedChanged(stashed));
         state.is_stashed = stashed;
+        state.needs_paint = true;
         global_state.invalidate_geometry();
         global_state.needs_pointer_pass = true;
         state.needs_update_focusable = true;

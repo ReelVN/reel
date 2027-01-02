@@ -32,8 +32,24 @@ impl<T> TargetPool<T> {
         true
     }
 
+    #[allow(dead_code)]
     pub(crate) fn release_idle(&mut self, idle: impl Fn(&T) -> bool) {
         self.0.retain(|(_, target)| !idle(target));
+    }
+
+    pub(crate) fn take_idle(&mut self, idle: impl Fn(&T) -> bool) -> Vec<T> {
+        let mut evicted = Vec::new();
+        let mut index = 0;
+        while index < self.0.len() {
+            if idle(&self.0[index].1) {
+                if let Some((_, target)) = self.0.remove(index) {
+                    evicted.push(target);
+                }
+            } else {
+                index += 1;
+            }
+        }
+        evicted
     }
 }
 
