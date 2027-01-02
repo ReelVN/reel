@@ -41,7 +41,7 @@ pub(super) fn validate(
         // Maintenance may have collected a terminal before the VM publishes
         // it at the next reactive sample. The cue will settle at that boundary.
         if vm
-            .media
+            .fg.media
             .live
             .iter()
             .any(|live| live.id == id && live.ended())

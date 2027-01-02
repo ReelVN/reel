@@ -214,7 +214,7 @@ impl SceneWidget {
     }
     pub(super) fn new_pod(
         view: &Arc<SceneNode>,
-        nodes: &mut BTreeMap<NodeId, WidgetId>,
+        nodes: &mut hashbrown::HashMap<NodeId, WidgetId>,
     ) -> WidgetPod<Self> {
         let pod = WidgetPod::new(Self::new(view, nodes));
         nodes.insert(view.node.id, pod.id());
@@ -223,7 +223,7 @@ impl SceneWidget {
     fn forget(
         parent: &mut MutateCtx<'_>,
         pod: &mut WidgetPod<Self>,
-        nodes: &mut BTreeMap<NodeId, WidgetId>,
+        nodes: &mut hashbrown::HashMap<NodeId, WidgetId>,
     ) {
         // Each bridge edit registers the new children before the next edit.
         // Retirement, like remove_child, only visits the previous mounted tree.
@@ -512,7 +512,10 @@ impl SceneWidget {
         }
     }
 
-    pub(super) fn new(view: &Arc<SceneNode>, nodes: &mut BTreeMap<NodeId, WidgetId>) -> Self {
+    pub(super) fn new(
+        view: &Arc<SceneNode>,
+        nodes: &mut hashbrown::HashMap<NodeId, WidgetId>,
+    ) -> Self {
         let label = Self::new_label(&view.node);
         Self {
             node: view.node.clone(),
@@ -596,13 +599,12 @@ impl SceneWidget {
     fn reconcile_children(
         this: &mut WidgetMut<'_, Self>,
         view: &SceneNode,
-        nodes: &mut BTreeMap<NodeId, WidgetId>,
+        nodes: &mut hashbrown::HashMap<NodeId, WidgetId>,
     ) {
-        let mut retained: std::collections::HashMap<_, _> =
-            std::mem::take(&mut this.widget.children)
-                .into_iter()
-                .map(|(node, pod)| (node.widget_key(), (node, pod)))
-                .collect();
+        let mut retained: hashbrown::HashMap<_, _> = std::mem::take(&mut this.widget.children)
+            .into_iter()
+            .map(|(node, pod)| (node.widget_key(), (node, pod)))
+            .collect();
         this.widget.children = view
             .physical_children()
             .map(|next| {
@@ -682,7 +684,7 @@ impl SceneWidget {
         this: &mut WidgetMut<'_, Self>,
         view: &Arc<SceneNode>,
         feedback: bool,
-        nodes: &mut BTreeMap<NodeId, WidgetId>,
+        nodes: &mut hashbrown::HashMap<NodeId, WidgetId>,
     ) -> bool {
         if !this.widget.sync_dirty && Arc::ptr_eq(&this.widget.projection, view) {
             return false;

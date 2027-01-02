@@ -154,9 +154,10 @@ impl Vm {
     fn push_observer(&mut self, read: ReactiveRead, site: NativeSite) -> Result<(), VmError> {
         self.push_native(read.native, ArgSource::None, read.count, site)?;
         self.initialize_frame(|vm| {
-            let Frame::Native(frame) = *vm.active.frames.data.last().unwrap() else {
+            let Frame::Native(frame) = vm.active.frames.data.last().unwrap() else {
                 unreachable!()
             };
+            let frame = *frame;
             vm.put(frame.roots, NativeFrame::CONTINUATION_START, read.output)?;
             for index in 0..read.count {
                 let value = vm.heap.sequence_get(read.arguments, index)?;

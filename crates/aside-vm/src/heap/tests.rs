@@ -113,14 +113,39 @@ fn last_generation_retires_object_and_root_slots() {
     }
     assert_eq!(h.stats().retired_objects, 4);
     assert_eq!(h.stats().retired_roots, 1);
-    let boxed = h.int(i64::MAX).unwrap();
-    assert!(h.collection_due());
+    // Retired slots no longer leak max_objects / max_roots capacity: all 5 live
+    // object slots and 1 live root slot remain available, while stale handles stay invalid.
+    let (old_handle, old_root) = first.unwrap();
+    assert_eq!(h.import_handle(old_handle).unwrap_err(), HeapError::InvalidHandle);
+    assert_eq!(h.root_value(old_root).unwrap_err(), HeapError::InvalidRoot);
+    let mut live = Vec::new();
+    for _ in 0..5 {
+        live.push(h.int(i64::MAX).unwrap());
+    }
     assert_eq!(h.int(i64::MIN).unwrap_err(), HeapError::ObjectCapacity);
-    assert_eq!(h.as_int(boxed), Some(i64::MAX));
+    assert_eq!(h.as_int(live[0]), Some(i64::MAX));
     assert_eq!(h.int(42).unwrap().as_int(), Some(42));
+    let root = h.add_root(RootOwner(0), RootKind::Host, live[0]).unwrap();
     assert_eq!(
         h.add_root(RootOwner(0), RootKind::Host, Value::NULL)
             .unwrap_err(),
         HeapError::RootCapacity
+    );
+    h.release_root(root).unwrap();
+}
+
+#[test]
+fn observe_readonly_collection_rejects_stale_and_wrong_kind_handles() {
+    let mut h = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
+    let array = h.alloc_array(&[]).unwrap();
+    collect(&mut h);
+    assert_eq!(
+        h.observe_readonly_collection(array).unwrap_err(),
+        HeapError::InvalidHandle
+    );
+    let string = h.alloc_string("not a collection").unwrap();
+    assert_eq!(
+        h.observe_readonly_collection(string).unwrap_err(),
+        HeapError::WrongKind
     );
 }

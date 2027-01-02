@@ -65,7 +65,7 @@ impl Vm {
         Ok(())
     }
 
-    #[inline(always)]
+    #[inline(never)]
     pub(super) fn access(
         &mut self,
         frame: &mut ScriptFrame,
@@ -103,6 +103,84 @@ impl Vm {
         } else {
             self.read(frame.regs, Reg((if write { b } else { c }) as u8))?
         };
+
+        if kind == ObjectKind::Dict {
+            let name = frame
+                .member_symbol
+                .map(|symbol| self.program.package().symbols[symbol.index()].as_str());
+            let lookup = match name {
+                Some(name) => (name.len() / 32) as u64,
+                None => self.heap.dict_key_work(index)?,
+            };
+            let work = lookup + 1;
+            if lookup != 0 && !meter.admits(1, work, 0) {
+                return Err(Exit::Budget);
+            }
+            let version = named.then(|| read.info().structure_version);
+            let hint = match version {
+                Some(v) => self
+                    .member_hints
+                    .probe(frame.code.function, frame.pc, object, v),
+                None => DictHint::Miss,
+            };
+            if let Some((position, current, hit)) =
+                self.heap.dict_point(read, index, name, hint, write)
+            {
+                if !hit
+                    && let Some(v) = version
+                {
+                    self.member_hints
+                        .remember(frame.code.function, frame.pc, position, object, v);
+                }
+                if let Some(value) = current {
+                    admit(meter, work, 0)?;
+                    if write {
+                        let replacement = self.read(frame.regs, data)?;
+                        self.heap
+                            .dict_overwrite_plain(object, position, replacement)?;
+                    } else {
+                        self.write(frame.regs, data, value)?;
+                    }
+                    return Ok(());
+                }
+                let method = if write {
+                    None
+                } else {
+                    name.and_then(|s| Builtin::lookup(ObjectKind::Dict, s))
+                };
+                let growth = if write && frame.effects.0 & Effects::ALLOCATE != 0 {
+                    self.heap.append_growth(object, 2)?
+                } else if method.is_some() {
+                    Values::allocation_bytes(2)
+                } else {
+                    0
+                };
+                if !meter.take(1, work, growth) {
+                    meter.usage.work += lookup;
+                    return Err(Exit::Budget);
+                }
+                if write {
+                    if frame.effects.0 & Effects::ALLOCATE == 0 {
+                        return Err(FaultKind::Effect.into());
+                    }
+                    let key = if named {
+                        self.constants[c as usize]
+                    } else {
+                        index
+                    };
+                    self.heap
+                        .dict_store(object, position, key, self.read(frame.regs, data)?)?;
+                } else {
+                    let value = self.bound_builtin(
+                        object,
+                        method.ok_or(FaultKind::MissingKey)?,
+                        frame.effects,
+                    )?;
+                    self.write(frame.regs, data, value)?;
+                }
+                return Ok(());
+            }
+        }
 
         if matches!(
             kind,
@@ -228,84 +306,6 @@ impl Vm {
                 self.write(frame.regs, data, value?)?;
             }
             return Ok(());
-        }
-
-        if kind == ObjectKind::Dict {
-            let name = frame
-                .member_symbol
-                .map(|symbol| self.program.package().symbols[symbol.index()].as_str());
-            let lookup = match name {
-                Some(name) => (name.len() / 32) as u64,
-                None => self.heap.dict_key_work(index)?,
-            };
-            let work = lookup + 1;
-            if lookup != 0 && !meter.admits(1, work, 0) {
-                return Err(Exit::Budget);
-            }
-            let version = named.then(|| read.info().structure_version);
-            let cached = version.and_then(|v| {
-                let (entry, trusted) =
-                    self.member_hints
-                        .get(frame.code.function, frame.pc, object, v)?;
-                trusted.then_some(entry)
-            });
-            if let Some((position, current)) =
-                self.heap.dict_point(read, index, name, cached, write)
-            {
-                if cached.is_none()
-                    && let Some(v) = version
-                {
-                    self.member_hints
-                        .remember(frame.code.function, frame.pc, position, object, v);
-                }
-                if let Some(value) = current {
-                    admit(meter, work, 0)?;
-                    if write {
-                        let replacement = self.read(frame.regs, data)?;
-                        self.heap
-                            .dict_overwrite_plain(object, position, replacement)?;
-                    } else {
-                        self.write(frame.regs, data, value)?;
-                    }
-                    return Ok(());
-                }
-                let method = if write {
-                    None
-                } else {
-                    name.and_then(|s| Builtin::lookup(ObjectKind::Dict, s))
-                };
-                let growth = if write && frame.effects.0 & Effects::ALLOCATE != 0 {
-                    self.heap.append_growth(object, 2)?
-                } else if method.is_some() {
-                    Values::allocation_bytes(2)
-                } else {
-                    0
-                };
-                if !meter.take(1, work, growth) {
-                    meter.usage.work += lookup;
-                    return Err(Exit::Budget);
-                }
-                if write {
-                    if frame.effects.0 & Effects::ALLOCATE == 0 {
-                        return Err(FaultKind::Effect.into());
-                    }
-                    let key = if named {
-                        self.constants[c as usize]
-                    } else {
-                        index
-                    };
-                    self.heap
-                        .dict_store(object, position, key, self.read(frame.regs, data)?)?;
-                } else {
-                    let value = self.bound_builtin(
-                        object,
-                        method.ok_or(FaultKind::MissingKey)?,
-                        frame.effects,
-                    )?;
-                    self.write(frame.regs, data, value)?;
-                }
-                return Ok(());
-            }
         }
 
         if named && !write {

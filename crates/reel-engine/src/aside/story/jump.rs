@@ -4,69 +4,37 @@ use std::mem::swap;
 
 pub(super) struct Jump {
     pub(super) save: StorySave,
-    parked: Foreground,
+    parked: ParkedForeground,
     ready: bool,
     pub(super) rollback: bool,
     pub(super) text_speed: f64,
 }
 
-struct Foreground {
-    chapter: Option<Chapter>,
-    scheduler: scheduler::Scheduler,
-    stage: stage::StageBinding,
-    narratives: narrative::Contexts,
-    scopes: scopes::Scopes,
-    saves: saves::Saves,
-    results: results::Results,
-    activities: activity::Activities,
-    particles: particles::Particles,
-    transitions: transitions::Transitions,
-    media: media::Media,
-    owner: RootOwner,
-    track_history: bool,
-    reading: crate::reading::ReadingData,
-    contexts: Vec<crate::reading::ParkedReading>,
-    reading_id: crate::reading::ReadingId,
-    pointer: Option<RootToken>,
-    hints: Option<RootToken>,
-    language: Option<RootToken>,
+struct ParkedForeground {
+    session: foreground::Foreground,
+    reading: crate::ReadingForeground,
 }
 
-impl Foreground {
+impl ParkedForeground {
     fn exchange(&mut self, host: &mut Session) {
-        swap(&mut self.chapter, &mut host.story.active);
-        swap(&mut self.scheduler, &mut host.scheduler);
-        swap(&mut self.stage, &mut host.stage);
-        host.stage.invalidate_mounted_fields();
-        swap(&mut self.narratives, &mut host.narratives);
-        swap(&mut self.scopes, &mut host.scopes);
-        self.saves.exchange_pending(&mut host.requests.saves);
-        swap(&mut self.results, &mut host.results);
-        swap(&mut self.activities, &mut host.activities);
-        swap(&mut self.particles, &mut host.particles);
-        swap(&mut self.transitions, &mut host.transitions);
-        swap(&mut host.media, &mut self.media);
-        swap(&mut self.owner, &mut host.root_owner);
-        swap(&mut self.track_history, &mut host.story.track_history);
-        swap(&mut self.reading, &mut host.reading.reading_data);
-        swap(&mut self.contexts, &mut host.reading.parked_readings);
-        swap(&mut self.reading_id, &mut host.reading.reading_id);
-        swap(&mut self.pointer, &mut host.window.pointer_revision);
-        swap(&mut self.hints, &mut host.window.input_hints.root);
-        swap(&mut self.language, &mut host.translations.revision);
+        swap(&mut self.session, &mut host.fg);
+        host.fg.stage.invalidate_mounted_fields();
+        host.reading.swap_foreground(&mut self.reading);
     }
 
     fn discard(mut self, host: &mut Session) -> Result<()> {
-        self.scheduler.retire(&mut host.vm, &mut host.reading)?;
+        self.session
+            .scheduler
+            .retire(&mut host.vm, &mut host.reading)?;
         let heap = host.vm.heap_mut();
-        self.activities.revoke(heap)?;
-        self.stage.retire_nodes(heap)?;
-        heap.release_owner_step(self.owner, &mut 0, u32::MAX);
+        self.session.activities.revoke(heap)?;
+        self.session.stage.retire_nodes(heap)?;
+        heap.release_owner_step(self.session.root_owner, &mut 0, u32::MAX);
         heap.request_collection();
-        if self.owner.0 != host.owner.owner_id().0 {
+        if self.session.root_owner.0 != host.owner.owner_id().0 {
             host.reading.revoke_owner(OwnerHandle {
                 identity: host.owner.identity,
-                id: crate::OwnerId(self.owner.0),
+                id: crate::OwnerId(self.session.root_owner.0),
             })?;
         }
         Ok(())
@@ -86,7 +54,7 @@ impl Session {
 
     /// Whether the pending draft has queued or in-flight storage reads.
     pub fn jump_needs_storage(&self) -> bool {
-        self.jumping() && self.requests.saves.active()
+        self.jumping() && self.fg.saves.active()
     }
 
     /// Park the current foreground and start replay in the same VM. Version
@@ -99,7 +67,7 @@ impl Session {
         if save.format_ver != STORY_FORMAT {
             return Err(AdapterError::Input("unsupported story save format"));
         }
-        let (parent, context, game_id, story_ver) = if let Some(chapter) = &self.story.active {
+        let (parent, context, game_id, story_ver) = if let Some(chapter) = &self.fg.story.active {
             if chapter.setup_task.is_some() {
                 return Err(AdapterError::Input("cannot load during chapter setup"));
             }
@@ -134,7 +102,7 @@ impl Session {
             chapter_id: save.chapter_id.clone(),
             story_ver,
         };
-        let stage = self.stage.fresh(self.vm.heap())?;
+        let stage = self.fg.stage.fresh(self.vm.heap())?;
         let owner = self.reading.create_owner()?;
         let root_owner = RootOwner(owner.owner_id().0);
         let (mut chapter, task) =
@@ -146,28 +114,17 @@ impl Session {
                 }
             };
         chapter.events = std::mem::take(&mut save.events);
-        let mut draft = Foreground {
-            track_history: self.story.track_history,
-            chapter: Some(chapter),
-            stage,
-            owner: root_owner,
-            scheduler: Default::default(),
-            narratives: Default::default(),
-            scopes: Default::default(),
-            saves: Default::default(),
-            results: Default::default(),
-            activities: Default::default(),
-            particles: Default::default(),
-            transitions: Default::default(),
-            media: Default::default(),
-            reading: Default::default(),
-            contexts: vec![],
-            reading_id: self.reading.reading_id,
-            pointer: None,
-            hints: None,
-            language: None,
+        let mut session_fg = foreground::Foreground::new(root_owner, stage);
+        session_fg.story.track_history = self.fg.story.track_history;
+        session_fg.story.active = Some(chapter);
+        session_fg.scheduler.set_main(Some(task));
+        let mut draft = ParkedForeground {
+            session: session_fg,
+            reading: crate::ReadingForeground {
+                reading_id: self.reading.fg.reading_id,
+                ..Default::default()
+            },
         };
-        draft.scheduler.set_main(Some(task));
         draft.exchange(self);
         self.story.jump = Some(Box::new(Jump {
             save,
@@ -186,7 +143,7 @@ impl Session {
             self.abort_jump(devices)?;
             return Err(err.into());
         }
-        self.story.active.as_mut().unwrap().chapter_start =
+        self.fg.story.active.as_mut().unwrap().chapter_start =
             self.reading.next_interaction.unwrap_or(u64::MAX);
         Ok(())
     }
@@ -233,14 +190,16 @@ impl Session {
             }
             let at_target = !self.completion_pending()
                 && self
+                    .fg
                     .story
                     .active
                     .as_ref()
                     .is_some_and(|c| c.pending.is_some());
             if at_target && self.stage_ready() {
                 if self
+                    .fg
                     .media
-                    .prepared(devices, &mut self.stage, self.vm.heap_mut())?
+                    .prepared(devices, &mut self.fg.stage, self.vm.heap_mut())?
                 {
                     self.sync_narrative()?;
                     self.sync_stage()?;
@@ -281,7 +240,7 @@ impl Session {
                 SessionStep::Vm(RunOutcome::Waiting(_)) => {
                     let site = self.replay_location(self.task())?;
                     return Err(AdapterError::Replay(format!(
-                        "{site}: replay blocked before story event {}", self.story.event_index() + 1
+                        "{site}: replay blocked before story event {}", self.fg.story.event_index() + 1
                     )));
                 }
                 _ => return Err(MISMATCH),
@@ -298,7 +257,7 @@ impl Session {
     }
 
     fn replay_input(&mut self, devices: &mut MediaOutput) -> Result<()> {
-        let c = self.story.active.as_mut().ok_or(MISMATCH)?;
+        let c = self.fg.story.active.as_mut().ok_or(MISMATCH)?;
         let Some(site) = c.pending.as_ref() else {
             return Ok(());
         };
@@ -312,16 +271,19 @@ impl Session {
         if let Some(data) = event.map(|e| &e.edits).unwrap_or(&save.pending_edits) {
             data.apply(
                 &mut self.vm,
-                self.root_owner,
+                self.fg.root_owner,
                 c.original.as_ref().ok_or(MISMATCH)?,
                 c.state,
             )?;
         }
-        self.media.retire_unowned(devices, self.vm.heap_mut(), &self.stage)?;
-        self.media
+        self.fg
+            .media
+            .retire_unowned(devices, self.vm.heap_mut(), &self.fg.stage)?;
+        self.fg
+            .media
             .replay_input(devices, &save.positions, event.is_some(), jump.rollback)?;
         if let Some(event) = event {
-            let outcome = match (&event.outcome_or_err, &mut self.reading.reading_data.active) {
+            let outcome = match (&event.outcome_or_err, &mut self.reading.fg.reading_data.active) {
                 (Outcome::Advance, Some(Interaction::Dialogue(d))) => {
                     for line in &mut d.lines {
                         line.complete_display();
@@ -337,20 +299,20 @@ impl Session {
             };
             self.reading.finish_input(outcome, false);
         } else {
-            if let Some(Interaction::Dialogue(d)) = &mut self.reading.reading_data.active {
+            if let Some(Interaction::Dialogue(d)) = &mut self.reading.fg.reading_data.active {
                 for (line, count) in d.lines.iter_mut().zip(&save.reading_presentation) {
                     line.revealed_count = (*count).min(line.grapheme_boundaries.len() - 1);
                 }
             }
             if jump.rollback {
-                let old = jump.parked.chapter.as_ref().unwrap();
+                let old = jump.parked.session.story.active.as_ref().unwrap();
                 if let Some(offset) = old.events[c.cursor..]
                     .iter()
                     .position(|e| matches!(e.outcome_or_err, Outcome::Selected(_)))
                 {
                     let first = self.reading.next_interaction.unwrap_or(u64::MAX);
                     for &(id, index) in old.history.iter().filter(|(_, i)| *i > c.cursor + offset) {
-                        let log = &jump.parked.reading.history;
+                        let log = &jump.parked.reading.reading_data.history;
                         if let Some(at) = log.find_interaction(id) {
                             c.history
                                 .push_back((self.reading.import_history(log[at].clone())?, index));
@@ -365,7 +327,7 @@ impl Session {
                     ));
                 }
             }
-            c.trim(&mut self.reading);
+            c.trim(&self.reading);
         }
         self.sample_media_positions()?;
         Ok(())
@@ -377,7 +339,7 @@ impl Session {
             return Ok(());
         };
         jump.parked.exchange(self);
-        self.media.discard(devices, &mut jump.parked.media);
+        self.fg.media.discard(devices, &mut jump.parked.session.media);
         jump.parked.discard(self)
     }
 
@@ -387,19 +349,20 @@ impl Session {
             return Err(MISMATCH);
         }
         let mut jump = self.story.jump.take().unwrap();
-        if let Some(c) = &mut self.story.active
+        if let Some(c) = &mut self.fg.story.active
             && c.future.is_some()
         {
             swap(
                 &mut c.events,
-                &mut jump.parked.chapter.as_mut().unwrap().events,
+                &mut jump.parked.session.story.active.as_mut().unwrap().events,
             );
         }
         self.requests.captures.discard_pending();
         self.requests.assets.cancel_pending();
         self.window.discard_pending();
-        self.media
-            .handoff(devices, &mut jump.parked.media, self.vm.heap_mut())?;
+        self.fg
+            .media
+            .handoff(devices, &mut jump.parked.session.media, self.vm.heap_mut())?;
         jump.parked.discard(self)?;
         if jump.text_speed != self.game.text_speed {
             Arc::make_mut(&mut self.game).text_speed = jump.text_speed;
@@ -409,7 +372,7 @@ impl Session {
 
     pub(in crate::aside) fn close_chapter(&mut self, devices: &mut MediaOutput) -> Result<()> {
         self.abort_jump(devices)?;
-        if let Some(chapter) = self.story.active.take() {
+        if let Some(chapter) = self.fg.story.active.take() {
             if let Parent::Caller { task, .. } = chapter.play.parent {
                 scheduler::retire_task(&mut self.vm, task)?;
             }

@@ -8,12 +8,10 @@ use super::{
     targets::{Scissor, Target, target_bytes},
 };
 use crate::common::replay::{self, ChildOutput, GroupPaint, Replay, schedule::ParentReplay};
+use hashbrown::HashMap;
 use reel_ui::frame::{FrameDrawing, RecordLocation, SceneTransition};
 use reel_ui::{imaging::MaskMode, kurbo::Affine};
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 mod backdrop;
 mod composition;
 impl ParentReplay for Context<'_> {

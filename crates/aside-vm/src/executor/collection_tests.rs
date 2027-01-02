@@ -314,7 +314,7 @@ fn named_capture_and_long_name_binding_survive_gc_mutation_and_cancellation() {
             .unwrap();
         loop {
             if matches!(vm.active.frames.data.last(), Some(Frame::Script(s))
-                if s.pc == test_pc(&vm, s.code.function.0, 4) && s.pending.is_none())
+                if s.pc == test_pc(&vm, s.code.function.0, 4) && s.pending().is_none())
             {
                 break;
             }
@@ -330,10 +330,10 @@ fn named_capture_and_long_name_binding_survive_gc_mutation_and_cancellation() {
             || 0,
         )
         .unwrap();
-        let Frame::Script(s) = *vm.active.frames.data.last().unwrap() else {
+        let Frame::Script(s) = vm.active.frames.data.last().unwrap() else {
             panic!()
         };
-        assert!(matches!(s.pending, Some(Pending::Spread(_))));
+        assert!(matches!(s.pending(), Some(Pending::Spread(_))));
         let source = vm.value(s.env, 2).unwrap();
         gc(&mut vm);
         match action {
@@ -362,7 +362,7 @@ fn named_capture_and_long_name_binding_survive_gc_mutation_and_cancellation() {
                     budget.work = usage.required_work.max(1);
                     budget.allocation_bytes = usage.required_allocation;
                     if matches!(vm.active.frames.data.last(), Some(Frame::Script(s))
-                        if s.code.function == FunctionId(1) && matches!(s.pending, Some(Pending::Arguments(c)) if c.copied==s.argument_count))
+                        if s.code.function == FunctionId(1) && matches!(s.pending(), Some(Pending::Arguments(c)) if c.copied==s.argument_count))
                     {
                         break;
                     }
@@ -523,9 +523,9 @@ fn packed_destination_package(len: u32, opcode: Opcode) -> BytecodePackage {
 }
 fn reach_packed_append(vm: &mut Vm, task: TaskId, len: u32) -> Value {
     for _ in 0..10000 {
-        if let Some(Frame::Script(s)) = vm.active.frames.data.last().copied()
+        if let Some(Frame::Script(s)) = vm.active.frames.data.last()
             && s.pc == test_pc(vm, s.code.function.0, len + 2)
-            && s.pending.is_none()
+            && s.pending().is_none()
         {
             return vm.value(s.regs, len).unwrap();
         }
@@ -702,7 +702,7 @@ fn pause_point_lookup(vm: &mut Vm, dict: Value, context: Context) -> TaskId {
             )
             .unwrap();
         assert!(matches!(outcome, RunOutcome::BudgetYield(_)));
-        if matches!(vm.active.frames.data.last(), Some(Frame::Script(s)) if s.dict_work.is_some()) {
+        if matches!(vm.active.frames.data.last(), Some(Frame::Script(s)) if s.dict_work().is_some()) {
             break;
         }
     }
@@ -728,7 +728,7 @@ fn warm_point_lookup(vm: &mut Vm, dict: Value) -> Value {
 
 fn pause_matched_lookup(vm: &mut Vm, task: TaskId) {
     for _ in 0..1000 {
-        if matches!(vm.active.frames.data.last(),Some(Frame::Script(s)) if s.dict_work.is_some_and(|work|work.matched()))
+        if matches!(vm.active.frames.data.last(),Some(Frame::Script(s)) if s.dict_work().is_some_and(|work|work.matched()))
         {
             return;
         }

@@ -115,10 +115,10 @@ fn dict_remove_cancel_and_concurrent_write_preserve_the_original_until_commit() 
             loop {
                 let result = tick(&mut vm, task);
                 assert!(matches!(result, RunOutcome::BudgetYield(_)));
-                let Frame::Script(s) = *vm.active.frames.data.last().unwrap() else {
+                let Frame::Script(s) = vm.active.frames.data.last().unwrap() else {
                     panic!()
                 };
-                if matches!(s.pending, Some(Pending::Bulk(_)))
+                if matches!(s.pending(), Some(Pending::Bulk(_)))
                     && vm.heap().info(vm.value(s.env, 2).unwrap()).unwrap().len >= 65
                 {
                     assert_eq!(vm.heap().dict_len(dict).unwrap(), 130);
@@ -203,10 +203,10 @@ fn bulk_edit_commit_cancel_and_concurrent_write_preserve_identity_and_gc_edges()
                 panic!("{outcome:?}");
             };
             admitted = usage.required_work.max(6);
-            let Frame::Script(s) = *vm.active.frames.data.last().unwrap() else {
+            let Frame::Script(s) = vm.active.frames.data.last().unwrap() else {
                 panic!()
             };
-            if matches!(s.pending, Some(Pending::Bulk(_)))
+            if matches!(s.pending(), Some(Pending::Bulk(_)))
                 && vm.heap().info(vm.value(s.env, 2).unwrap()).unwrap().len >= 65
             {
                 for n in 0..130 {
@@ -331,22 +331,30 @@ fn collection_spread_detects_source_and_destination_mutation_and_cancels() {
                 .unwrap();
             let builder = loop {
                 assert!(matches!(tick(&mut vm, task), RunOutcome::BudgetYield(_)));
-                let Frame::Script(s) = *vm.active.frames.data.last().unwrap() else {
+                let Frame::Script(s) = vm.active.frames.data.last().unwrap() else {
                     panic!()
                 };
-                if mode == 2 && s.pc == test_pc(&vm, s.code.function.0, 1) && s.pending.is_none() {
+                let (s_pc, s_fn, s_regs, s_env, s_pending, s_dict_work) = (
+                    s.pc,
+                    s.code.function.0,
+                    s.regs,
+                    s.env,
+                    s.pending(),
+                    s.dict_work(),
+                );
+                if mode == 2 && s_pc == test_pc(&vm, s_fn, 1) && s_pending.is_none() {
                     // Force the merge path and suspend inside its key scan.
-                    let builder = vm.value(s.regs, 1).unwrap();
+                    let builder = vm.value(s_regs, 1).unwrap();
                     vm.heap_mut()
                         .dict_store(builder, 0, Value::int(-1), Value::NULL)
                         .unwrap();
                 }
                 if matches!(
-                    s.pending,
+                    s_pending,
                     Some(Pending::Spread(_)) | Some(Pending::DictSpread(_))
-                ) || (mode == 2 && s.dict_work.is_some())
+                ) || (mode == 2 && s_dict_work.is_some())
                 {
-                    let builder = vm.value(s.env, 1).unwrap();
+                    let builder = vm.value(s_env, 1).unwrap();
                     if vm.heap().info(builder).unwrap().len > 0 {
                         break builder;
                     }

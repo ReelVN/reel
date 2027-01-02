@@ -161,7 +161,7 @@ fn chapter_replays_keys_and_rejects_equal_sequence_score_changes() {
     let parent = vm.task();
     drive(&mut vm, false);
     assert_ne!(vm.task(), parent);
-    assert!(vm.scheduler.delivery().is_none() && vm.scheduler.ticket().is_none());
+    assert!(vm.fg.scheduler.delivery().is_none() && vm.fg.scheduler.ticket().is_none());
     select(&mut vm.reading, "west");
     drive(&mut vm, false);
     let mut wire = vec![];

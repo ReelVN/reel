@@ -100,7 +100,7 @@ fn selecting_a_large_tab_bar_publishes_only_the_two_changed_item_records() {
         .unwrap()
         .id;
     let heap = vm.vm.heap();
-    let host = vm.stage.value(heap, bar).unwrap();
+    let host = vm.fg.stage.value(heap, bar).unwrap();
     let state = heap
         .derived_state(heap.host_payload(host, 3).unwrap())
         .unwrap();

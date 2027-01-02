@@ -287,7 +287,7 @@ impl Session {
         }
         let dialogue = self.reading.open_dialogue(id)?;
         if self.jumping() && matches!(command, SpeechCommand::Revealed) {
-            let Some(crate::Interaction::Dialogue(current)) = &mut self.reading.reading_data.active else {
+            let Some(crate::Interaction::Dialogue(current)) = &mut self.reading.fg.reading_data.active else {
                 unreachable!("open dialogue validated above");
             };
             for line in &mut current.lines {
@@ -300,11 +300,11 @@ impl Session {
         if matches!(command, SpeechCommand::NoteHistory) {
             if let Some(index) = self
                 .reading
-                .reading_data
+                .fg.reading_data
                 .history
                 .find_interaction(generation)
             {
-                let history = &self.reading.reading_data.history;
+                let history = &self.reading.fg.reading_data.history;
                 let media = history[index]
                     .lines()
                     .last()
@@ -316,13 +316,13 @@ impl Session {
                 }
                 let note = history_media::read_data(heap, args[1])?;
                 self.reading
-                    .reading_data
+                    .fg.reading_data
                     .history
                     .edit_last_line_media(index, |media| {
                         media.notes.push(note.into());
                     });
                 self.reading
-                    .reading_data
+                    .fg.reading_data
                     .history
                     .enforce_limits(self.reading.history_limits());
                 self.sync_history_media(id)?;
@@ -359,12 +359,12 @@ impl Session {
                         && !matches!(history, HistoryText::Omit)
                         && let Some(index) = self
                             .reading
-                            .reading_data
+                            .fg.reading_data
                             .history
                             .find_interaction(generation)
                     {
                         self.reading
-                            .reading_data
+                            .fg.reading_data
                             .history
                             .edit_last_line_media(index, |media| {
                                 media
@@ -372,7 +372,7 @@ impl Session {
                                     .extend(tracks.iter().map(|track| track.source.clone()));
                             });
                         self.reading
-                            .reading_data
+                            .fg.reading_data
                             .history
                             .enforce_limits(self.reading.history_limits());
                         self.sync_history_media(id)?;
@@ -596,12 +596,12 @@ impl Session {
         let wait = args[2]
             .as_bool()
             .ok_or(AdapterError::Input("wait must be bool"))?;
-        let mut reader = match self.scheduler.reader().take() {
+        let mut reader = match self.fg.scheduler.reader().take() {
             Some(CallReader::Dialogue(reader)) => reader,
             Some(_) => unreachable!("the issued ticket cannot change routes"),
             None => {
                 let lines = args[0];
-                DialogueReader::new(self.vm.heap_mut(), lines, self.root_owner)?
+                DialogueReader::new(self.vm.heap_mut(), lines, self.fg.root_owner)?
             }
         };
         let step = reader
@@ -614,11 +614,11 @@ impl Session {
             });
         match step {
             Err(AdapterError::AwaitRange) => {
-                *self.scheduler.reader() = Some(CallReader::Dialogue(reader));
+                *self.fg.scheduler.reader() = Some(CallReader::Dialogue(reader));
                 Err(AdapterError::AwaitRange)
             }
             Ok((false, work)) => {
-                *self.scheduler.reader() = Some(CallReader::Dialogue(reader));
+                *self.fg.scheduler.reader() = Some(CallReader::Dialogue(reader));
                 Ok(NativeDispatch::Decoding { work })
             }
             Ok((true, work)) => {

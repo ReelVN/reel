@@ -103,7 +103,7 @@ impl Vm {
             self.clear(s.env, 1)?;
             self.clear(s.env, 2)?;
             s.pc = s.instruction_end;
-            s.pending = None;
+            s.set_pending(None);
         } else {
             let (name, value) = if matches!(work.kind, CaptureKind::NamedArguments) {
                 let pair = self.heap.dict_entry(source, work.index)?;
@@ -133,7 +133,7 @@ impl Vm {
                     if source.same_bits(target) {
                         work.version = work.destination_version;
                     }
-                    s.pending = Some(Pending::Spread(work));
+                    s.set_pending(Some(Pending::Spread(work)));
                 }
                 Err(kind) => self.collection_fault(s, kind)?,
             }
@@ -155,7 +155,7 @@ impl Vm {
         let info = self.heap.info(value).map_err(heap_fault)?;
         let destination = self.heap.info(dict).map_err(heap_fault)?;
         self.put(s.env, 1, dict).map_err(vm_fault)?;
-        s.pending = Some(Pending::DictSpread(DictSpread {
+        s.set_pending(Some(Pending::DictSpread(DictSpread {
             source,
             index: 0,
             len: if value.same_bits(dict) { 0 } else { info.len },
@@ -163,7 +163,7 @@ impl Vm {
             destination_version: destination.content_version,
             prefix_len: destination.len,
             finish,
-        }));
+        })));
         Ok(())
     }
 
@@ -194,7 +194,7 @@ impl Vm {
                 DictFinish::Instruction => {
                     self.clear(s.env, 1)?;
                     s.pc = s.instruction_end;
-                    s.pending = None;
+                    s.set_pending(None);
                 }
                 DictFinish::Build {
                     dest,
@@ -213,19 +213,19 @@ impl Vm {
                     Ok(()) => {
                         work.index += 1;
                         work.destination_version = self.heap.info(target)?.content_version;
-                        s.pending = Some(Pending::DictSpread(work));
+                        s.set_pending(Some(Pending::DictSpread(work)));
                     }
                     Err(error) => self.collection_fault(s, heap_fault(error))?,
                 }
             } else {
                 self.put(s.env, 2, key)?;
-                s.dict_work = Some(DictWork {
+                s.set_dict_work(Some(DictWork {
                     action: DictAction::Spread(work),
                     entry: 0,
                     version: destination.content_version,
                     matched: false,
-                });
-                s.pending = Some(Pending::Dictionary);
+                }));
+                s.set_pending(Some(Pending::Dictionary));
             }
         }
         Ok(true)

@@ -110,7 +110,7 @@ fn host_budget_keeps_each_rotating_callback_minimum_and_cleans_cancelled_tasks()
             outcome => panic!("{outcome:?}"),
         }
     }
-    assert_eq!(vm.scheduler.callbacks().len(), 4);
+    assert_eq!(vm.fg.scheduler.callbacks().len(), 4);
     let small = SliceBudget {
         instructions: 1,
         work: 0,
@@ -120,7 +120,7 @@ fn host_budget_keeps_each_rotating_callback_minimum_and_cleans_cancelled_tasks()
     // Exercise task-local hints with deliberate scheduler rotation between
     // retries; production still keeps each synchronous script segment together.
     for index in 1..=4 {
-        vm.scheduler.select_slot(index);
+        vm.fg.scheduler.select_slot(index);
         let SessionStep::Vm(RunOutcome::BudgetYield(usage)) = vm
             .run_slice(&mut None, SessionBudget::Exact(small), || 0)
             .unwrap()
@@ -130,7 +130,7 @@ fn host_budget_keeps_each_rotating_callback_minimum_and_cleans_cancelled_tasks()
         assert!(usage.required_work > 0 || usage.required_allocation > 0);
     }
     for index in 1..=4 {
-        vm.scheduler.select_slot(index);
+        vm.fg.scheduler.select_slot(index);
         vm.run_slice(&mut None, SessionBudget::RetryMinimum(small), || 0)
             .unwrap();
         let usage = vm.vm.stats().usage;
@@ -141,7 +141,7 @@ fn host_budget_keeps_each_rotating_callback_minimum_and_cleans_cancelled_tasks()
         // A completed native boundary clears the grant. Resuming with zero work
         // must request a new minimum, even though this task received one before.
         let ticket = loop {
-            vm.scheduler.select_slot(index);
+            vm.fg.scheduler.select_slot(index);
             if let SessionStep::Vm(RunOutcome::HostCall(ticket)) = vm
                 .run_slice(
                     &mut None,
@@ -156,7 +156,7 @@ fn host_budget_keeps_each_rotating_callback_minimum_and_cleans_cancelled_tasks()
         vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(32))
             .unwrap();
         loop {
-            vm.scheduler.select_slot(index);
+            vm.fg.scheduler.select_slot(index);
             if let SessionStep::Vm(RunOutcome::BudgetYield(usage)) = vm
                 .run_slice(&mut None, SessionBudget::RetryMinimum(small), || 0)
                 .unwrap()
@@ -182,7 +182,7 @@ fn host_budget_keeps_each_rotating_callback_minimum_and_cleans_cancelled_tasks()
         "cancellation did not exercise its hidden BudgetYield"
     );
     assert!(!vm.cleanup_pending());
-    assert!(vm.scheduler.callbacks().is_empty());
+    assert!(vm.fg.scheduler.callbacks().is_empty());
     collect(&mut vm);
     assert_eq!(vm.vm.heap().stats().roots, 0);
 }

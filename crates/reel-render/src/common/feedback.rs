@@ -210,7 +210,10 @@ impl<T: Clone> Cache<T> {
     ) -> Result<u64, GpuError> {
         let mut entries = self.entries.lock().unwrap();
         entries.prune();
-        let mut seen = std::collections::HashSet::new();
+        if entries.values.is_empty() {
+            return Ok(0);
+        }
+        let mut seen = hashbrown::HashSet::with_capacity(entries.values.len() * 2);
         let mut total = 0u64;
         for entry in &entries.values {
             for target in std::iter::once(&entry.current).chain(entry.baseline.iter()) {

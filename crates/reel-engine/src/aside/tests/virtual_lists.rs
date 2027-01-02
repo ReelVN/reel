@@ -143,8 +143,8 @@ fn next_row_boundary(vm: &mut Session) {
             }
             _ => {}
         }
-        if vm.scheduler.batch_closed()
-            && vm.scheduler.derived().is_none()
+        if vm.fg.scheduler.batch_closed()
+            && vm.fg.scheduler.derived().is_none()
             && vm.vm.heap().derived_pending()
             && vm.stage().nodes().count() > nodes
         {
@@ -175,7 +175,7 @@ fn virtual_list_source_reorder_after_row_boundary_cannot_reuse_retired_candidate
     request_feedback(&mut vm, 15_000., &[]);
     next_row_boundary(&mut vm);
     assert!(
-        vm.scheduler.derived().is_none(),
+        vm.fg.scheduler.derived().is_none(),
         "the first row factory has returned"
     );
     let detached = vm
@@ -332,7 +332,7 @@ fn virtual_list_derived_factory_keeps_old_projection_until_ready() {
             }
         }
     }
-    assert!(vm.scheduler.derived().is_some());
+    assert!(vm.fg.scheduler.derived().is_some());
     assert!(vm.vm.heap().reactive_evaluating());
     assert_eq!(vm.stage().node(list).unwrap().kind, before);
     // A newer drag supersedes the one in progress; no FIFO of distant windows.
@@ -343,7 +343,7 @@ fn virtual_list_derived_factory_keeps_old_projection_until_ready() {
     assert!(view.rows.iter().all(|r| r.index < 20));
     assert!(vm.stage().nodes().count() < 70);
     stage_driver::revoke_and_drain(&mut vm, 8, instructions(1));
-    assert!(vm.scheduler.derived().is_none());
+    assert!(vm.fg.scheduler.derived().is_none());
     assert!(!vm.vm.heap().reactive_evaluating());
 }
 

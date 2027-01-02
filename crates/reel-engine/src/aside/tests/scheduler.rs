@@ -16,8 +16,8 @@ fn waiting_tasks(count: usize) -> Session {
     );
     let mut vm = prepared(&code);
     drive(&mut vm, false);
-    assert_eq!(vm.scheduler.callbacks().len(), count);
-    assert_eq!(vm.scopes.live.len(), count);
+    assert_eq!(vm.fg.scheduler.callbacks().len(), count);
+    assert_eq!(vm.fg.scopes.live.len(), count);
     vm
 }
 
@@ -50,14 +50,14 @@ fn restart_halts_ordinary_and_derived_execution_until_host_replacement() {
 fn owner_revocation_cancels_a_cached_blocked_task_without_advancing_time() {
     let mut vm = waiting_tasks(2);
     settle_once(&mut vm);
-    let before = vm.activities.time();
-    let owner = vm.scheduler.callbacks()[0].owner;
+    let before = vm.fg.activities.time();
+    let owner = vm.fg.scheduler.callbacks()[0].owner;
     vm.reading.revoke_owner(owner).unwrap();
     drive(&mut vm, false);
-    assert_eq!(vm.scheduler.callbacks().len(), 1);
-    assert_eq!(vm.scopes.live.len(), 1);
+    assert_eq!(vm.fg.scheduler.callbacks().len(), 1);
+    assert_eq!(vm.fg.scopes.live.len(), 1);
     assert!(!vm.reading.is_owner_live(owner));
-    assert_eq!(vm.activities.time(), before);
+    assert_eq!(vm.fg.activities.time(), before);
 }
 
 #[test]
@@ -65,7 +65,7 @@ fn cached_waits_remain_live_until_callbacks_resume() {
     let mut vm = waiting_tasks(16);
     settle_once(&mut vm);
     assert!(
-        vm.scheduler
+        vm.fg.scheduler
             .callbacks()
             .iter()
             .all(|task| vm.vm.wait_is_pending(task.wait().unwrap()))
@@ -73,8 +73,8 @@ fn cached_waits_remain_live_until_callbacks_resume() {
     collect(&mut vm);
     activities::advance_clock(&mut vm, 1., 1);
     drive(&mut vm, false);
-    assert!(vm.scheduler.callbacks().is_empty());
-    assert!(vm.scopes.live.is_empty());
+    assert!(vm.fg.scheduler.callbacks().is_empty());
+    assert!(vm.fg.scopes.live.is_empty());
 }
 
 #[test]
@@ -90,8 +90,8 @@ fn scope_host_retirement_invalidates_cached_callbacks_at_the_same_time() {
     let mut vm = prepared(code);
     drive(&mut vm, false);
     settle_once(&mut vm);
-    let time = vm.activities.time();
-    let stage_retirement = vm.stage.retirement_revision;
+    let time = vm.fg.activities.time();
+    let stage_retirement = vm.fg.stage.retirement_revision;
     let host_retirement = vm.vm.heap().host_retirement_revision();
     let id = vm.reading.view().interaction.unwrap().id();
     for _ in 0..2 {
@@ -100,10 +100,10 @@ fn scope_host_retirement_invalidates_cached_callbacks_at_the_same_time() {
             .unwrap();
     }
     drive(&mut vm, false);
-    assert!(vm.scheduler.callbacks().is_empty());
-    assert!(vm.scopes.live.is_empty());
-    assert_eq!(vm.activities.time(), time);
-    assert_eq!(vm.stage.retirement_revision, stage_retirement);
+    assert!(vm.fg.scheduler.callbacks().is_empty());
+    assert!(vm.fg.scopes.live.is_empty());
+    assert_eq!(vm.fg.activities.time(), time);
+    assert_eq!(vm.fg.stage.retirement_revision, stage_retirement);
     assert!(vm.vm.heap().host_retirement_revision() > host_retirement);
     assert!(
         matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(dialogue)) if dialogue.text() == "after")

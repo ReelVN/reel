@@ -289,7 +289,7 @@ impl Session {
             } else {
                 let origin = self.stage_origin(t);
                 let (args, heap) = self.vm.host_arguments_and_heap(t)?;
-                let root = self.stage.create(heap, shape, args, origin)?;
+                let root = self.fg.stage.create(heap, shape, args, origin)?;
                 let output = heap.alloc_derived(Value::NULL)?;
                 let entries = heap.alloc_array(&[])?;
                 let items = observable::array(heap)?;
@@ -311,7 +311,7 @@ impl Session {
             };
             let s = self.vm.heap().derived_state(output)?;
             let root = get(self.vm.heap(), s, S::Root)?;
-            if self.stage.id(self.vm.heap(), root).is_err() {
+            if self.fg.stage.id(self.vm.heap(), root).is_err() {
                 self.vm.heap_mut().disconnect_derived(output)?;
                 self.respond_ready(t, Value::NULL)?;
             } else if get(self.vm.heap(), s, S::Initialized)?.as_bool() == Some(true) {

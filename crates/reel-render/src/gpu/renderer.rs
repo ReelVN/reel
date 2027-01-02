@@ -4,10 +4,11 @@ use super::{
     replay::Context,
 };
 use crate::Usage;
+use hashbrown::HashMap;
 use reel_core::budget::{Domain, BudgetPool};
 use reel_ui::frame::RenderFrame;
 use reel_ui::kurbo::Affine;
-use std::collections::HashMap;
+use smallvec::SmallVec;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -30,7 +31,7 @@ pub struct Prepared {
     pub(super) quality: Quality,
     pub(super) size: [u32; 2],
     cache_targets: bool,
-    frames: Vec<RenderFrame>,
+    frames: SmallVec<[RenderFrame; 2]>,
     images: HashMap<reel_ui::resources::ResourceHandle, Arc<super::resources::Image>>,
     white: Option<Arc<super::resources::WhiteTexture>>,
     glyphs: super::glyph_cache::FrameGlyphs,
@@ -55,7 +56,7 @@ pub(super) struct Inflight {
     _capture: Option<Arc<super::capture::ReadbackStorage>>,
     present_id: Option<u64>,
     pending_fence: Option<Arc<AtomicBool>>,
-    frames: Vec<RenderFrame>,
+    frames: SmallVec<[RenderFrame; 2]>,
     images: HashMap<reel_ui::resources::ResourceHandle, Arc<super::resources::Image>>,
     _white: Option<Arc<super::resources::WhiteTexture>>,
     _glyphs: super::glyph_cache::FrameGlyphs,
@@ -632,7 +633,7 @@ impl Renderer {
         };
         let replay = reel_core::profile::Scope::new(reel_core::profile::Phase::Replay);
         let mut output = ctx.stream(frame.drawing(), transform, second.is_none())?;
-        let mut frames = vec![frame.clone()];
+        let mut frames = smallvec::smallvec![frame.clone()];
         if let Some((second, progress)) = second
             && ctx.state.warmed.is_none()
         {

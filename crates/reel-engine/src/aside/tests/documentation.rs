@@ -24,7 +24,7 @@ fn source_api_examples_run_with_the_real_reel_registry() {
                     assert!(vm.click(button).unwrap());
                     continue;
                 }
-                if vm.task().is_none() || vm.scheduler.interaction().is_none() {
+                if vm.task().is_none() || vm.fg.scheduler.interaction().is_none() {
                     break;
                 }
                 let Some(crate::InteractionView::Dialogue(dialogue)) =

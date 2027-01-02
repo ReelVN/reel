@@ -157,6 +157,61 @@ fn main(a: Actor) {
 }
 
 #[test]
+fn rename_does_not_cross_projects_with_identical_module_paths() {
+    let (_first, first) = project_sources();
+    let (_second, second) = project_sources();
+    let mut workspace = Workspace::new(project_options());
+    let helper = "pub fn greet() {}";
+    let main = "use game::helper::greet; fn main() { greet(); }";
+    for root in [&first, &second] {
+        for (file, text) in [("main.aside", main), ("helper.aside", helper)] {
+            let path = root.join(file);
+            std::fs::write(&path, text).unwrap();
+            workspace
+                .open(file_uri(&path).unwrap(), 1, text.into())
+                .unwrap();
+        }
+    }
+    let source = file_uri(&first.join("helper.aside")).unwrap();
+    let edit = workspace
+        .rename(
+            &source,
+            position(helper, "greet", false),
+            "welcome",
+            Encoding::Utf16,
+            true,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(edits_for_uri(&edit, &source).len(), 1);
+    assert_eq!(
+        edits_for_uri(&edit, &file_uri(&first.join("main.aside")).unwrap()).len(),
+        2
+    );
+    for file in ["main.aside", "helper.aside"] {
+        assert!(edits_for_uri(&edit, &file_uri(&second.join(file)).unwrap()).is_empty());
+    }
+}
+
+#[test]
+fn rename_rejects_a_conflicting_declaration_in_the_same_scope() {
+    let mut workspace = Workspace::new(ServerOptions::default());
+    let source = "fn main() { let first = 1; let second = 2; first + second; }";
+    workspace.open(uri(), 1, source.into()).unwrap();
+    assert!(
+        workspace
+            .rename(
+                &uri(),
+                position(source, "first", false),
+                "second",
+                Encoding::Utf16,
+                false
+            )
+            .is_err()
+    );
+}
+
+#[test]
 fn rename_across_modules_respects_exports_and_import_aliases() {
     let (_project, root) = project_sources();
     let helper_source = "pub fn greet() -> int { 1 }";
@@ -243,7 +298,10 @@ fn rename_rejects_host_symbols_and_native_documents() {
     let mut options = ServerOptions::default();
     let host_fn = ExternalSymbol::function(
         "say",
-        signature(vec![parameter("text", TypeHint::String, false)], TypeHint::Null),
+        signature(
+            vec![parameter("text", TypeHint::String, false)],
+            TypeHint::Null,
+        ),
     )
     .with_reference(SymbolReference {
         module: "native".into(),
@@ -271,7 +329,13 @@ fn rename_rejects_host_symbols_and_native_documents() {
     );
     assert!(
         workspace
-            .rename(&uri(), position(source, "say(", false), "speak", Encoding::Utf16, false)
+            .rename(
+                &uri(),
+                position(source, "say(", false),
+                "speak",
+                Encoding::Utf16,
+                false
+            )
             .is_err()
     );
 
@@ -284,7 +348,13 @@ fn rename_rejects_host_symbols_and_native_documents() {
     );
     assert!(
         workspace
-            .rename(&native_uri, Position::new(0, 0), "foo", Encoding::Utf16, false)
+            .rename(
+                &native_uri,
+                Position::new(0, 0),
+                "foo",
+                Encoding::Utf16,
+                false
+            )
             .is_err()
     );
 }
@@ -475,7 +545,9 @@ fn main(name: string) {
     let mut workspace = Workspace::new(project_options());
     workspace.open(main_uri.clone(), 1, source.into()).unwrap();
 
-    let links = workspace.document_links(&main_uri, Encoding::Utf16).unwrap();
+    let links = workspace
+        .document_links(&main_uri, Encoding::Utf16)
+        .unwrap();
     assert_eq!(links.len(), 2, "{links:?}");
 
     let import_link = links
@@ -552,10 +624,7 @@ fn quick_fixes_offer_safe_fixes_for_semantic_diagnostics() {
     // 2. UnusedResult -> `let _ = ...`
     {
         let mut options = ServerOptions::default();
-        let mut must_use = ExternalSymbol::function(
-            "make_node",
-            signature(vec![], TypeHint::Int),
-        );
+        let mut must_use = ExternalSymbol::function("make_node", signature(vec![], TypeHint::Int));
         must_use.must_use_result = true;
         options.host.environment = HostEnvironment::new([must_use].into(), [], Vec::new());
         let source = "fn main() { make_node(); }";
@@ -786,7 +855,12 @@ fn server_advertises_and_dispatches_phase_3a_capabilities() {
     client
         .sender
         .send(
-            Request::new(3.into(), "workspace/symbol".into(), json!({ "query": "gr" })).into(),
+            Request::new(
+                3.into(),
+                "workspace/symbol".into(),
+                json!({ "query": "gr" }),
+            )
+            .into(),
         )
         .unwrap();
     let symbols = response(&client, 3).response_result.unwrap();

@@ -37,8 +37,8 @@ fn pending_results_survive_gc_and_cancel_when_their_owner_leaves() {
         click(&mut vm, "retired");
         assert!(has_text(&vm, "all cancelled"));
         assert!(
-            !vm.results
-                .needs_work(vm.stage.scene.revision(), vm.stage.retirement_revision)
+            !vm.fg.results
+                .needs_work(vm.fg.stage.scene.revision(), vm.fg.stage.retirement_revision)
         );
     }
 }

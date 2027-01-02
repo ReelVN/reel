@@ -87,29 +87,39 @@ impl<T> Batch<T> {
     /// Write contiguous vertices and rebased indices into the frame upload.
     pub fn pack(&self, bytes: &mut [u8]) {
         let size = self.capacity();
-        let (mut vertices, indices) = bytes.split_at_mut(size.vertices as usize);
-        let mut base = 0;
-        let mut offset = 0;
-        for mesh in &self.segments {
-            let data = bytemuck::cast_slice(&mesh.vertices);
-            let (output, rest) = vertices.split_at_mut(data.len());
-            output.copy_from_slice(data);
-            vertices = rest;
-            for index in mesh.indices.iter().map(|index| base + *index) {
-                match size.index_format {
-                    Format::U16 => {
-                        indices[offset..offset + 2].copy_from_slice(&(index as u16).to_le_bytes());
-                        offset += 2;
+        let (mut vertices, mut indices) = bytes.split_at_mut(size.vertices as usize);
+        let mut base = 0u32;
+        match size.index_format {
+            Format::U16 => {
+                for mesh in &self.segments {
+                    let data = bytemuck::cast_slice(&mesh.vertices);
+                    let (output, rest) = vertices.split_at_mut(data.len());
+                    output.copy_from_slice(data);
+                    vertices = rest;
+                    let (dst, rest) = indices.split_at_mut(mesh.indices.len() * 2);
+                    for (slot, &index) in dst.as_chunks_mut::<2>().0.iter_mut().zip(&mesh.indices) {
+                        *slot = ((base + index) as u16).to_le_bytes();
                     }
-                    Format::U32 => {
-                        indices[offset..offset + 4].copy_from_slice(&index.to_le_bytes());
-                        offset += 4;
-                    }
+                    indices = rest;
+                    base += mesh.vertices.len() as u32;
                 }
             }
-            base += mesh.vertices.len() as u32;
+            Format::U32 => {
+                for mesh in &self.segments {
+                    let data = bytemuck::cast_slice(&mesh.vertices);
+                    let (output, rest) = vertices.split_at_mut(data.len());
+                    output.copy_from_slice(data);
+                    vertices = rest;
+                    let (dst, rest) = indices.split_at_mut(mesh.indices.len() * 4);
+                    for (slot, &index) in dst.as_chunks_mut::<4>().0.iter_mut().zip(&mesh.indices) {
+                        *slot = (base + index).to_le_bytes();
+                    }
+                    indices = rest;
+                    base += mesh.vertices.len() as u32;
+                }
+            }
         }
-        indices[offset..].fill(0);
+        indices.fill(0);
     }
 
     pub fn capacity(&self) -> Capacity {

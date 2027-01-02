@@ -46,7 +46,7 @@ impl<K: Key, T> Slots<K, T> {
 
     #[inline]
     pub fn full(&self) -> bool {
-        self.map.as_ref().unwrap().len() >= self.limit
+        self.occupied() >= self.limit
     }
 
     #[inline]

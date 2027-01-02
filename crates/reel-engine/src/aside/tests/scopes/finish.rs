@@ -18,7 +18,7 @@ fn waiting_scope_parks_until_input_finishes_it() {
     let button = stage_driver::button(&vm, "Close");
     assert!(vm.click(button).unwrap());
     drive(&mut vm, true);
-    assert!(vm.scopes.live.is_empty());
+    assert!(vm.fg.scopes.live.is_empty());
     assert!(
         vm.stage()
             .nodes()
@@ -67,11 +67,11 @@ fn stage_show_cleans_up_on_early_finish_builder_fault_failed_mount_and_parent_re
     let mut vm = prepared(code);
     drive(&mut vm, true);
     assert_eq!(vm.stage().nodes().count(), 4);
-    assert_eq!(vm.scopes.live.len(), 1);
+    assert_eq!(vm.fg.scopes.live.len(), 1);
     let button = stage_driver::button(&vm, "Remove");
     assert!(vm.click(button).unwrap());
     drive(&mut vm, true);
-    assert!(vm.scopes.live.is_empty());
+    assert!(vm.fg.scopes.live.is_empty());
     assert_eq!(vm.stage().nodes().count(), 2);
     assert!(
         vm.stage()

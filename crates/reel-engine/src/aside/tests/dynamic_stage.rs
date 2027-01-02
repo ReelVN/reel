@@ -20,7 +20,7 @@ fn node_property_names_share_storage_without_keeping_retired_schemas_alive() {
                     return None;
                 };
                 assert_eq!(node.props.x, text.parse::<f64>().unwrap());
-                let value = vm.stage.value(heap, node.id).unwrap();
+                let value = vm.fg.stage.value(heap, node.id).unwrap();
                 let fields = heap.host_fields(value).unwrap();
                 Some(heap.handle(heap.dict_entry(fields, 1).unwrap().0).unwrap())
             })

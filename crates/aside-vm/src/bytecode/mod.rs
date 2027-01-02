@@ -18,6 +18,7 @@ mod verify;
 pub use crate::{HostCallableSupport, HostMethodSupport, HostTypeSupport};
 pub use codec::{Reference, encode};
 pub use compact::{CompactCode, CompactIter, InstructionSequence};
+pub(crate) use compact::Word;
 pub use encoded::EncodedProgram;
 pub use model::*;
 pub use source_map::{CompactSourceMap, SourceMapIter, SourceMapSequence};

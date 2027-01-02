@@ -78,11 +78,11 @@ impl Session {
         }
         let owner = self.activity_owner(ticket.task, args[1])?;
         self.requests.assets.pending.reserve_one(self.vm.heap())?;
-        let result = self.results.create_asset_read(&mut self.vm, owner, path)?;
+        let result = self.fg.results.create_asset_read(&mut self.vm, owner, path)?;
         let root = self
             .vm
             .heap_mut()
-            .add_root(self.root_owner, RootKind::Host, result)?;
+            .add_root(self.fg.root_owner, RootKind::Host, result)?;
         self.requests.assets.pending.push_reserved(Pending {
             root,
             state: ReadState::New,
@@ -94,7 +94,7 @@ impl Session {
     pub fn maintain_asset_reads(&mut self, work: u32) -> Result<bool, AdapterError> {
         self.requests
             .assets
-            .maintain(&mut self.vm, &mut self.results, work)
+            .maintain(&mut self.vm, &mut self.fg.results, work)
     }
 }
 

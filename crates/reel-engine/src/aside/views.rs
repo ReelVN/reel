@@ -8,7 +8,7 @@ impl Session {
                 let build = self.vm.host_arguments(ticket)?[0];
                 let (output, node) = if let Some(output) = self.vm.reactive_output(ticket)? {
                     let node = self.vm.heap().derived_state(output)?;
-                    if self.stage.id(self.vm.heap(), node).is_err() {
+                    if self.fg.stage.id(self.vm.heap(), node).is_err() {
                         self.vm.heap_mut().disconnect_derived(output)?;
                         return self.respond_ready(ticket, Value::NULL);
                     }
@@ -17,7 +17,7 @@ impl Session {
                     let origin = self.stage_origin(ticket);
                     let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
                     let node =
-                        self.stage
+                        self.fg.stage
                             .create(heap, stage::shape::Shape::Stack, &args[1..], origin)?;
                     let output = heap.alloc_derived(build)?;
                     heap.set_derived_state(output, node)?;
@@ -36,7 +36,7 @@ impl Session {
                     .heap_mut()
                     .commit_derived(output, node)
                     .map_err(AdapterError::from)
-                    .and_then(|()| self.stage.replace_view(self.vm.heap_mut(), node, child));
+                    .and_then(|()| self.fg.stage.replace_view(self.vm.heap_mut(), node, child));
                 self.vm.heap_mut().end_derived(output)?;
                 result?;
                 self.respond_ready(ticket, node)

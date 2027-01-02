@@ -3,7 +3,7 @@
 use super::{Gpu, GpuError, glyph};
 use crate::common::glyph_key::CachedRun;
 use guillotiere::{AllocId, AtlasAllocator, size2};
-use hashbrown::HashMap;
+use hashbrown::{HashMap, HashSet};
 use reel_core::budget::{BudgetPool, Domain};
 use reel_ui::{
     frame::{FrameDrawing, FrameGlyphRun, InkBounds, RecordLocation},
@@ -98,41 +98,49 @@ impl crate::common::glyph_plan::Prepare for Preparation<'_> {
         measure_ink: bool,
     ) -> Result<InkBounds, GpuError> {
         let key = RunKey::new(run, density);
-        let mut raster = None;
         let mut ink = InkBounds::Empty;
-        let mut frame = self.frame.entries.entry_ref(&key).or_default();
-        for (chunk_index, positions) in run.glyphs.chunks(32).enumerate() {
+        let frame = self.frame.entries.entry_ref(&key).or_default();
+        if let Some(first) = run
+            .glyphs
+            .iter()
+            .position(|p| !frame.glyphs.contains_key(&p.id))
+        {
             let mut missing = smallvec::SmallVec::<[(u32, usize); 32]>::new();
-            if let Some(first) = positions
-                .iter()
-                .position(|p| !frame.glyphs.contains_key(&p.id))
             {
                 let entries = self.cache.entries.lock().unwrap();
                 let cached = entries.get(&key);
-                for (offset, position) in positions.iter().enumerate().skip(first) {
+                // Keep short runs allocation-free. For long runs, avoid a
+                // growing linear search per missing glyph under the cache lock.
+                let mut pending = HashSet::new();
+                for (index, position) in run.glyphs.iter().enumerate().skip(first) {
                     let id = position.id;
                     if frame.glyphs.contains_key(&id) {
                         continue;
                     }
                     if let Some(glyph) = cached.and_then(|run| run.glyphs.get(&id)) {
                         frame.glyphs.insert(id, glyph.clone());
-                    } else if !missing.iter().any(|(pending, _)| *pending == id) {
-                        missing.push((id, chunk_index * 32 + offset));
+                        continue;
+                    }
+                    let first_miss = if run.glyphs.len() - first <= 32 {
+                        !missing.iter().any(|(pending, _)| *pending == id)
+                    } else {
+                        pending.insert(id)
+                    };
+                    if first_miss {
+                        missing.push((id, index));
                     }
                 }
             }
             if !missing.is_empty() {
-                let raster = match &mut raster {
-                    Some(raster) => raster,
-                    None => raster.insert(glyph::RasterRun::new(drawing, run, density, at)?),
-                };
-                self.prepare_missing(raster, &key, &missing)?;
-                frame = self.frame.entries.get_mut(&key).unwrap();
+                let raster = glyph::RasterRun::new(drawing, run, density, at)?;
+                for chunk in missing.chunks(32) {
+                    self.prepare_missing(&raster, &key, chunk)?;
+                }
             }
-            if !measure_ink {
-                continue;
-            }
-            for position in positions {
+        }
+        if measure_ink {
+            let frame = self.frame.entries.get(&key).unwrap();
+            for position in &run.glyphs {
                 let glyph = &frame.glyphs[&position.id];
                 if let Glyph::Image { offset, size, .. } = glyph.as_ref() {
                     ink = crate::common::glyph_plan::union(

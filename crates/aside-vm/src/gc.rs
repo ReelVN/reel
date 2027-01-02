@@ -113,7 +113,7 @@ impl Heap {
         let available_objects = self
             .limits
             .max_objects
-            .saturating_sub((self.objects.occupied() + self.objects.retired()) as u32);
+            .saturating_sub(self.objects.occupied() as u32);
         let available_bytes = self.usage.remaining_bytes();
         // Allow one live set of growth while room is plentiful. Retain half
         // the remaining slots and bytes for progress under memory pressure.

@@ -74,8 +74,8 @@ impl Meter {
         self.usage.instructions += instructions;
         self.usage.work += work;
         self.usage.allocation_bytes += allocation;
-        // Allocations and bulk work end the current clock batch immediately.
-        if allocation != 0 || work >= 32 {
+        // Large allocations and bulk work end the current clock batch immediately.
+        if allocation >= 4096 || work >= 32 {
             self.clock_steps = 0;
         }
         self.usage.required_work = 0;

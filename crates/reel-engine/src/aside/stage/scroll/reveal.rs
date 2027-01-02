@@ -23,14 +23,14 @@ impl Session {
                 } else {
                     args[6]
                 };
-                super::super::super::scopes::validate_owner(self.vm.heap(), &self.stage, owner)?;
+                super::super::super::scopes::validate_owner(self.vm.heap(), &self.fg.stage, owner)?;
                 nonnegative(self.vm.heap(), args[4])?;
-                let viewport_id = self.stage.id(self.vm.heap(), viewport)?;
-                let target = self.stage.id(self.vm.heap(), node)?;
-                let mut cursor = self.stage.scene.node(target).unwrap().parent;
+                let viewport_id = self.fg.stage.id(self.vm.heap(), viewport)?;
+                let target = self.fg.stage.id(self.vm.heap(), node)?;
+                let mut cursor = self.fg.stage.scene.node(target).unwrap().parent;
                 let mut nearest = None;
                 while let Some(id) = cursor {
-                    let ancestor = self.stage.scene.node(id).unwrap();
+                    let ancestor = self.fg.stage.scene.node(id).unwrap();
                     if matches!(ancestor.kind, NodeKind::Scroll { .. }) {
                         nearest = Some(id);
                         break;

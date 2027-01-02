@@ -358,17 +358,17 @@ impl Particles {
 
 impl Session {
     pub(super) fn maintain_particles(&mut self, budget: u32) -> Result<u32, AdapterError> {
-        if !self.particles.needs_work(self.stage.retirement_revision) {
+        if !self.fg.particles.needs_work(self.fg.stage.retirement_revision) {
             return Ok(0);
         }
-        if self.particles.remaining == 0 {
-            self.particles.remaining = self.particles.live.len();
+        if self.fg.particles.remaining == 0 {
+            self.fg.particles.remaining = self.fg.particles.live.len();
         }
         let mut work = 0;
-        while work < budget && self.particles.remaining != 0 {
-            let live = &mut self.particles.live[0];
+        while work < budget && self.fg.particles.remaining != 0 {
+            let live = &mut self.fg.particles.live[0];
             let result = self.vm.heap().root_value(live.root)?;
-            let node = self.stage.scene.node(live.target);
+            let node = self.fg.stage.scene.node(live.target);
             let cancelled = node.is_none()
                 || !super::scopes::owner_live(
                     self.vm.heap(),
@@ -383,7 +383,7 @@ impl Session {
                     + if live.paused {
                         0.
                     } else {
-                        self.particles.time - live.started
+                        self.fg.particles.time - live.started
                     };
                 if let Some(completion) = &mut live.completion {
                     work += completion.advance(&live.config, budget - work).max(1);
@@ -409,32 +409,32 @@ impl Session {
             let target = live.target;
             let sequence = live.sequence;
             if let Some(terminal) = terminal {
-                if self.stage.scene.node(target).is_some() {
-                    let batches = Particles::project(&self.stage, target, sequence, None);
-                    self.stage.scene.set_particle_batches(target, batches)?;
+                if self.fg.stage.scene.node(target).is_some() {
+                    let batches = Particles::project(&self.fg.stage, target, sequence, None);
+                    self.fg.stage.scene.set_particle_batches(target, batches)?;
                 }
                 results::finish_task(self.vm.heap_mut(), result, terminal)?;
                 self.vm
                     .heap_mut()
-                    .release_root(self.particles.live[0].root)?;
-                self.results.changed();
-                self.particles.woke = true;
-                self.particles.live.pop_front();
+                    .release_root(self.fg.particles.live[0].root)?;
+                self.fg.results.changed();
+                self.fg.particles.woke = true;
+                self.fg.particles.live.pop_front();
             } else {
-                self.stage
+                self.fg.stage
                     .scene
-                    .set_particle_time(target, self.particles.time)?;
+                    .set_particle_time(target, self.fg.particles.time)?;
                 if pending_completion {
                     break;
                 }
-                self.particles.live.rotate_front();
+                self.fg.particles.live.rotate_front();
             }
-            self.particles.remaining -= 1;
+            self.fg.particles.remaining -= 1;
         }
-        if self.particles.remaining == 0 {
-            self.particles.revision = self.stage.retirement_revision;
+        if self.fg.particles.remaining == 0 {
+            self.fg.particles.revision = self.fg.stage.retirement_revision;
         }
-        self.particles.live.release_if_empty();
+        self.fg.particles.live.release_if_empty();
         Ok(work)
     }
 
@@ -467,7 +467,7 @@ impl Session {
             ));
         }
         let target = args[0];
-        let id = self.stage.id(self.vm.heap(), target)?;
+        let id = self.fg.stage.id(self.vm.heap(), target)?;
         let duration = if args[3].tag() == ValueTag::Null {
             None
         } else {
@@ -478,7 +478,7 @@ impl Session {
             Some(duration)
         };
         let owner = self.activity_owner(ticket.task, args[21])?;
-        let node = self.stage.scene.node(id).unwrap();
+        let node = self.fg.stage.scene.node(id).unwrap();
         let NodeKind::Particles(batch) = &node.kind else {
             return Err(AdapterError::Input("emit requires a particles node"));
         };
@@ -536,7 +536,7 @@ impl Session {
         // writes since the last stage projection.
         let dimension = |field: stage::NodeProperty| -> Result<f64, AdapterError> {
             let value = self
-                .stage
+                .fg.stage
                 .effective_property(self.vm.heap(), target, field)?;
             if value.tag() == ValueTag::Null {
                 Ok(0.)
@@ -548,7 +548,7 @@ impl Session {
             dimension(stage::NodeProperty::Width)?,
             dimension(stage::NodeProperty::Height)?,
         ];
-        self.particles.live.reserve_one(self.vm.heap())?;
+        self.fg.particles.live.reserve_one(self.vm.heap())?;
         let completed = if completion
             .as_ref()
             .is_some_and(|end| end.next == 0 && end.end <= prewarm)
@@ -567,12 +567,12 @@ impl Session {
             sequence,
             config: config.clone(),
             frame,
-            started: self.particles.time,
+            started: self.fg.particles.time,
             paused: false,
         };
         let batches = if completed.is_none() {
             Some(Particles::project(
-                &self.stage,
+                &self.fg.stage,
                 id,
                 sequence,
                 Some(projection),
@@ -580,11 +580,11 @@ impl Session {
         } else {
             None
         };
-        let result = self.results.create_particle(&mut self.vm, owner, target)?;
+        let result = self.fg.results.create_particle(&mut self.vm, owner, target)?;
         let root = self
             .vm
             .heap_mut()
-            .add_root(self.root_owner, RootKind::Host, result)?;
+            .add_root(self.fg.root_owner, RootKind::Host, result)?;
         self.vm.heap_mut().set_host_payload(
             target,
             stage::node_payload::COUNTER,
@@ -598,37 +598,37 @@ impl Session {
             )?;
             self.vm.heap_mut().release_root(root)?;
         } else {
-            self.stage
+            self.fg.stage
                 .scene
                 .set_particle_batches(id, batches.unwrap())?;
-            self.stage
+            self.fg.stage
                 .scene
-                .set_particle_time(id, self.particles.time)?;
-            self.particles.live.push_reserved(Live {
+                .set_particle_time(id, self.fg.particles.time)?;
+            self.fg.particles.live.push_reserved(Live {
                 root,
                 target: id,
                 sequence,
                 config,
                 frame,
-                started: self.particles.time,
+                started: self.fg.particles.time,
                 paused: false,
                 completion,
             });
         }
-        self.particles.live.release_if_empty();
+        self.fg.particles.live.release_if_empty();
         self.respond_ready(ticket, result)?;
         Ok(super::NativeDispatch::Ready {
             work: required_work,
         })
     }
     fn end_emission(&mut self, index: usize, status: &str) -> Result<(), AdapterError> {
-        let live = &self.particles.live[index];
+        let live = &self.fg.particles.live[index];
         let result = self.vm.heap().root_value(live.root)?;
         let value = self.vm.heap_mut().alloc_string(status)?;
         let target = live.target;
         let sequence = live.sequence;
-        let batches = if self.stage.scene.node(target).is_some() {
-            Some(Particles::project(&self.stage, target, sequence, None))
+        let batches = if self.fg.stage.scene.node(target).is_some() {
+            Some(Particles::project(&self.fg.stage, target, sequence, None))
         } else {
             None
         };
@@ -637,17 +637,17 @@ impl Session {
             result,
             results::TaskResult::Returned(value),
         )?;
-        let live = self.particles.live.remove(index).unwrap();
+        let live = self.fg.particles.live.remove(index).unwrap();
         // A sliced clock pass keeps unprocessed producers at the front and
         // rotates survivors behind them. Controls may arrive between slices.
-        if index < self.particles.remaining {
-            self.particles.remaining -= 1;
+        if index < self.fg.particles.remaining {
+            self.fg.particles.remaining -= 1;
         }
         self.vm.heap_mut().release_root(live.root)?;
         if let Some(batches) = batches {
-            self.stage.scene.set_particle_batches(target, batches)?;
+            self.fg.stage.scene.set_particle_batches(target, batches)?;
         }
-        self.results.changed();
+        self.fg.results.changed();
         Ok(())
     }
     pub(super) fn control_particles(
@@ -656,7 +656,7 @@ impl Session {
         result: Value,
         command: Command,
     ) -> Result<(), AdapterError> {
-        if let Some(index) = self.particles.live.iter().position(|live| {
+        if let Some(index) = self.fg.particles.live.iter().position(|live| {
             self.vm
                 .heap()
                 .root_value(live.root)
@@ -664,25 +664,25 @@ impl Session {
         }) {
             match command {
                 Command::Pause | Command::Resume => {
-                    let live = &self.particles.live[index];
+                    let live = &self.fg.particles.live[index];
                     let paused = command == Command::Pause;
                     let mut projection = live.projection();
-                    projection.frame = projection.frame_at(self.particles.time);
-                    projection.started = self.particles.time;
+                    projection.frame = projection.frame_at(self.fg.particles.time);
+                    projection.started = self.fg.particles.time;
                     projection.paused = paused;
                     let target = live.target;
                     let sequence = live.sequence;
                     let batches =
-                        Particles::project(&self.stage, target, sequence, Some(projection.clone()));
-                    let live = &mut self.particles.live[index];
+                        Particles::project(&self.fg.stage, target, sequence, Some(projection.clone()));
+                    let live = &mut self.fg.particles.live[index];
                     live.frame = projection.frame;
                     live.started = projection.started;
                     live.paused = paused;
-                    self.stage.scene.set_particle_batches(target, batches)?;
+                    self.fg.stage.scene.set_particle_batches(target, batches)?;
                 }
                 Command::Stop => self.end_emission(index, "Stopped")?,
                 Command::Finish => {
-                    if self.particles.live[index].frame.duration.is_none() {
+                    if self.fg.particles.live[index].frame.duration.is_none() {
                         return Err(AdapterError::Input(
                             "continuous emission has no final value; use stop",
                         ));
@@ -692,7 +692,7 @@ impl Session {
                 Command::Await => unreachable!("particles await through the completion adapter"),
             }
         }
-        self.particles.live.release_if_empty();
+        self.fg.particles.live.release_if_empty();
         self.respond_ready(ticket, result)
     }
 }

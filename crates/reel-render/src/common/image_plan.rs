@@ -1,12 +1,13 @@
 //! CPU-only image and mask demand for the commands that a preparation replays.
 use super::GpuError;
+use hashbrown::HashSet;
 use reel_core::budget::Domain;
 use reel_ui::{
     frame::{FrameDraw, FrameImageMask, FrameOp, RecordLocation, RenderFrame},
     peniko::Brush,
     resources::{ResourceHandle, ResourceLease, ResourceView},
 };
-use std::collections::HashSet;
+use smallvec::SmallVec;
 
 pub(crate) struct Required<'a> {
     pub(crate) source: &'a ResourceLease,
@@ -58,7 +59,7 @@ pub(crate) fn collect<'a>(
         masks: Vec::new(),
     };
     let mut seen = HashSet::new();
-    let mut drawings = smallvec::SmallVec::<[_; 2]>::new();
+    let mut drawings = SmallVec::<[_; 2]>::new();
     let mut visited_drawings = HashSet::new();
     for frame in frames {
         let at = frame.commands().get(0).map_or(
@@ -73,14 +74,14 @@ pub(crate) fn collect<'a>(
         drawings.push((frame.drawing(), at));
     }
     while let Some((frame, fallback_at)) = drawings.pop() {
-        if !visited_drawings.insert(frame as *const _) {
+        let ptr = frame as *const _;
+        if !visited_drawings.insert(ptr) {
             continue;
         }
         let resources = frame.resources();
         let mut visited = HashSet::new();
-        let mut used = Vec::new();
-        let mut used_handles = HashSet::new();
-        let mut streams = smallvec::SmallVec::<[_; 4]>::new();
+        let mut used = SmallVec::<[(ResourceHandle, RecordLocation); 8]>::new();
+        let mut streams = SmallVec::<[_; 4]>::new();
         streams.push((frame.commands(), Some(0)));
         for transition in frame.transitions() {
             if !selection.transition_needed(transition) || capture && !transition.capture_included {
@@ -100,7 +101,7 @@ pub(crate) fn collect<'a>(
                     at,
                 });
                 for &handle in &mask.images {
-                    if used_handles.insert(handle) {
+                    if seen.insert(handle) {
                         used.push((handle, at));
                     }
                 }
@@ -148,7 +149,7 @@ pub(crate) fn collect<'a>(
                     FrameOp::PushGroup(group) => {
                         for effect in group.effect.iter().chain(group.mask_effect.iter()) {
                             for &handle in &effect.images {
-                                if used_handles.insert(handle) {
+                                if seen.insert(handle) {
                                     used.push((handle, at));
                                 }
                             }
@@ -176,16 +177,13 @@ pub(crate) fn collect<'a>(
                     _ => continue,
                 };
                 for &handle in handles {
-                    if used_handles.insert(handle) {
+                    if seen.insert(handle) {
                         used.push((handle, at));
                     }
                 }
             }
         }
         for (handle, at) in used {
-            if !seen.insert(handle) {
-                continue;
-            }
             let source = resources.lease(handle).ok_or(GpuError::Unsupported {
                 at,
                 record: "missing image lease",

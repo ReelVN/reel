@@ -77,7 +77,7 @@ impl crate::Reading {
     /// Display, input, read progress and previously saved records are independent.
     /// This explicit operation synchronously releases discarded storage.
     pub fn clear_history(&mut self, keep_last: usize) {
-        self.reading_data.history.keep_lines(keep_last);
+        self.fg.reading_data.history.keep_lines(keep_last);
     }
 
     /// Current retention policy, shared by foreground and suspended readings.
@@ -88,8 +88,8 @@ impl crate::Reading {
     /// Apply the current application's history policy and trim existing readings.
     pub fn set_history_limits(&mut self, limits: HistoryLimits) {
         self.history_limits = limits;
-        self.reading_data.history.enforce_limits(limits);
-        for reading in &mut self.parked_readings {
+        self.fg.reading_data.history.enforce_limits(limits);
+        for reading in &mut self.fg.parked_readings {
             reading.data.history.enforce_limits(limits);
         }
     }
@@ -109,7 +109,7 @@ impl crate::Reading {
         for line in &mut group.lines {
             line.id.interaction_id = id;
         }
-        let log = &mut self.reading_data.history;
+        let log = &mut self.fg.reading_data.history;
         log.reserve_append()
             .map_err(|_| crate::SessionError::AllocationFailed)?;
         log.push(group);

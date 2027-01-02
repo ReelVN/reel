@@ -235,6 +235,50 @@ fn collect(
     }
 }
 
+// Canonical module names are project-relative. Two independent game
+// workspaces can both resolve game::helper without sharing a declaration.
+fn same_export_source(current: &Snapshot, other: &Snapshot, module: &str) -> bool {
+    current
+        .sources
+        .get(module)
+        .zip(other.sources.get(module))
+        .is_some_and(|(a, b)| source_key(&a.uri) == source_key(&b.uri))
+}
+
+fn check_rename_scope(
+    snapshot: &Snapshot,
+    identity: Identity<'_>,
+    new_name: &str,
+) -> Result<(), String> {
+    let (module, id) = match identity {
+        Identity::Binding(id) => (snapshot.module().ok_or("missing declaration module")?, id),
+        Identity::Export { module: path, name } => {
+            let module = snapshot
+                .project
+                .modules()
+                .find(|m| m.canonical_path() == path)
+                .ok_or("missing export module")?;
+            let id = module
+                .exports()
+                .iter()
+                .copied()
+                .find(|id| module.hir().name(module.symbols()[id.0 as usize].name) == name)
+                .ok_or("missing export declaration")?;
+            (module, id)
+        }
+    };
+    let symbol = &module.symbols()[id.0 as usize];
+    let scope = &module.scopes()[symbol.scope.0 as usize];
+    if scope.symbols.iter().any(|other| {
+        *other != id && module.hir().name(module.symbols()[other.0 as usize].name) == new_name
+    }) {
+        return Err(format!(
+            "cannot rename to `{new_name}`: name already declared in this scope"
+        ));
+    }
+    Ok(())
+}
+
 fn sorted(mut locations: Vec<Location>) -> Vec<Location> {
     locations.sort_unstable_by(|left, right| {
         (left.uri.as_str(), left.range.start, left.range.end).cmp(&(
@@ -291,7 +335,10 @@ impl Workspace {
             false,
             &mut locations,
         );
-        if !lexical && let Some(project) = self.reference_project(uri, &current)? {
+        if let Identity::Export { module, .. } = identity
+            && let Some(project) = self.reference_project(uri, &current)?
+            && same_export_source(&current, &project, module)
+        {
             collect(
                 &project,
                 identity,
@@ -323,8 +370,9 @@ impl Workspace {
         }
         let source = current.source();
         let range = source.lines.range(&source.text, span, encoding);
-        let placeholder =
-            source.text[u32::from(span.start()) as usize..u32::from(span.end()) as usize].to_owned();
+        let placeholder = source.text
+            [u32::from(span.start()) as usize..u32::from(span.end()) as usize]
+            .to_owned();
         Ok(Some(PrepareRenameResponse::RangeWithPlaceholder {
             range,
             placeholder,
@@ -351,6 +399,7 @@ impl Workspace {
             return Err("symbol cannot be renamed".into());
         }
         let source = current.source();
+        check_rename_scope(&current, identity, new_name)?;
         let old_name =
             &source.text[u32::from(span.start()) as usize..u32::from(span.end()) as usize];
         if old_name == new_name {
@@ -368,8 +417,10 @@ impl Workspace {
             true,
             &mut locations,
         );
-        if !lexical {
-            if let Some(project) = self.reference_project(uri, &current)? {
+        if let Identity::Export { module, .. } = identity {
+            if let Some(project) = self.reference_project(uri, &current)?
+                && same_export_source(&current, &project, module)
+            {
                 collect(
                     &project,
                     identity,
@@ -388,7 +439,9 @@ impl Workspace {
                 {
                     continue;
                 }
-                if let Ok(other_snapshot) = self.snapshot(&other_uri) {
+                if let Ok(other_snapshot) = self.snapshot(&other_uri)
+                    && same_export_source(&current, &other_snapshot, module)
+                {
                     collect(
                         &other_snapshot,
                         identity,

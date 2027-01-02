@@ -47,7 +47,7 @@ fn scope_override_layers_preserve_latest_base_derive_and_null() {
         assert_eq!((props.x, props.width, props.opacity), (x, width, alpha));
         models::advance_dialogue(&mut vm);
     }
-    assert!(vm.scopes.live.is_empty());
+    assert!(vm.fg.scopes.live.is_empty());
 }
 
 #[test]

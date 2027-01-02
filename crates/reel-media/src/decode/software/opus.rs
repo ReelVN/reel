@@ -116,10 +116,20 @@ impl OpusDecoder {
         }
         let audible = count - start - end;
         self.buffer.render_uninit(Some(audible));
-        for channel in 0..self.channels {
-            let plane = self.buffer.plane_mut(channel).expect("declared channel");
-            for (index, sample) in plane.iter_mut().enumerate() {
-                *sample = self.interleaved[(start + index) * self.channels + channel];
+        if self.channels == 1 {
+            self.buffer
+                .plane_mut(0)
+                .expect("declared channel")
+                .copy_from_slice(&self.interleaved[start..start + audible]);
+        } else {
+            let pairs = self.interleaved[start * 2..(start + audible) * 2]
+                .as_chunks::<2>()
+                .0;
+            for channel in 0..2 {
+                let plane = self.buffer.plane_mut(channel).expect("declared channel");
+                for (sample, pair) in plane.iter_mut().zip(pairs) {
+                    *sample = pair[channel];
+                }
             }
         }
         Ok(())

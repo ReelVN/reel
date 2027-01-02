@@ -395,13 +395,13 @@ impl crate::aside::Session {
         self.live()?;
         let id = input.node;
         let cleanup = matches!(input.event, CompositionCancelled | ReplayCompleted(_));
-        if !self.stage.handles.contains_key(&id)
-            || !cleanup && !self.stage.permits_input(self.vm.heap(), id)?
+        if !self.fg.stage.handles.contains_key(&id)
+            || !cleanup && !self.fg.stage.permits_input(self.vm.heap(), id)?
         {
             return Ok(false);
         }
-        let host = self.stage.value(self.vm.heap(), id)?;
-        let Some(e) = self.stage.handles.get_mut(&id).unwrap().editor.as_mut() else {
+        let host = self.fg.stage.value(self.vm.heap(), id)?;
+        let Some(e) = self.fg.stage.handles.get_mut(&id).unwrap().editor.as_mut() else {
             return Ok(false);
         };
         let heap = self.vm.heap_mut();
@@ -410,7 +410,7 @@ impl crate::aside::Session {
         let mut notify = None;
         let mut start = |vm: &mut aside_vm::executor::Vm, method, args: &[Value], context| {
             let target = CallbackTarget::Node(id);
-            self.scheduler
+            self.fg.scheduler
                 .start_callback(vm, &mut self.reading, target, method, args, context)
         };
         match &input.event {
@@ -430,7 +430,7 @@ impl crate::aside::Session {
                 {
                     return Ok(false);
                 }
-                let limits = self.stage.editing_limits;
+                let limits = self.fg.stage.editing_limits;
                 let bytes: usize = e.pending.iter().map(|p| p.intent.text_bytes()).sum();
                 if e.pending.len() >= limits.max_events
                     || intent.text_bytes() > limits.max_text_bytes.saturating_sub(bytes)
@@ -515,8 +515,8 @@ impl crate::aside::Session {
         if replay.is_some() {
             e.pending.pop_front();
         }
-        self.stage.invalidate_projection(id);
-        self.stage
+        self.fg.stage.invalidate_projection(id);
+        self.fg.stage
             .record_change(crate::aside::stage::ProjectionOrigin::Authored);
         self.sync_stage()?;
         if let Some((field, value)) = notify {

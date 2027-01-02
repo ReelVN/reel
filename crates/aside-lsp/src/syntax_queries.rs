@@ -111,9 +111,16 @@ fn collect_aside_files(directory: &Path, out: &mut Vec<PathBuf>, limit: usize) {
     let Ok(entries) = std::fs::read_dir(directory) else {
         return;
     };
-    let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    // Never follow links into another project or back to an ancestor.
+    let mut paths: Vec<_> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let kind = entry.file_type().ok()?;
+            (kind.is_dir() || kind.is_file()).then(|| (entry.path(), kind.is_dir()))
+        })
+        .collect();
     paths.sort();
-    for path in paths {
+    for (path, is_dir) in paths {
         if out.len() >= limit {
             break;
         }
@@ -123,7 +130,7 @@ fn collect_aside_files(directory: &Path, out: &mut Vec<PathBuf>, limit: usize) {
         if name.starts_with('.') || matches!(name, "target" | "node_modules") {
             continue;
         }
-        if path.is_dir() {
+        if is_dir {
             collect_aside_files(&path, out, limit);
         } else if path
             .extension()

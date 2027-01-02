@@ -41,8 +41,8 @@ impl Session {
                         let requested = args[1];
                         let owner = self.activity_owner(ticket.task, requested)?;
                         let result =
-                            self.results
-                                .create_condition(&mut self.vm, self.root_owner, owner)?;
+                            self.fg.results
+                                .create_condition(&mut self.vm, self.fg.root_owner, owner)?;
                         let evaluator = self
                             .natives
                             .evaluate_when
@@ -63,7 +63,7 @@ impl Session {
                 self.vm.heap_mut().commit_derived(output, value)?;
                 self.vm.heap_mut().end_derived(output)?;
                 if ready {
-                    self.results.settle_condition(
+                    self.fg.results.settle_condition(
                         self.vm.heap_mut(),
                         result,
                         Value::bool(true),
@@ -77,7 +77,7 @@ impl Session {
                 let (output, result) = (saved[0], saved[1]);
                 let fault = self.vm.host_callback_fault(ticket)?.unwrap();
                 self.vm.heap_mut().end_derived(output)?;
-                self.results.settle_condition(
+                self.fg.results.settle_condition(
                     self.vm.heap_mut(),
                     result,
                     fault.as_value(),

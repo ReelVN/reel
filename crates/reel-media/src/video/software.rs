@@ -193,11 +193,15 @@ impl PicturePlanes {
             if w == 0 || h == 0 || stride < w {
                 return Err("invalid video picture plane dimensions".into());
             }
-            for row in source.chunks(stride).take(h) {
-                bytes.append(row.get(..w).ok_or("truncated video picture row")?);
-            }
-            if bytes.as_slice().len() != offsets[index + 1] {
-                return Err("truncated video picture plane".into());
+            if stride == w {
+                bytes.append(source.get(..w * h).ok_or("truncated video picture plane")?);
+            } else {
+                for row in source.chunks(stride).take(h) {
+                    bytes.append(row.get(..w).ok_or("truncated video picture row")?);
+                }
+                if bytes.as_slice().len() != offsets[index + 1] {
+                    return Err("truncated video picture plane".into());
+                }
             }
         }
         Ok(Self { bytes, offsets })

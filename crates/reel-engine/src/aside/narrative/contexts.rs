@@ -150,7 +150,7 @@ impl Contexts {
         scope: FrameId,
     ) -> Result<(), AdapterError> {
         self.frames.reserve_one(heap)?;
-        let parent = session.reading_id;
+        let parent = session.fg.reading_id;
         let id = session.prepare_reading()?;
         let skipping = self
             .current
@@ -201,7 +201,7 @@ impl Contexts {
         self.current = self.frames.pop_back().unwrap().model;
         self.skip_input = None;
         if let Some((selection, _)) = self.selection {
-            publish(heap, selection, 0, Value::int(session.reading_id.0 as i64))?;
+            publish(heap, selection, 0, Value::int(session.fg.reading_id.0 as i64))?;
         }
         Ok(())
     }
@@ -209,7 +209,7 @@ impl Contexts {
 
 impl Session {
     pub(in crate::aside) fn sync_context_conditions(&mut self) -> Result<(), AdapterError> {
-        for frame in self.narratives.frames.iter_mut() {
+        for frame in self.fg.narratives.frames.iter_mut() {
             if let Some(model) = &mut frame.model {
                 let ready = model.condition(self.vm.heap())?;
                 self.reading.with_reading(frame.parent, |context| {
@@ -227,13 +227,13 @@ impl Session {
     ) -> Result<(), AdapterError> {
         self.check_story_wait(ticket)?;
         self.sync_narrative()?;
-        self.narratives
+        self.fg.narratives
             .enter(self.vm.heap_mut(), &mut self.reading, ticket.frame)
     }
 
     pub(in crate::aside) fn end_reading(&mut self, scope: FrameId) -> Result<(), AdapterError> {
         if !self
-            .narratives
+            .fg.narratives
             .frames
             .items()
             .back()
@@ -245,16 +245,16 @@ impl Session {
         self.reading.reserve_parent_read_progress()?;
         self.reading.cancel_interaction();
         self.reading.take_completion();
-        let previous = self.reading.reading_data.control;
-        self.reading.reading_data.control = crate::reading::ReadingControl::default();
-        self.reading.reading_data.control.activate_after(previous);
-        self.narratives
+        let previous = self.reading.fg.reading_data.control;
+        self.reading.fg.reading_data.control = crate::reading::ReadingControl::default();
+        self.reading.fg.reading_data.control.activate_after(previous);
+        self.fg.narratives
             .restore_parent(self.vm.heap_mut(), &mut self.reading)?;
         self.sync_narrative()
     }
 
     pub(in crate::aside) fn sync_parked_narratives(&mut self) -> Result<(), AdapterError> {
-        for frame in self.narratives.frames.iter_mut() {
+        for frame in self.fg.narratives.frames.iter_mut() {
             if let Some(model) = &mut frame.model {
                 self.reading.with_reading(frame.parent, |context| {
                     model.sync(self.vm.heap_mut(), context)

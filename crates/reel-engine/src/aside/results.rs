@@ -754,19 +754,19 @@ pub(super) fn finish_task(
 impl Session {
     /// Include this request sequence in the next stable scene projection.
     pub fn presentation_request(&self) -> u64 {
-        self.results.requested
+        self.fg.results.requested
     }
 
     /// Call once per fully prepared frame accepted while running. Multiple
     /// frames can carry the same request, including zero when no task waits.
     pub(super) fn accept_presentation(&mut self, request: u64) -> Result<(), AdapterError> {
-        if request > self.results.requested {
+        if request > self.fg.results.requested {
             return Err(AdapterError::Input("unknown presentation request"));
         }
-        self.results.accepted_frames = self.results.accepted_frames.saturating_add(1);
-        if request > self.results.presented {
-            self.results.presented = request;
-            self.results.changed();
+        self.fg.results.accepted_frames = self.fg.results.accepted_frames.saturating_add(1);
+        if request > self.fg.results.presented {
+            self.fg.results.presented = request;
+            self.fg.results.changed();
         }
         Ok(())
     }
@@ -778,7 +778,7 @@ impl Session {
     ) -> Result<(), AdapterError> {
         match command {
             Command::FrameSample => {
-                let frames = Value::int(self.results.accepted_frames);
+                let frames = Value::int(self.fg.results.accepted_frames);
                 let seconds = Value::float(self.logical_time());
                 let sample = self.vm.heap_mut().alloc_tuple(&[frames, seconds])?;
                 self.respond_ready(ticket, sample)
@@ -786,9 +786,9 @@ impl Session {
             Command::Create => {
                 let requested = self.vm.host_arguments(ticket)?[0];
                 let owner = self.activity_owner(ticket.task, requested)?;
-                let result = self.results.create(&mut self.vm, owner, Kind::Completion)?;
-                self.results
-                    .track_completion(&mut self.vm, self.root_owner, result)?;
+                let result = self.fg.results.create(&mut self.vm, owner, Kind::Completion)?;
+                self.fg.results
+                    .track_completion(&mut self.vm, self.fg.root_owner, result)?;
                 self.respond_ready(ticket, result)
             }
             Command::Presented => {
@@ -798,9 +798,9 @@ impl Session {
                 }
                 let owner = self.activity_owner(ticket.task, requested)?;
                 let result =
-                    self.results
-                        .create_presentation(&mut self.vm, self.root_owner, owner, None)?;
-                self.results
+                    self.fg.results
+                        .create_presentation(&mut self.vm, self.fg.root_owner, owner, None)?;
+                self.fg.results
                     .arm_presentation(&mut self.vm, result, Value::NULL)?;
                 self.respond_ready(ticket, result)
             }
@@ -822,13 +822,13 @@ impl Session {
                     return Err(AdapterError::Input("spawn requires a function"));
                 }
                 let owner = if command == Command::ScopeSpawn {
-                    super::scopes::validate_owner(self.vm.heap(), &self.stage, requested)?;
+                    super::scopes::validate_owner(self.vm.heap(), &self.fg.stage, requested)?;
                     requested
                 } else {
                     self.activity_owner(ticket.task, requested)?
                 };
-                let result = self.results.create_task(&mut self.vm, owner)?;
-                self.scheduler.start_callback(
+                let result = self.fg.results.create_task(&mut self.vm, owner)?;
+                self.fg.scheduler.start_callback(
                     &mut self.vm,
                     &mut self.reading,
                     CallbackTarget::Result(result),
@@ -858,10 +858,10 @@ impl Session {
             return self.respond(ticket, result);
         }
 
-        self.results.waits.reserve_one(self.vm.heap())?;
+        self.fg.results.waits.reserve_one(self.vm.heap())?;
         let wait = ticket.wait_id();
         self.respond(ticket, HostResponse::Pending(wait))?;
-        self.results.waits.push_reserved((wait, object));
+        self.fg.results.waits.push_reserved((wait, object));
         Ok(())
     }
 
@@ -904,9 +904,9 @@ impl Session {
             if outcome == State::Cancelled && owner.tag() != ValueTag::Null {
                 self.virtual_result_cancelled(owner, object)?;
             }
-            self.results.changed();
+            self.fg.results.changed();
             if matches!(kind, Kind::Completion | Kind::Condition) {
-                self.results.owners_changed();
+                self.fg.results.owners_changed();
             }
         }
         self.respond_ready(ticket, Value::bool(pending))

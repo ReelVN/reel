@@ -172,7 +172,7 @@ impl Vm {
             }
         };
         work.mode = TextMode::Find(next);
-        s.pending = Some(Pending::TextBuiltin(work));
+        s.set_pending(Some(Pending::TextBuiltin(work)));
         Ok(true)
     }
 }

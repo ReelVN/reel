@@ -18,12 +18,11 @@ pub(crate) fn mix64(mut x: u64) -> u64 {
 #[inline]
 pub(crate) fn fast_hash_bytes(tag: u8, bytes: &[u8]) -> u64 {
     let mut h: u64 = (tag as u64).wrapping_mul(FX_K) ^ (bytes.len() as u64);
-    let mut chunks = bytes.chunks_exact(8);
-    for chunk in chunks.by_ref() {
-        let word = u64::from_le_bytes(chunk.try_into().unwrap());
+    let (chunks, rem) = bytes.as_chunks::<8>();
+    for chunk in chunks {
+        let word = u64::from_le_bytes(*chunk);
         h = (h.rotate_left(5) ^ word).wrapping_mul(FX_K);
     }
-    let rem = chunks.remainder();
     if !rem.is_empty() {
         let mut tail = [0u8; 8];
         tail[..rem.len()].copy_from_slice(rem);
@@ -61,30 +60,30 @@ pub(crate) struct Dict {
     pub index: HashTable<u32>,
 }
 
-// The pinned hashbrown 0.17.2 table holds one u32 and one control byte per
-// bucket plus a trailing control group. From eight keys on the load limit is 7/8.
-// Keep this preflight in sync with HashTable::allocation_size on each target.
+/// Conservative upper bound on `hashbrown::HashTable<u32>::allocation_size`
+/// for `entries` elements, used for zero-allocation budget preflight.
+/// Actual charges always use `HashTable::allocation_size()` after reservation.
 pub(crate) fn index_bytes(entries: u32) -> u64 {
     if entries < HASH_THRESHOLD {
         return 0;
     }
-    let group = if cfg!(all(
-        target_feature = "sse2",
-        any(target_arch = "x86", target_arch = "x86_64")
-    )) {
-        16
-    } else if cfg!(any(
-        target_pointer_width = "64",
-        target_arch = "wasm32",
-        target_arch = "aarch64",
-        target_arch = "x86_64"
-    )) {
-        8
-    } else {
-        4
-    };
-    let buckets = (u64::from(entries) * 8 / 7).next_power_of_two();
-    buckets * (size_of::<u32>() as u64 + 1) + group
+    // `hashbrown` uses power-of-two bucket counts at a 7/8 load limit, storing
+    // one `u32` and one control byte per bucket plus one trailing SIMD control
+    // group (at most 16 bytes across supported targets).
+    const MAX_CONTROL_GROUP_BYTES: u64 = 16;
+    let buckets = (u64::from(entries) * 8 / 7)
+        .checked_next_power_of_two()
+        .unwrap_or(u64::MAX / 8);
+    buckets
+        .saturating_mul(size_of::<u32>() as u64 + 1)
+        .saturating_add(MAX_CONTROL_GROUP_BYTES)
+}
+
+/// Checked upper bound on additional index bytes needed when growing from
+/// `current_alloc` bytes to hold `entries` elements.
+#[inline]
+pub(crate) fn index_growth(current_alloc: usize, entries: u32) -> u64 {
+    index_bytes(entries).saturating_sub(current_alloc as u64)
 }
 
 impl Dict {
@@ -119,10 +118,10 @@ impl Dict {
     }
 
     pub(crate) fn append_growth(&self) -> u64 {
-        let count = self.len() + 1;
+        let count = self.len().saturating_add(1);
         let mut bytes = self.growth();
         if count >= HASH_THRESHOLD && count as usize > self.index.capacity() {
-            bytes += index_bytes(count) - self.index.allocation_size() as u64;
+            bytes = bytes.saturating_add(index_growth(self.index.allocation_size(), count));
         }
         bytes
     }
@@ -157,5 +156,31 @@ mod tests {
             fast_hash_scalar(&heap, Value::float(-99.0))
         );
         assert!(fast_hash_scalar(&heap, Value::float(f64::NAN)).is_none());
+    }
+
+    #[test]
+    fn append_growth_is_checked_and_bounds_actual_index_allocation() {
+        let mut dict = Dict::default();
+        for count in 1..=64u32 {
+            let growth = dict.append_growth();
+            let old_index = dict.index.allocation_size() as u64;
+            let old_entries = dict.entry_bytes();
+            let extra = dict.growth();
+            if extra != 0 {
+                dict.grow(extra).unwrap();
+            }
+            dict.entries.push((Value::int(i64::from(count)), Value::NULL));
+            if count >= HASH_THRESHOLD && count as usize > dict.index.capacity() {
+                dict.index.reserve(count as usize - dict.index.len(), |_| 0);
+            }
+            let actual_delta = (dict.entry_bytes() - old_entries)
+                + (dict.index.allocation_size() as u64).saturating_sub(old_index);
+            assert!(
+                growth >= actual_delta,
+                "count={count}: preflight {growth} < actual {actual_delta}"
+            );
+        }
+        // Even if index is over-allocated relative to entries.len(), append_growth never underflows.
+        assert_eq!(index_growth(usize::MAX, HASH_THRESHOLD), 0);
     }
 }
