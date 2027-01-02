@@ -633,3 +633,231 @@ fn cross_chapter_load_replaces_active_chapter_and_returns_to_parent() {
         matches!(vm.reading.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "done:ch2")
     );
 }
+
+fn replay_with_policy(
+    vm: &mut Session,
+    save: StorySave,
+    policy: super::super::story::ReloadPolicy,
+) -> Result<super::super::story::ReloadOutcome, AdapterError> {
+    vm.begin_jump_with_policy(&mut None, save, policy)?;
+    assert!(vm.advance_jump(&mut None, "en", SliceBudget::default(), || 0)?);
+    vm.commit_jump_with_outcome(&mut None)
+}
+
+#[test]
+fn best_effort_reload_restores_exact_site_on_text_and_style_edits() {
+    use super::super::story::{ReloadOutcome, ReloadPolicy};
+    let original = r#"
+        fn opening() { story.play("scene", {score: 1}); }
+        fn scene(state) {
+            story.site("intro");
+            narrator("Hello");
+            story.site("crossroads");
+            let way = choose([{key: "north", label: "North"}, {key: "west", label: "West"}]);
+            if way == "west" {
+                state.score += 2;
+                story.site("west_arrival");
+                narrator("Original west line");
+            }
+            narrator("End");
+        }"#;
+    let mut vm = prepared(original);
+    drive(&mut vm, false);
+    models::advance_dialogue(&mut vm);
+    select(&mut vm.reading, "west");
+    drive(&mut vm, false);
+    assert!(matches!(
+        vm.reading.view().interaction,
+        Some(crate::InteractionView::Dialogue(d)) if d.text() == "Original west line"
+    ));
+    let save = vm.story_save(&None).unwrap();
+
+    let edited = original
+        .replace(r#"narrator("Hello")"#, r#"narrator("Hello, edited")"#)
+        .replace(
+            r#"narrator("Original west line")"#,
+            r#"stage.replace(text("styled")); narrator("Updated west line")"#,
+        );
+    let mut reloaded = prepared(&edited);
+    drive(&mut reloaded, false);
+    let outcome = replay_with_policy(&mut reloaded, save, ReloadPolicy::BestEffortNearestSite)
+        .expect("exact-site reload should succeed");
+    assert_eq!(
+        outcome,
+        ReloadOutcome::ExactSite {
+            site: "west_arrival".into(),
+            events_replayed: 2,
+        }
+    );
+    assert!(outcome.to_string().contains("exact site 'west_arrival'"));
+    assert!(matches!(
+        reloaded.reading.view().interaction,
+        Some(crate::InteractionView::Dialogue(d)) if d.text() == "Updated west line"
+    ));
+}
+
+#[test]
+fn best_effort_reload_falls_back_to_nearest_earlier_compatible_site() {
+    use super::super::story::{ReloadOutcome, ReloadPolicy};
+    let original = r#"
+        fn opening() { story.play("scene", {score: 1}); }
+        fn scene(state) {
+            story.site("intro");
+            narrator("Line 1");
+            story.site("crossroads");
+            let way = choose([{key: "north", label: "North"}, {key: "west", label: "West"}]);
+            if way == "west" {
+                story.site("west_1");
+                narrator("West 1");
+                story.site("west_2");
+                narrator("West 2");
+            }
+            narrator("End");
+        }"#;
+    let mut vm = prepared(original);
+    drive(&mut vm, false);
+    models::advance_dialogue(&mut vm);
+    select(&mut vm.reading, "west");
+    drive(&mut vm, false);
+    models::advance_dialogue(&mut vm);
+    assert!(matches!(
+        vm.reading.view().interaction,
+        Some(crate::InteractionView::Dialogue(d)) if d.text() == "West 2"
+    ));
+    let save = vm.story_save(&None).unwrap();
+    assert_eq!(save.event_count(), 3);
+
+    // Case 1: Target interaction site renamed/removed -> falls back to `west_1`.
+    let target_changed = original.replace(
+        r#"story.site("west_2");"#,
+        r#"story.site("west_2_renamed");"#,
+    );
+    let mut strict_vm = prepared(&target_changed);
+    drive(&mut strict_vm, false);
+    assert!(
+        replay_with_policy(&mut strict_vm, save.clone(), ReloadPolicy::Strict).is_err(),
+        "Strict policy must reject mismatched target site"
+    );
+
+    let mut fallback_vm = prepared(&target_changed);
+    drive(&mut fallback_vm, false);
+    let outcome = replay_with_policy(
+        &mut fallback_vm,
+        save.clone(),
+        ReloadPolicy::BestEffortNearestSite,
+    )
+    .expect("best-effort reload should fall back to west_1");
+    assert!(matches!(
+        outcome,
+        ReloadOutcome::NearestSite {
+            ref site,
+            events_replayed: 2,
+            dropped_events: 1,
+            ..
+        } if site == "west_1"
+    ));
+    assert!(outcome.to_string().contains("nearest compatible site 'west_1'"));
+    assert!(matches!(
+        fallback_vm.reading.view().interaction,
+        Some(crate::InteractionView::Dialogue(d)) if d.text() == "West 1"
+    ));
+
+    // Case 2: Intermediate choice option removed -> falls back past `crossroads` to `intro`.
+    let choice_changed = original.replace(
+        r#"{key: "north", label: "North"}, {key: "west", label: "West"}"#,
+        r#"{key: "north", label: "North"}, {key: "east", label: "East"}"#,
+    );
+    let mut branch_vm = prepared(&choice_changed);
+    drive(&mut branch_vm, false);
+    let outcome = replay_with_policy(&mut branch_vm, save, ReloadPolicy::BestEffortNearestSite)
+        .expect("best-effort reload should fall back to intro");
+    assert!(matches!(
+        outcome,
+        ReloadOutcome::NearestSite {
+            ref site,
+            events_replayed: 0,
+            dropped_events: 3,
+            ..
+        } if site == "intro"
+    ));
+    assert!(matches!(
+        branch_vm.reading.view().interaction,
+        Some(crate::InteractionView::Dialogue(d)) if d.text() == "Line 1"
+    ));
+}
+
+#[test]
+fn best_effort_reload_falls_back_to_chapter_entry_on_incompatible_structure() {
+    use super::super::story::{ReloadOutcome, ReloadPolicy};
+    let original = r#"
+        fn opening() { story.play("scene", {n: 1}, story_ver: 1); }
+        fn scene(state) {
+            story.site("first");
+            narrator("Old first");
+            story.site("second");
+            narrator("Old second");
+        }"#;
+    let mut vm = prepared(original);
+    drive(&mut vm, false);
+    models::advance_dialogue(&mut vm);
+    let save = vm.story_save(&None).unwrap();
+
+    // Incompatible from the very first site (with a recorded call before the first line).
+    let rewritten = r#"
+        fn opening() { story.play("scene", {n: 1}, story_ver: 1); }
+        fn scene(state) {
+            let tag = story.record("tag", || { "fresh" });
+            story.site("brand_new");
+            narrator(f"New start:{tag}");
+        }"#;
+    let mut strict_vm = prepared(rewritten);
+    drive(&mut strict_vm, false);
+    assert!(replay_with_policy(&mut strict_vm, save.clone(), ReloadPolicy::Strict).is_err());
+
+    let mut fallback_vm = prepared(rewritten);
+    drive(&mut fallback_vm, false);
+    let outcome = replay_with_policy(
+        &mut fallback_vm,
+        save.clone(),
+        ReloadPolicy::BestEffortNearestSite,
+    )
+    .expect("best-effort reload should restart at chapter entry");
+    assert!(matches!(
+        outcome,
+        ReloadOutcome::ChapterEntry { ref chapter_id, .. } if chapter_id.ends_with("::scene")
+    ));
+    assert!(outcome.to_string().contains("chapter entry"));
+    assert!(matches!(
+        fallback_vm.reading.view().interaction,
+        Some(crate::InteractionView::Dialogue(d)) if d.text() == "New start:fresh"
+    ));
+    // Verify the chapter remains saveable after falling back to chapter entry.
+    let next_save = fallback_vm.story_save(&None).unwrap();
+    assert_eq!(next_save.event_count(), 1);
+    assert_eq!(next_save.pending_site(), "brand_new");
+
+    // Story version bump also falls back cleanly to chapter entry under BestEffortNearestSite,
+    // while Strict continues to reject it.
+    let bumped = original.replace("story_ver: 1", "story_ver: 2");
+    let mut strict_bumped = prepared(&bumped);
+    drive(&mut strict_bumped, false);
+    assert!(replay_with_policy(&mut strict_bumped, save.clone(), ReloadPolicy::Strict).is_err());
+
+    let mut best_effort_bumped = prepared(&bumped);
+    drive(&mut best_effort_bumped, false);
+    let outcome = replay_with_policy(
+        &mut best_effort_bumped,
+        save,
+        ReloadPolicy::BestEffortNearestSite,
+    )
+    .expect("story_ver change should fall back to chapter entry");
+    assert!(matches!(
+        outcome,
+        ReloadOutcome::ChapterEntry { ref reason, .. } if reason.contains("story version changed")
+    ));
+    assert!(matches!(
+        best_effort_bumped.reading.view().interaction,
+        Some(crate::InteractionView::Dialogue(d)) if d.text() == "Old first"
+    ));
+}
+

@@ -49,9 +49,33 @@ pub fn run_session_host() -> Result<(), Error> {
     run_diagnostic(diagnostic::Kind::Session)
 }
 
+/// Channel delivering freshly compiled stories to a running desktop player.
+pub type ReloadReceiver = std::sync::mpsc::Receiver<FileStory>;
+
 /// Run a prepared story using the production window and presented-input path.
 /// On close, VM task and root retirement finishes before the native window exits.
 pub fn run_story(launch: FileStory) -> Result<(), Error> {
+    run_story_inner(launch, None, |_| {})
+}
+
+/// Run a prepared story with live-reload support.
+/// Whenever a newly compiled [`FileStory`] arrives on `reloads`, the player
+/// captures a [`reel_engine::aside::story::StorySave`] and hot-reloads under
+/// [`crate::session::ReloadPolicy::BestEffortNearestSite`].
+/// `on_wake` receives the event-loop [`WakeSignal`] before the loop starts.
+pub fn run_story_with_reloads(
+    launch: FileStory,
+    reloads: ReloadReceiver,
+    on_wake: impl FnOnce(WakeSignal),
+) -> Result<(), Error> {
+    run_story_inner(launch, Some(reloads), on_wake)
+}
+
+fn run_story_inner(
+    launch: FileStory,
+    reloads: Option<ReloadReceiver>,
+    on_wake: impl FnOnce(WakeSignal),
+) -> Result<(), Error> {
     let FileStory {
         story,
         files,
@@ -80,6 +104,8 @@ pub fn run_story(launch: FileStory) -> Result<(), Error> {
     run_mode_recorded(
         mode,
         options,
+        reloads,
+        on_wake,
         #[cfg(feature = "performance")]
         capture,
     )
@@ -113,6 +139,8 @@ fn run_diagnostic(kind: diagnostic::Kind) -> Result<(), Error> {
     run_mode_recorded(
         Mode::Diagnostic(kind),
         kind.options(),
+        None,
+        |_| {},
         #[cfg(feature = "performance")]
         None,
     )
@@ -121,6 +149,8 @@ fn run_diagnostic(kind: diagnostic::Kind) -> Result<(), Error> {
 fn run_mode_recorded(
     mode: Mode,
     options: PlayerOptions,
+    reloads: Option<ReloadReceiver>,
+    on_wake: impl FnOnce(WakeSignal),
     #[cfg(feature = "performance")] mut capture: Option<performance::Capture>,
 ) -> Result<(), Error> {
     let event_loop = match EventLoop::new() {
@@ -133,12 +163,15 @@ fn run_mode_recorded(
             return Err(error.into());
         }
     };
+    let wake = event_wake(event_loop.create_proxy());
+    on_wake(wake.clone());
     let mut app = App {
-        wake: event_wake(event_loop.create_proxy()),
+        wake,
         state: None,
         error: None,
         next_generation: 1,
         mode: Some((mode, options)),
+        reloads,
         closing: false,
         #[cfg(feature = "performance")]
         capture,
@@ -186,6 +219,7 @@ struct App {
     error: Option<String>,
     next_generation: u64,
     mode: Option<(Mode, PlayerOptions)>,
+    reloads: Option<ReloadReceiver>,
     closing: bool,
     #[cfg(feature = "performance")]
     capture: Option<performance::Capture>,
@@ -488,6 +522,31 @@ impl ApplicationHandler for App {
                     capture.wait(None, performance::Reason::Suspended);
                 }
                 return;
+            }
+            if let Some(rx) = &self.reloads {
+                let mut latest = None;
+                let mut disconnected = false;
+                loop {
+                    match rx.try_recv() {
+                        Ok(story) => latest = Some(story),
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            disconnected = true;
+                            break;
+                        }
+                    }
+                }
+                if disconnected {
+                    self.reloads = None;
+                }
+                if let Some(story) = latest {
+                    match state.hot_reload(story, self.wake.clone()) {
+                        Ok(report) => eprintln!("[watch] {report}"),
+                        Err(error) => {
+                            eprintln!("[watch] live reload failed (keeping running session): {error}")
+                        }
+                    }
+                }
             }
             if let Err(error) = state.tick_gamepads() {
                 self.fail(event_loop, error);

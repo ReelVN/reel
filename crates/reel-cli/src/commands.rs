@@ -230,6 +230,9 @@ pub struct Run {
     /// Override the player's save directory.
     #[arg(long, value_name = "DIRECTORY")]
     pub save_directory: Option<PathBuf>,
+    /// Watch project scripts and resources and live-reload the running player on changes.
+    #[arg(long, conflicts_with = "source")]
+    pub watch: bool,
 }
 
 /// Invalid commands still honor machine-readable diagnostics. This only selects

@@ -21,6 +21,73 @@ type Result<T> = std::result::Result<T, AdapterError>;
 const STORY_FORMAT: u16 = 2;
 const MISMATCH: AdapterError = AdapterError::Input("story event or state mismatch");
 
+/// Strategy used when restoring a [`StorySave`] into a running session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReloadPolicy {
+    /// Require exact story version, event log, and target site agreement.
+    #[default]
+    Strict,
+    /// Restore the exact target when compatible; otherwise walk back to the
+    /// nearest earlier compatible interaction site or restart at chapter entry.
+    BestEffortNearestSite,
+}
+
+/// Resolution reported after restoring a [`StorySave`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReloadOutcome {
+    /// Restored directly to the saved pending interaction.
+    ExactSite {
+        /// Author site of the restored interaction.
+        site: String,
+        /// Number of recorded events replayed before the interaction.
+        events_replayed: usize,
+    },
+    /// Fell back to an earlier compatible interaction site in the saved event log.
+    NearestSite {
+        /// Author site of the earlier compatible interaction.
+        site: String,
+        /// Number of recorded events replayed before the fallback interaction.
+        events_replayed: usize,
+        /// Number of later saved events discarded by the fallback.
+        dropped_events: usize,
+        /// Diagnostic reason why the exact target could not be restored.
+        reason: String,
+    },
+    /// Restarted at the chapter's entry point because no saved site remained compatible.
+    ChapterEntry {
+        /// Chapter identifier that was restarted.
+        chapter_id: String,
+        /// Diagnostic reason why replay fell back to chapter entry.
+        reason: String,
+    },
+}
+
+impl std::fmt::Display for ReloadOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ExactSite {
+                site,
+                events_replayed,
+            } => write!(
+                f,
+                "reloaded at exact site '{site}' ({events_replayed} events replayed)"
+            ),
+            Self::NearestSite {
+                site,
+                events_replayed,
+                dropped_events,
+                reason,
+            } => write!(
+                f,
+                "reloaded at nearest compatible site '{site}' ({events_replayed} events replayed, {dropped_events} dropped: {reason})"
+            ),
+            Self::ChapterEntry { chapter_id, reason } => {
+                write!(f, "reloaded at chapter entry '{chapter_id}' ({reason})")
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Site {
     site_id: String,

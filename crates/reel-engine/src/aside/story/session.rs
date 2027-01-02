@@ -311,6 +311,7 @@ impl Session {
             return Ok(false);
         };
         let is_seeking = self.story.jump.is_some();
+        let fresh_entry = self.story.jump.as_ref().is_some_and(|j| j.fresh_entry);
         let symbol = binding.contract.symbol.as_str();
         let args = self.vm.host_arguments(ticket)?;
         let arg = args.first().copied();
@@ -404,7 +405,7 @@ impl Session {
             String::new()
         };
         let site = c.site(&self.vm, ticket, symbol, &key)?;
-        if is_seeking {
+        if is_seeking && !fresh_entry {
             let event = c.events.get(c.cursor);
             let Some(event) = event.filter(|e| e.site == site) else {
                 return Err(site.mismatch(c.cursor, event.map(|e| &e.site)));
@@ -461,7 +462,9 @@ impl Session {
         ticket: HostTicket,
         response: &mut HostResponse<'_>,
     ) -> Result<()> {
-        if self.story.jump.is_some() || self.task() != Some(ticket.task) {
+        if self.story.jump.as_ref().is_some_and(|j| !j.fresh_entry)
+            || self.task() != Some(ticket.task)
+        {
             return Ok(());
         }
         let Some(c) = &mut self.fg.story.active else {
