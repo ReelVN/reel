@@ -146,7 +146,11 @@ fn detect_container_bytes(header: &[u8]) -> Option<&'static str> {
         return Some("matroska");
     }
     // ISO Base Media / QuickTime (.mp4, .mov, .m4v, .3gp).
-    if header.len() >= 8 {
+    // A MOV may start with padding atoms. Skip only complete atoms in the
+    // bounded probe and still require a recognized box at the next boundary.
+    let mut boxes = header;
+    while boxes.len() >= 8 {
+        let header = boxes;
         let box_size = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
         let box_type = &header[4..8];
         if box_type == b"ftyp" && header.len() >= 12 && (box_size >= 16 || box_size == 1) {
@@ -157,10 +161,13 @@ fn detect_container_bytes(header: &[u8]) -> Option<&'static str> {
         {
             return Some("mov");
         }
-        if header.len() >= 16 && box_size == 8 && box_type == b"wide" && &header[12..16] == b"mdat"
-        {
-            return Some("mov");
+        if !matches!(box_type, b"wide" | b"free" | b"skip") || box_size < 8 {
+            break;
         }
+        let Some(tail) = boxes.get(box_size as usize..) else {
+            break;
+        };
+        boxes = tail;
     }
     // RIFF AVI (.avi).
     if header.len() >= 12 && &header[0..4] == b"RIFF" && &header[8..12] == b"AVI " {
@@ -779,6 +786,22 @@ mod tests {
         mpegts[188] = 0x47;
         mpegts[376] = 0x47;
         assert_eq!(detect_container_bytes(&mpegts), Some("mpegts"));
+    }
+
+    #[test]
+    fn mov_padding_requires_a_recognized_box_on_a_valid_boundary() {
+        assert_eq!(
+            detect_container_bytes(b"\0\0\0\x0cfreeABCD\0\0\0\x08skip\0\0\0\x18ftypisom"),
+            Some("mov")
+        );
+        for bytes in [
+            b"\0\0\0\0free\0\0\0\x18ftypisom".as_slice(),
+            b"\0\0\0\x09wide\0\0\0\x18ftypisom",
+            b"\0\0\0\x08skip",
+            b"\xff\xff\xff\xfffree\0\0\0\x18ftypisom",
+        ] {
+            assert_eq!(detect_container_bytes(bytes), None);
+        }
     }
 
     #[test]
