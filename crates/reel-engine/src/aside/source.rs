@@ -14,6 +14,7 @@ use std::{
 #[cfg(feature = "authoring")]
 mod authoring;
 mod effect_products;
+mod schema;
 
 #[cfg(feature = "authoring")]
 pub use authoring::*;
@@ -21,6 +22,11 @@ pub use effect_products::{
     EffectBinding, EffectDefinition, EffectDefinitionId, EffectLoadLimits, EffectLocation,
     EffectOrigin, EffectProductError, EffectProducts, EncodedEffectBinding, decode_definition,
     encode_definition, encode_mask_template,
+};
+pub use schema::{
+    API_SCHEMA_VERSION, ApiSchema, CallableSchema, ConstantSchema, FieldSchema, FunctionSchema,
+    MethodSchema, ModuleSchema, NodePropertySchema, ParameterSchema, TypeSchema, api_schema,
+    api_schema_json,
 };
 
 /// Offer literal spellings from native parsers while keeping dynamic strings valid.
@@ -57,8 +63,16 @@ pub fn literal_argument_choices(module: &str, export: &str, parameter: &str) -> 
         ("reel", "scroll", "content_align") => scroll::ALIGN_CHOICES.to_vec(),
         ("reel", "scroll", "overscroll") => scroll::OVERSCROLL_CHOICES.to_vec(),
         ("reel", "scroll", "axis") => scroll::AXIS_CHOICES.to_vec(),
+        ("reel", "scrollbar" | "image_strip", "axis") => vec!["horizontal", "vertical"],
         ("reel", "tween" | "motion" | "keyframes", "easing")
-        | ("reel::stage", "transition", "easing") => super::activity::easing::CHOICES.to_vec(),
+        | ("reel::stage", "transition", "easing")
+        | ("reel::scroll", "reveal_child", "easing") => super::activity::easing::CHOICES.to_vec(),
+        ("reel::stage", "focus", "visibility") => vec!["show", "preserve"],
+        ("reel::list", "scroll_to", "align") => vec!["nearest", "start", "center", "end"],
+        ("reel::stage", "transition", "skip")
+        | ("reel", "wait", "skip")
+        | ("reel::action", "run", "skip") => vec!["keep", "finish"],
+        ("reel::audio", "play", "skip") => vec!["keep", "omit"],
         ("reel::audio", "play", "group") => super::media::GROUP_CHOICES.to_vec(),
         ("reel::audio", "group_volume", "group") => [super::media::MASTER_GROUP]
             .into_iter()

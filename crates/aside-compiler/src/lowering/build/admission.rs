@@ -276,20 +276,6 @@ pub(super) fn preflight(
                 ));
             }
         }
-        if node.kind == H::While
-            && matches!(
-                node.form,
-                Form::Condition {
-                    pattern: Some(_),
-                    ..
-                }
-            )
-        {
-            return Err(b.error(
-                ErrorKind::Unsupported,
-                "'while let' loops are not supported; use 'loop' with 'match' instead",
-            ));
-        }
         if node.kind == H::Member {
             let id = h::NodeId(i as u32);
             if let Some(binding) = linking::external(m, ExternalTarget::Node(id), b)?

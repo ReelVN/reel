@@ -126,8 +126,8 @@ pub(super) fn register_window_and_input(contracts: &mut Vec<Binding>) {
             "reel::stage::focus",
             vec![
                 required("target"),
-                nullable("owner"),
                 optional("visibility", Const::Utf8("show".into())),
+                nullable("owner"),
             ],
         )
     ));
@@ -781,7 +781,6 @@ pub(super) fn register_media(contracts: &mut Vec<Binding>) {
                     required("source"),
                     optional("looping", Const::Bool(false)),
                     optional("volume", Const::FloatBits(1_f64.to_bits())),
-                    nullable("owner"),
                     optional("group", Const::Utf8("effects".into())),
                     optional("pan", Const::Int(0)),
                     optional("fade_in", Const::Int(0)),
@@ -793,6 +792,7 @@ pub(super) fn register_media(contracts: &mut Vec<Binding>) {
                     optional("rate", Const::Int(1)),
                     optional("skip", Const::Utf8("keep".into())),
                     nullable("continuous"),
+                    nullable("owner"),
                 ],
             )
         }
@@ -861,14 +861,14 @@ pub(super) fn register_media(contracts: &mut Vec<Binding>) {
         audio("reel::audio::rate", ramp())
     ));
     contracts.push(declare!(
-        /// Stop a media activity, fading out over `fade` seconds when requested.
+        /// Stop a media activity, fading out over `fade_out` seconds when requested.
         /// Returns the same activity immediately; await it to observe the terminal result.
         /// Stopping an already terminal activity preserves its recorded outcome.
         Kind::Playback(PlaybackCall::Stop),
         Pure,
         audio(
             "reel::audio::stop",
-            vec![required("activity"), optional("fade", Const::Int(0))],
+            vec![required("activity"), optional("fade_out", Const::Int(0))],
         )
     ));
     contracts.push(declare!(
@@ -909,10 +909,10 @@ pub(super) fn register_media(contracts: &mut Vec<Binding>) {
                     optional("volume", Const::Int(1)),
                     optional("start", Const::Int(0)),
                     nullable("end"),
-                    nullable("owner"),
                     optional("paused", Const::Bool(false)),
                     optional("rate", Const::Int(1)),
                     nullable("cover"),
+                    nullable("owner"),
                 ],
             )
         }

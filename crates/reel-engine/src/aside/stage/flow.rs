@@ -43,13 +43,18 @@ text::word_options! {
     }
 }
 fn validate_justify(heap: &Heap, value: Value) -> Result<(), HeapError> {
-    justify(heap, value).map(|_| ())
+    validation(text::enum_input(
+        justify(heap, value),
+        "justify must be start, center, end or space_*",
+    ))
 }
 fn validate_columns(_: &Heap, value: Value) -> Result<(), HeapError> {
     if value.as_int().is_some_and(|v| (1..=10000).contains(&v)) {
         Ok(())
     } else {
-        Err(HeapError::TypeMismatch)
+        Err(HeapError::PropertyInput(
+            "columns must be an integer from 1 to 10000",
+        ))
     }
 }
 fn optional(heap: &Heap, value: Value) -> Result<Option<f32>, AdapterError> {

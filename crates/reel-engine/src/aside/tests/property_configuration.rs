@@ -264,3 +264,63 @@ fn with_revalidates_an_initially_empty_actions_dict_before_atomic_commit() {
     }
     assert!(injected && finished);
 }
+
+#[test]
+fn property_writes_preserve_specific_runtime_input_messages() {
+    let cases = [
+        (
+            r#"fn apply(v: any) { let n = text("a"); n.opacity = v; } fn opening() { apply(1.5) }"#,
+            "opacity must be between zero and one",
+        ),
+        (
+            r#"fn apply(v: any) { let n = text("a"); n.writing_mode = v; } fn opening() { apply("horizontal-tb") }"#,
+            "writing_mode must be horizontal_tb, vertical_rl or vertical_lr",
+        ),
+        (
+            r##"fn apply(v: any) { let n = text("a"); n.color = v; } fn opening() { apply("#fff") }"##,
+            "color requires #rrggbb or #rrggbbaa",
+        ),
+        (
+            r#"fn apply(v: any) { let n = popup(); n.placement = v; } fn opening() { apply("bottom-start") }"#,
+            "placement must be a valid snake_case popup placement",
+        ),
+        (
+            r#"fn apply(v: any) { let n = grid(); n.columns = v; } fn opening() { apply(0) }"#,
+            "columns must be an integer from 1 to 10000",
+        ),
+        (
+            r#"fn apply(v: any) { let n = scroll(); n.overscroll = v; } fn opening() { apply("rubber") }"#,
+            "overscroll must be clamp or bounce",
+        ),
+        (
+            r#"fn apply(v: any) { let n = image("a.png"); n.slice = v; } fn opening() { apply([1, 2, 3, 4]) }"#,
+            "slice needs null, nonnegative number, or 4-tuple",
+        ),
+        (
+            r#"fn apply(v: any) { let n = image("a.png"); n.brightness = v; } fn opening() { apply([1, 1, 1]) }"#,
+            "color adjustment needs a number or (r, g, b) tuple",
+        ),
+    ];
+    for (code, expected) in cases {
+        let mut vm = models::prepared(code);
+        loop {
+            match next(&mut vm) {
+                RunOutcome::HostCall(ticket) => {
+                    vm.dispatch(&mut None, ticket, "en", NativeBudget::RetryMinimum(1))
+                        .unwrap();
+                }
+                RunOutcome::Fault(id) => {
+                    let fault = vm.vm.delivery_value(id).unwrap();
+                    let info = vm.vm.heap().core_error_info(fault).unwrap();
+                    let message = text::read_string(vm.vm.heap(), info.details).unwrap();
+                    assert!(
+                        message.contains(expected),
+                        "expected {expected:?} in {message:?} for {code}"
+                    );
+                    break;
+                }
+                other => panic!("expected fault with error details for {code}, got {other:?}"),
+            }
+        }
+    }
+}

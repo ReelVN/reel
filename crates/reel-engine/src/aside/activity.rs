@@ -10,6 +10,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
     for symbol in ["tween", "delay", "sequence", "parallel", "repeat"] {
         api.refine(&format!("reel::{symbol}"), action.clone(), &[]);
     }
+    let easing_type = || TypeHint::Union(vec![TypeHint::String, named("std::math::Curve")]);
     api.refine(
         "reel::tween",
         action.clone(),
@@ -22,6 +23,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
                 ]),
             ),
             ("duration", number()),
+            ("easing", easing_type()),
         ],
     );
     api.refine("reel::delay", action.clone(), &[("seconds", number())]);
@@ -33,6 +35,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
             ("target", motion_target.clone()),
             ("to", TypeHint::Dict),
             ("duration", number()),
+            ("easing", easing_type()),
             ("from", aside_host::source::nullable(TypeHint::Dict)),
         ],
     );
@@ -42,6 +45,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         &[
             ("target", motion_target.clone()),
             ("frames", TypeHint::Array),
+            ("easing", easing_type()),
         ],
     );
     api.refine(

@@ -13,21 +13,25 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
             ("change", TypeHint::Closure),
             ("target", nullable(named("reel::types::Node"))),
             ("duration", number()),
-            ("easing", TypeHint::String),
+            (
+                "easing",
+                TypeHint::Union(vec![TypeHint::String, named("std::math::Curve")]),
+            ),
             (
                 "mask",
                 nullable(TypeHint::Union(vec![
                     TypeHint::String,
                     number(),
                     named("reel::types::Mask"),
+                    named("reel::types::Effect"),
                 ])),
             ),
             ("mask_softness", number()),
             ("mask_invert", TypeHint::Bool),
             ("mask_x", number()),
             ("mask_y", number()),
-            ("owner", super::scopes::owner_type()),
             ("skip", activity::skip_type()),
+            ("owner", super::scopes::owner_type()),
         ],
     );
     api.native_mut("reel::stage::transition")
@@ -36,10 +40,10 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
 
 use crate::reading::ReadingId;
 use aside_vm::executor::FrameId;
-use aside_vm::{HeapReservation, ValueTag};
+use aside_vm::{Heap, HeapReservation, ValueTag};
 use reel_ui::{
     frame::RetainedScene,
-    stage::{MaskProgram, NodeId, NodeKind},
+    stage::{MaskProgram, NodeId, NodeKind, effect::EffectInstance, particles::ParticleCurve},
 };
 use std::sync::Arc;
 
@@ -110,6 +114,8 @@ pub struct TransitionView<'a> {
     pub previous: Option<&'a RetainedScene>,
     /// Active mask, present only while an old drawing needs composition.
     pub mask: Option<&'a TransitionMask>,
+    /// Active scalar effect mask, present only while an old drawing needs composition.
+    pub mask_effect: Option<&'a Arc<EffectInstance>>,
 }
 
 impl TransitionView<'_> {
@@ -154,6 +160,46 @@ enum OldDrawing {
     Ready(Arc<RetainedScene>),
 }
 
+enum TransitionEasing {
+    Named(Easing),
+    Curve(ParticleCurve),
+}
+
+impl TransitionEasing {
+    fn read(heap: &Heap, value: Value) -> Result<Self, AdapterError> {
+        if heap
+            .info(value)
+            .is_ok_and(|info| info.kind == aside_vm::ObjectKind::Host)
+        {
+            if aside_std::sample_curve(heap, value, 0.)? != 0.
+                || aside_std::sample_curve(heap, value, 1.)? != 1.
+            {
+                return Err(AdapterError::Input(
+                    "transition curve must sample to 0 at time 0 and 1 at time 1",
+                ));
+            }
+            let count = aside_std::curve_key_count(heap, value)?;
+            let mut keys = Vec::with_capacity(count as usize);
+            for index in 0..count {
+                keys.push(aside_std::curve_key(heap, value, index)?);
+            }
+            Ok(Self::Curve(ParticleCurve::new(keys)))
+        } else {
+            Ok(Self::Named(Easing::read(heap, value)?))
+        }
+    }
+
+    fn sample(&self, t: f64) -> f64 {
+        if t == 0. || t == 1. {
+            return t;
+        }
+        match self {
+            Self::Named(easing) => easing.sample(t),
+            Self::Curve(curve) => curve.sample(t),
+        }
+    }
+}
+
 struct TransitionState {
     serial: u64,
     task: TaskId,
@@ -162,7 +208,7 @@ struct TransitionState {
     wait: Option<WaitId>,
     phase: TransitionPhase,
     duration: f64,
-    easing: Easing,
+    easing: TransitionEasing,
     elapsed: f64,
     last_time: f64,
     finished: bool,
@@ -174,6 +220,7 @@ struct Transition {
     target: Option<NodeId>,
     old: OldDrawing,
     mask: Option<TransitionMask>,
+    mask_effect: Option<Arc<EffectInstance>>,
 }
 
 #[derive(Default)]
@@ -476,6 +523,7 @@ impl Session {
                 target: entry.target,
                 previous,
                 mask: previous.and(entry.mask.as_ref()),
+                mask_effect: previous.and(entry.mask_effect.as_ref()),
             })
         })
     }
@@ -664,7 +712,7 @@ impl Session {
             let target_value = args[1];
             let target = self.transition_target(target_value)?;
             let duration = stage::nonnegative(self.vm.heap(), args[2])?;
-            let skip_reading = activity::skip_finishes(self.vm.heap(), args[10])?
+            let skip_reading = activity::skip_finishes(self.vm.heap(), args[9])?
                 .then_some(self.reading.fg.reading_id);
             let duration =
                 if skip_reading.is_some() && self.reading.skipping_effects() == skip_reading {
@@ -672,20 +720,34 @@ impl Session {
                 } else {
                     duration
                 };
-            let easing = Easing::read(self.vm.heap(), args[3])?;
+            let easing = TransitionEasing::read(self.vm.heap(), args[3])?;
             let mask_value = args[4];
             stage::validate_mask(self.vm.heap(), mask_value)?;
-            let mask = (mask_value.tag() != ValueTag::Null)
-                .then(|| masks::project(self.vm.heap(), mask_value))
-                .transpose()?
-                .filter(|_| duration > 0.);
+            let mut mask = None;
+            let mut mask_effect = None;
+            if mask_value.tag() != ValueTag::Null {
+                if effects::mask_effect(self.vm.heap(), mask_value)? {
+                    let instance = self
+                        .fg
+                        .stage
+                        .project_mask_effect(self.vm.heap(), mask_value)?;
+                    if duration > 0. {
+                        mask_effect = Some(instance);
+                    }
+                } else {
+                    let program = masks::project(self.vm.heap(), mask_value)?;
+                    if duration > 0. {
+                        mask = Some(program);
+                    }
+                }
+            }
             let mask_softness = stage::nonnegative(self.vm.heap(), args[5])?;
             let mask_invert = args[6]
                 .as_bool()
                 .ok_or(AdapterError::Input("mask_invert requires bool"))?;
             let mask_x = stage::mask_offset(self.vm.heap(), args[7])?;
             let mask_y = stage::mask_offset(self.vm.heap(), args[8])?;
-            let owner = self.activity_owner(ticket.task, args[9])?;
+            let owner = self.activity_owner(ticket.task, args[10])?;
             if self.vm.callable_has_parameters(change)? {
                 return Err(AdapterError::Input(
                     "transition change requires a zero-argument callback",
@@ -753,6 +815,7 @@ impl Session {
                 target,
                 old: OldDrawing::Absent,
                 mask,
+                mask_effect,
             });
             self.fg.transitions.changed();
         } else if ticket.input == NativeInput::CallbackCancelled {

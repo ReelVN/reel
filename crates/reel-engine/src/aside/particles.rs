@@ -56,7 +56,6 @@ pub(super) fn emission_parameters() -> Vec<aside_host::NativeParameter> {
         number("spin_spread", 30.),
         number("x", 0.),
         number("y", 0.),
-        nullable("owner"),
         nullable("size_curve"),
         number("angle", 0.),
         number("angle_spread", 0.),
@@ -67,6 +66,7 @@ pub(super) fn emission_parameters() -> Vec<aside_host::NativeParameter> {
         number("damping", 0.),
         number("prewarm", 0.),
         nullable("opacity_curve"),
+        nullable("owner"),
     ]
 }
 pub(super) fn describe(api: &mut aside_host::source::Api) {
@@ -147,13 +147,13 @@ fn configuration(args: &[Value], seed: u64) -> Result<ParticleConfig, AdapterErr
         spin_spread: n(18)?,
         size_curve: None,
         opacity_curve: None,
-        angle: n(23)?,
-        angle_spread: n(24)?,
-        radial_speed: n(25)?,
-        radial_spread: n(26)?,
-        direction: n(27)?,
-        direction_spread: n(28)?,
-        damping: n(29)?,
+        angle: n(22)?,
+        angle_spread: n(23)?,
+        radial_speed: n(24)?,
+        radial_spread: n(25)?,
+        direction: n(26)?,
+        direction_spread: n(27)?,
+        damping: n(28)?,
     };
     validate_configuration(&config)?;
     Ok(config)
@@ -475,7 +475,7 @@ impl Session {
     ) -> Result<super::NativeDispatch, AdapterError> {
         let args = self.vm.host_arguments(ticket)?;
         // Admit both curves before allocating either one or consuming a sequence number.
-        let mut curves = [(args[22], 0_u32), (args[31], 0_u32)];
+        let mut curves = [(args[21], 0_u32), (args[30], 0_u32)];
         let mut required_work = 1_u32;
         for (curve, count) in &mut curves {
             if curve.tag() != ValueTag::Null {
@@ -490,7 +490,7 @@ impl Session {
                 required_work,
             });
         }
-        let prewarm = stage::number(self.vm.heap(), args[30])?;
+        let prewarm = stage::number(self.vm.heap(), args[29])?;
         if !prewarm.is_finite() || prewarm < 0. {
             return Err(AdapterError::Input(
                 "particle prewarm must be finite and nonnegative",
@@ -507,7 +507,7 @@ impl Session {
             }
             Some(duration)
         };
-        let owner = self.activity_owner(ticket.task, args[21])?;
+        let owner = self.activity_owner(ticket.task, args[31])?;
         let node = self.fg.stage.scene.node(id).unwrap();
         let NodeKind::Particles(batch) = &node.kind else {
             return Err(AdapterError::Input("emit requires a particles node"));

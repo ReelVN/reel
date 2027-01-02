@@ -12,6 +12,7 @@ mod support {
     pub mod scenario_capture;
 }
 
+mod api_schema;
 mod asb;
 #[cfg(all(
     feature = "native-tests",

@@ -79,6 +79,13 @@ fn run() -> io::Result<u8> {
             }
         },
         Command::Fmt(args) => formatting::run(args.file, args.check),
+        Command::ApiSchema(args) => match args.format {
+            commands::ApiSchemaFormat::Json => {
+                let mut output = io::stdout().lock();
+                writeln!(output, "{}", reel_engine::aside::source::api_schema_json())?;
+                Ok(0)
+            }
+        },
     }
 }
 

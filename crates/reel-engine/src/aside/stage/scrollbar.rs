@@ -30,9 +30,12 @@ pub(in crate::aside) enum ScrollBarField {
     InsetEnd,
 }
 fn axis(h: &Heap, v: Value) -> Result<ScrollAxis, HeapError> {
-    match scroll::axis(h, v).map_err(|_| HeapError::TypeMismatch)? {
-        ScrollAxis::Both => Err(HeapError::TypeMismatch),
-        axis => Ok(axis),
+    match scroll::axis(h, v) {
+        Ok(ScrollAxis::Both) | Err(HeapError::TypeMismatch) => Err(HeapError::PropertyInput(
+            "scrollbar axis must be vertical or horizontal",
+        )),
+        Ok(axis) => Ok(axis),
+        Err(error) => Err(error),
     }
 }
 fn validate_axis(h: &Heap, v: Value) -> Result<(), HeapError> {

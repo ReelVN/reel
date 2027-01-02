@@ -36,7 +36,7 @@ fn main() {
     page("AUDIO / concurrent sound and fade");
     let sound = audio.play("tone.opus", start: 0.0, end: 0.5, volume: 0.15, pan: -0.5);
     if await sound != "Completed" { throw "sound did not complete"; }
-    audio.stop(music, fade: 0.3);
+    audio.stop(music, fade_out: 0.3);
     if await music != "Stopped" { throw "music did not stop"; }
 
     page("VIDEO / H.264 + AAC natural completion");

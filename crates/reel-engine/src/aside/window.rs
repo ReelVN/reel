@@ -205,7 +205,7 @@ impl Session {
         let args = self.vm.host_arguments(ticket)?;
         if symbol == "reel::stage::focus" {
             let target = args[0];
-            let visibility = match text::read_string(self.vm.heap(), args[2])?.as_str() {
+            let visibility = match text::read_string(self.vm.heap(), args[1])?.as_str() {
                 "show" => FocusVisibility::Show,
                 "preserve" => FocusVisibility::Preserve,
                 _ => {
@@ -214,7 +214,7 @@ impl Session {
                     ));
                 }
             };
-            let owner = self.activity_owner(ticket.task, args[1])?;
+            let owner = self.activity_owner(ticket.task, args[2])?;
             let command = if target.tag() == ValueTag::Null {
                 let mut anchor = owner;
                 while super::scopes::is_scope(self.vm.heap(), anchor) {

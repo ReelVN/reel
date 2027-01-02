@@ -238,18 +238,18 @@ impl Session {
     ) -> Result<(), AdapterError> {
         let args = self.vm.host_arguments(ticket)?;
         let volume = volume(self.vm.heap(), args[2])?;
-        let owner = self.activity_owner(ticket.task, args[3])?;
-        let group = group(self.vm.heap(), args[4])?;
-        let pan = pan(self.vm.heap(), args[5])?;
-        let fade_in = duration(self.vm.heap(), args[6])?;
-        let start_position = duration(self.vm.heap(), args[7])?;
-        let end_position = audio_end(self.vm.heap(), start_position, args[8])?;
-        let loop_region = audio_loop(self.vm.heap(), args[1], args[9], args[10])?;
-        let paused = args[11]
+        let group = group(self.vm.heap(), args[3])?;
+        let pan = pan(self.vm.heap(), args[4])?;
+        let fade_in = duration(self.vm.heap(), args[5])?;
+        let start_position = duration(self.vm.heap(), args[6])?;
+        let end_position = audio_end(self.vm.heap(), start_position, args[7])?;
+        let loop_region = audio_loop(self.vm.heap(), args[1], args[8], args[9])?;
+        let paused = args[10]
             .as_bool()
             .ok_or(AdapterError::Input("paused must be bool"))?;
-        let rate = crate::audio::AudioRate::constant(rate(self.vm.heap(), args[12])?.into());
-        let omit = omit_during_skip(self.vm.heap(), args[13])?;
+        let rate = crate::audio::AudioRate::constant(rate(self.vm.heap(), args[11])?.into());
+        let omit = omit_during_skip(self.vm.heap(), args[12])?;
+        let owner = self.activity_owner(ticket.task, args[14])?;
         if omit && group != AudioGroup::Voice {
             return self.media_error(ticket, "audio skip omit requires group voice");
         }
@@ -267,10 +267,10 @@ impl Session {
             let value = self.playback_value(start_position, Value::NULL, Value::NULL, stopped)?;
             return self.respond_ready(ticket, value);
         }
-        let continuous = if args[14].tag() == ValueTag::Null {
+        let continuous = if args[13].tag() == ValueTag::Null {
             None
         } else {
-            let slot = text::read_string(self.vm.heap(), args[14])?;
+            let slot = text::read_string(self.vm.heap(), args[13])?;
             if group != AudioGroup::Music || slot.is_empty() {
                 return self.media_error(ticket, "continuous requires a nonempty music slot");
             }
@@ -320,24 +320,24 @@ impl Session {
         if end_position.is_some_and(|end| end <= start_position) {
             return Err(AdapterError::Input("video end must follow start"));
         }
-        let owner = self.activity_owner(ticket.task, args[5])?;
-        let paused = args[6]
+        let paused = args[5]
             .as_bool()
             .ok_or(AdapterError::Input("paused must be bool"))?;
         let request = VideoRequest {
             source,
             looping,
             volume,
-            rate: rate(self.vm.heap(), args[7])?,
+            rate: rate(self.vm.heap(), args[6])?,
             start_position,
             end_position,
         };
         let node = args[0];
-        let cover = self.jumping() && args[8].tag() != ValueTag::Null;
+        let cover = self.jumping() && args[7].tag() != ValueTag::Null;
+        let owner = self.activity_owner(ticket.task, args[8])?;
         if cover {
             self.fg
                 .stage
-                .set_video_frame(target, stage::read_source(self.vm.heap(), args[8])?)?;
+                .set_video_frame(target, stage::read_source(self.vm.heap(), args[7])?)?;
         }
         self.start_media(
             devices,

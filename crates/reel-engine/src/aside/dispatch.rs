@@ -297,9 +297,13 @@ impl Session {
             let args = self.vm.host_arguments(ticket)?;
             match request {
                 activity::Request::Start(start) => {
-                    let [source, owner, paused] = [args[0], args[1], args[2]];
-                    let skip = (!matches!(start, activity::Start::Clock))
-                        .then(|| (args[3], self.reading.fg.reading_id));
+                    let source = args[0];
+                    let paused = args[1];
+                    let (skip, owner) = if matches!(start, activity::Start::Clock) {
+                        (None, args[2])
+                    } else {
+                        (Some((args[2], self.reading.fg.reading_id)), args[3])
+                    };
                     let owner = if owner.tag() == aside_vm::ValueTag::Null {
                         self.default_activity_owner(ticket.task)?
                     } else {

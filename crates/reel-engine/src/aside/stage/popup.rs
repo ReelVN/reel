@@ -4,9 +4,9 @@ use reel_ui::{stage::PopupView, widgets::PopupPlacement};
 
 #[derive(aside_host::Properties)]
 pub(in crate::aside) enum PopupField {
-    /// Preferred side and alignment: bottom-start, bottom-end, top-start, top-end,
-    /// left-start, left-end, right-start or right-end. Placement flips to fit.
-    #[aside(name = "placement", ty = String, default = "bottom-start", validate = validate_placement)]
+    /// Preferred side and alignment: bottom_start, bottom_end, top_start, top_end,
+    /// left_start, left_end, right_start or right_end. Placement flips to fit.
+    #[aside(name = "placement", ty = String, default = "bottom_start", validate = validate_placement)]
     Placement,
     /// Gap from the parent's presented bounds, in logical canvas pixels.
     #[aside(name = "offset", ty = Any, doc_type = aside_host::source::number(), default = 0, validate = validate_number, animatable)]
@@ -22,18 +22,21 @@ pub(in crate::aside) const TOOLTIP_NAMES: &[&str] = PopupField::NAMES.split_at(2
 
 text::word_options! {
     PLACEMENT_CHOICES, placement_word, fn placement -> PopupPlacement {
-        b"bottom-start" => PopupPlacement::BottomStart,
-        b"bottom-end" => PopupPlacement::BottomEnd,
-        b"top-start" => PopupPlacement::TopStart,
-        b"top-end" => PopupPlacement::TopEnd,
-        b"left-start" => PopupPlacement::LeftStart,
-        b"left-end" => PopupPlacement::LeftEnd,
-        b"right-start" => PopupPlacement::RightStart,
-        b"right-end" => PopupPlacement::RightEnd,
+        b"bottom_start" => PopupPlacement::BottomStart,
+        b"bottom_end" => PopupPlacement::BottomEnd,
+        b"top_start" => PopupPlacement::TopStart,
+        b"top_end" => PopupPlacement::TopEnd,
+        b"left_start" => PopupPlacement::LeftStart,
+        b"left_end" => PopupPlacement::LeftEnd,
+        b"right_start" => PopupPlacement::RightStart,
+        b"right_end" => PopupPlacement::RightEnd,
     }
 }
 fn validate_placement(heap: &Heap, value: Value) -> Result<(), HeapError> {
-    placement(heap, value).map(|_| ())
+    validation(text::enum_input(
+        placement(heap, value),
+        "placement must be a valid snake_case popup placement",
+    ))
 }
 pub(super) fn validate(
     heap: &Heap,

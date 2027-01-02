@@ -64,8 +64,8 @@ pub(in crate::aside) fn describe(api: &mut aside_host::source::Api) {
                     TypeHint::StringLiteral("keep".into()),
                     TypeHint::StringLiteral("omit".into()),
                 ]),
-                "volume" | "pan" | "fade_in" | "start" | "loop_start" | "value" | "duration"
-                | "fade" | "rate" | "gain" | "attack" | "release" => number(),
+                "volume" | "pan" | "fade_in" | "fade_out" | "start" | "loop_start" | "value"
+                | "duration" | "rate" | "gain" | "attack" | "release" => number(),
                 _ => parameter.ty.clone(),
             };
         }

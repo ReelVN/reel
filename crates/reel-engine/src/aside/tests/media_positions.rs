@@ -529,7 +529,7 @@ fn replay_virtualizes_transient_media_and_materializes_surviving_tracks_once() {
             let old_movie = temp_video.play(looping: true);
             narrator("past_1");
 
-            transient_bgm.stop(fade: 0.5);
+            transient_bgm.stop(fade_out: 0.5);
             transient_sfx.stop();
             old_movie.stop();
 

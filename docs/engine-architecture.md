@@ -32,6 +32,8 @@ Reel lets creators build visual novels, custom UI, live shader effects, meta-VN 
 
 - **Desktop hot reload.** `reel run --watch` watches project inputs and keeps only the latest completed build for the next player update. Compilation or candidate startup failure leaves the running session intact. Only authoring reloads may fall back from an exact story site to a compatible earlier site or chapter entry. Ordinary saves keep strict validation.
 
+- **Host conventions.** Editor hints, static validation, schema export and runtime dispatch share the same native declarations. Named choices use snake case and fixed-size channel and inset groups use tuples. An optional owner follows the other parameters.
+
 ## 3. Runtime architecture
 
 The v2 host boundary has one owner per layer. A live game uses the same path as the session diagnostic.

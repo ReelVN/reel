@@ -109,7 +109,7 @@ constructors! {
     ///         {source: "face.png", brightness: 1.1},
     ///     ], saturation: 0);
     ///     portrait.saturation = 1;
-    ///     portrait.brightness = [0.8, 0.9, 1];
+    ///     portrait.brightness = (0.8, 0.9, 1);
     ///     portrait.color_offset = 0.05;
     ///     stage.replace(portrait);
     /// }
@@ -285,7 +285,7 @@ constructors! {
     /// ```aside
     /// fn main() {
     ///     let trigger = button("Options", on_click: |event| {
-    ///         event.target.add(popup(placement: "bottom-start", offset: 4,
+    ///         event.target.add(popup(placement: "bottom_start", offset: 4,
     ///             on_dismiss: |event| event.target.remove()) {
     ///             text("Click outside to close", padding: 12, background: "#303848");
     ///         });
