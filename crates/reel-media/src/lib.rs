@@ -18,6 +18,8 @@ pub mod encode;
 mod idle;
 mod maintenance;
 mod mixer;
+#[cfg(any(feature = "video-inspect", feature = "encode"))]
+mod mp4_bounds;
 #[cfg(any(
     test,
     feature = "test-support",
