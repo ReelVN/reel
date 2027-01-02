@@ -567,12 +567,44 @@ pub(super) fn validate_positive(heap: &Heap, value: Value) -> Result<(), HeapErr
 pub(in crate::aside) fn validate_nonnegative(heap: &Heap, value: Value) -> Result<(), HeapError> {
     validation(nonnegative(heap, value))
 }
+pub(in crate::aside) fn read_padding(
+    heap: &Heap,
+    value: Value,
+) -> Result<reel_ui::stage::EdgeInsets, AdapterError> {
+    use reel_ui::stage::EdgeInsets;
+    if matches!(value.tag(), ValueTag::Int | ValueTag::Float) {
+        return Ok(EdgeInsets::all(nonnegative(heap, value)?));
+    }
+    let invalid = || AdapterError::Input("padding needs number, (v, h) or (t, r, b, l) tuple");
+    let info = heap.info(value)?;
+    if info.kind != ObjectKind::Tuple {
+        return Err(invalid());
+    }
+    match info.len {
+        2 => Ok(EdgeInsets::vh(
+            nonnegative(heap, heap.sequence_get(value, 0)?)?,
+            nonnegative(heap, heap.sequence_get(value, 1)?)?,
+        )),
+        4 => Ok(EdgeInsets::new(
+            nonnegative(heap, heap.sequence_get(value, 0)?)?,
+            nonnegative(heap, heap.sequence_get(value, 1)?)?,
+            nonnegative(heap, heap.sequence_get(value, 2)?)?,
+            nonnegative(heap, heap.sequence_get(value, 3)?)?,
+        )),
+        _ => Err(invalid()),
+    }
+}
+pub(in crate::aside) fn validate_padding(heap: &Heap, value: Value) -> Result<(), HeapError> {
+    validation(read_padding(heap, value))
+}
 pub(in crate::aside) fn validate_color(heap: &Heap, value: Value) -> Result<(), HeapError> {
     validation(color(heap, value))
 }
 pub(in crate::aside) fn validate_background(heap: &Heap, value: Value) -> Result<(), HeapError> {
     if value.tag() == ValueTag::Null {
         Ok(())
+    } else if super::super::gradients::is_gradient(heap, value)? {
+        super::super::gradients::validate_background(heap, value)
     } else {
         validate_color(heap, value)
     }
@@ -694,6 +726,21 @@ pub(in crate::aside) fn validate_text_fit(heap: &Heap, value: Value) -> Result<(
     validation(text::enum_input(
         text_fit(heap, value),
         "text_fit must be none, shrink or wrap_shrink",
+    ))
+}
+text::word_options! {
+    POINTER_EVENTS_CHOICES, pointer_events_word, pub(in crate::aside) fn pointer_events -> reel_ui::stage::PointerEvents {
+        b"auto" => reel_ui::stage::PointerEvents::Auto,
+        b"none" => reel_ui::stage::PointerEvents::None,
+    }
+}
+pub(in crate::aside) fn validate_pointer_events(
+    heap: &Heap,
+    value: Value,
+) -> Result<(), HeapError> {
+    validation(text::enum_input(
+        pointer_events(heap, value),
+        "pointer_events must be auto or none",
     ))
 }
 text::word_options! {
@@ -863,7 +910,7 @@ pub(super) fn read_props(
                 )?
             }
             P::Gap => props.gap = nonnegative(heap, value)?,
-            P::Padding => props.padding = nonnegative(heap, value)?,
+            P::Padding => props.padding = read_padding(heap, value)?,
             P::FontSize => props.font_size = nonnegative(heap, value)?,
             P::FontWeight => props.font_weight = font_weight(heap, value)?,
             P::LetterSpacing => props.letter_spacing = text_spacing(heap, value)?,
@@ -902,9 +949,18 @@ pub(super) fn read_props(
             P::Background => {
                 props.background = if value.tag() == ValueTag::Null {
                     None
+                } else if super::super::gradients::is_gradient(heap, value)? {
+                    Some(super::super::gradients::project_background(heap, value)?)
                 } else {
-                    Some(color(heap, value)?)
+                    Some(reel_ui::stage::StageBackground::Solid(color(heap, value)?))
                 }
+            }
+            P::BoxShadow => props.box_shadow = super::super::box_shadow::project(heap, value)?,
+            P::PointerEvents => {
+                props.pointer_events = text::enum_input(
+                    pointer_events(heap, value),
+                    "pointer_events must be auto or none",
+                )?
             }
             P::BorderWidth => props.border_width = nonnegative(heap, value)?,
             P::BorderColor => props.border_color = color(heap, value)?,

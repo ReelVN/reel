@@ -5,12 +5,173 @@ use action::Kind;
 use action::motion::driver;
 use smallvec::SmallVec;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::aside::activity) enum TrackKind {
+    Scalar,
+    Color,
+    Rgb { nonnegative: bool },
+}
+
+impl TrackKind {
+    pub(in crate::aside::activity) fn for_property_name(name: Option<&str>) -> Self {
+        match name {
+            Some(
+                "color"
+                | "background"
+                | "border_color"
+                | "text_outline_color"
+                | "text_shadow_color",
+            ) => Self::Color,
+            Some("brightness") => Self::Rgb { nonnegative: true },
+            Some("color_offset") => Self::Rgb { nonnegative: false },
+            _ => Self::Scalar,
+        }
+    }
+
+    pub(in crate::aside::activity) fn normalize(
+        self,
+        heap: &Heap,
+        value: Value,
+    ) -> Result<Value, AdapterError> {
+        match self {
+            Self::Scalar => Ok(Value::float(stage::number(heap, value)?)),
+            Self::Color => {
+                stage::color(heap, value)?;
+                Ok(value)
+            }
+            Self::Rgb { nonnegative } => {
+                let rgb = stage::drawing_rgb(heap, value, nonnegative)?;
+                if matches!(value.tag(), ValueTag::Int | ValueTag::Float) {
+                    Ok(Value::float(f64::from(rgb[0])))
+                } else {
+                    Ok(value)
+                }
+            }
+        }
+    }
+
+    pub(in crate::aside::activity) fn decode_value(
+        self,
+        heap: &Heap,
+        value: Value,
+    ) -> Result<TrackValue, AdapterError> {
+        match self {
+            Self::Scalar => Ok(TrackValue::Scalar(stage::number(heap, value)?)),
+            Self::Color => {
+                let [r, g, b, a] = stage::color(heap, value)?;
+                Ok(TrackValue::Color([
+                    f64::from(r),
+                    f64::from(g),
+                    f64::from(b),
+                    f64::from(a),
+                ]))
+            }
+            Self::Rgb { nonnegative } => {
+                let [r, g, b] = stage::drawing_rgb(heap, value, nonnegative)?;
+                Ok(TrackValue::Rgb([f64::from(r), f64::from(g), f64::from(b)]))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::aside::activity) enum TrackValue {
+    Scalar(f64),
+    Color([f64; 4]),
+    Rgb([f64; 3]),
+}
+
+fn format_hex_color(rgba: [u8; 4], buf: &mut [u8; 9]) -> &str {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    buf[0] = b'#';
+    let len = if rgba[3] == 255 { 7 } else { 9 };
+    for (i, &byte) in rgba.iter().take((len - 1) / 2).enumerate() {
+        buf[1 + i * 2] = HEX[(byte >> 4) as usize];
+        buf[2 + i * 2] = HEX[(byte & 0x0f) as usize];
+    }
+    std::str::from_utf8(&buf[..len]).unwrap()
+}
+
+impl TrackValue {
+    fn lerp(self, other: Self, t: f64) -> Self {
+        if t == 1. {
+            return other;
+        }
+        let inv = 1. - t;
+        match (self, other) {
+            (Self::Scalar(a), Self::Scalar(b)) => Self::Scalar(a * inv + b * t),
+            (Self::Color(a), Self::Color(b)) => Self::Color([
+                a[0] * inv + b[0] * t,
+                a[1] * inv + b[1] * t,
+                a[2] * inv + b[2] * t,
+                a[3] * inv + b[3] * t,
+            ]),
+            (Self::Rgb(a), Self::Rgb(b)) => Self::Rgb([
+                a[0] * inv + b[0] * t,
+                a[1] * inv + b[1] * t,
+                a[2] * inv + b[2] * t,
+            ]),
+            _ => unreachable!("mismatched track value kinds"),
+        }
+    }
+
+    fn write_if_changed(self, heap: &mut Heap, property: PropertyId) -> Result<(), AdapterError> {
+        let current = heap.host_property(property)?;
+        match self {
+            Self::Scalar(n) => {
+                let value = Value::float(n);
+                if !value.same_bits(current) {
+                    heap.write_host_property(property, value, false)?;
+                }
+            }
+            Self::Color(rgba) => {
+                let bytes = [
+                    rgba[0].round().clamp(0., 255.) as u8,
+                    rgba[1].round().clamp(0., 255.) as u8,
+                    rgba[2].round().clamp(0., 255.) as u8,
+                    rgba[3].round().clamp(0., 255.) as u8,
+                ];
+                if stage::color(heap, current).ok() != Some(bytes) {
+                    let mut buf = [0u8; 9];
+                    let text = format_hex_color(bytes, &mut buf);
+                    let value = heap.alloc_string(text)?;
+                    heap.write_host_property(property, value, false)?;
+                }
+            }
+            Self::Rgb(rgb) => {
+                let next_f32 = [rgb[0] as f32, rgb[1] as f32, rgb[2] as f32];
+                if !next_f32.iter().all(|c| c.is_finite()) {
+                    return Err(AdapterError::Input(
+                        "color adjustment needs finite float32 values",
+                    ));
+                }
+                if stage::drawing_rgb(heap, current, false).ok() != Some(next_f32) {
+                    let value = if rgb[0] == rgb[1] && rgb[1] == rgb[2] {
+                        Value::float(rgb[0])
+                    } else {
+                        heap.alloc_tuple(&[
+                            Value::float(rgb[0]),
+                            Value::float(rgb[1]),
+                            Value::float(rgb[2]),
+                        ])?
+                    };
+                    heap.write_host_property(property, value, false)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct Track {
     pub property: PropertyId,
     reference: Value,
-    explicit: Option<f64>,
-    start: f64,
-    end: f64,
+    kind: TrackKind,
+    explicit: Option<TrackValue>,
+    explicit_value: Option<Value>,
+    start: TrackValue,
+    end: TrackValue,
+    end_value: Value,
     pub velocity: f64,
     source: Option<PropertyId>,
 }
@@ -53,7 +214,10 @@ struct Key {
 
 enum Sampler {
     Tween(Curve),
-    Keyframes { keys: Vec<Key>, values: Vec<f64> },
+    Keyframes {
+        keys: Vec<Key>,
+        values: Vec<TrackValue>,
+    },
     Driver(driver::Driver),
 }
 
@@ -84,8 +248,19 @@ impl Motion {
         for index in (0..fields).step_by(action::GOAL_LEN) {
             let reference = heap.sequence_get(goals, index)?;
             let field = graph::field_id(heap, reference)?;
-            let explicit = heap.sequence_get(goals, index + 1)?.as_float();
-            let end = stage::number(heap, heap.sequence_get(goals, index + 2)?)?;
+            let prop_name = stage.animation_property_name(heap, target, field)?;
+            let track_kind = TrackKind::for_property_name(prop_name);
+            let raw_explicit = heap.sequence_get(goals, index + 1)?;
+            let (explicit, explicit_value) = if raw_explicit.tag() == ValueTag::Null {
+                (None, None)
+            } else {
+                (
+                    Some(track_kind.decode_value(heap, raw_explicit)?),
+                    Some(raw_explicit),
+                )
+            };
+            let end_value = heap.sequence_get(goals, index + 2)?;
+            let end = track_kind.decode_value(heap, end_value)?;
             let property = PropertyId {
                 host: target,
                 field,
@@ -103,9 +278,12 @@ impl Motion {
             tracks.push(Track {
                 property,
                 reference,
+                kind: track_kind,
                 explicit,
-                start: 0.,
+                explicit_value,
+                start: end,
                 end,
+                end_value,
                 velocity: 0.,
                 source: None,
             });
@@ -122,12 +300,9 @@ impl Motion {
                         time: heap.sequence_get(frame, 0)?.as_float().unwrap(),
                         curve: Curve::decode(heap.sequence_get(frame, 1)?),
                     });
-                    for channel in 0..tracks.len() {
-                        values.push(
-                            heap.sequence_get(frame, channel as u32 + 2)?
-                                .as_float()
-                                .unwrap(),
-                        );
+                    for (channel, track) in tracks.iter().enumerate() {
+                        let raw = heap.sequence_get(frame, channel as u32 + 2)?;
+                        values.push(track.kind.decode_value(heap, raw)?);
                     }
                 }
                 Sampler::Keyframes { keys, values }
@@ -180,12 +355,14 @@ impl Motion {
         for i in 0..self.tracks.len() {
             let track = &self.tracks[i];
             let property = track.property;
-            if let Some(explicit) = track.explicit {
-                heap.validate_property_write(property, Value::float(explicit))?;
+            if let Some(explicit_val) = track.explicit_value {
+                heap.validate_property_write(property, explicit_val)?;
             } else {
-                stage::number(heap, heap.host_property(property)?)?;
+                track
+                    .kind
+                    .decode_value(heap, heap.host_property(property)?)?;
             }
-            heap.validate_property_write(property, Value::float(track.end))?;
+            heap.validate_property_write(property, track.end_value)?;
             let source = heap.property_source(property)?.0;
             let owner = heap.prepare_property_claim(source)?;
             if !same(source, property) {
@@ -221,13 +398,16 @@ impl Motion {
                 heap.set_property_claim(track.property, activity)?;
             }
             track.velocity = 0.;
-            track.start = if let Some(start) = track.explicit {
+            track.start = if let Some((start, start_val)) = track.explicit.zip(track.explicit_value)
+            {
                 if !immediate {
-                    heap.write_host_property(track.property, Value::float(start), false)?;
+                    heap.write_host_property(track.property, start_val, false)?;
                 }
                 start
             } else {
-                stage::number(heap, heap.host_property(track.property)?)?
+                track
+                    .kind
+                    .decode_value(heap, heap.host_property(track.property)?)?
             };
         }
         Ok(())
@@ -286,10 +466,7 @@ impl Motion {
         for (channel, track) in self.tracks.iter().enumerate() {
             let (a, b) =
                 endpoints.map_or((track.start, track.end), |(l, r)| (l[channel], r[channel]));
-            let value = Value::float(if t == 1. { b } else { a * (1. - t) + b * t });
-            if !value.same_bits(heap.host_property(track.property)?) {
-                heap.write_host_property(track.property, value, false)?;
-            }
+            a.lerp(b, t).write_if_changed(heap, track.property)?;
         }
         Ok(false)
     }

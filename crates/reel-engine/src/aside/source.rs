@@ -33,14 +33,17 @@ pub use schema::{
 pub fn literal_argument_choices(module: &str, export: &str, parameter: &str) -> Vec<&'static str> {
     use super::stage::{flow, popup, property_values, scroll};
     match (module, export, parameter) {
-        ("reel", constructor, "blend" | "writing_mode" | "stretch" | "text_align" | "text_fit")
-            if registry::is_node_constructor(&format!("reel::{constructor}")) =>
-        {
+        (
+            "reel",
+            constructor,
+            "blend" | "writing_mode" | "stretch" | "text_align" | "text_fit" | "pointer_events",
+        ) if registry::is_node_constructor(&format!("reel::{constructor}")) => {
             match (constructor, parameter) {
                 (_, "blend") => property_values::BLEND_CHOICES.to_vec(),
                 (_, "stretch") => property_values::STRETCH_CHOICES.to_vec(),
                 (_, "text_align") => property_values::TEXT_ALIGN_CHOICES.to_vec(),
                 (_, "text_fit") => property_values::TEXT_FIT_CHOICES.to_vec(),
+                (_, "pointer_events") => property_values::POINTER_EVENTS_CHOICES.to_vec(),
                 ("text_input" | "text_area", _) => property_values::WRITING_MODE_CHOICES
                     .iter()
                     .copied()
@@ -52,6 +55,7 @@ pub fn literal_argument_choices(module: &str, export: &str, parameter: &str) -> 
                 _ => property_values::WRITING_MODE_CHOICES.to_vec(),
             }
         }
+        ("reel", "linear_gradient", "space") => vec!["bounds", "glyph"],
         ("reel", "popup" | "tooltip", "placement") => popup::PLACEMENT_CHOICES.to_vec(),
         ("reel", "row" | "column", "justify") => flow::JUSTIFY_CHOICES.to_vec(),
         ("reel", "image" | "video", "repeat") => property_values::REPEAT_CHOICES.to_vec(),
@@ -328,6 +332,7 @@ fn host_declarations() -> Api {
     super::masks::describe(&mut api);
     super::effects::describe(&mut api);
     super::gradients::describe(&mut api);
+    super::box_shadow::describe(&mut api);
     super::stage::interaction_appearance::describe(&mut api);
     super::stage::image_skin::describe(&mut api);
     super::capture::describe(&mut api);

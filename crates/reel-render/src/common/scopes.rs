@@ -138,7 +138,8 @@ pub(super) fn ordinary_draw(draw: &FrameDraw) -> bool {
         FrameDraw::GlyphRun(run) => &run.composite,
         FrameDraw::Sprites(sprites) => &sprites.composite,
         FrameDraw::Mesh(mesh) => &mesh.composite,
-        FrameDraw::BlurredRoundedRect(_) | FrameDraw::External(_) => return false,
+        FrameDraw::BlurredRoundedRect(draw) => &draw.composite,
+        FrameDraw::External(_) => return false,
     };
     composite.blend == Default::default()
 }

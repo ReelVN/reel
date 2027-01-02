@@ -97,8 +97,9 @@ pub(super) enum NodeProperty {
     /// Space between adjacent children in row and column layouts.
     #[aside(name = "gap", ty = Any, doc_type = aside_host::source::number(), default = 0, validate = validate_nonnegative, animatable)]
     Gap,
-    /// Inset between this node's bounds and its content.
-    #[aside(name = "padding", ty = Any, doc_type = aside_host::source::number(), default = 0, validate = validate_nonnegative, animatable)]
+    /// Inset between this node's bounds and its content: uniform number,
+    /// `(vertical, horizontal)` 2-tuple, or `(top, right, bottom, left)` 4-tuple.
+    #[aside(name = "padding", ty = Any, doc_type = aside_compiler::semantic::TypeHint::Union(vec![aside_host::source::number(), aside_compiler::semantic::TypeHint::Tuple(vec![aside_host::source::number(); 2]), aside_compiler::semantic::TypeHint::Tuple(vec![aside_host::source::number(); 4])]), default = 0, validate = validate_padding, animatable)]
     Padding,
     /// Text size in logical pixels.
     #[aside(name = "font_size", ty = Any, doc_type = aside_host::source::number(), default = 24, validate = validate_nonnegative, animatable)]
@@ -107,14 +108,15 @@ pub(super) enum NodeProperty {
     #[aside(name = "font", ty = String, default = "system-ui")]
     Font,
     /// Foreground text color as a CSS hex color.
-    #[aside(name = "color", ty = String, default = "#ffffff", validate = validate_color)]
+    #[aside(name = "color", ty = String, default = "#ffffff", validate = validate_color, animatable)]
     Color,
     /// Optional two-color paint for text and control captions. Explicit rich-text
     /// colors override it. Changing paint retains the shaped layout.
     #[aside(name = "text_gradient", ty = Any, doc_type = aside_host::source::nullable(aside_host::source::named("reel::types::LinearGradient")), default = null, validate = super::gradients::validate)]
     TextGradient,
-    /// Node background color; null leaves the background transparent.
-    #[aside(name = "background", ty = Any, doc_type = aside_host::source::nullable(aside_compiler::semantic::TypeHint::String), default = null, validate = validate_background)]
+    /// Node background color (`#rrggbb`/`#rrggbbaa`) or `linear_gradient(..., space: "bounds")`;
+    /// null leaves the background transparent. Solid hex colors are animatable.
+    #[aside(name = "background", ty = Any, doc_type = aside_host::source::nullable(aside_compiler::semantic::TypeHint::Union(vec![aside_compiler::semantic::TypeHint::String, aside_host::source::named("reel::types::LinearGradient")])), default = null, validate = validate_background, animatable)]
     Background,
     /// Inside-border width in logical pixels. Finite, nonnegative and animatable; defaults to 0.
     /// Painting clamps the thickness to half the node's short edge. Layout and hit testing
@@ -123,7 +125,7 @@ pub(super) enum NodeProperty {
     BorderWidth,
     /// Solid border color as a CSS hex color; defaults to white (#ffffff).
     /// The border is drawn inside the node and is invisible when border_width is 0.
-    #[aside(name = "border_color", ty = String, default = "#ffffff", validate = validate_color)]
+    #[aside(name = "border_color", ty = String, default = "#ffffff", validate = validate_color, animatable)]
     BorderColor,
     /// Background and border corner radius in logical pixels; defaults to 0.
     /// Finite, nonnegative and animatable. Changes repaint the same layout and hit rectangle.
@@ -184,7 +186,7 @@ pub(super) enum NodeProperty {
     #[aside(name = "text_outline", ty = Any, doc_type = aside_host::source::number(), default = 0, validate = validate_nonnegative, animatable)]
     TextOutline,
     /// Color of the text outline.
-    #[aside(name = "text_outline_color", ty = String, default = "#000000", validate = validate_color)]
+    #[aside(name = "text_outline_color", ty = String, default = "#000000", validate = validate_color, animatable)]
     TextOutlineColor,
     /// Image or composed mask applied to this subtree; null disables masking.
     #[aside(name = "mask", ty = Any, doc_type = aside_host::source::nullable(aside_compiler::semantic::TypeHint::Union(vec![aside_compiler::semantic::TypeHint::String,aside_host::source::number(),aside_host::source::named("reel::types::Mask"),aside_host::source::named("reel::types::Effect")])), default = null, validate = validate_mask)]
@@ -243,7 +245,7 @@ pub(super) enum NodeProperty {
     #[aside(name = "text_shadow_y", ty = Any, doc_type = aside_host::source::number(), default = 0, validate = validate_number, animatable)]
     TextShadowY,
     /// Uniform shadow color, independent of rich span colors and subject to text reveal.
-    #[aside(name = "text_shadow_color", ty = String, default = "#000000", validate = validate_color)]
+    #[aside(name = "text_shadow_color", ty = String, default = "#000000", validate = validate_color, animatable)]
     TextShadowColor,
     /// Paragraph flow: horizontal_tb (default), vertical_rl or vertical_lr.
     /// Vertical text wraps at height, uses line_height for column spacing and
@@ -289,6 +291,14 @@ pub(super) enum NodeProperty {
     /// assigning false. This does not pause child activities or change input.
     #[aside(name = "feedback_paused", ty = Bool, default = false)]
     FeedbackPaused,
+    /// Immutable outer box shadow created by `box_shadow(...)`; null disables the shadow.
+    #[aside(name = "box_shadow", ty = Any, doc_type = aside_host::source::nullable(aside_host::source::named("reel::types::BoxShadow")), default = null, validate = super::box_shadow::validate)]
+    BoxShadow,
+    /// Control pointer hit-testing for this node: `"auto"` (default) participates normally;
+    /// `"none"` lets pointer events pass through this node to underlying nodes while
+    /// children with `"auto"` remain interactive.
+    #[aside(name = "pointer_events", ty = String, default = "auto", validate = validate_pointer_events)]
+    PointerEvents,
 }
 
 impl NodeProperty {
@@ -1203,13 +1213,13 @@ stage_natives!(
 pub(super) mod property_values;
 mod text_fades;
 pub(super) use property_values::{
-    boolean, button_kind, color, mask_offset, nonnegative, number, positive, read_source,
-    read_source_rect, validate_background, validate_blend, validate_byte_index, validate_callback,
-    validate_color, validate_dimension, validate_effect_resolution_scale, validate_font_weight,
-    validate_invert, validate_layout_property, validate_mask, validate_mask_offset,
-    validate_mask_progress, validate_nonnegative, validate_number, validate_opacity,
-    validate_optional_number, validate_reveal, validate_stretch, validate_text_align,
-    validate_text_fit, validate_text_props, validate_text_spacing, validate_writing_mode,
-    validation, writing_mode,
+    boolean, button_kind, color, drawing_rgb, mask_offset, nonnegative, number, positive,
+    read_source, read_source_rect, validate_background, validate_blend, validate_byte_index,
+    validate_callback, validate_color, validate_dimension, validate_effect_resolution_scale,
+    validate_font_weight, validate_invert, validate_layout_property, validate_mask,
+    validate_mask_offset, validate_mask_progress, validate_nonnegative, validate_number,
+    validate_opacity, validate_optional_number, validate_padding, validate_pointer_events,
+    validate_reveal, validate_stretch, validate_text_align, validate_text_fit, validate_text_props,
+    validate_text_spacing, validate_writing_mode, validation, writing_mode,
 };
 use property_values::{read_props, validate_label, validate_positive};

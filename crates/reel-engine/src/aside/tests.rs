@@ -40,6 +40,7 @@ mod source_types;
 mod speech_flow;
 mod stage_driver;
 mod story;
+mod styling_and_animation;
 mod tasks;
 mod text_editing;
 mod transitions;

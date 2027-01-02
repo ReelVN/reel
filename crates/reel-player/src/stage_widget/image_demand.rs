@@ -83,7 +83,7 @@ fn props_match(a: &NodeProps, b: &NodeProps) -> bool {
         semantics, opacity, invert, feedback_alpha, feedback_paused, blend, capture_included, modal,
         reveal, reveal_fade, reveal_fade_from, reveal_fade_step, reveal_fades,
         text_outline_color, text_shadow_color, color, text_gradient, background,
-        border_width, border_color, corner_radius,
+        border_width, border_color, corner_radius, box_shadow, pointer_events,
         mask, effect, effect_resolution_scale, mask_effect, mask_progress, mask_softness, mask_invert, mask_x, mask_y,
     ) && a.mask.as_ref().map(|mask| mask.sources()) == b.mask.as_ref().map(|mask| mask.sources())
         && effect_matches(&a.effect, &b.effect)

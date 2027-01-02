@@ -60,7 +60,7 @@ fn virtual_fixture(total: usize) -> (Fixture, NodeId, NodeId) {
                 navigation: None,
             }),
             NodeProps {
-                padding: 4.,
+                padding: reel_ui::stage::EdgeInsets::all(4.),
                 gap: 2.,
                 ..Default::default()
             },
@@ -102,7 +102,7 @@ impl Fixture {
                     y: 20.,
                     width: Some(60.),
                     height: Some(30.),
-                    background: Some([255, 0, 0, 255]),
+                    background: Some(reel_ui::stage::StageBackground::Solid([255, 0, 0, 255])),
                     ..Default::default()
                 },
                 vec![],
@@ -116,7 +116,7 @@ impl Fixture {
                     y: 40.,
                     width: Some(60.),
                     height: Some(60.),
-                    background: Some([0, 0, 255, 255]),
+                    background: Some(reel_ui::stage::StageBackground::Solid([0, 0, 255, 255])),
                     ..Default::default()
                 },
                 vec![],

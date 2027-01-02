@@ -78,6 +78,8 @@ pub(super) fn layout_changed(
         || text_line_breaking(previous) != text_line_breaking(next)
         || old.clip != new.clip
         || old.decorated != new.decorated
+        || old.box_shadow.map(|s| (s.x, s.y, s.blur, s.spread))
+            != new.box_shadow.map(|s| (s.x, s.y, s.blur, s.spread))
         || match (&previous.kind, &next.kind) {
             (NodeKind::Row(_), NodeKind::Row(_))
             | (NodeKind::Column(_), NodeKind::Column(_))
@@ -154,6 +156,7 @@ pub(super) fn decoration_changed(old: &SceneProperties, new: &SceneProperties) -
     let props = &old.props;
     let next = &new.props;
     if props.background != next.background
+        || props.box_shadow != next.box_shadow
         || props.border_width != next.border_width
         || props.border_color != next.border_color
         || props.corner_radius != next.corner_radius

@@ -3,11 +3,7 @@ use super::*;
 
 impl SceneProperties {
     pub(super) fn inner_size(&self, size: Size) -> Size {
-        let padding = self.props.padding * 2.;
-        Size::new(
-            (size.width - padding).max(0.),
-            (size.height - padding).max(0.),
-        )
+        self.props.padding.size_down(size)
     }
 
     fn selection_inset(&self) -> Size {
@@ -104,7 +100,7 @@ impl Widget for SceneWidget {
         rect: Rect,
     ) -> Rect {
         if let Some(scroll) = &mut self.scroll {
-            return rect + scroll.reveal(ctx, rect - Vec2::splat(self.node.props.padding));
+            return rect + scroll.reveal(ctx, rect - self.node.props.padding.origin());
         }
         rect
     }
@@ -508,13 +504,14 @@ impl Widget for SceneWidget {
         }
         if let NodeKind::VirtualList(list) = &self.node.kind {
             if axis == Axis::Vertical {
-                return Length::px(list.total_height + props.padding * 2.);
+                return Length::px(list.total_height + props.padding.vertical());
             }
             if let LenReq::FitContent(space) = request {
                 return space;
             }
         }
-        let padding = Length::px(props.padding * 2.);
+        let padding = Length::px(props.padding.axis_sum(axis));
+        let cross_padding = Length::px(props.padding.axis_sum(axis.cross()));
         if reel_ui::layout::flow::is_flow(&self.node.kind) {
             return self.measure_flow(ctx, axis, request, cross);
         }
@@ -532,7 +529,8 @@ impl Widget for SceneWidget {
             };
             let native = self.image_size.get_coord(axis);
             let length = other.map_or(native, |other| {
-                (other - padding.get()).max(0.) * (native / self.image_size.get_coord(axis.cross()))
+                (other - cross_padding.get()).max(0.)
+                    * (native / self.image_size.get_coord(axis.cross()))
             });
             return Length::px(bounded(length + padding.get()));
         }
@@ -554,7 +552,7 @@ impl Widget for SceneWidget {
         } else {
             cross
         }
-        .map(|value| value.saturating_sub(padding));
+        .map(|value| value.saturating_sub(cross_padding));
         let context = ctx.context_size();
         let sequential = self.node.sequence_axis() == Some(axis);
         let mut total: f64 = 0.;
@@ -611,14 +609,15 @@ impl Widget for SceneWidget {
             ctx.clear_clip_path();
         }
         let padding = self.node.props.padding;
+        let pad_origin = Point::new(padding.left, padding.top);
         let inner = self.node.inner_size(size);
         if let Some(editor) = &mut self.editor {
             ctx.run_layout(editor, inner);
-            ctx.place_child(editor, Point::new(padding, padding));
+            ctx.place_child(editor, pad_origin);
         }
         if let Some(slider) = &mut self.slider {
             ctx.run_layout(slider, inner);
-            ctx.place_child(slider, Point::new(padding, padding));
+            ctx.place_child(slider, pad_origin);
         }
         if let Some(label) = &mut self.label {
             let present = Self::visual_caption(&self.node).is_some();
@@ -638,17 +637,28 @@ impl Widget for SceneWidget {
                 ctx.place_child(
                     label,
                     Point::new(
-                        padding + inset + (label_area.width - chosen.width) * 0.5,
-                        padding + (inner.height - chosen.height) * 0.5,
+                        padding.left + inset + (label_area.width - chosen.width) * 0.5,
+                        padding.top + (inner.height - chosen.height) * 0.5,
                     ),
                 );
             }
         }
+        let mut paint_insets = if let Some(shadow) = self.node.props.box_shadow {
+            let reach = shadow.spread + shadow.blur * 1.5;
+            Insets::new(
+                (reach - shadow.x).max(0.),
+                (reach - shadow.y).max(0.),
+                (reach + shadow.x).max(0.),
+                (reach + shadow.y).max(0.),
+            )
+        } else {
+            Insets::ZERO
+        };
         if let (NodeKind::Particles(batch), Some(image)) =
             (&self.node.kind, &self.projection.images.image_resource)
         {
             let [width, height] = image.image_size().expect("particle image resource");
-            let insets = batch.batches.iter().fold(Insets::ZERO, |insets, emission| {
+            paint_insets = batch.batches.iter().fold(paint_insets, |insets, emission| {
                 let frame = emission.frame;
                 let config = &emission.config;
                 let max_size = (config.size + config.size_spread)
@@ -674,17 +684,14 @@ impl Widget for SceneWidget {
                         .max((frame.origin[1] + frame.extent[1] + reach[1] - size.height).max(0.)),
                 )
             });
-            ctx.set_paint_insets(insets);
         }
+        ctx.set_paint_insets(paint_insets);
         if let Some(image) = &mut self.image {
             ctx.run_layout(image, inner);
-            ctx.place_child(image, Point::new(padding, padding));
+            ctx.place_child(image, pad_origin);
         }
         if self.scrollbar.is_some() {
-            self.layout_scrollbar(
-                ctx,
-                Rect::from_origin_size(Point::new(padding, padding), inner),
-            );
+            self.layout_scrollbar(ctx, Rect::from_origin_size(pad_origin, inner));
             return;
         }
         if reel_ui::layout::flow::is_flow(&self.node.kind) {
@@ -724,7 +731,7 @@ impl Widget for SceneWidget {
             }
             if slider_art.track == Some(node.id) {
                 ctx.run_layout(child, inner);
-                ctx.place_child(child, Point::new(padding, padding));
+                ctx.place_child(child, pad_origin);
                 continue;
             }
             if matches!(node.kind, NodeKind::Cursor) {
@@ -758,7 +765,10 @@ impl Widget for SceneWidget {
                 extent.height = extent.height.max(offset.y + chosen.height);
             }
             ctx.run_layout(child, chosen);
-            ctx.place_child(child, Point::new(padding + offset.x, padding + offset.y));
+            ctx.place_child(
+                child,
+                Point::new(padding.left + offset.x, padding.top + offset.y),
+            );
         }
         if let NodeKind::Scroll {
             axis,
@@ -938,13 +948,46 @@ impl Widget for SceneWidget {
                 .min(self.size.width.min(self.size.height) * 0.5),
         ));
         let radius = CornerRadius::all(Length::px(self.node.props.corner_radius));
+        if let Some(shadow) = self.node.props.box_shadow
+            && shadow.color[3] != 0
+        {
+            let shadow_rect =
+                bounds.inflate(shadow.spread, shadow.spread) + Vec2::new(shadow.x, shadow.y);
+            if shadow_rect.width() > 0. && shadow_rect.height() > 0. {
+                let shadow_radius = (self.node.props.corner_radius + shadow.spread)
+                    .max(0.)
+                    .min(shadow_rect.width().min(shadow_rect.height()) * 0.5);
+                let std_dev = shadow.blur * 0.5;
+                if std_dev <= 0. {
+                    let shape = shadow_rect.to_rounded_rect(shadow_radius);
+                    if shadow_radius == 0. {
+                        painter.fill(shadow_rect, color(shadow.color)).draw();
+                    } else {
+                        painter.fill(shape, color(shadow.color)).draw();
+                    }
+                } else {
+                    painter.blurred_rounded_rect(reel_ui::imaging::BlurredRoundedRect {
+                        rect: shadow_rect,
+                        color: color(shadow.color),
+                        radius: shadow_radius,
+                        std_dev,
+                        transform: reel_ui::kurbo::Affine::IDENTITY,
+                        composite: reel_ui::imaging::Composite::default(),
+                    });
+                }
+            }
+        }
         if let Some(background) = self.node.props.background {
-            paint_background(
-                painter,
-                bounds,
-                &Background::Color(color(background)),
-                &radius,
-            );
+            let brush = match background {
+                reel_ui::stage::StageBackground::Solid(c) => Background::Color(color(c)),
+                reel_ui::stage::StageBackground::LinearGradient { from, to, angle } => {
+                    Background::Gradient(
+                        reel_ui::properties::types::Gradient::new_linear(angle.to_radians())
+                            .with_stops([color(from), color(to)]),
+                    )
+                }
+            };
+            paint_background(painter, bounds, &brush, &radius);
         }
         if let NodeKind::ProgressBar { value, max } = self.node.kind
             && value > 0.
@@ -1065,6 +1108,9 @@ impl Widget for SceneWidget {
             .collect()
     }
     fn accepts_pointer_interaction(&self) -> bool {
+        if self.node.props.pointer_events == reel_ui::stage::PointerEvents::None {
+            return false;
+        }
         self.is_button()
             || self.input.is_some()
             || self.scrollbar.is_some()
@@ -1105,6 +1151,11 @@ impl Widget for SceneWidget {
         self.input.is_some()
     }
     fn propagates_pointer_interaction(&self) -> bool {
+        if self.node.props.pointer_events == reel_ui::stage::PointerEvents::None
+            && self.children.is_empty()
+        {
+            return false;
+        }
         !self.is_button()
     }
 }

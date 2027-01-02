@@ -83,7 +83,7 @@ impl SceneWidget {
             let padding = self.node.props.padding;
             let state = &self.scroll.as_ref().expect("mounted scroll").state;
             viewport = viewport.clipped(Rect::from_origin_size(
-                Point::new(padding, padding),
+                Point::new(padding.left, padding.top),
                 state.viewport(),
             ));
             viewport.owner = Some(VirtualScrollOwner {
@@ -160,7 +160,7 @@ impl VirtualListState {
         view: &VirtualListView,
         children: &mut [SceneChild],
         inner: Size,
-        padding: f64,
+        padding: reel_ui::stage::EdgeInsets,
     ) {
         self.children.clear();
         self.placement.clear();
@@ -209,7 +209,7 @@ impl VirtualListState {
             ctx.run_layout(child, chosen);
             // Row prefixes stay subpixel until composition combines them with
             // the scroll offset. Rounding either first can move a reading anchor.
-            ctx.place_child(child, Point::new(padding + x, padding));
+            ctx.place_child(child, Point::new(padding.left + x, padding.top));
         }
         if self.measurements.as_deref() != Some(measurements.as_slice()) {
             self.measurements = Some(measurements.into());
@@ -229,7 +229,7 @@ impl VirtualListState {
         let NodeKind::VirtualList(view) = &node.kind else {
             unreachable!("only mounted virtual lists own row placement")
         };
-        let start = viewport.map_or(0., |bounds| bounds.visible.y0 - node.props.padding);
+        let start = viewport.map_or(0., |bounds| bounds.visible.y0 - node.props.padding.top);
         Self::place_measured(
             &mut self.placement,
             measurements,
@@ -264,7 +264,7 @@ impl VirtualListState {
             .unwrap_or_else(|| Arc::from(self.retained.as_slice()));
         let overlap = viewport.visible.intersect(size.to_rect());
         let end = if overlap.width() > 0. && overlap.height() > 0. {
-            viewport.visible.y1 - node.props.padding
+            viewport.visible.y1 - node.props.padding.top
         } else {
             start
         };

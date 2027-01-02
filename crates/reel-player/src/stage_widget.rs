@@ -737,7 +737,7 @@ impl StageWidget {
             return None;
         };
         let bounds =
-            Rect::new(x, y, x + width, y + height) - Vec2::splat(widget.node.props.padding);
+            Rect::new(x, y, x + width, y + height) - widget.node.props.padding.origin();
         let scroll = &widget.scroll.as_ref()?.state;
         let rendered = scroll.offset();
         let target = scroll.reveal_offset(bounds, margins);

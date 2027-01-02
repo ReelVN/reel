@@ -154,7 +154,46 @@ float4 source(float2 uv){
 #endif
 }
 #if REEL_STYLE == 2
+float erf7(float x){
+ float s=x*1.1283791670955126;float xx=s*s;
+ float t=s+(0.24295+(0.03395+0.0104*xx)*xx)*(s*xx);
+ return t/sqrt(1.0+t*t);
+}
+float4 blurred_rounded_rect(float2 position){
+ float2 p=float2(dot(u_appearance[4].xyz,float3(position,1.0)),dot(u_appearance[5].xyz,float3(position,1.0)));
+ float2 half_sz=u_appearance[1].xy;float radius=u_appearance[1].z;float sigma=u_appearance[1].w;
+ float inv_s=0.7071067811865475/sigma;
+ if(radius<=0.001){
+  float ax=0.5*(erf7((half_sz.x-p.x)*inv_s)+erf7((half_sz.x+p.x)*inv_s));
+  float ay=0.5*(erf7((half_sz.y-p.y)*inv_s)+erf7((half_sz.y+p.y)*inv_s));
+  return u_appearance[0]*clamp(ax*ay,0.0,1.0);
+ }
+ float inner_y=half_sz.y-radius,inner_x=half_sz.x-radius,cov=0.0;
+ if(inner_y>0.0){
+  float ax=0.5*(erf7((half_sz.x-p.x)*inv_s)+erf7((half_sz.x+p.x)*inv_s));
+  float ay=0.5*(erf7((inner_y-p.y)*inv_s)-erf7((-inner_y-p.y)*inv_s));
+  cov+=ax*ay;
+ }
+ float window=3.0*sigma,inv_norm=0.3989422804014327/sigma;
+ for(int cap=0;cap<2;cap++){
+  float lo=max(cap==1?inner_y:-half_sz.y,p.y-window);
+  float hi=min(cap==1?half_sz.y:-inner_y,p.y+window);
+  if(hi>lo){
+   float step_y=(hi-lo)*0.25;
+   for(int i=0;i<4;i++){
+    float y=lo+(float(i)+0.5)*step_y;
+    float dy=abs(y)-inner_y;
+    float wx=inner_x+sqrt(max(0.0,radius*radius-dy*dy));
+    float ax=0.5*(erf7((wx-p.x)*inv_s)+erf7((wx+p.x)*inv_s));
+    float d=(y-p.y)/sigma;
+    cov+=ax*exp(-0.5*d*d)*inv_norm*step_y;
+   }
+  }
+ }
+ return u_appearance[0]*clamp(cov,0.0,1.0);
+}
 float4 gradient(float2 position){
+ if(u_appearance[4].w==5.0)return blurred_rounded_rect(position);
  float t=dot(u_appearance[4].xyz,float3(position,1.0));
  if(u_appearance[5].x==1.0)t=frac(t);else if(u_appearance[5].x==2.0)t=1.0-abs(t-2.0*floor(t*0.5)-1.0);else t=clamp(t,0.0,1.0);
  float start=u_appearance[6].x,end=u_appearance[6].y;

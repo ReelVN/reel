@@ -248,7 +248,7 @@ pub(in crate::aside) fn tween(
     }
     let easing = tween_easing(heap, args[2])?;
     let goals = heap.alloc_array(&[])?;
-    for ((index, _), &value) in NodeProperty::PROPERTIES
+    for ((index, property), &value) in NodeProperty::PROPERTIES
         .iter()
         .enumerate()
         .filter(|(_, p)| p.animatable)
@@ -257,31 +257,33 @@ pub(in crate::aside) fn tween(
         if value.tag() == ValueTag::Null {
             continue;
         }
-        stage::validate_layout_property(heap, index as u32, value)?;
-        stage::number(heap, value)?;
+        let kind = super::motion::TrackKind::for_property_name(Some(property.name));
+        let normalized = kind.normalize(heap, value)?;
+        stage::validate_layout_property(heap, index as u32, normalized)?;
         let field = stage.animation_field(heap, target, index)?;
         heap.array_push(goals, Value::int(i64::from(field)))?;
         heap.array_push(goals, Value::NULL)?;
-        heap.array_push(goals, value)?;
+        heap.array_push(goals, normalized)?;
     }
     let common = NodeProperty::PROPERTIES
         .iter()
         .filter(|p| p.animatable)
         .count();
     let mut argument = 3 + common;
-    for (kind, properties) in stage::animation_prefixes() {
+    for (kind_name, properties) in stage::animation_prefixes() {
         for (index, property) in properties.iter().enumerate().filter(|(_, p)| p.animatable) {
             let value = args[argument];
             argument += 1;
             if value.tag() == ValueTag::Null {
                 continue;
             }
-            check_prefix(stage, heap, target, kind)?;
-            property.validate(heap, value)?;
-            stage::number(heap, value)?;
+            check_prefix(stage, heap, target, kind_name)?;
+            let track_kind = super::motion::TrackKind::for_property_name(Some(property.name));
+            let normalized = track_kind.normalize(heap, value)?;
+            property.validate(heap, normalized)?;
             heap.array_push(goals, Value::int(index as i64))?;
             heap.array_push(goals, Value::NULL)?;
-            heap.array_push(goals, value)?;
+            heap.array_push(goals, normalized)?;
         }
     }
     let from = *args.last().unwrap();
@@ -313,7 +315,8 @@ pub(in crate::aside) fn tween(
                     "tween from keys require matching animation endpoints",
                 ));
             }
-            let start = Value::float(stage::number(heap, value)?);
+            let track_kind = super::motion::TrackKind::for_property_name(Some(property.name));
+            let start = track_kind.normalize(heap, value)?;
             property.validate(heap, start)?;
             let goal = args[3..3 + index]
                 .iter()

@@ -209,6 +209,33 @@ impl StageBinding {
         }
         Ok(self.property_offset(heap, target)? + index as u32)
     }
+    pub(in crate::aside) fn animation_property_name(
+        &self,
+        heap: &Heap,
+        target: Value,
+        field: u32,
+    ) -> Result<Option<&'static str>, AdapterError> {
+        if heap.is_model_dict(target)? {
+            return Ok(None);
+        }
+        if is_token(heap, target) {
+            let indices = heap.host_payload(target, INDICES)?;
+            let prop_index = heap.sequence_get(indices, field)?.as_int().unwrap() as usize;
+            return Ok(NodeProperty::PROPERTIES.get(prop_index).map(|p| p.name));
+        }
+        let offset = self.property_offset(heap, target)?;
+        if field >= offset {
+            let prop_index = (field - offset) as usize;
+            return Ok(NodeProperty::PROPERTIES.get(prop_index).map(|p| p.name));
+        }
+        let id = self.id(heap, target)?;
+        let kind = &self.scene.node(id).unwrap().kind;
+        let fields = match kind {
+            NodeKind::Image { .. } => appearance::ImageField::PROPERTIES,
+            _ => return Ok(None),
+        };
+        Ok(fields.get(field as usize).map(|p| p.name))
+    }
     pub(in crate::aside) fn create_override(
         &mut self,
         heap: &mut Heap,

@@ -64,6 +64,7 @@ pub(in crate::aside) enum Kind {
     Persistent,
     GameExit,
     LinearGradient,
+    BoxShadow,
     InteractionAppearance,
     ImageSkin,
     Texture,

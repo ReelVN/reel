@@ -20,7 +20,13 @@ impl FlowChildren for Children<'_> {
         &mut self.0[index].1
     }
 
-    fn layout_overlay(&mut self, index: usize, ctx: &mut LayoutCtx<'_>, inner: Size, padding: f64) {
+    fn layout_overlay(
+        &mut self,
+        index: usize,
+        ctx: &mut LayoutCtx<'_>,
+        inner: Size,
+        padding: reel_ui::stage::EdgeInsets,
+    ) {
         let (node, child) = &mut self.0[index];
         if matches!(node.kind, NodeKind::Cursor) {
             SceneWidget::layout_cursor(ctx, child);
@@ -29,8 +35,8 @@ impl FlowChildren for Children<'_> {
         let definition = node.constrained_size(inner, SizeDef::fit(inner));
         let chosen = ctx.compute_size(child, definition, inner.into());
         let origin = Point::new(
-            padding + (inner.width - chosen.width).max(0.) * node.props.align_x,
-            padding + (inner.height - chosen.height).max(0.) * node.props.align_y,
+            padding.left + (inner.width - chosen.width).max(0.) * node.props.align_x,
+            padding.top + (inner.height - chosen.height).max(0.) * node.props.align_y,
         );
         ctx.run_layout(child, chosen);
         ctx.place_child(child, origin);

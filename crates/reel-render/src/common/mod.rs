@@ -6,6 +6,7 @@ pub use error::{GpuError, GpuLimits};
 pub(crate) mod appearance;
 pub(crate) mod backdrop_copy;
 pub(crate) mod blend;
+pub(crate) mod blurred_rect;
 pub(crate) mod effect_cache;
 pub(crate) mod effect_plan;
 pub(crate) mod effect_resolution;

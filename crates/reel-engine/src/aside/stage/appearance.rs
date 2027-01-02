@@ -77,16 +77,16 @@ pub(in crate::aside) enum ImageField {
     SliceCenter,
     /// Nonnegative Rec.709 sRGB saturation after tint multiplication; 1 preserves color.
     /// The drawing value must be finite and representable as float32.
-    #[aside(name="saturation",ty=Any,doc_type=number(),default=1,validate=image::validate_saturation)]
+    #[aside(name="saturation",ty=Any,doc_type=number(),default=1,validate=image::validate_saturation,animatable)]
     Saturation,
     /// Nonnegative sRGB multiplier, as a number or (red, green, blue); defaults to 1.
     /// Applied after saturation. Components must be finite float32 drawing values.
-    #[aside(name="brightness",ty=Any,doc_type=rgb(),default=1,validate=image::validate_brightness)]
+    #[aside(name="brightness",ty=Any,doc_type=rgb(),default=1,validate=image::validate_brightness,animatable)]
     Brightness,
     /// sRGB offset, as a number or (red, green, blue); defaults to 0.
     /// Applied after brightness and clamped to 0..1. Alpha stays unchanged.
     /// Components must be finite float32 drawing values.
-    #[aside(name="color_offset",ty=Any,doc_type=rgb(),default=0,validate=image::validate_color_offset)]
+    #[aside(name="color_offset",ty=Any,doc_type=rgb(),default=0,validate=image::validate_color_offset,animatable)]
     ColorOffset,
     /// Source-pixel window (x, y, width, height); null selects the whole source.
     /// Components and endpoints must be finite float32 drawing values, with positive dimensions.

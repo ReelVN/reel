@@ -340,6 +340,49 @@ fn validate_node_property_literal(hir: &Hir, prop: &str, value: NodeId) -> Optio
         return None;
     }
 
+    // 4-side padding: number, (vertical, horizontal), or (top, right, bottom, left).
+    if prop == "padding" {
+        let node = hir.node(value);
+        if node.kind == HirKind::Array {
+            return Some(invalid_prop(
+                span,
+                "padding requires a number, (vertical, horizontal), or (top, right, bottom, left) tuple, not an array".into(),
+                None,
+            ));
+        }
+        if node.kind == HirKind::Tuple {
+            let items: Vec<NodeId> = hir.children(value).collect();
+            if items
+                .iter()
+                .any(|&item| hir.node(item).kind == HirKind::Spread)
+            {
+                return None;
+            }
+            if !matches!(items.len(), 2 | 4) {
+                return Some(invalid_prop(
+                    span,
+                    format!(
+                        "padding requires a number, 2-tuple (vertical, horizontal), or 4-tuple (top, right, bottom, left), got {} elements",
+                        items.len()
+                    ),
+                    None,
+                ));
+            }
+            for item in items {
+                if let Some(n) = static_number(hir, item)
+                    && (!n.is_finite() || n < 0.0)
+                {
+                    return Some(invalid_prop(
+                        hir.node(item).span,
+                        format!("padding inset must be finite and nonnegative, got {n}"),
+                        None,
+                    ));
+                }
+            }
+            return None;
+        }
+    }
+
     // Bounded numeric literals.
     let num = static_number(hir, value)?;
     if !num.is_finite() {
@@ -708,6 +751,13 @@ fn validate_host_call_param(
     value: NodeId,
 ) -> Option<Diagnostic> {
     let span = hir.node(value).span;
+    if matches!(
+        (mod_path, export, param_name),
+        ("reel", "linear_gradient", "from" | "to") | ("reel", "box_shadow", "color")
+    ) && let Some(text) = static_text(hir, value)
+    {
+        return validate_color_literal(span, param_name, &text);
+    }
     if (mod_path, export, param_name) == ("reel::stage", "transition", "skip")
         && let Some(text) = static_text(hir, value)
         && !matches!(text.as_str(), "keep" | "finish")
@@ -726,6 +776,11 @@ fn validate_host_call_param(
         ("reel", "particles" | "tween", "size_scale") if num < 0.0 => Some(invalid_prop(
             span,
             format!("size_scale must be nonnegative, got {num}"),
+            None,
+        )),
+        ("reel", "box_shadow", "blur") if num < 0.0 => Some(invalid_prop(
+            span,
+            format!("blur must be nonnegative, got {num}"),
             None,
         )),
         ("reel", "tween" | "motion", "duration")
@@ -1141,6 +1196,32 @@ fn is_binding_call(module: EditorModule<'_>, expr: NodeId) -> bool {
 }
 
 fn validate_animatable_value(hir: &Hir, prop: &str, value: NodeId) -> Option<Diagnostic> {
+    if matches!(
+        prop,
+        "color" | "background" | "border_color" | "text_outline_color" | "text_shadow_color"
+    ) {
+        if let Some(diag) = validate_literal_kind(hir, prop, value, LiteralExpectation::String, false)
+        {
+            return Some(diag);
+        }
+        return validate_node_property_literal(hir, prop, value);
+    }
+    if matches!(prop, "brightness" | "color_offset") {
+        let mut current = value;
+        while let (HirKind::Group, Form::Single { child }) =
+            (hir.node(current).kind, hir.node(current).form)
+        {
+            current = child;
+        }
+        if hir.node(current).kind != HirKind::Tuple
+            && hir.node(current).kind != HirKind::Array
+            && let Some(diag) =
+                validate_literal_kind(hir, prop, value, LiteralExpectation::Number, false)
+        {
+            return Some(diag);
+        }
+        return validate_image_property_literal(hir, prop, value);
+    }
     if let Some(diag) = validate_literal_kind(hir, prop, value, LiteralExpectation::Number, false) {
         return Some(diag);
     }
@@ -1167,7 +1248,8 @@ fn validate_node_property_dict_value(
         "visible" | "enabled" | "modal" | "clip" | "decorated" | "text_wrap" | "mask_invert"
         | "capture_included" | "feedback_paused" => Some((LiteralExpectation::Bool, false)),
         "blend" | "font" | "color" | "border_color" | "text_align" | "text_fit"
-        | "text_outline_color" | "stretch" | "text_shadow_color" | "writing_mode" => {
+        | "text_outline_color" | "stretch" | "text_shadow_color" | "writing_mode"
+        | "pointer_events" => {
             Some((LiteralExpectation::String, false))
         }
         "background" => Some((LiteralExpectation::String, true)),
@@ -1176,7 +1258,7 @@ fn validate_node_property_dict_value(
         "width" | "height" | "max_width" | "max_height" | "reveal_fade" => {
             Some((LiteralExpectation::Number, true))
         }
-        "flex" | "x" | "y" | "opacity" | "invert" | "gap" | "padding" | "font_size"
+        "flex" | "x" | "y" | "opacity" | "invert" | "gap" | "font_size"
         | "border_width" | "corner_radius" | "rotation" | "scale_x" | "scale_y" | "anchor_x"
         | "anchor_y" | "reveal_fade_step" | "line_height" | "min_font_size" | "text_outline"
         | "mask_progress" | "mask_softness" | "mask_x" | "mask_y" | "align_x" | "align_y"
