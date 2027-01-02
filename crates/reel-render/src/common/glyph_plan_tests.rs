@@ -331,8 +331,19 @@ fn multi_fragment_glyph_plan_skips_clean_non_text_fragments_and_prepares_text() 
     clean_fill.clip = false;
     let mut clean_text = r01_fixture::RecordWidget::new(text_scene);
     clean_text.clip = false;
+    let mut empty = r01_fixture::RecordWidget::new(Scene::new());
+    empty.clip = false;
+    let empty = empty.prepare();
+    let empty_id = empty.id();
     root.inner.add(
-        clean_fill.prepare(),
+        empty,
+        reel_ui::kurbo::Point::ZERO,
+        reel_ui::kurbo::Size::new(40., 40.),
+    );
+    let fill = clean_fill.prepare();
+    let fill_id = fill.id();
+    root.inner.add(
+        fill,
         reel_ui::kurbo::Point::ZERO,
         reel_ui::kurbo::Size::new(200., 50.),
     );
@@ -344,10 +355,8 @@ fn multi_fragment_glyph_plan_skips_clean_non_text_fragments_and_prepares_text() 
 
     let mut bridge = r01_fixture::widget_bridge(root, Affine::IDENTITY);
     let lease = registry.acquire(handle).unwrap();
-    let snapshot = reel_ui::resources::ResourceSnapshot::capture(
-        std::iter::once(Ok(lease)),
-    )
-    .unwrap();
+    let snapshot =
+        reel_ui::resources::ResourceSnapshot::capture(std::iter::once(Ok(lease))).unwrap();
     let frame = r01_fixture::build(bridge.record(FrameId(1)).unwrap(), snapshot);
     assert!(
         frame
@@ -377,4 +386,52 @@ fn multi_fragment_glyph_plan_skips_clean_non_text_fragments_and_prepares_text() 
     )
     .unwrap();
     assert_eq!(probe.glyphs, expected_glyphs);
+
+    // A transition starting at zero may be empty, or cover only the first
+    // fragment. In either case the later text must be prepared exactly once,
+    // and the previous scene must still contribute its own glyphs.
+    use reel_ui::frame::{FrameInfo, FrameTransition, RetainBuild};
+    let mut retain = RetainBuild::new(&frame, None).unwrap();
+    let mut budget = r01_fixture::step_budget();
+    loop {
+        let progress = retain.step(budget).unwrap();
+        if progress.complete {
+            break;
+        }
+        budget.max_units = budget.max_units.max(progress.minimum_units);
+    }
+    let previous = retain.finish().unwrap();
+    for (id, target) in [(2, empty_id), (3, fill_id)] {
+        let next = bridge
+            .record(FrameId(id))
+            .unwrap()
+            .compile(
+                registry.freeze(&[handle]).unwrap(),
+                FrameInfo {
+                    logical_size: [400., 300.],
+                    physical_size: [400, 300],
+                },
+                &[FrameTransition {
+                    root: Some(target),
+                    previous: previous.clone(),
+                    progress: 0.5,
+                    mask: None,
+                }],
+            )
+            .unwrap();
+        let range = &next.drawing().transitions()[0].commands;
+        assert_eq!(range.start, 0);
+        assert_eq!(range.is_empty(), id == 2);
+        let mut probe = Probe::default();
+        Plan::collect(
+            std::iter::once(&next),
+            Affine::IDENTITY,
+            4096,
+            false,
+            &Default::default(),
+            &mut probe,
+        )
+        .unwrap();
+        assert_eq!(probe.glyphs, expected_glyphs * 2);
+    }
 }

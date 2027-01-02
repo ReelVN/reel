@@ -14,9 +14,7 @@ use crate::{
     kurbo::{Affine, PathEl, Rect, Stroke, Vec2},
     peniko::{self, Brush, Gradient, ImageBrush, Style},
 };
-use reel_core::{
-    identity::{FrameId, SurfaceEpoch},
-};
+use reel_core::identity::{FrameId, SurfaceEpoch};
 use std::{
     collections::BTreeMap,
     hash::{Hash, Hasher},
@@ -542,6 +540,20 @@ impl RenderFrame {
             + size_of::<FrameDrawing>()
             + self.inner.subtrees.capacity() * size_of::<FrameSubtree>()
             + self.inner.transition_roots.capacity() * size_of::<Option<WidgetId>>()
+            + d.fragments.capacity() * size_of::<FragmentSummary>()
+            + d.fragments
+                .iter()
+                .map(|f| {
+                    let mut bytes = 0;
+                    if f.image_handles.spilled() {
+                        bytes += f.image_handles.capacity() * size_of::<(ResourceHandle, usize)>();
+                    }
+                    if f.glyph_runs.spilled() {
+                        bytes += f.glyph_runs.capacity() * size_of::<usize>();
+                    }
+                    bytes
+                })
+                .sum::<usize>()
             + d.recordings.capacity() * size_of::<Option<RecordingSource>>()
             + d.recordings
                 .iter()

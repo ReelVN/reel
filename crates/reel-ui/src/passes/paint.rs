@@ -365,8 +365,7 @@ fn paint_widget(
     let class_set = &node.item.class_set;
     let id = state.id;
 
-    let cache_subtree = subtree_key
-        .filter(|_| is_layer_root || !widget.children_ids().is_empty());
+    let cache_subtree = subtree_key.filter(|_| is_layer_root || !widget.children_ids().is_empty());
     let subtree_capture = cache_subtree.map(|key| {
         layer_collector.finish_current_layer(false);
         (
@@ -710,6 +709,9 @@ fn paint_widget(
         prev_last_excl_end,
         start_cursors,
     )) = subtree_capture
+        // A cached subtree copies all descendant records. Bound the number
+        // of copies per node even for deeply nested containers.
+        && layer_collector.subtrees.len() - start_subtree <= 64
         && cursor_layers.len() == start_cursors
         && !state.needs_paint
     {

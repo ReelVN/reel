@@ -114,7 +114,11 @@ impl std::fmt::Debug for CompiledFragmentCache {
 }
 
 impl CompiledFragmentCache {
-    fn get(&self, key: &FragmentCacheKey, resources: &ResourceSnapshot) -> Option<Arc<CompiledFragment>> {
+    fn get(
+        &self,
+        key: &FragmentCacheKey,
+        resources: &ResourceSnapshot,
+    ) -> Option<Arc<CompiledFragment>> {
         let entry = self.entries.get(key)?;
         if entry.snapshot_fingerprint == resources.fingerprint()
             || entry
@@ -156,7 +160,10 @@ fn summarize_range(
         }
     };
     let mut push_image = |handle: ResourceHandle, idx: usize| {
-        if !image_handles.iter().any(|(existing, _)| *existing == handle) {
+        if !image_handles
+            .iter()
+            .any(|(existing, _)| *existing == handle)
+        {
             image_handles.push((handle, idx));
         }
     };
@@ -327,16 +334,14 @@ fn compile(
     for (i, layer) in layers.iter().enumerate() {
         if let Some(frag) = &cached_fragments[i] {
             for (dst, &src) in layout.counts.iter_mut().zip(&frag.counts) {
-                *dst = dst
-                    .checked_add(src)
-                    .ok_or(BuildError {
-                        at: RecordLocation {
-                            fragment: i,
-                            owner: layer.widget_id,
-                            ..at
-                        },
-                        kind: BuildErrorKind::Capacity,
-                    })?;
+                *dst = dst.checked_add(src).ok_or(BuildError {
+                    at: RecordLocation {
+                        fragment: i,
+                        owner: layer.widget_id,
+                        ..at
+                    },
+                    kind: BuildErrorKind::Capacity,
+                })?;
             }
             if layout.counts[0] > u32::MAX as usize {
                 return Err(BuildError {
@@ -360,16 +365,14 @@ fn compile(
                 kind,
             })?;
             for (dst, &src) in layout.counts.iter_mut().zip(&single.counts) {
-                *dst = dst
-                    .checked_add(src)
-                    .ok_or(BuildError {
-                        at: RecordLocation {
-                            fragment: i,
-                            owner: layer.widget_id,
-                            ..at
-                        },
-                        kind: BuildErrorKind::Capacity,
-                    })?;
+                *dst = dst.checked_add(src).ok_or(BuildError {
+                    at: RecordLocation {
+                        fragment: i,
+                        owner: layer.widget_id,
+                        ..at
+                    },
+                    kind: BuildErrorKind::Capacity,
+                })?;
             }
             if layout.counts[0] > u32::MAX as usize {
                 return Err(BuildError {
@@ -438,7 +441,8 @@ fn compile(
         match &layer.kind {
             VisualLayerKind::Scene(s) => {
                 let pending_before = compiler.pending.len();
-                if let Some(cache_key) = cache_keys[i].take()
+                if newly_compiled.len() < MAX_CACHED_FRAGMENTS
+                    && let Some(cache_key) = cache_keys[i].take()
                     && !s.commands().is_empty()
                 {
                     let mut local = Stream {
@@ -496,13 +500,18 @@ fn compile(
                         _ => {
                             // Unbalanced scope across fragments or contains masks: fall back to direct compilation.
                             compiler.pending.truncate(pending_before);
-                            compiler.recordings.truncate(roots as usize + pending_before);
+                            compiler
+                                .recordings
+                                .truncate(roots as usize + pending_before);
                             compiler.ids.retain(|_, id| (*id as usize) < pending_before);
                         }
                     }
                 }
                 compiler.scene(&mut main, s, Some(layer), i as u32, &mut at)?;
-                let slice = main.commands.view().slice(cmd_base..main.commands.ops.len());
+                let slice = main
+                    .commands
+                    .view()
+                    .slice(cmd_base..main.commands.ops.len());
                 let (summary, _) = summarize_range(slice, cmd_base);
                 fragments.push(summary);
             }
@@ -550,7 +559,11 @@ fn compile(
         }
     }
     if !newly_compiled.is_empty() {
-        source.fragment_cache.lock().unwrap().insert_batch(newly_compiled);
+        source
+            .fragment_cache
+            .lock()
+            .unwrap()
+            .insert_batch(newly_compiled);
     }
     let commands = main.finish(at)?;
     // Assign mask IDs in encounter order. Each new definition can append its

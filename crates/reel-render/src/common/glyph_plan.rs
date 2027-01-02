@@ -98,7 +98,9 @@ impl Plan {
             let mut clip_depth = 0usize;
             let mut next = 0;
             let mut frag_idx = 0usize;
-            let fragments = if stream.offset == Some(0) {
+            // Transition substreams are slices, even when their first command
+            // happens to be zero. Fragment indices refer to the full drawing.
+            let fragments = if stream.transitions && stream.offset == Some(0) {
                 stream.drawing.fragments()
             } else {
                 &[]
@@ -114,8 +116,9 @@ impl Plan {
                     if let Some(frag) = fragments.get(frag_idx)
                         && frag.commands.start == next
                         && !frag.has_groups_or_masks
-                        && (!stream.transitions
-                            || !overlaps_transition(stream.drawing.transitions(), &frag.commands))
+                        // Even an empty transition at this boundary draws its old scene.
+                        && stream.drawing.transitions().get(transition)
+                            .is_none_or(|t| t.commands.start >= frag.commands.end)
                         && (!capture
                             || !overlaps_range(
                                 stream.drawing.capture_exclusions(),
@@ -127,13 +130,7 @@ impl Plan {
                             let command = stream.commands.at(cmd_idx);
                             if let FrameOp::Draw(FrameDraw::GlyphRun(run)) = command.op {
                                 let density = glyph::raster_density(outer * run.transform);
-                                prepare.run(
-                                    stream.drawing,
-                                    run,
-                                    density,
-                                    command.origin,
-                                    false,
-                                )?;
+                                prepare.run(stream.drawing, run, density, command.origin, false)?;
                             }
                         }
                         next = frag.commands.end;
@@ -372,28 +369,12 @@ impl Plan {
     }
 }
 
-fn overlaps_range(
-    ranges: &[std::ops::Range<usize>],
-    target: &std::ops::Range<usize>,
-) -> bool {
+fn overlaps_range(ranges: &[std::ops::Range<usize>], target: &std::ops::Range<usize>) -> bool {
     if ranges.is_empty() || target.is_empty() {
         return false;
     }
     let idx = ranges.partition_point(|r| r.end <= target.start);
     ranges.get(idx).is_some_and(|r| r.start < target.end)
-}
-
-fn overlaps_transition(
-    transitions: &[reel_ui::frame::SceneTransition],
-    target: &std::ops::Range<usize>,
-) -> bool {
-    if transitions.is_empty() || target.is_empty() {
-        return false;
-    }
-    let idx = transitions.partition_point(|t| t.commands.end <= target.start);
-    transitions
-        .get(idx)
-        .is_some_and(|t| t.commands.start < target.end)
 }
 
 /// The same quad bounds used by both backend glyph draws; glyph transforms and
