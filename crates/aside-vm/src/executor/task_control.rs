@@ -332,7 +332,7 @@ impl Vm {
             .data
             .iter()
             .find_map(|candidate| match candidate {
-                Frame::Native(n) if n.id == frame && n.continuation_active => Some(**n),
+                Frame::Native(n) if n.id == frame && n.continuation_active => Some(*n),
                 _ => None,
             })
         else {
@@ -408,7 +408,7 @@ impl Vm {
             let Frame::Native(native) = last else {
                 unreachable!("callback boundary is a native frame")
             };
-            let mut native = **native;
+            let mut native = *native;
             let input = match target {
                 Retirement::ReturnCallback(_) => NativeInput::CallbackReturned,
                 Retirement::CancelCallback(_) => {
@@ -424,7 +424,7 @@ impl Vm {
             let Some(Frame::Native(slot)) = self.active.frames.data.last_mut() else {
                 unreachable!()
             };
-            **slot = native;
+            *slot = native;
             self.active.cancellation = Cancellation::None;
             return Ok(true);
         }

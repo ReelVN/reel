@@ -364,9 +364,9 @@ impl Vm {
         if committed {
             self.release_script_frame(s)?;
             self.active.frames.data.pop();
-        } else {
-            self.publish_script_frame(self.active.frames.data.len() - 1, s);
         }
+        // Only a resumed native callback can block here. The resume loop
+        // still owns the exit and republishes it for the next slice.
         Ok(true)
     }
 
@@ -455,7 +455,7 @@ impl Vm {
                 let Frame::Native(n) = &self.active.frames.data[i] else {
                     return Err(VmError::Contract("native callback return target"));
                 };
-                let mut n = **n;
+                let mut n = *n;
                 n.callback_fault = error.and_then(|s| s.fault);
                 if let Some(id) = n.callback_fault
                     && !self.append_native_fault(&mut n, id)?
@@ -472,7 +472,7 @@ impl Vm {
                 let Frame::Native(slot) = &mut self.active.frames.data[i] else {
                     unreachable!()
                 };
-                **slot = n;
+                *slot = n;
             }
         }
         Ok(true)
@@ -572,7 +572,7 @@ impl Vm {
         let Frame::Native(slot) = &mut self.active.frames.data[top] else {
             unreachable!()
         };
-        **slot = n;
+        *slot = n;
         Ok(true)
     }
 }

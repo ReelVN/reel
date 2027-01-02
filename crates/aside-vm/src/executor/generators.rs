@@ -509,7 +509,7 @@ impl Vm {
                     derived: saved.derived || s.context.derived,
                 },
                 ret,
-                cold: Some(Box::new(ScriptContinuation {
+                cold: Some(ScriptContinuation {
                     pending: Some(Pending::GeneratorRestore {
                         part: 0,
                         index: 0,
@@ -522,7 +522,7 @@ impl Vm {
                         },
                     }),
                     dict_work: None,
-                })),
+                }),
                 generator: true,
             };
             frame.context = inherit(frame.context, Context::NoWait);

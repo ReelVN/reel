@@ -191,7 +191,7 @@ mod tests {
         let Frame::Native(bridge) = &original[2] else {
             panic!("native")
         };
-        let mut bridge = **bridge;
+        let mut bridge = *bridge;
         let Frame::Script(callback) = &original[1] else {
             panic!("script")
         };
@@ -208,7 +208,7 @@ mod tests {
         callback.ret = ReturnTo::Native { frame: bridge.id };
         let frames = [
             original[0].clone(),
-            Frame::Native(Box::new(bridge)),
+            Frame::Native(bridge),
             Frame::Script(callback.clone()),
             original[2].clone(),
         ];
@@ -222,7 +222,7 @@ mod tests {
         assert_eq!(sites[1].pc, Pc(0));
         bridge.ret = ReturnTo::Delivery;
         let frames = [
-            Frame::Native(Box::new(bridge)),
+            Frame::Native(bridge),
             Frame::Script(callback.clone()),
             original[2].clone(),
         ];

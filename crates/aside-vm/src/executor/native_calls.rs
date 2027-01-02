@@ -505,7 +505,7 @@ impl Vm {
             frame.action =
                 NativeAction::Arguments(CallArguments::new(source, u32::from(receiver.is_some())));
         }
-        self.active.frames.data.push(Frame::Native(Box::new(frame)));
+        self.active.frames.data.push(Frame::Native(frame));
         Ok(())
     }
     /// Borrow the bound native arguments, including defaults and any receiver.
@@ -652,7 +652,7 @@ impl Vm {
         if self.make_ticket(frame, identity, serial, input) != ticket {
             return Err(VmError::InvalidTicket);
         }
-        Ok(**frame)
+        Ok(*frame)
     }
     /// Accept a response at an exclusive safe point without running a callback.
     /// Validate all supplied values and stack space before consuming a
@@ -698,7 +698,7 @@ impl Vm {
         let Some(Frame::Native(slot)) = self.active.frames.data.last_mut() else {
             unreachable!()
         };
-        **slot = n;
+        *slot = n;
         Ok(())
     }
 
@@ -752,7 +752,7 @@ impl Vm {
         let Some(Frame::Native(slot)) = self.active.frames.data.last_mut() else {
             unreachable!()
         };
-        **slot = native;
+        *slot = native;
         Ok(())
     }
 
@@ -772,7 +772,7 @@ impl Vm {
         let Some(Frame::Native(slot)) = self.active.frames.data.last_mut() else {
             unreachable!()
         };
-        **slot = n;
+        *slot = n;
         Ok(())
     }
     fn save_continuation(

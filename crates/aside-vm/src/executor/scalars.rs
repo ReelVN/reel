@@ -590,9 +590,12 @@ impl Vm {
                         let name = self.program.package().symbols[sym as usize].as_str();
                         if name.len() < 32 {
                             let v = read.info().structure_version;
-                            let hint = self.member_hints.probe(frame.code.function, Pc(pc), object, v);
+                            let hint =
+                                self.member_hints
+                                    .probe(frame.code.function, Pc(pc), object, v);
                             if let Some((position, Some(value), hit)) =
-                                self.heap.dict_point(read, Value::NULL, Some(name), hint, false)
+                                self.heap
+                                    .dict_point(read, Value::NULL, Some(name), hint, false)
                             {
                                 if !hit {
                                     self.member_hints.remember(
@@ -624,9 +627,11 @@ impl Vm {
                             if name.len() < 32 {
                                 let v = read.info().structure_version;
                                 let hint =
-                                    self.member_hints.probe(frame.code.function, Pc(pc), object, v);
+                                    self.member_hints
+                                        .probe(frame.code.function, Pc(pc), object, v);
                                 if let Some((position, Some(_), hit)) =
-                                    self.heap.dict_point(read, Value::NULL, Some(name), hint, true)
+                                    self.heap
+                                        .dict_point(read, Value::NULL, Some(name), hint, true)
                                 {
                                     if !hit {
                                         self.member_hints.remember(
@@ -684,7 +689,9 @@ impl Vm {
                 let literal = match &self.program.package().types[ty.index()] {
                     TypeDef::StringLiteral(text) => {
                         let bytes = value.ok().and_then(|v| {
-                            types::matching_string(&self.heap, v, text.len()).ok().flatten()
+                            types::matching_string(&self.heap, v, text.len())
+                                .ok()
+                                .flatten()
                         });
                         Some((text.as_bytes(), bytes))
                     }
@@ -724,6 +731,9 @@ impl Vm {
                 frame.member_symbol =
                     matches!(op_u8, OP_GET_FIELD_IC | OP_SET_FIELD_IC).then_some(SymbolId(c));
                 let before = meter.usage.instructions;
+                // Resolving a derived property can push an observer. Publish
+                // the suspended cursor back to the caller, never the observer.
+                let top = self.active.frames.data.len() - 1;
                 let step = self.access(frame, meter, op_u8, [a, b, c]);
                 match step {
                     Ok(()) => {
@@ -733,7 +743,6 @@ impl Vm {
                         continue;
                     }
                     Err(Exit::Suspend) => {
-                        let top = self.active.frames.data.len() - 1;
                         self.publish_body_frame(top, frame);
                         return Ok(true);
                     }
@@ -823,7 +832,9 @@ impl Vm {
             let literal = match &self.program.package().types[ty.index()] {
                 TypeDef::StringLiteral(text) => {
                     let bytes = value.ok().and_then(|v| {
-                        types::matching_string(&self.heap, v, text.len()).ok().flatten()
+                        types::matching_string(&self.heap, v, text.len())
+                            .ok()
+                            .flatten()
                     });
                     Some((text.as_bytes(), bytes))
                 }

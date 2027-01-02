@@ -92,7 +92,7 @@ impl Vm {
                 self.publish_script_frame(top, &mut s);
             }
             Frame::Native(n) => {
-                let mut n = **n;
+                let mut n = *n;
                 match result {
                     ArgumentStep::Ready(Err(kind)) => self.native_fault(&mut n, kind)?,
                     ArgumentStep::Ready(Ok(())) => {
@@ -103,7 +103,7 @@ impl Vm {
                 let Frame::Native(slot) = &mut self.active.frames.data[top] else {
                     unreachable!()
                 };
-                **slot = n;
+                *slot = n;
             }
         }
         Ok(progressed)
@@ -123,7 +123,7 @@ impl Vm {
                 s.args,
                 None,
             ),
-            Frame::Native(n) => (n.signature, n.argument_count, n.args, Some(**n)),
+            Frame::Native(n) => (n.signature, n.argument_count, n.args, Some(*n)),
         };
         let sig = &self.program.package().signatures[signature.index()];
         let fixed = sig.parameters.len() as u32;
@@ -205,9 +205,7 @@ impl Vm {
                     c.parameter += 1;
                 }
                 Some(ParameterDefault::Constant(id)) => {
-                    let Some(n) = native_info else {
-                        unreachable!()
-                    };
+                    let Some(n) = native_info else { unreachable!() };
                     let roots = n.roots;
                     let slots = [0, 1];
                     if let Some(work) = &mut c.literal {

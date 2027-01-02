@@ -308,29 +308,29 @@ struct ScriptFrame {
     effects: Effects,
     context: ContextFlags,
     ret: ReturnTo,
-    cold: Option<Box<ScriptContinuation>>,
+    cold: Option<ScriptContinuation>,
     generator: bool,
 }
 
 impl ScriptFrame {
     #[inline]
     fn pending(&self) -> Option<Pending> {
-        self.cold.as_deref().and_then(|c| c.pending)
+        self.cold.as_ref().and_then(|c| c.pending)
     }
 
     #[inline]
     fn pending_mut(&mut self) -> Option<&mut Pending> {
-        self.cold.as_deref_mut().and_then(|c| c.pending.as_mut())
+        self.cold.as_mut().and_then(|c| c.pending.as_mut())
     }
 
     #[inline]
     fn has_pending(&self) -> bool {
-        self.cold.as_deref().is_some_and(|c| c.pending.is_some())
+        self.cold.as_ref().is_some_and(|c| c.pending.is_some())
     }
 
     #[inline]
     fn set_pending(&mut self, pending: Option<Pending>) {
-        match (self.cold.as_deref_mut(), pending) {
+        match (self.cold.as_mut(), pending) {
             (Some(cold), Some(p)) => cold.pending = Some(p),
             (Some(cold), None) => {
                 cold.pending = None;
@@ -339,10 +339,10 @@ impl ScriptFrame {
                 }
             }
             (None, Some(p)) => {
-                self.cold = Some(Box::new(ScriptContinuation {
+                self.cold = Some(ScriptContinuation {
                     pending: Some(p),
                     dict_work: None,
-                }));
+                });
             }
             (None, None) => {}
         }
@@ -350,17 +350,17 @@ impl ScriptFrame {
 
     #[inline]
     fn dict_work(&self) -> Option<DictWork> {
-        self.cold.as_deref().and_then(|c| c.dict_work)
+        self.cold.as_ref().and_then(|c| c.dict_work)
     }
 
     #[inline]
     fn dict_work_mut(&mut self) -> Option<&mut DictWork> {
-        self.cold.as_deref_mut().and_then(|c| c.dict_work.as_mut())
+        self.cold.as_mut().and_then(|c| c.dict_work.as_mut())
     }
 
     #[inline]
     fn set_dict_work(&mut self, dict_work: Option<DictWork>) {
-        match (self.cold.as_deref_mut(), dict_work) {
+        match (self.cold.as_mut(), dict_work) {
             (Some(cold), Some(w)) => cold.dict_work = Some(w),
             (Some(cold), None) => {
                 cold.dict_work = None;
@@ -369,10 +369,10 @@ impl ScriptFrame {
                 }
             }
             (None, Some(w)) => {
-                self.cold = Some(Box::new(ScriptContinuation {
+                self.cold = Some(ScriptContinuation {
                     pending: None,
                     dict_work: Some(w),
-                }));
+                });
             }
             (None, None) => {}
         }
@@ -447,10 +447,8 @@ struct NativeFrame {
 #[derive(Clone)]
 enum Frame {
     Script(ScriptFrame),
-    Native(Box<NativeFrame>),
+    Native(NativeFrame),
 }
-const _: () = assert!(size_of::<ScriptFrame>() <= 128);
-const _: () = assert!(size_of::<Frame>() <= 128);
 impl Frame {
     fn id(&self) -> FrameId {
         match self {
@@ -526,6 +524,8 @@ enum Retirement {
 struct TaskState {
     stack: Vec<Value>,
     open: Vec<Value>,
+    // Keep native calls and continuations inline. A warmed task must not
+    // allocate while switching between a derived read and its native callee.
     frames: ChargedVec<Frame>,
     unwinds: ChargedVec<Unwind>,
     caught: ChargedVec<CaughtFault>,
@@ -1015,17 +1015,13 @@ impl Vm {
                     .select(s.code.function, &self.active, &self.tasks.data)?;
             }
             let progressed = match self.active.frames.data.last_mut() {
-                Some(Frame::Script(s))
-                    if matches!(s.pending(), Some(Pending::Arguments(_))) =>
-                {
+                Some(Frame::Script(s)) if matches!(s.pending(), Some(Pending::Arguments(_))) => {
                     let Some(Pending::Arguments(cursor)) = s.pending() else {
                         unreachable!()
                     };
                     self.track_capacity_step(m, |vm, m| vm.prepare_call(cursor, m))?
                 }
-                Some(Frame::Native(n))
-                    if matches!(n.action, NativeAction::Arguments(_)) =>
-                {
+                Some(Frame::Native(n)) if matches!(n.action, NativeAction::Arguments(_)) => {
                     let NativeAction::Arguments(cursor) = n.action else {
                         unreachable!()
                     };
@@ -1040,7 +1036,7 @@ impl Vm {
                     self.run_body_loop(&mut frame, m, now)?
                 }
                 Some(Frame::Native(n)) => {
-                    let frame = **n;
+                    let frame = *n;
                     self.track_capacity_step(m, |vm, m| vm.run_native(frame, m))?
                 }
                 None => return Err(VmError::Idle),

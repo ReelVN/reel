@@ -157,7 +157,7 @@ impl Vm {
             let Frame::Native(frame) = vm.active.frames.data.last().unwrap() else {
                 unreachable!()
             };
-            let frame = **frame;
+            let frame = *frame;
             vm.put(frame.roots, NativeFrame::CONTINUATION_START, read.output)?;
             for index in 0..read.count {
                 let value = vm.heap.sequence_get(read.arguments, index)?;

@@ -113,12 +113,12 @@ impl Vm {
         let Frame::Native(n) = &self.active.frames.data[index] else {
             return Err(VmError::InvalidFault);
         };
-        let mut n = **n;
+        let mut n = *n;
         self.retain_native_faults(&mut n, FaultRetention::Replace(ids))?;
         let Frame::Native(slot) = &mut self.active.frames.data[index] else {
             unreachable!()
         };
-        **slot = n;
+        *slot = n;
         Ok(())
     }
     pub fn error_info(&self, task: TaskId) -> Result<Option<FaultInfo>, VmError> {
@@ -222,7 +222,7 @@ impl Vm {
                 let Frame::Native(slot) = &mut self.active.frames.data[top] else {
                     unreachable!()
                 };
-                **slot = *n;
+                *slot = n;
             }
         }
         Ok(())

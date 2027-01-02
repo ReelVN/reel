@@ -10,8 +10,11 @@ impl Vm {
         let top = self.active.frames.data.len() - 1;
         // Keep short collection steps in the same local frame. Each step still
         // admits its own work. A reactive read can push a child and must yield.
-        let progressed = loop {
-            let progressed = self.track_capacity_step(m, |vm, m| vm.resume_step(s, m))?;
+        let result = loop {
+            let progressed = match self.track_capacity_step(m, |vm, m| vm.resume_step(s, m)) {
+                Ok(progressed) => progressed,
+                Err(error) => break Err(error),
+            };
             if !progressed
                 || self.active.frames.data.len() != top + 1
                 || self.active.blocked.is_some()
@@ -33,13 +36,15 @@ impl Vm {
                 )
                 || !m.next_short_step()
             {
-                break progressed;
+                break Ok(progressed);
             }
         };
-        if self.active.frames.data.len() > top {
+        // A callback publishes its parent before pushing a child. The local
+        // copy no longer owns that continuation once the child is on top.
+        if self.active.frames.data.len() == top + 1 {
             self.publish_script_frame(top, s);
         }
-        Ok(progressed)
+        result
     }
 
     fn resume_step(&mut self, s: &mut ScriptFrame, m: &mut Meter) -> Result<bool, VmError> {
