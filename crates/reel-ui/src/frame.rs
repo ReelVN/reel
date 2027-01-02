@@ -337,6 +337,63 @@ pub struct FrameGlyphRun {
     #[serde(with = "wire::CompositeDef")]
     pub composite: Composite,
 }
+
+impl FrameGlyphRun {
+    /// Extract a glyph's vector outline in Y-down logical coordinates for CPU rasterization.
+    pub fn glyph_outline(
+        &self,
+        resources: &ResourceSnapshot,
+        glyph_id: u32,
+    ) -> Option<crate::kurbo::BezPath> {
+        use skrifa::{
+            FontRef, MetadataProvider,
+            instance::{LocationRef, NormalizedCoord, Size},
+            outline::{DrawSettings, OutlinePen},
+            prelude::GlyphId,
+        };
+        struct PathPen(crate::kurbo::BezPath);
+        impl OutlinePen for PathPen {
+            fn move_to(&mut self, x: f32, y: f32) {
+                self.0.move_to((f64::from(x), -f64::from(y)));
+            }
+            fn line_to(&mut self, x: f32, y: f32) {
+                self.0.line_to((f64::from(x), -f64::from(y)));
+            }
+            fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+                self.0.quad_to(
+                    (f64::from(cx0), -f64::from(cy0)),
+                    (f64::from(x), -f64::from(y)),
+                );
+            }
+            fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+                self.0.curve_to(
+                    (f64::from(cx0), -f64::from(cy0)),
+                    (f64::from(cx1), -f64::from(cy1)),
+                    (f64::from(x), -f64::from(y)),
+                );
+            }
+            fn close(&mut self) {
+                self.0.close_path();
+            }
+        }
+        let lease = resources.lease(self.font)?;
+        let crate::resources::ResourceView::Font(blob) = lease.view() else {
+            return None;
+        };
+        let font = FontRef::from_index(blob.data(), self.font_index).ok()?;
+        let outlines = font.outline_glyphs();
+        let glyph = outlines.get(GlyphId::new(glyph_id))?;
+        let coords: Vec<NormalizedCoord> = self
+            .normalized_coords
+            .iter()
+            .map(|&c| NormalizedCoord::from_bits(c))
+            .collect();
+        let settings = DrawSettings::unhinted(Size::new(self.font_size), LocationRef::new(&coords));
+        let mut pen = PathPen(crate::kurbo::BezPath::new());
+        glyph.draw(settings, &mut pen).ok()?;
+        Some(pen.0)
+    }
+}
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum FrameContextKind {
     Label,

@@ -436,7 +436,7 @@ fn archive_directory(output: &Path, implicit: bool) -> io::Result<PathBuf> {
     Ok(directory)
 }
 
-fn load_error(json_format: bool, error: project::LoadError) -> io::Result<u8> {
+pub(super) fn load_error(json_format: bool, error: project::LoadError) -> io::Result<u8> {
     if !error.sources.is_empty() {
         source_error(json_format, &error.sources, error.failure)?;
         return Ok(1);
@@ -605,7 +605,7 @@ fn export_report(
     Ok(())
 }
 
-fn source_error(
+pub(super) fn source_error(
     json_format: bool,
     sources: &[SourceModule],
     failed: reel_cli::Failure,

@@ -3,6 +3,7 @@ mod commands;
 mod formatting;
 mod init;
 mod progress;
+mod render;
 mod serve;
 mod source;
 mod watch;
@@ -57,6 +58,7 @@ fn run() -> io::Result<u8> {
         }) => source::extract(input, output, target),
         Command::Source(command) => source::run(command),
         Command::Run(args) => run_package(args),
+        Command::Render(args) => render::run(args),
         Command::Serve { directory, port } => {
             let root = match directory {
                 Some(path) => Ok(path),
