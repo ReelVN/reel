@@ -1,5 +1,5 @@
 //! Count nonblank lines of tracked Rust, including comments, at a Git revision.
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::BTreeMap,
     env,
@@ -12,6 +12,9 @@ use syn::{
     spanned::Spanned,
     visit::{self, Visit},
 };
+
+const IMPL_LINE_LIMIT: usize = 1500;
+const TEST_FILE_LINE_LIMIT: usize = 2000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -159,7 +162,7 @@ impl<'ast> Visit<'ast> for Source {
     }
 }
 
-fn measure(revision: &str) -> Result<()> {
+fn load_revision(revision: &str) -> Result<(BTreeMap<PathBuf, String>, BTreeMap<PathBuf, Source>)> {
     let mut git = Command::new("git");
     git.current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .args([
@@ -218,7 +221,7 @@ fn measure(revision: &str) -> Result<()> {
                     .cloned(),
             );
         }
-        sources.insert(path, source);
+        sources.insert(path.clone(), source);
     }
     // Test modules may recursively import helpers with no cfg on the helper itself.
     while let Some((path, kind)) = queue.pop() {
@@ -238,15 +241,20 @@ fn measure(revision: &str) -> Result<()> {
             );
         }
     }
+    Ok((files, sources))
+}
+
+fn measure(revision: &str) -> Result<()> {
+    let (files, sources) = load_revision(revision)?;
     let mut counts = BTreeMap::<&str, [usize; 5]>::new();
-    for (path, source) in sources {
+    for (path, source) in &sources {
         let name = path
             .iter()
             .nth(1)
             .and_then(|s| s.to_str())
             .unwrap_or("root");
         let row = counts.entry(name).or_default();
-        for (line, kind) in files[path].lines().zip(source.lines) {
+        for (line, &kind) in files[path].lines().zip(&source.lines) {
             if !line.trim().is_empty() {
                 let category = if source.scope == Kind::Production {
                     kind
@@ -275,14 +283,68 @@ fn measure(revision: &str) -> Result<()> {
     Ok(())
 }
 
+fn check_limits(revision: &str) -> Result<()> {
+    let (_, sources) = load_revision(revision)?;
+    let mut violations = Vec::new();
+    let mut max_entry: Option<(&Path, usize, usize)> = None;
+
+    for (path, source) in &sources {
+        let line_count = source.lines.len();
+        let has_tests = source.scope != Kind::Production
+            || source.lines.iter().any(|&kind| kind != Kind::Production);
+        let limit = if has_tests {
+            TEST_FILE_LINE_LIMIT
+        } else {
+            IMPL_LINE_LIMIT
+        };
+        if max_entry.is_none_or(|(_, max_lines, _)| line_count > max_lines) {
+            max_entry = Some((path.as_path(), line_count, limit));
+        }
+        if line_count > limit {
+            violations.push(format!(
+                "{}: {line_count} lines (limit {limit})",
+                path.display()
+            ));
+        }
+    }
+
+    if !violations.is_empty() {
+        bail!(
+            "Rust source file-size limit exceeded (AGENTS.md):\n{}",
+            violations.join("\n")
+        );
+    }
+
+    if let Some((path, lines, limit)) = max_entry {
+        println!(
+            "checked {} Rust source files ({revision}): all within AGENTS.md limits (largest: {} at {lines}/{limit} lines)",
+            sources.len(),
+            path.display()
+        );
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if let Some(first) = args.first()
+        && first == "--check-limits"
+    {
+        let revisions = &args[1..];
+        if revisions.is_empty() {
+            return check_limits("worktree");
+        }
+        for revision in revisions {
+            check_limits(revision)?;
+        }
+        return Ok(());
+    }
     println!("revision,crate,nonblank,non_test,test,integration,test_modules,inline,test_features");
-    let mut revisions = env::args().skip(1).peekable();
-    if revisions.peek().is_none() {
+    if args.is_empty() {
         return measure("worktree");
     }
-    for revision in revisions {
-        measure(&revision)?;
+    for revision in &args {
+        measure(revision)?;
     }
     Ok(())
 }

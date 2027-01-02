@@ -947,6 +947,22 @@ impl Heap {
         Ok(())
     }
 
+    /// Restore script write access to a plain collection previously frozen by the host.
+    /// Refuses model-observed collections whose read-only status belongs to a host service.
+    pub fn unfreeze_collection(&mut self, value: Value) -> Result<(), HeapError> {
+        let key = self.key(value)?;
+        let object = self.objects.get_mut(key).ok_or(HeapError::InvalidHandle)?;
+        if !matches!(
+            object.kind,
+            ObjectKind::Array | ObjectKind::Dict | ObjectKind::Tuple
+        ) || object.model()
+        {
+            return Err(HeapError::WrongKind);
+        }
+        object.set_readonly_collection(false);
+        Ok(())
+    }
+
     /// Whether a script can no longer write through this collection.
     pub fn collection_is_readonly(&self, value: Value) -> Result<bool, HeapError> {
         Ok(self.object(self.key(value)?)?.readonly_collection())
@@ -1392,5 +1408,32 @@ mod tests {
             stats_after.charged_bytes, stats_before.charged_bytes,
             "steady-state refresh must not grow charged bytes"
         );
+    }
+
+    #[test]
+    fn unfreeze_collection_restores_plain_collections_and_rejects_models() {
+        let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
+        let arr = heap.alloc_array(&[Value::int(1)]).unwrap();
+        let dict = heap.alloc_dict().unwrap();
+        let tuple = heap.alloc_tuple(&[Value::int(2)]).unwrap();
+        for value in [arr, dict, tuple] {
+            assert!(!heap.collection_is_readonly(value).unwrap());
+            heap.freeze_collection(value).unwrap();
+            assert!(heap.collection_is_readonly(value).unwrap());
+            heap.unfreeze_collection(value).unwrap();
+            assert!(!heap.collection_is_readonly(value).unwrap());
+        }
+
+        let model_dict = heap.alloc_dict().unwrap();
+        heap.observe_readonly_collection(model_dict).unwrap();
+        assert!(heap.collection_is_readonly(model_dict).unwrap());
+        assert_eq!(
+            heap.unfreeze_collection(model_dict),
+            Err(HeapError::WrongKind)
+        );
+        assert!(heap.collection_is_readonly(model_dict).unwrap());
+
+        let text = heap.alloc_string("plain").unwrap();
+        assert_eq!(heap.unfreeze_collection(text), Err(HeapError::WrongKind));
     }
 }

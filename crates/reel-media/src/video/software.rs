@@ -62,9 +62,9 @@ struct AudioTrack {
 }
 struct TrackCursor {
     id: u32,
-    next: u32,
+    next: u64,
     next_ticks: u64,
-    count: u32,
+    count: u64,
     scale: f64,
     start: f64,
     offset: f64,
@@ -107,7 +107,7 @@ impl TrackCursor {
             id: track.track_id(),
             next: 1,
             next_ticks: 0,
-            count: track.sample_count(),
+            count: u64::from(track.sample_count()),
             scale,
             start,
             offset,
@@ -116,49 +116,81 @@ impl TrackCursor {
     }
     fn time(&mut self) -> f64 {
         let time = self.next_ticks as f64 / self.scale + self.offset;
-        if self.next > self.count || time >= self.end {
+        if self.next == 0 || self.next > self.count || !time.is_finite() || time >= self.end {
             self.next = self.count + 1;
             return f64::INFINITY;
         }
         time
     }
-    fn advance(&mut self, sample: &Mp4Sample) {
-        self.next += 1;
-        self.next_ticks = sample.start_time + u64::from(sample.duration);
+    fn advance(&mut self, sample: &Mp4Sample) -> Result<(), String> {
+        self.next = self
+            .next
+            .checked_add(1)
+            .ok_or("MP4 sample index overflow")?;
+        self.next_ticks = sample
+            .start_time
+            .checked_add(u64::from(sample.duration))
+            .ok_or("MP4 sample timestamp overflow")?;
+        Ok(())
     }
-    fn seek_sample(&mut self, track: &Mp4Track, sample: u32) {
+    fn seek_sample(&mut self, track: &Mp4Track, sample: u64) -> Result<(), String> {
+        if sample == 0 {
+            return Err("MP4 sample index must be positive".into());
+        }
         self.next = sample;
         if sample <= self.count {
-            self.next_ticks = sample_time(track, sample);
+            self.next_ticks = sample_time(track, sample)?;
         }
+        Ok(())
     }
-    fn sample_at(&self, track: &Mp4Track, seconds: f64) -> u32 {
-        let ticks = ((seconds - self.offset).max(0.) * self.scale) as u64;
-        let mut time = 0;
-        let mut sample = 1;
+    fn sample_at(&self, track: &Mp4Track, seconds: f64) -> Result<u64, String> {
+        let scaled = (seconds - self.offset).max(0.) * self.scale;
+        if !scaled.is_finite() || scaled >= u64::MAX as f64 {
+            return Ok(self.count + 1);
+        }
+        let ticks = scaled as u64;
+        let mut time = 0_u64;
+        let mut sample = 1_u64;
         for entry in &track.trak.mdia.minf.stbl.stts.entries {
-            let end = time + u64::from(entry.sample_count) * u64::from(entry.sample_delta);
+            let span = u64::from(entry.sample_count)
+                .checked_mul(u64::from(entry.sample_delta))
+                .ok_or("MP4 sample duration overflow")?;
+            let end = time
+                .checked_add(span)
+                .ok_or("MP4 sample timeline overflow")?;
             if ticks < end {
-                return sample + ((ticks - time) / u64::from(entry.sample_delta)) as u32;
+                let offset = (ticks - time) / u64::from(entry.sample_delta);
+                return sample
+                    .checked_add(offset)
+                    .ok_or_else(|| "MP4 sample index overflow".into());
             }
             time = end;
-            sample += entry.sample_count;
+            sample = sample
+                .checked_add(u64::from(entry.sample_count))
+                .ok_or("MP4 sample count overflow")?;
         }
-        self.count + 1
+        Ok(self.count + 1)
     }
 }
-fn sample_time(track: &Mp4Track, index: u32) -> u64 {
-    let mut remaining = index - 1;
-    let mut time = 0;
+fn sample_time(track: &Mp4Track, index: u64) -> Result<u64, String> {
+    let mut remaining = index
+        .checked_sub(1)
+        .ok_or("MP4 sample index must be positive")?;
+    let mut time = 0_u64;
     for entry in &track.trak.mdia.minf.stbl.stts.entries {
-        let n = remaining.min(entry.sample_count);
-        time += u64::from(n) * u64::from(entry.sample_delta);
+        let n = remaining.min(u64::from(entry.sample_count));
+        let span = n
+            .checked_mul(u64::from(entry.sample_delta))
+            .ok_or("MP4 sample duration overflow")?;
+        time = time
+            .checked_add(span)
+            .ok_or("MP4 sample timeline overflow")?;
         remaining -= n;
         if remaining == 0 {
             break;
         }
     }
-    time
+    Ok(time)
 }
 
 #[derive(Debug)]
@@ -258,7 +290,7 @@ impl MovieDecoder {
         let size = source.seek(SeekFrom::End(0)).map_err(error)?;
         source.seek(SeekFrom::Start(0)).map_err(error)?;
         let reader = BufReader::with_capacity(READER_BYTES, source);
-        let format = Mp4Reader::read_header(reader, size).map_err(error)?;
+        let format = crate::mp4_bounds::read_bounded_mp4_header(reader, size)?;
         let track = super::mp4_profile::baseline_track(&format)?;
         let avc = &track
             .trak
@@ -376,7 +408,7 @@ impl MovieDecoder {
                 let encoded =
                     read_sample(&self.budget, self.format.as_mut().unwrap(), &self.cursor)?;
                 let sample = &encoded.sample;
-                self.cursor.advance(sample);
+                self.cursor.advance(sample)?;
                 if sample.rendering_offset != 0 {
                     return Err("H.264 frame reordering requires another video decoder".into());
                 }
@@ -395,6 +427,16 @@ impl MovieDecoder {
                     continue;
                 }
                 let (width, height) = frame.dimensions();
+                let [max_width, max_height] = super::mp4_profile::DESKTOP_VIDEO_DIMENSIONS;
+                if width == 0
+                    || height == 0
+                    || width > max_width as usize
+                    || height > max_height as usize
+                {
+                    return Err(format!(
+                        "decoded video frame is {width}x{height}; the desktop player requires positive dimensions up to {max_width}x{max_height}"
+                    ));
+                }
                 let (ys, us, vs) = frame.strides();
                 let picture = PicturePlanes::copy(
                     [width, height],
@@ -419,7 +461,7 @@ impl MovieDecoder {
             let audio = self.audio.as_mut().unwrap();
             let encoded = read_sample(&self.budget, self.format.as_mut().unwrap(), &audio.cursor)?;
             let sample = &encoded.sample;
-            audio.cursor.advance(sample);
+            audio.cursor.advance(sample)?;
             let packet = PacketRef::new(
                 audio.cursor.id,
                 Timestamp::new(sample.start_time as i64),
@@ -451,7 +493,8 @@ impl MovieDecoder {
             return Err("seek position must be finite and nonnegative".into());
         }
         let track = &self.format.as_ref().unwrap().tracks()[&self.cursor.id];
-        let target = self.cursor.sample_at(track, seconds);
+        super::mp4_profile::validate_sync_samples(track)?;
+        let target = self.cursor.sample_at(track, seconds)?;
         let sample = track
             .trak
             .mdia
@@ -460,10 +503,14 @@ impl MovieDecoder {
             .stss
             .as_ref()
             .map_or(target, |sync| {
-                let n = sync.entries.partition_point(|&s| s <= target);
-                if n == 0 { 1 } else { sync.entries[n - 1] }
+                let n = sync.entries.partition_point(|&s| u64::from(s) <= target);
+                if n == 0 {
+                    1
+                } else {
+                    u64::from(sync.entries[n - 1])
+                }
             });
-        self.cursor.seek_sample(track, sample);
+        self.cursor.seek_sample(track, sample)?;
         self.video = Decoder::new().map_err(error)?;
         self.video
             .decode(self.config.headers.as_slice())
@@ -472,10 +519,10 @@ impl MovieDecoder {
             let track = &self.format.as_ref().unwrap().tracks()[&audio.cursor.id];
             let sample = audio
                 .cursor
-                .sample_at(track, seconds)
+                .sample_at(track, seconds)?
                 .saturating_sub(1)
                 .max(1);
-            audio.cursor.seek_sample(track, sample);
+            audio.cursor.seek_sample(track, sample)?;
             audio.decoder.reset();
         }
         self.seek_position = seconds;
@@ -490,7 +537,11 @@ fn read_sample<'a>(
     format: &mut Mp4Reader<BufReader<Box<dyn MediaRead>>>,
     cursor: &TrackCursor,
 ) -> Result<EncodedSample<'a>, String> {
-    let sample = cursor.next;
+    let sample = u32::try_from(cursor.next).map_err(|_| "MP4 sample index out of range")?;
+    let sample_index = usize::try_from(sample)
+        .ok()
+        .and_then(|s| s.checked_sub(1))
+        .ok_or("MP4 sample index must be positive")?;
     let track = &format.tracks()[&cursor.id];
     let sizes = &track.trak.mdia.minf.stbl.stsz;
     let bytes = if sizes.sample_size != 0 {
@@ -498,7 +549,7 @@ fn read_sample<'a>(
     } else {
         *sizes
             .sample_sizes
-            .get(sample as usize - 1)
+            .get(sample_index)
             .ok_or("missing MP4 sample size")?
     };
     pool.try_reserve(Domain::Decode, bytes as u64)
@@ -633,5 +684,51 @@ mod tests {
         assert_eq!(budget.usage().bytes, 17);
         drop(picture);
         assert_eq!(budget.usage().bytes, 0);
+    }
+
+    #[test]
+    fn track_cursor_checked_math_handles_zero_sample_overflowing_stts_and_max_count() {
+        let bytes = include_bytes!("../../tests/fixtures/baseline-aac.mp4");
+        let movie =
+            Mp4Reader::read_header(std::io::Cursor::new(bytes), bytes.len() as u64).unwrap();
+        let source = super::super::mp4_profile::baseline_track(&movie).unwrap();
+        let mut track = Mp4Track {
+            trak: source.trak.clone(),
+            trafs: Vec::new(),
+            default_sample_duration: 0,
+        };
+
+        // Sample 0 must return an error rather than underflow panicking.
+        assert!(sample_time(&track, 0).is_err());
+        let mut cursor = TrackCursor::new(&track, movie.timescale()).unwrap();
+        assert!(cursor.seek_sample(&track, 0).is_err());
+
+        // Zero-valued stts delta must not divide by zero.
+        let entry0 = track.trak.mdia.minf.stbl.stts.entries[0].clone();
+        let mut zero_delta = entry0.clone();
+        zero_delta.sample_count = 5;
+        zero_delta.sample_delta = 0;
+        let mut normal_delta = entry0.clone();
+        normal_delta.sample_count = 5;
+        normal_delta.sample_delta = 1000;
+        track.trak.mdia.minf.stbl.stts.entries = vec![zero_delta, normal_delta];
+        assert_eq!(cursor.sample_at(&track, 0.0).unwrap(), 6);
+
+        // Overflowing stts duration must return an error instead of wrapping/panicking.
+        let mut half = entry0.clone();
+        half.sample_count = u32::MAX / 2;
+        half.sample_delta = u32::MAX;
+        let mut huge = entry0;
+        huge.sample_count = u32::MAX;
+        huge.sample_delta = u32::MAX;
+        track.trak.mdia.minf.stbl.stts.entries = vec![half, huge];
+        assert!(cursor.sample_at(&track, 1e15).is_err());
+        assert!(sample_time(&track, u64::from(u32::MAX) + 10).is_err());
+
+        // sample_count == u32::MAX must not overflow in TrackCursor::time.
+        cursor.count = u64::from(u32::MAX);
+        cursor.next = u64::from(u32::MAX) + 1;
+        assert!(cursor.time().is_infinite());
+        assert_eq!(cursor.next, u64::from(u32::MAX) + 1);
     }
 }

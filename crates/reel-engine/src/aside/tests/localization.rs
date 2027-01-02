@@ -295,3 +295,87 @@ fn deferred_locale_digest_mismatch_faults_on_lookup() {
     }
     panic!("expected digest mismatch error for corrupt deferred locale");
 }
+
+#[test]
+fn indexer_rejects_oversized_line_without_newline_and_invalidates_deferred_once() {
+    use crate::localization::MAX_LINE_BYTES;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let oversized = vec![b'x'; MAX_LINE_BYTES + 1];
+    let mut tables = crate::localization::Tables::default();
+    let err = tables.index(
+        "tl/en.jsonl",
+        oversized.len() as u64,
+        Arc::new(|_, _| unreachable!()),
+    )(&oversized)
+    .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+
+    // Deferred table hitting the line cap transitions to Failed and invokes invalidate once.
+    let invalidations = Arc::new(AtomicUsize::new(0));
+    let count = invalidations.clone();
+    let data = Arc::new(oversized);
+    let mut deferred_tables = crate::localization::Tables::default();
+    deferred_tables.defer(
+        "tl/ja.jsonl",
+        data.len() as u64,
+        4096,
+        None,
+        Arc::new(move |at, len| Ok(data[at as usize..at as usize + len].to_vec())),
+        move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        },
+    );
+    let mut misses = Default::default();
+    assert!(deferred_tables.get("ja", "hello", &mut misses).is_err());
+    assert!(deferred_tables.get("ja", "hello", &mut misses).is_err());
+    assert_eq!(invalidations.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn indexer_rejects_tables_exceeding_row_cap() {
+    use crate::localization::MAX_TABLE_ROWS;
+    use std::sync::Arc;
+
+    // Use a paged table (> 2 MiB length) so memory stays minimal while hitting MAX_TABLE_ROWS.
+    let line = b"[\"k\",\"v\"]\n";
+    let total_len = ((MAX_TABLE_ROWS + 1) * line.len()) as u64;
+    let mut tables = crate::localization::Tables::default();
+    let mut feed = tables.index("tl/en.jsonl", total_len, Arc::new(|_, _| unreachable!()));
+    let mut batch = Vec::with_capacity(line.len() * 1000);
+    for _ in 0..1000 {
+        batch.extend_from_slice(line);
+    }
+    let mut remaining = MAX_TABLE_ROWS + 1;
+    let mut last_err = None;
+    while remaining > 0 {
+        let take = remaining.min(1000);
+        if let Err(err) = feed(&batch[..take * line.len()]) {
+            last_err = Some(err);
+            break;
+        }
+        remaining -= take;
+    }
+    let err = last_err.expect("exceeding MAX_TABLE_ROWS must fail");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn paged_lookup_rejects_oversized_row_length_before_reading() {
+    use crate::localization::MAX_LINE_BYTES;
+    use std::sync::Arc;
+
+    let mut tables = crate::localization::Tables::default();
+    tables.push_forged_paged_row(
+        "en",
+        "hello",
+        MAX_LINE_BYTES as u32 + 1,
+        Arc::new(|_, _| panic!("oversized paged row must be rejected before read")),
+    );
+    let mut misses = Default::default();
+    let err = tables.get("en", "hello", &mut misses).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+}

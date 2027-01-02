@@ -12,7 +12,9 @@ pub use playback::*;
 #[cfg(feature = "video-inspect")]
 mod mp4_profile;
 #[cfg(feature = "video-inspect")]
-pub use mp4_profile::{VITA_VIDEO_DIMENSIONS, validate_desktop_mp4, validate_vita_mp4};
+pub use mp4_profile::{
+    DESKTOP_VIDEO_DIMENSIONS, VITA_VIDEO_DIMENSIONS, validate_desktop_mp4, validate_vita_mp4,
+};
 #[cfg(any(feature = "video-inspect", all(feature = "vita", target_os = "vita")))]
 mod h264;
 #[cfg(feature = "video-software")]

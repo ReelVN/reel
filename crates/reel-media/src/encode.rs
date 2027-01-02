@@ -148,7 +148,7 @@ pub fn opus(
     // Symphonia exposes raw AAC frames. ISO edit lists select the audible
     // interval and remove encoder priming before resampling.
     let (skip, frames) = if &header[4..8] == b"ftyp" {
-        let mp4 = mp4::Mp4Reader::read_header(&mut reader, length).map_err(error)?;
+        let mp4 = crate::mp4_bounds::read_bounded_mp4_header(&mut reader, length)?;
         let track = mp4.tracks().get(&id).ok_or("missing M4A track")?;
         let to_frames = |time: u64, scale: u32| {
             (time as f64 * f64::from(rate) / f64::from(scale)).round() as u64

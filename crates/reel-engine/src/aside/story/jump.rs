@@ -8,6 +8,9 @@ pub(super) struct Jump {
     ready: bool,
     pub(super) rollback: bool,
     pub(super) text_speed: f64,
+    auto_delay: std::time::Duration,
+    frozen_collections: Vec<Value>,
+    pending_edit: Option<data::Materializer>,
 }
 
 struct ParkedForeground {
@@ -52,6 +55,19 @@ impl Session {
         self.story.jump.as_ref().is_some_and(|j| j.ready)
     }
 
+    #[cfg(test)]
+    pub(in crate::aside) fn applying_replay_edit(&self) -> bool {
+        self.story
+            .jump
+            .as_ref()
+            .is_some_and(|j| j.pending_edit.is_some())
+    }
+
+    /// Whether a story jump is actively replaying toward its target interaction.
+    pub fn is_replaying(&self) -> bool {
+        self.jumping() && !self.jump_ready()
+    }
+
     /// Whether the pending draft has queued or in-flight storage reads.
     pub fn jump_needs_storage(&self) -> bool {
         self.jumping() && self.fg.saves.active()
@@ -94,22 +110,38 @@ impl Session {
                 save.story_ver
             )));
         }
+        let auto_delay = self.reading.reading().delay();
+        let (function, frozen_collections) =
+            chapter_function(&mut self.vm, &save.chapter_id, context, &save.entry_state)?;
         let play = Play {
-            function: chapter_function(&mut self.vm, &save.chapter_id, context, &save.entry_state)?,
+            function,
             parent,
             context,
             game_id: save.game_id.clone(),
             chapter_id: save.chapter_id.clone(),
             story_ver,
         };
-        let stage = self.fg.stage.fresh(self.vm.heap())?;
-        let owner = self.reading.create_owner()?;
+        let stage = match self.fg.stage.fresh(self.vm.heap()) {
+            Ok(stage) => stage,
+            Err(error) => {
+                let _ = unfreeze_collections(self.vm.heap_mut(), &frozen_collections);
+                return Err(error);
+            }
+        };
+        let owner = match self.reading.create_owner() {
+            Ok(owner) => owner,
+            Err(error) => {
+                let _ = unfreeze_collections(self.vm.heap_mut(), &frozen_collections);
+                return Err(error.into());
+            }
+        };
         let root_owner = RootOwner(owner.owner_id().0);
         let (mut chapter, task) =
             match self.start_chapter(play, save.entry_state.clone(), root_owner) {
                 Ok(pair) => pair,
                 Err(error) => {
                     self.reading.revoke_owner(owner)?;
+                    let _ = unfreeze_collections(self.vm.heap_mut(), &frozen_collections);
                     return Err(error);
                 }
             };
@@ -132,6 +164,9 @@ impl Session {
             ready: false,
             rollback: false,
             text_speed: self.game.text_speed,
+            auto_delay,
+            frozen_collections,
+            pending_edit: None,
         }));
         let save = &self.story.jump.as_ref().unwrap().save;
         let imported = save
@@ -187,6 +222,45 @@ impl Session {
             if self.vm.heap().phase() != aside_vm::GcPhase::Idle {
                 self.gc_step(self.vm.heap().gc_budget())?;
                 continue;
+            }
+            if self
+                .story
+                .jump
+                .as_ref()
+                .is_some_and(|j| j.pending_edit.is_some())
+            {
+                let work = (budget.work.min(1024) as u32).max(1);
+                let step = self
+                    .story
+                    .jump
+                    .as_mut()
+                    .unwrap()
+                    .pending_edit
+                    .as_mut()
+                    .unwrap()
+                    .step(&mut self.vm, work);
+                match step {
+                    Ok(None) => continue,
+                    Ok(Some(_)) => {
+                        let edit = self
+                            .story
+                            .jump
+                            .as_mut()
+                            .unwrap()
+                            .pending_edit
+                            .take()
+                            .unwrap();
+                        edit.release(self.vm.heap_mut())?;
+                        self.finish_replay_input(devices)?;
+                        continue;
+                    }
+                    Err(error) => {
+                        if let Some(edit) = self.story.jump.as_mut().unwrap().pending_edit.take() {
+                            let _ = edit.release(self.vm.heap_mut());
+                        }
+                        return Err(error);
+                    }
+                }
             }
             let at_target = !self.completion_pending()
                 && self
@@ -286,8 +360,18 @@ impl Session {
                     .original
                     .insert(data::StateIndex::capture_sources(self.vm.heap(), c.state)?),
             };
-            data.apply(&mut self.vm, self.fg.root_owner, original, c.state)?;
+            let edit = data.begin_apply(&mut self.vm, self.fg.root_owner, original, c.state)?;
+            jump.pending_edit = Some(edit);
+            return Ok(());
         }
+        self.finish_replay_input(devices)
+    }
+
+    fn finish_replay_input(&mut self, devices: &mut MediaOutput) -> Result<()> {
+        let c = self.fg.story.active.as_mut().ok_or(MISMATCH)?;
+        let jump = self.story.jump.as_mut().unwrap();
+        let save = &jump.save;
+        let event = c.events.get(c.cursor);
         self.fg
             .media
             .retire_unowned(devices, self.vm.heap_mut(), &self.fg.stage)?;
@@ -354,7 +438,17 @@ impl Session {
         let Some(mut jump) = self.story.jump.take() else {
             return Ok(());
         };
+        if let Some(edit) = jump.pending_edit.take() {
+            edit.release(self.vm.heap_mut())?;
+        }
         jump.parked.exchange(self);
+        if self.reading.reading().delay() != jump.auto_delay {
+            self.reading.set_auto_delay(jump.auto_delay);
+            self.fg
+                .narratives
+                .sync_delay(self.vm.heap_mut(), jump.auto_delay)?;
+        }
+        unfreeze_collections(self.vm.heap_mut(), &jump.frozen_collections)?;
         self.fg.media.discard(devices, &mut jump.parked.session.media);
         jump.parked.discard(self)
     }

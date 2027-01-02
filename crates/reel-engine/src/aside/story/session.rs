@@ -41,7 +41,7 @@ impl Session {
         entry: Data,
         owner: RootOwner,
     ) -> Result<(Chapter, TaskId)> {
-        let value = entry.materialize(&mut self.vm, owner, true, HashMap::new())?;
+        let value = entry.materialize(&mut self.vm, owner, true, std::collections::BTreeMap::new())?;
         let state = self.vm.heap_mut().add_root(owner, RootKind::Host, value)?;
         let target_fn = play.context.unwrap_or(play.function);
         let task = match self.vm.start(
@@ -174,7 +174,8 @@ impl Session {
                     )
                 };
                 let entry = DataDocument::capture(self.vm.heap(), args[1])?;
-                let function = chapter_function(&mut self.vm, &chapter_id, context, &entry)?;
+                let (function, frozen_collections) =
+                    chapter_function(&mut self.vm, &chapter_id, context, &entry)?;
                 let wait = ticket.wait_id();
                 let play = Play {
                     parent: Parent::Caller {
@@ -187,7 +188,10 @@ impl Session {
                     story_ver,
                     chapter_id,
                 };
-                self.respond(ticket, HostResponse::Pending(wait))?;
+                if let Err(error) = self.respond(ticket, HostResponse::Pending(wait)) {
+                    let _ = unfreeze_collections(self.vm.heap_mut(), &frozen_collections);
+                    return Err(error);
+                }
                 match self.start_chapter(play, entry, self.fg.root_owner) {
                     Ok((mut chapter, task)) => {
                         chapter.chapter_start = self.reading.next_interaction.unwrap_or(u64::MAX);
@@ -195,6 +199,7 @@ impl Session {
                         self.fg.story.active = Some(chapter);
                     }
                     Err(error) => {
+                        unfreeze_collections(self.vm.heap_mut(), &frozen_collections)?;
                         let value = self.vm.heap_mut().alloc_string(&format!("{error:?}"))?;
                         self.vm
                             .complete(wait, VmCompletion::Error(NewFault::thrown(value)))?;
