@@ -12,6 +12,13 @@ use web_sys::{
 };
 
 const MAX_QUEUE: usize = 64;
+
+pub(super) fn check_queue_capacity(queued: usize) -> Result<(), String> {
+    if queued >= MAX_QUEUE {
+        return Err("Audio queue is full".into());
+    }
+    Ok(())
+}
 pub(super) const MASTER: usize = AudioGroup::ALL.len();
 
 pub(super) struct Mixer {
@@ -286,9 +293,7 @@ impl Track {
         let (Phase::Live(stream), None) = (&self.phase, self.fade_out) else {
             return Err("Audio track has ended".into());
         };
-        if self.queue.len() >= MAX_QUEUE {
-            return Err("Audio queue is full".into());
-        }
+        check_queue_capacity(self.queue.len())?;
         if self.queue.is_empty() && self.request.loop_region.is_some() {
             stream.element.set_loop(false);
         }

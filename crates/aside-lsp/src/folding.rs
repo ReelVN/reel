@@ -258,8 +258,14 @@ fn line_of(source: &Source, offset: aside_compiler::TextSize) -> Option<u32> {
 
 fn span_lines(source: &Source, range: TextRange) -> Option<(u32, u32)> {
     let start = line_of(source, range.start())?;
-    let end_offset = if range.end() > range.start() {
-        range.end() - aside_compiler::TextSize::from(1)
+    let start_byte = u32::from(range.start()) as usize;
+    let end_byte = u32::from(range.end()) as usize;
+    let end_offset = if end_byte > start_byte && end_byte <= source.text.len() {
+        let prev = source.text[start_byte..end_byte]
+            .char_indices()
+            .next_back()
+            .map_or(start_byte, |(rel, _)| start_byte + rel);
+        aside_compiler::TextSize::from(prev as u32)
     } else {
         range.end()
     };

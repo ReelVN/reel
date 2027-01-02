@@ -842,10 +842,15 @@ fn analyze_project_inner(
         };
         let (effect_work, effect_exhausted) =
             super::effects::check(&mut modules, limits, &mut diagnostics);
+        let admission_work = super::admission::check(&modules, limits, &mut diagnostics);
         exhausted |= effect_exhausted;
-        work = work.saturating_add(effect_work);
+        work = work.saturating_add(effect_work).saturating_add(admission_work);
         if let Some(module) = modules.first_mut() {
-            module.stats.work_units = module.stats.work_units.saturating_add(effect_work);
+            module.stats.work_units = module
+                .stats
+                .work_units
+                .saturating_add(effect_work)
+                .saturating_add(admission_work);
         }
     }
     if !exhausted && (recover || modules.iter().any(super::needs_source_types)) {
@@ -866,6 +871,11 @@ fn analyze_project_inner(
             Ok(work) | Err(work) => work,
         };
         if result.is_ok() {
+            let mut overlay = Overlay {
+                memory: &mut memory,
+                fallback: resolver,
+                aliases: &aliases,
+            };
             for module in &mut modules {
                 module.stats.work_units = module
                     .stats
@@ -873,7 +883,7 @@ fn analyze_project_inner(
                     .saturating_add(module.source_types.work_units());
                 let remaining = diagnostic_limit.saturating_sub(diagnostics.len());
                 diagnostics.extend(
-                    super::inferred_await_diagnostics(module)
+                    super::inferred_await_diagnostics(module, &mut overlay)
                         .take(remaining)
                         .map(|diagnostic| ModuleDiagnostic {
                             module: module.canonical_path.clone(),

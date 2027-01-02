@@ -65,6 +65,12 @@ impl Workspace {
                 let title = match diagnostic.code {
                     DiagnosticCode::MissingSemicolon => "Insert missing semicolon".into(),
                     DiagnosticCode::TypeMismatch => "Remove unnecessary await".into(),
+                    DiagnosticCode::InvalidControl if fix.replacement.is_empty() => {
+                        "Remove 'async' keyword".into()
+                    }
+                    DiagnosticCode::InvalidCall if fix.replacement.starts_with('"') => {
+                        format!("Change value to {}", fix.replacement)
+                    }
                     DiagnosticCode::InvalidCall => {
                         format!("Rename argument to `{}`", fix.replacement)
                     }
@@ -308,7 +314,9 @@ fn missing_match_arms_fix(
         .last()?;
 
     let enum_prefix = match_enum_prefix(module, &match_node)?;
-    let payload_variants = enum_payload_variants(snapshot, &enum_prefix);
+    let scrutinee_enum = match_scrutinee_enum(module, &match_node);
+    let payload_variants =
+        enum_payload_variants(snapshot, scrutinee_enum.as_ref(), &enum_prefix);
 
     // Check if there is an existing arm without a trailing comma before `}`.
     let last_arm = match_node
@@ -410,9 +418,51 @@ fn match_enum_prefix(module: EditorModule<'_>, match_node: &SyntaxNode) -> Optio
     (!name.is_empty() && name != "any").then(|| name.to_owned())
 }
 
-fn enum_payload_variants(snapshot: &Snapshot, enum_name: &str) -> BTreeSet<String> {
+fn match_scrutinee_enum(
+    module: EditorModule<'_>,
+    match_node: &SyntaxNode,
+) -> Option<(String, String)> {
+    let hir = module.hir();
+    let hir_match = hir
+        .nodes
+        .iter()
+        .enumerate()
+        .find(|(_, node)| node.span == match_node.text_range())
+        .map(|(index, _)| NodeId(index as u32))?;
+    let scrutinee = hir.children(hir_match).next()?;
+    let ty = module.facts()[scrutinee.0 as usize].ty;
+    let raw = match &module.types()[ty.0 as usize] {
+        aside_compiler::hir::Type::Enum(name, _) | aside_compiler::hir::Type::Named(name) => {
+            hir.name(*name)
+        }
+        _ => return None,
+    };
+    if let Some((mod_path, name)) = raw.rsplit_once("::") {
+        Some((mod_path.to_owned(), name.to_owned()))
+    } else if !raw.is_empty() {
+        Some((module.canonical_path().to_owned(), raw.to_owned()))
+    } else {
+        None
+    }
+}
+
+fn enum_payload_variants(
+    snapshot: &Snapshot,
+    target_enum: Option<&(String, String)>,
+    enum_prefix: &str,
+) -> BTreeSet<String> {
     let mut payload = BTreeSet::new();
-    for source in snapshot.sources.values() {
+    let simple_name = target_enum
+        .map(|(_, name)| name.as_str())
+        .unwrap_or_else(|| enum_prefix.rsplit('.').next().unwrap_or(enum_prefix));
+    let sources: Vec<&Source> = if let Some((mod_path, _)) = target_enum
+        && let Some(source) = snapshot.sources.get(mod_path)
+    {
+        vec![source]
+    } else {
+        snapshot.sources.values().collect()
+    };
+    for source in sources {
         for node in source
             .parsed
             .syntax()
@@ -423,7 +473,7 @@ fn enum_payload_variants(snapshot: &Snapshot, enum_name: &str) -> BTreeSet<Strin
                 .children_with_tokens()
                 .filter_map(|element| element.into_token())
                 .find(|token| token.kind() == K::Ident);
-            if name.as_ref().is_some_and(|token| token.text() == enum_name) {
+            if name.as_ref().is_some_and(|token| token.text() == simple_name) {
                 for variant in node
                     .children()
                     .filter(|child| child.kind() == K::EnumVariant)

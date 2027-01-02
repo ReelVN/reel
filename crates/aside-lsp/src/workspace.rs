@@ -274,6 +274,9 @@ impl Workspace {
             disk_bytes: 0,
         }
     }
+    pub(crate) fn source_watch_root_for(&self, path: &Path) -> Option<PathBuf> {
+        self.source_watch_root.and_then(|resolve| resolve(path))
+    }
     pub fn open(&mut self, uri: Uri, version: i32, text: String) -> Result<(), String> {
         let key = source_key(&uri);
         self.set_document(key, uri, version, text)

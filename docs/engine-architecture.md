@@ -11,6 +11,8 @@ Reel lets creators build visual novels, custom UI, live shader effects, meta-VN 
 - **One stage, one lifecycle**: Functions drive flow, stage nodes build visuals, activities animate properties over time, and `scope` / `reading` own temporary nodes, tasks, and dialogue state.
 - **Unrestricted composition**: Dialogue, choices, menus, custom shaders, audio, and 2D gameplay interleave freely in ordinary functions.
 
+- **Source fixes.** `reel check --fix` applies structured edits only to the project source and revision that produced each diagnostic. An ambiguous or stale edit cannot replace user text. Each changed file is published as a unit.
+
 ## 2. Crate boundaries
 
 | Layer | Crates | Responsibility |
@@ -73,6 +75,8 @@ Before 1.0, ASB, Aside bytecode, RPK and RTP, effect shader payloads and the Web
 - **Byte ownership.** Asset loaders return a single owned buffer. The VM admits its capacity as immutable bytes, then the loader's input reservation is released. Capture responses use the same heap transfer. Failure or cancellation drops the buffer.
 - **Audio & video**. The authoring build imports WAV, FLAC, Ogg Vorbis, MP3, M4A and AAC. Packaging and export keep logical paths and produce mono or stereo Ogg Opus. A `voice` or `voices` directory selects 64 kbps, other tracks default to 96 kbps and an explicit bitrate takes priority. Compatible Opus passes through unchanged unless a different bitrate is requested. Resampling preserves loop positions on the 48 kHz timeline. Script playback ranges and loops use audible time. Native releases decode only Opus for standalone audio, streaming long tracks and keeping short clips resident. MP4 video can retain AAC. The desktop software decoder accepts frames up to 3840×2160. Video clocks follow PCM playback or session time for silent video at 0.25×–4×.
 - **Web audio**. Web exports serve Ogg Opus as `audio/ogg` through browser media elements. [Safari 18.4](https://webkit.org/blog/16574/webkit-features-in-safari-18-4/) added this container and codec combination on macOS 15.4, iOS/iPadOS 18.4 and visionOS 2.4. Earlier systems need a browser with Ogg Opus playback.
+
+- **Replay media.** Historical playback defers opening streams until the target. Virtual audio accepts the same number of queued segments per track as a held backend transport. Retiring the draft releases its pending requests.
 
 ## 7. Story saves, history jump, and rollback
 

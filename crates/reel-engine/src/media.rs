@@ -85,6 +85,11 @@ pub trait MediaBackend {
     fn same_music(&self, _playing: MediaId, _held: MediaId) -> bool {
         false
     }
+    /// Check per-track capacity before appending to a held replay track.
+    /// Hosts supporting audio queues use the same limit as their live transport.
+    fn check_audio_queue(&self, _queued: usize) -> Result<(), String> {
+        Err("audio queues are not installed".into())
+    }
     fn queue_audio(&mut self, _id: MediaId, _item: AudioQueueItem) -> Result<(), String> {
         Err("audio queues are not installed".into())
     }

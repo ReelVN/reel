@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use aside_compiler::{
     SyntaxKind, TextRange, TextSize,
     editor::EditorModule,
-    hir::{ExternalTarget, Form, NodeId, SymbolId, SymbolKind},
+    hir::{ExternalTarget, Form, HirKind, NodeId, SymbolId, SymbolKind, Type},
     semantic::{ExternalSymbol, SymbolReference},
 };
 use lsp_types::{
@@ -18,15 +18,49 @@ use crate::{
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum MemberKind {
+    Instance,
+    Static,
+    Variant,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Identity<'a> {
     Binding(SymbolId),
-    Export { module: &'a str, name: &'a str },
+    Export {
+        module: &'a str,
+        name: &'a str,
+    },
+    Member {
+        module: &'a str,
+        owner: &'a str,
+        kind: MemberKind,
+        name: &'a str,
+    },
 }
 
 fn export(reference: &SymbolReference) -> Option<Identity<'_>> {
+    let raw = reference.export.as_deref()?;
+    let mut parts = raw.split("::");
+    if let (Some(owner), Some(mode), Some(name), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    {
+        let kind = match mode {
+            "instance" => MemberKind::Instance,
+            "static" => MemberKind::Static,
+            "variant" => MemberKind::Variant,
+            _ => return None,
+        };
+        return Some(Identity::Member {
+            module: &reference.module,
+            owner,
+            kind,
+            name,
+        });
+    }
     Some(Identity::Export {
         module: &reference.module,
-        name: reference.export.as_deref()?,
+        name: raw,
     })
 }
 
@@ -115,6 +149,29 @@ fn occurrences_with_mode<'a>(
                 export(binding.descriptor.reference.as_deref()?)
             })
     };
+    let mut class_owners: HashMap<NodeId, &str> = HashMap::new();
+    for symbol in module.symbols() {
+        if let Type::Class(class_id) = module.types()[symbol.ty.0 as usize] {
+            class_owners.insert(class_id, hir.name(symbol.name));
+        }
+    }
+    let enum_identity = |raw_name: &'a str, variant: &'a str| -> Identity<'a> {
+        if let Some((mod_path, owner)) = raw_name.rsplit_once("::") {
+            Identity::Member {
+                module: mod_path,
+                owner,
+                kind: MemberKind::Variant,
+                name: variant,
+            }
+        } else {
+            Identity::Member {
+                module: module.canonical_path(),
+                owner: raw_name,
+                kind: MemberKind::Variant,
+                name: variant,
+            }
+        }
+    };
     for (index, (node, facts)) in hir.nodes.iter().zip(module.facts()).enumerate() {
         let id = NodeId(index as u32);
         let binding = facts.symbol.and_then(|symbol| symbols[symbol.0 as usize]);
@@ -143,9 +200,97 @@ fn occurrences_with_mode<'a>(
                     visit(identity, name.span, false);
                 }
             }
-            Form::Member { key, .. } => {
+            Form::Class { .. } => {
+                if let Some(&owner) = class_owners.get(&id) {
+                    for member in hir.children(id) {
+                        let (decl, is_static) = match hir.node(member).form {
+                            Form::Modified {
+                                declaration,
+                                static_member,
+                                ..
+                            } => (declaration, static_member),
+                            _ => (member, false),
+                        };
+                        let token = match hir.node(decl).form {
+                            Form::Function { name, .. } => name,
+                            Form::Binding { pattern, .. } => match hir.node(pattern).form {
+                                Form::Name { name } => Some(name),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        if let Some(tok) = token {
+                            let kind = if is_static {
+                                MemberKind::Static
+                            } else {
+                                MemberKind::Instance
+                            };
+                            visit(
+                                Identity::Member {
+                                    module: module.canonical_path(),
+                                    owner,
+                                    kind,
+                                    name: hir.text(tok.span),
+                                },
+                                tok.span,
+                                true,
+                            );
+                        }
+                    }
+                }
+            }
+            Form::Member { object, key, .. } => {
                 if let Some(identity) = external(id) {
                     visit(identity, key.span, false);
+                } else {
+                    let member_name = hir.text(key.span);
+                    match &module.types()[module.facts()[object.0 as usize].ty.0 as usize] {
+                        Type::Class(class_id) => {
+                            if let Some(&owner) = class_owners.get(class_id) {
+                                visit(
+                                    Identity::Member {
+                                        module: module.canonical_path(),
+                                        owner,
+                                        kind: MemberKind::Static,
+                                        name: member_name,
+                                    },
+                                    key.span,
+                                    false,
+                                );
+                            }
+                        }
+                        Type::Instance(class_id) => {
+                            if let Some(&owner) = class_owners.get(class_id) {
+                                visit(
+                                    Identity::Member {
+                                        module: module.canonical_path(),
+                                        owner,
+                                        kind: MemberKind::Instance,
+                                        name: member_name,
+                                    },
+                                    key.span,
+                                    false,
+                                );
+                            }
+                        }
+                        Type::Enum(name_id, _) => {
+                            visit(enum_identity(hir.name(*name_id), member_name), key.span, false);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Form::EnumCase { variant, .. } => {
+                if let Some(identity) = external(id) {
+                    visit(identity, variant.span, false);
+                } else if let Type::Enum(name_id, _) | Type::Named(name_id) =
+                    &module.types()[facts.ty.0 as usize]
+                {
+                    visit(
+                        enum_identity(hir.name(*name_id), hir.text(variant.span)),
+                        variant.span,
+                        false,
+                    );
                 }
             }
             Form::ImportPath {
@@ -177,6 +322,32 @@ fn occurrences_with_mode<'a>(
                     }
                     if let Some(alias) = alias {
                         visit(identity, alias.span, false);
+                    }
+                }
+            }
+            _ if node.kind == HirKind::Enum => {
+                if let Some(enum_tok) = hir
+                    .tokens(id)
+                    .find(|token| token.kind == SyntaxKind::Ident)
+                {
+                    let owner = hir.text(enum_tok.span);
+                    for variant in hir.children(id) {
+                        if hir.node(variant).kind == HirKind::EnumVariant
+                            && let Some(variant_tok) = hir
+                                .tokens(variant)
+                                .find(|token| token.kind == SyntaxKind::Ident)
+                        {
+                            visit(
+                                Identity::Member {
+                                    module: module.canonical_path(),
+                                    owner,
+                                    kind: MemberKind::Variant,
+                                    name: hir.text(variant_tok.span),
+                                },
+                                variant_tok.span,
+                                true,
+                            );
+                        }
                     }
                 }
             }
@@ -250,6 +421,45 @@ fn check_rename_scope(
     identity: Identity<'_>,
     new_name: &str,
 ) -> Result<(), String> {
+    if let Identity::Member {
+        module: path,
+        owner,
+        kind,
+        name: old_name,
+        ..
+    } = identity
+    {
+        let module = snapshot
+            .project
+            .modules()
+            .find(|m| m.canonical_path() == path)
+            .ok_or("missing member module")?;
+        let mut conflict = false;
+        occurrences_with_mode(module, true, |found, _, declaration| {
+            if declaration
+                && let Identity::Member {
+                    module: m,
+                    owner: o,
+                    kind: k,
+                    name,
+                    ..
+                } = found
+                && m == path
+                && o == owner
+                && k == kind
+                && name == new_name
+                && name != old_name
+            {
+                conflict = true;
+            }
+        });
+        if conflict {
+            return Err(format!(
+                "cannot rename to `{new_name}`: member already declared on `{owner}`"
+            ));
+        }
+        return Ok(());
+    }
     let (module, id) = match identity {
         Identity::Binding(id) => (snapshot.module().ok_or("missing declaration module")?, id),
         Identity::Export { module: path, name } => {
@@ -266,6 +476,7 @@ fn check_rename_scope(
                 .ok_or("missing export declaration")?;
             (module, id)
         }
+        Identity::Member { .. } => unreachable!(),
     };
     let symbol = &module.symbols()[id.0 as usize];
     let scope = &module.scopes()[symbol.scope.0 as usize];
@@ -335,7 +546,7 @@ impl Workspace {
             false,
             &mut locations,
         );
-        if let Identity::Export { module, .. } = identity
+        if let Identity::Export { module, .. } | Identity::Member { module, .. } = identity
             && let Some(project) = self.reference_project(uri, &current)?
             && same_export_source(&current, &project, module)
         {
@@ -417,7 +628,7 @@ impl Workspace {
             true,
             &mut locations,
         );
-        if let Identity::Export { module, .. } = identity {
+        if let Identity::Export { module, .. } | Identity::Member { module, .. } = identity {
             if let Some(project) = self.reference_project(uri, &current)?
                 && same_export_source(&current, &project, module)
             {
@@ -504,7 +715,7 @@ impl Workspace {
     fn is_renameable(&self, snapshot: &Snapshot, identity: Identity<'_>) -> bool {
         match identity {
             Identity::Binding(_) => true,
-            Identity::Export { module, .. } => {
+            Identity::Export { module, .. } | Identity::Member { module, .. } => {
                 !self.host.environment.modules().contains_key(module)
                     && snapshot
                         .sources

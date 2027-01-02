@@ -23,10 +23,14 @@ pub(crate) fn literal_warnings(
             if literal.path.is_empty() {
                 return None;
             }
-            let missing = if let Some(&missing) = checked.get(&literal.path) {
+            let logical = literal
+                .path
+                .strip_prefix("resources/")
+                .unwrap_or(&literal.path);
+            let missing = if let Some(&missing) = checked.get(logical) {
                 missing
             } else {
-                let missing = match resources.find_file(&literal.path) {
+                let missing = match resources.find_file(logical) {
                     Ok(file) => file.is_none(),
                     Err(error) => matches!(
                         error.kind(),
@@ -36,7 +40,7 @@ pub(crate) fn literal_warnings(
                     ),
                 };
                 if checked.len() < 4096 {
-                    checked.insert(literal.path.clone(), missing);
+                    checked.insert(logical.to_owned(), missing);
                 }
                 missing
             };

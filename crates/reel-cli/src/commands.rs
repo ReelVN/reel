@@ -125,6 +125,9 @@ pub struct Check {
     /// Select the compile-time build target.
     #[arg(long, short = 't', visible_alias = "target", value_name = "NAME", default_value = std::env::consts::OS, value_parser = resource_target)]
     pub resource_target: ResourceTarget,
+    /// Apply safe automatic fixes for fixable diagnostics before re-checking.
+    #[arg(long)]
+    pub fix: bool,
     #[arg(long, value_enum, default_value = "human")]
     pub format: Format,
 }

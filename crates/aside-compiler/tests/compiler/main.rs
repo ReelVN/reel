@@ -1,3 +1,4 @@
+mod admission_and_diagnostics;
 mod classes;
 mod deep_process;
 mod execution;

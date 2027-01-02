@@ -7,7 +7,7 @@ pub(in crate::aside) struct MediaPosition {
     pub(in crate::aside) source: String,
     position: Duration,
     segment: u64,
-    playback: u64,
+    pub(super) playback: u64,
 }
 
 impl Media {
@@ -44,6 +44,21 @@ impl Media {
             return Ok(());
         }
         let id = playback_id(heap, value)?;
+        let result = match response {
+            HostResponse::Ready(status) if text::read_string(heap, *status)? == "Stopped" => {
+                MediaResult::Stopped
+            }
+            HostResponse::Ready(_) => MediaResult::Completed,
+            HostResponse::Error(e) if e.code.kind == crate::aside::FaultKind::Cancelled => {
+                MediaResult::Cancelled
+            }
+            HostResponse::Error(e) => MediaResult::Failed(text::read_string(heap, e.value)?),
+            _ => unreachable!(),
+        };
+        if virtualize::is_virtual(id) {
+            self.consumed_virtual(id, result);
+            return Ok(());
+        }
         let Some(live) = self.live.iter_mut().find(|l| l.id == id) else {
             return Ok(());
         };
@@ -52,17 +67,6 @@ impl Media {
                 .as_deref_mut()
                 .unwrap()
                 .retire(id, MediaRetirement::Cancelled);
-            let result = match response {
-                HostResponse::Ready(status) if text::read_string(heap, *status)? == "Stopped" => {
-                    MediaResult::Stopped
-                }
-                HostResponse::Ready(_) => MediaResult::Completed,
-                HostResponse::Error(e) if e.code.kind == crate::aside::FaultKind::Cancelled => {
-                    MediaResult::Cancelled
-                }
-                HostResponse::Error(e) => MediaResult::Failed(text::read_string(heap, e.value)?),
-                _ => unreachable!(),
-            };
             live.finish(MediaCompletion::new(result, live.latest_position));
             self.pending_terminals += 1;
         }
@@ -92,10 +96,16 @@ impl Media {
     pub(in crate::aside) fn replay_input(
         &mut self,
         devices: &mut MediaOutput,
+        heap: &mut Heap,
         positions: &[MediaPosition],
         past: bool,
         rollback: bool,
     ) -> Result<(), AdapterError> {
+        if past {
+            self.replay_past_virtual(positions);
+        } else {
+            self.materialize_virtual(devices, heap, positions, rollback)?;
+        }
         let Some(backend) = devices.as_deref_mut() else {
             return Ok(());
         };
@@ -145,6 +155,7 @@ impl Media {
         if !self.retire_unowned(devices, heap, stage)? {
             return Ok(false);
         }
+        self.materialize_virtual(devices, heap, &[], true)?;
         let Some(backend) = devices.as_deref_mut() else {
             return Ok(true);
         };
@@ -187,6 +198,7 @@ impl Media {
     }
 
     pub(in crate::aside) fn discard(&mut self, devices: &mut MediaOutput, old: &mut Self) {
+        old.virtual_live.clear();
         if let Some(backend) = devices.as_deref_mut() {
             for live in old.live.drain(..).filter(|l| !l.ended()) {
                 backend.retire(live.id, MediaRetirement::Cancelled);

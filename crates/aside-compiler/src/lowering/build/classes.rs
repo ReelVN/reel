@@ -131,7 +131,12 @@ impl FunctionBuilder<'_, '_> {
                         .hir()
                         .tokens(pattern)
                         .find(|t| t.name.is_some())
-                        .expect("analyzed field name");
+                        .ok_or_else(|| {
+                            self.l.b.error(
+                                ErrorKind::InvalidIr,
+                                "class field must have a simple identifier name",
+                            )
+                        })?;
                     let name = self.l.name(self.l.m.hir().name(token.name.unwrap()))?;
                     let ty = if let Some(annotation) = annotation {
                         self.l.ty(self.l.m.facts()[annotation.0 as usize].ty, 0)?

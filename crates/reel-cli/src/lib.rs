@@ -16,6 +16,7 @@ pub use artifact::{
 };
 pub mod distribution;
 pub mod editor;
+pub mod fix;
 pub mod prepare_effects;
 pub mod prepare_font;
 pub mod prepare_video;

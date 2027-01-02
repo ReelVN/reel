@@ -52,6 +52,7 @@ impl Activities {
             owner,
             paused,
             skip,
+            force_finish,
         } = launch;
         let action = match start {
             Start::Run => source,
@@ -97,6 +98,7 @@ impl Activities {
             phase: NativePhase::Building(graph::Build::new(
                 paused.then_some(self.time),
                 skip_reading,
+                force_finish,
             )),
         });
         Ok(())
@@ -109,10 +111,11 @@ impl Activities {
         task: TaskId,
         activity: Value,
         requested: Command,
-        seeking: bool,
+        replay: ReplayMode,
     ) -> Result<(), AdapterError> {
         tagged(heap, activity, ACTIVITY)?;
         let old = state(heap, activity)?;
+        let seeking = replay != ReplayMode::Live;
         let command = if seeking && requested == Command::Await {
             Command::Finish
         } else {
@@ -145,6 +148,14 @@ impl Activities {
             phase: NativePhase::Control(requested),
         });
         if !terminal(old) {
+            let command = if replay == ReplayMode::ReplayingPast
+                && command == Command::Resume
+                && self.live.get(&serial).is_some_and(|run| run.skip.is_some())
+            {
+                Command::Finish
+            } else {
+                command
+            };
             self.command(heap, serial, command)?;
         }
         self.begin_round(self.time);
@@ -175,6 +186,7 @@ impl Activities {
             let root = vm.heap_mut().add_root(owner, RootKind::Host, activity)?;
             let paused = build.paused;
             let skip = build.skip;
+            let force_finish = build.force_finish;
             self.live.insert(
                 serial,
                 Run {
@@ -185,7 +197,9 @@ impl Activities {
                     paused,
                     skip,
                     started: false,
-                    forcing: paused.is_none() && skip.is_some() && self.skipping == skip,
+                    forcing: paused.is_none()
+                        && skip.is_some()
+                        && (self.skipping == skip || force_finish),
                 },
             );
             operation.phase = NativePhase::Started;

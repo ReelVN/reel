@@ -98,6 +98,13 @@ struct Site {
 }
 
 impl Site {
+    fn matches_without_state(&self, other: &Self) -> bool {
+        self.site_id == other.site_id
+            && self.occurrence == other.occurrence
+            && self.kind == other.kind
+            && self.key_or_guard == other.key_or_guard
+    }
+
     fn mismatch(&self, index: usize, expected: Option<&Self>) -> AdapterError {
         let detail = match expected {
             Some(saved) if self.site_id != saved.site_id || self.kind != saved.kind
@@ -200,6 +207,10 @@ impl StorySave {
     pub fn history_len(&self) -> usize {
         self.history_prefix.len()
     }
+    #[cfg(test)]
+    pub(super) fn corrupt_target_state(&mut self) {
+        self.pending_target.state[0] ^= 0xff;
+    }
     /// Encode plain chapter data for the storage lane.
     pub fn write_to(
         &self,
@@ -254,6 +265,8 @@ struct Chapter {
     allow_rollback: bool,
     history: VecDeque<(u64, usize)>,
     chapter_start: u64,
+    #[cfg(test)]
+    state_hashes: usize,
 }
 
 #[derive(Clone)]
@@ -274,6 +287,10 @@ impl StoryRunner {
     pub(super) fn jump_in_progress(&self) -> bool {
         self.jump.is_some()
     }
+    #[cfg(test)]
+    pub(super) fn set_rollback(&mut self, rollback: bool) {
+        self.jump.as_mut().unwrap().rollback = rollback;
+    }
 }
 
 #[derive(Default)]
@@ -283,6 +300,10 @@ pub(super) struct StoryForeground {
 }
 
 impl StoryForeground {
+    #[cfg(test)]
+    pub(super) fn state_hash_count(&self) -> usize {
+        self.active.as_ref().map_or(0, |c| c.state_hashes)
+    }
     pub(super) fn event_index(&self) -> usize {
         self.active.as_ref().map_or(0, |c| c.cursor)
     }
@@ -492,7 +513,14 @@ impl Chapter {
         }
     }
 
-    fn site(&mut self, vm: &Vm, ticket: HostTicket, kind: &str, key: &str) -> Result<Site> {
+    fn site(
+        &mut self,
+        vm: &Vm,
+        ticket: HostTicket,
+        kind: &str,
+        key: &str,
+        skip_state_hash: bool,
+    ) -> Result<Site> {
         let site_id = self.next_site.take().unwrap_or_else(|| {
             let p = vm.program().package();
             let f = &p.functions[ticket.location.code.function.index()];
@@ -508,12 +536,23 @@ impl Chapter {
             .entry((site_id.clone(), kind.clone()))
             .or_default();
         *count += 1;
-        let state = match &self.original {
-            Some(index) if index.unchanged(vm.heap()) => index.digest,
-            _ => {
-                self.original
-                    .insert(data::StateIndex::capture(vm.heap(), self.state)?)
-                    .digest
+        let state = if skip_state_hash {
+            [0; 32]
+        } else {
+            match &self.original {
+                Some(index) if index.unchanged(vm.heap()) && index.digest.is_some() => {
+                    index.digest.unwrap()
+                }
+                _ => {
+                    #[cfg(test)]
+                    {
+                        self.state_hashes += 1;
+                    }
+                    self.original
+                        .insert(data::StateIndex::capture(vm.heap(), self.state)?)
+                        .digest
+                        .unwrap()
+                }
             }
         };
         Ok(Site {

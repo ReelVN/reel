@@ -288,10 +288,18 @@ impl FunctionBuilder<'_, '_> {
             }
             (H::Label, Form::Label { body, .. }) => self.expr_use(body, depth, demand),
             (H::Break | H::Continue, _) => self.loop_transfer(n, kind),
-            _ => Err(self.l.b.error(
-                ErrorKind::Unsupported,
-                format!("{kind:?} is outside L04 lowering support"),
-            )),
+            _ => {
+                let message = match (kind, form) {
+                    (
+                        H::For,
+                        Form::For {
+                            asynchronous: true, ..
+                        },
+                    ) => "'for await' loops are not supported",
+                    _ => "this expression form is not supported",
+                };
+                Err(self.l.b.error(ErrorKind::Unsupported, message))
+            }
         }
     }
     fn block_value(
@@ -485,7 +493,7 @@ impl FunctionBuilder<'_, '_> {
                 return Err(self
                     .l
                     .b
-                    .error(ErrorKind::Unsupported, "yield requires generator lowering"));
+                    .error(ErrorKind::Unsupported, "'yield' is only supported inside a generator function"));
             }
         };
         let Some(input) = self.operand(value, depth)? else {
@@ -576,7 +584,7 @@ impl FunctionBuilder<'_, '_> {
         let opcode = binary(operator.kind).ok_or_else(|| {
             self.l.b.error(
                 ErrorKind::Unsupported,
-                "binary operator awaits later lowering",
+                "this binary operator is not supported",
             )
         })?;
         if !self.preserve_expressions {
