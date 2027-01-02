@@ -128,16 +128,15 @@ impl Activities {
             ));
         }
         let serial = serial(heap, activity)?;
-        if !terminal(old) {
-            if !self
+        if !terminal(old)
+            && !self
                 .live
                 .get(&serial)
                 .is_some_and(|run| run.activity.same_bits(activity))
-            {
-                return Err(AdapterError::Input(
-                    "activity belongs to a different session",
-                ));
-            }
+        {
+            return Err(AdapterError::Input(
+                "activity belongs to a different session",
+            ));
         }
         let root = heap.add_root(root_owner, RootKind::Host, activity)?;
         self.native = Some(NativeWork {

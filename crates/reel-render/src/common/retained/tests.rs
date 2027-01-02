@@ -219,7 +219,7 @@ fn image(registry: &mut ResourceRegistry, byte: u8, pool: &BudgetPool) -> Resour
                 key: AssetKey(format!("retained-{byte}")),
                 version: ContentVersion([byte; 32]),
             },
-            OwnedBytes::new(vec![byte; 4], &pool, reel_core::budget::Domain::Image).unwrap(),
+            OwnedBytes::new(vec![byte; 4], pool, reel_core::budget::Domain::Image).unwrap(),
             [1, 1],
             ImageAlphaType::Alpha,
             ColorEncoding::Srgb,

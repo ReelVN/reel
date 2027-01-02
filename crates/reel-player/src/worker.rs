@@ -492,7 +492,7 @@ mod tests {
     use super::*;
     use reel_core::budget::{Domain, BudgetPool, OwnedBytes};
     fn payload(pool: &BudgetPool) -> OwnedBytes {
-        OwnedBytes::new(vec![0; 128], &pool, Domain::Archive).unwrap()
+        OwnedBytes::new(vec![0; 128], pool, Domain::Archive).unwrap()
     }
     use std::{
         sync::{atomic::AtomicUsize, mpsc},

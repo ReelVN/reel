@@ -41,12 +41,19 @@ impl ImageLayout {
     pub fn prefix(self) -> Option<[u8; Self::PREFIX]> {
         let mut bytes = [0; Self::PREFIX];
         for (field, value) in bytes
-            .chunks_exact_mut(4)
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
             .zip(self.logical_size.into_iter().chain(self.trim))
         {
             field.copy_from_slice(&value.to_le_bytes());
         }
-        for (field, value) in bytes[16..].chunks_exact_mut(2).zip(self.scaled_size) {
+        for (field, value) in bytes[16..]
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(self.scaled_size)
+        {
             field.copy_from_slice(&u16::try_from(value).ok()?.to_le_bytes());
         }
         Some(bytes)

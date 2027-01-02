@@ -109,7 +109,7 @@ impl<'a> RasterRun<'a> {
                 self.density,
                 index,
                 self.at,
-                max_dimension.clone(),
+                max_dimension,
             );
         }
     }
@@ -133,7 +133,7 @@ impl<'a> RasterRun<'a> {
                 .zip(contexts.lanes.par_iter())
                 .for_each(|((results, indices), context)| {
                     let mut context = context.lock().unwrap();
-                    self.rasterize(&mut context, indices, results, max_dimension.clone());
+                    self.rasterize(&mut context, indices, results, max_dimension);
                 });
             return results;
         }

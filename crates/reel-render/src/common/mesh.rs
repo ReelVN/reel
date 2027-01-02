@@ -228,7 +228,6 @@ impl Mesh {
         Self {
             vertices: positions.iter().copied().map(Vertex::fill).collect(),
             indices: smallvec::SmallVec::from_slice(indices),
-            ..Self::new()
         }
     }
     pub(crate) fn quad(&mut self, rect: Rect, uv: Rect) -> Result<(), GpuError> {

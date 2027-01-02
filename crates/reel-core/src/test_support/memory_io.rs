@@ -105,18 +105,18 @@ impl MemoryAssetIo {
                 (r.scope, terminal(result))
             }
             ReadOp::Read(mut r) => {
-                let result = self.find(&r.resource).and_then(|(version, a)| {
+                let result = self.find(&r.resource).map(|(version, a)| {
                     let source = a.bytes.as_slice();
                     let start = r.offset.min(source.len() as u64) as usize;
                     let count = (source.len() - start).min(r.len as usize);
                     r.output
                         .append_zeroed(count)
                         .copy_from_slice(&source[start..start + count]);
-                    Ok(IoPayload::Read(ReadResult {
+                    IoPayload::Read(ReadResult {
                         bytes: r.output,
                         eof: start + count == source.len(),
                         version: version.version,
-                    }))
+                    })
                 });
                 (r.scope, terminal(result))
             }

@@ -210,12 +210,12 @@ impl StorageSize for Arc<mesh::Mesh> {
     }
 }
 pub(crate) enum Reference {
-    Owned(mesh::Mesh),
+    Owned(Box<mesh::Mesh>),
     Shared(Arc<mesh::Mesh>),
 }
 impl From<mesh::Mesh> for Reference {
     fn from(mesh: mesh::Mesh) -> Self {
-        Self::Owned(mesh)
+        Self::Owned(Box::new(mesh))
     }
 }
 impl From<Arc<mesh::Mesh>> for Reference {

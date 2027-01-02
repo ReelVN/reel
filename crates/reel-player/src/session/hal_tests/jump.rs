@@ -181,7 +181,7 @@ fn measure(case: &str, lines: usize, samples: usize) {
         let jump = pass % 2 != 0;
         if !jump {
             advance(story, back);
-            check(&story, lines + back);
+            check(story, lines + back);
         }
         let requested = now();
         if jump {

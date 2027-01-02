@@ -157,7 +157,7 @@ impl Game {
                                         slot,
                                         title,
                                         thumbnail,
-                                        record,
+                                        record: Box::new(record),
                                     },
                                 )
                             }),

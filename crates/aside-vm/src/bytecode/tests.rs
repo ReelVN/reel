@@ -24,7 +24,12 @@ fn rewrite_execution_words(bytes: &[u8], edit: impl FnOnce(&mut [u32])) -> Vec<u
         .collect();
     edit(&mut words);
     let mut corrupt = bytes.to_vec();
-    for (dst, word) in corrupt[start..end].chunks_exact_mut(4).zip(words) {
+    for (dst, word) in corrupt[start..end]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(words)
+    {
         dst.copy_from_slice(&word.to_le_bytes());
     }
     let digest = blake3::hash(&bytes[block.offset as usize..end]);

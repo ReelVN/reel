@@ -431,8 +431,7 @@ impl Resource {
         let source = &self.source;
         let recipe = &self.recipe;
         // Browser decoders determine support for unconverted media on the Web.
-        if target.as_str() != "web" && matches!(recipe, Recipe::Copy) && has_mp4_extension(&source)
-        {
+        if target.as_str() != "web" && matches!(recipe, Recipe::Copy) && has_mp4_extension(source) {
             let mut file = io::BufReader::new(File::open(source)?);
             let source_bytes = file.get_ref().metadata()?.len();
             let validation = if target.as_str() != "vita" {

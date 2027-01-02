@@ -120,7 +120,7 @@ fn collect(vm: &mut Session) {
 }
 
 #[track_caller]
-fn next_scene_line<'a>(vm: &'a mut Session) -> Option<&'a str> {
+fn next_scene_line(vm: &mut Session) -> Option<&str> {
     loop {
         let ticket = match next(vm) {
             RunOutcome::HostCall(ticket) => ticket,

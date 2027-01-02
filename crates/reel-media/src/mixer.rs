@@ -753,10 +753,10 @@ impl Playback {
     /// The activity service calls this during maintenance. Direct mixer hosts
     /// can also call it between appends to release old segments promptly.
     pub fn reclaim_unused(&self, limit: usize) -> ReclaimProgress {
-        if self.bounds.len() > 1 || self.bounds.front().is_some_and(|(index, _)| *index != 0) {
-            if let Some(voice) = self.endpoint.lock().unwrap().as_mut() {
-                return voice.reclaim_unused(limit);
-            }
+        if (self.bounds.len() > 1 || self.bounds.front().is_some_and(|(index, _)| *index != 0))
+            && let Some(voice) = self.endpoint.lock().unwrap().as_mut()
+        {
+            return voice.reclaim_unused(limit);
         }
         ReclaimProgress {
             transferred_sounds: 0,

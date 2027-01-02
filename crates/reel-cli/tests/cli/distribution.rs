@@ -171,10 +171,8 @@ fn read_line(path: &Path) -> String {
     loop {
         assert!(Instant::now() < deadline, "story did not complete");
         driver.assets().maintain();
-        match driver.run_script(SliceBudget::default(), 64, || 0).unwrap() {
-            Progress::Faulted(_) => panic!("{:?}", driver.session.fault().unwrap()),
-
-            _ => {}
+        if let Progress::Faulted(_) = driver.run_script(SliceBudget::default(), 64, || 0).unwrap() {
+            panic!("{:?}", driver.session.fault().unwrap());
         }
         if let Some(InteractionView::Dialogue(dialogue)) =
             driver.session.reader().view().interaction

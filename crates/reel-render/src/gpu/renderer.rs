@@ -75,10 +75,9 @@ impl Inflight {
             .pending_fence
             .as_ref()
             .is_some_and(|done| done.load(Ordering::Acquire))
+            && self.uniforms.mapped()?
         {
-            if self.uniforms.mapped()? {
-                self.pending_fence = None;
-            }
+            self.pending_fence = None;
         }
         Ok(())
     }

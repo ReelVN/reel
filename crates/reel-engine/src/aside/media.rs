@@ -154,17 +154,21 @@ pub(super) struct Media {
     ducks: ChargedQueue<ducking::Duck>,
 }
 
+struct LiveSpec {
+    owner: aside_vm::RootOwner,
+    value: Value,
+    latest_position: Duration,
+    playback: Option<u64>,
+    one_shot: bool,
+}
+
 impl Media {
     // Admit the VM root and live slot before opening a backend transport.
     fn start_live(
         &mut self,
         devices: &mut MediaOutput,
         heap: &mut Heap,
-        owner: aside_vm::RootOwner,
-        value: Value,
-        latest_position: Duration,
-        playback: Option<u64>,
-        one_shot: bool,
+        spec: LiveSpec,
         open: impl FnOnce(
             &mut Self,
             &mut MediaOutput,
@@ -174,7 +178,7 @@ impl Media {
         self.live
             .try_reserve(1)
             .map_err(|_| AdapterError::Allocation)?;
-        let root = heap.add_root(owner, RootKind::Host, value)?;
+        let root = heap.add_root(spec.owner, RootKind::Host, spec.value)?;
         let (id, transport) = match open(self, devices, heap) {
             Ok(started) => started,
             Err(error) => {
@@ -182,7 +186,9 @@ impl Media {
                 return Err(error);
             }
         };
-        if let Err(error) = heap.set_host_payload(value, Slot::Id as u32, Value::int(id.0 as i64)) {
+        if let Err(error) =
+            heap.set_host_payload(spec.value, Slot::Id as u32, Value::int(id.0 as i64))
+        {
             let _ = devices
                 .as_deref_mut()
                 .expect("live media backend")
@@ -194,9 +200,9 @@ impl Media {
             id,
             root,
             transport,
-            latest_position,
-            playback,
-            one_shot,
+            latest_position: spec.latest_position,
+            playback: spec.playback,
+            one_shot: spec.one_shot,
         });
         Ok(())
     }

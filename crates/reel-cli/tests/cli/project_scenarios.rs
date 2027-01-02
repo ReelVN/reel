@@ -1040,28 +1040,28 @@ fn main() {
                 }
                 game.wake_input();
             }
-            if accepted && !game.session.jumping() {
-                if let Some(InteractionView::Dialogue(line)) =
+            if accepted
+                && !game.session.jumping()
+                && let Some(InteractionView::Dialogue(line)) =
                     game.session.reader().view().interaction
-                    && line.lines().iter().all(|l| l.playback_complete())
-                {
-                    if line.text() == "first:ch1:v2" && !clicked_first {
-                        clicked_first = true;
-                        for event in
-                            support::click_events(550.0, 20., reel_ui::core::PointerType::Mouse)
-                        {
-                            game.handle_pointer(&mut bridge, event).unwrap();
-                        }
-                        game.wake_input();
-                    } else if line.text() == "second:15:v2" && !saw_second_v2 {
-                        saw_second_v2 = true;
-                        for event in
-                            support::click_events(550.0, 20., reel_ui::core::PointerType::Mouse)
-                        {
-                            game.handle_pointer(&mut bridge, event).unwrap();
-                        }
-                        game.wake_input();
+                && line.lines().iter().all(|l| l.playback_complete())
+            {
+                if line.text() == "first:ch1:v2" && !clicked_first {
+                    clicked_first = true;
+                    for event in
+                        support::click_events(550.0, 20., reel_ui::core::PointerType::Mouse)
+                    {
+                        game.handle_pointer(&mut bridge, event).unwrap();
                     }
+                    game.wake_input();
+                } else if line.text() == "second:15:v2" && !saw_second_v2 {
+                    saw_second_v2 = true;
+                    for event in
+                        support::click_events(550.0, 20., reel_ui::core::PointerType::Mouse)
+                    {
+                        game.handle_pointer(&mut bridge, event).unwrap();
+                    }
+                    game.wake_input();
                 }
             }
             if game.session.state() != StoryState::Running {
