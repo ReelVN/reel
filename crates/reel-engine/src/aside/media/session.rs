@@ -11,7 +11,8 @@ impl Session {
         {
             Some(Duration::ZERO)
         } else {
-            backend.or_else(|| (!self.fg.media.waits.is_empty()).then_some(Duration::from_millis(10)))
+            backend
+                .or_else(|| (!self.fg.media.waits.is_empty()).then_some(Duration::from_millis(10)))
         }
     }
     /// Reset elapsed device time when the platform resumes.
@@ -27,7 +28,8 @@ impl Session {
         // An activity must not accept startup after its owner retired while
         // the initial queue was still preparing.
         if !self
-            .fg.media
+            .fg
+            .media
             .retire_unowned(devices, self.vm.heap_mut(), &self.fg.stage)?
         {
             return Ok(true);
@@ -116,7 +118,10 @@ impl Session {
             if let Transport::Ended { result, .. } = &live.transport {
                 complete_value(self.vm.heap_mut(), value, result, live.latest_position)?;
                 self.vm.heap_mut().release_root(live.root)?;
-                self.fg.media.live.swap_remove(self.fg.media.position_cursor);
+                self.fg
+                    .media
+                    .live
+                    .swap_remove(self.fg.media.position_cursor);
                 self.fg.media.pending_terminals -= 1;
             } else {
                 publish_position(self.vm.heap_mut(), value, live.latest_position)?;
@@ -289,7 +294,10 @@ impl Session {
         ticket: HostTicket,
     ) -> Result<(), AdapterError> {
         let args = self.vm.host_arguments(ticket)?;
-        let (target, source) = self.fg.stage.video_playback_source(self.vm.heap(), args[0])?;
+        let (target, source) = self
+            .fg
+            .stage
+            .video_playback_source(self.vm.heap(), args[0])?;
         let source = text::read_string(self.vm.heap(), source)?;
         let looping = args[1]
             .as_bool()
@@ -319,7 +327,8 @@ impl Session {
         let node = args[0];
         let cover = self.jumping() && args[8].tag() != ValueTag::Null;
         if cover {
-            self.fg.stage
+            self.fg
+                .stage
                 .set_video_frame(target, stage::read_source(self.vm.heap(), args[8])?)?;
         }
         self.start_media(
@@ -472,7 +481,8 @@ impl Session {
             let id = playback_id(self.vm.heap(), value)?;
             if self.fg.media.pending_terminals != 0
                 && self
-                    .fg.media
+                    .fg
+                    .media
                     .live
                     .iter()
                     .any(|live| live.id == id && live.ended())
@@ -665,7 +675,8 @@ impl Session {
             .map(|id| MediaId(id as u64));
         if let Some(id) = id
             && self
-                .fg.media
+                .fg
+                .media
                 .live
                 .iter()
                 .any(|live| live.id == id && !live.ended())
@@ -706,7 +717,11 @@ impl Session {
         )?;
         Ok(value)
     }
-    pub(super) fn media_error(&mut self, ticket: HostTicket, error: &str) -> Result<(), AdapterError> {
+    pub(super) fn media_error(
+        &mut self,
+        ticket: HostTicket,
+        error: &str,
+    ) -> Result<(), AdapterError> {
         let value = self.vm.heap_mut().alloc_string(error)?;
         self.respond(
             ticket,

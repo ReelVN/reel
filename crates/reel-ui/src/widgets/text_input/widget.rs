@@ -291,4 +291,3 @@ impl Widget for TextInput {
         CursorIcon::Text
     }
 }
-

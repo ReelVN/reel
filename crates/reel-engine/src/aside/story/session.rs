@@ -10,7 +10,8 @@ impl Session {
             return Err(AdapterError::Input("story is not at a saveable input"));
         }
         let mut save =
-            self.fg.story
+            self.fg
+                .story
                 .active
                 .as_ref()
                 .unwrap()
@@ -198,9 +199,7 @@ impl Session {
                     }
                 }
             }
-            Kind::StoryRecord => {
-                self.dispatch_scope(ticket, "reel::story::record")?
-            }
+            Kind::StoryRecord => self.dispatch_scope(ticket, "reel::story::record")?,
             _ => {
                 let c = self.fg.story.active.as_mut().ok_or(MISMATCH)?;
                 if c.recording.is_some() || c.setup_task.is_some() {
@@ -323,7 +322,10 @@ impl Session {
         // game settings affect the live host and remain forbidden.
         if let Some(jump) = &mut self.story.jump
             && matches!(op, Some(Kind::GameConfigure))
-            && args.iter().enumerate().all(|(i, v)| i == 4 || v.same_bits(Value::NULL))
+            && args
+                .iter()
+                .enumerate()
+                .all(|(i, v)| i == 4 || v.same_bits(Value::NULL))
         {
             if !args[4].same_bits(Value::NULL) {
                 jump.text_speed = game::text_speed(self.vm.heap(), args[4])?;
@@ -409,9 +411,7 @@ impl Session {
             };
             let owner = self.fg.root_owner;
             let response = match &event.outcome_or_err {
-                Outcome::Returned(data) => {
-                    HostResponse::Ready(data.restore(&mut self.vm, owner)?)
-                }
+                Outcome::Returned(data) => HostResponse::Ready(data.restore(&mut self.vm, owner)?),
                 Outcome::Random(seed) => HostResponse::Ready(aside_std::allocate_random_resource(
                     self.vm.heap_mut(),
                     *seed,
@@ -435,11 +435,13 @@ impl Session {
                 _ => return Err(MISMATCH),
             };
             if let (Some(Kind::ClockNext), HostResponse::Ready(ticks)) = (op, &response) {
-                self.fg.activities
+                self.fg
+                    .activities
                     .replay_tick(self.vm.heap_mut(), arg.unwrap(), *ticks)?;
             }
             if matches!(op, Some(Kind::Playback(media::PlaybackCall::Await))) {
-                self.fg.media
+                self.fg
+                    .media
                     .consumed(devices, self.vm.heap_mut(), arg.unwrap(), &response)?;
             }
             self.respond(ticket, response)?;
@@ -514,10 +516,12 @@ impl Session {
         // Give the caller the same detached result it will see after a load.
         if record {
             match &outcome_or_err {
-                Outcome::Returned(data) if matches!(response, HostResponse::Ready(v)
+                Outcome::Returned(data)
+                    if matches!(response, HostResponse::Ready(v)
                     if v.tag() == aside_vm::ValueTag::Object) =>
                 {
-                    *response = HostResponse::Ready(data.restore(&mut self.vm, self.fg.root_owner)?);
+                    *response =
+                        HostResponse::Ready(data.restore(&mut self.vm, self.fg.root_owner)?);
                 }
                 Outcome::Error(kind, data) => {
                     *response = HostResponse::Error(NewFault {
@@ -566,4 +570,3 @@ impl Session {
         Ok(())
     }
 }
-

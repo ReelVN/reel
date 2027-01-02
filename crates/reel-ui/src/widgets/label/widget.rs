@@ -410,4 +410,3 @@ impl Widget for Label {
         Some(self.text.to_string())
     }
 }
-
