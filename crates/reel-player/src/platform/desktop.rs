@@ -49,8 +49,23 @@ pub fn run_session_host() -> Result<(), Error> {
     run_diagnostic(diagnostic::Kind::Session)
 }
 
-/// Channel delivering freshly compiled stories to a running desktop player.
-pub type ReloadReceiver = std::sync::mpsc::Receiver<FileStory>;
+/// One pending desktop build, shared by the watcher and event loop.
+/// A suspended player retains only the newest successfully compiled story.
+#[derive(Clone, Default)]
+pub struct ReloadSlot(std::sync::Arc<std::sync::Mutex<Option<FileStory>>>);
+
+impl ReloadSlot {
+    /// Replace a pending build. Drop any superseded story outside the lock.
+    pub fn publish(&self, story: FileStory) {
+        let previous = self.0.lock().expect("reload slot").replace(story);
+        drop(previous);
+    }
+
+    /// Take the pending build at most once, without waiting for compilation.
+    pub fn take(&self) -> Option<FileStory> {
+        self.0.lock().expect("reload slot").take()
+    }
+}
 
 /// Run a prepared story using the production window and presented-input path.
 /// On close, VM task and root retirement finishes before the native window exits.
@@ -65,7 +80,7 @@ pub fn run_story(launch: FileStory) -> Result<(), Error> {
 /// `on_wake` receives the event-loop [`WakeSignal`] before the loop starts.
 pub fn run_story_with_reloads(
     launch: FileStory,
-    reloads: ReloadReceiver,
+    reloads: ReloadSlot,
     on_wake: impl FnOnce(WakeSignal),
 ) -> Result<(), Error> {
     run_story_inner(launch, Some(reloads), on_wake)
@@ -73,7 +88,7 @@ pub fn run_story_with_reloads(
 
 fn run_story_inner(
     launch: FileStory,
-    reloads: Option<ReloadReceiver>,
+    reloads: Option<ReloadSlot>,
     on_wake: impl FnOnce(WakeSignal),
 ) -> Result<(), Error> {
     let FileStory {
@@ -149,7 +164,7 @@ fn run_diagnostic(kind: diagnostic::Kind) -> Result<(), Error> {
 fn run_mode_recorded(
     mode: Mode,
     options: PlayerOptions,
-    reloads: Option<ReloadReceiver>,
+    reloads: Option<ReloadSlot>,
     on_wake: impl FnOnce(WakeSignal),
     #[cfg(feature = "performance")] mut capture: Option<performance::Capture>,
 ) -> Result<(), Error> {
@@ -219,7 +234,7 @@ struct App {
     error: Option<String>,
     next_generation: u64,
     mode: Option<(Mode, PlayerOptions)>,
-    reloads: Option<ReloadReceiver>,
+    reloads: Option<ReloadSlot>,
     closing: bool,
     #[cfg(feature = "performance")]
     capture: Option<performance::Capture>,
@@ -523,28 +538,11 @@ impl ApplicationHandler for App {
                 }
                 return;
             }
-            if let Some(rx) = &self.reloads {
-                let mut latest = None;
-                let mut disconnected = false;
-                loop {
-                    match rx.try_recv() {
-                        Ok(story) => latest = Some(story),
-                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                            disconnected = true;
-                            break;
-                        }
-                    }
-                }
-                if disconnected {
-                    self.reloads = None;
-                }
-                if let Some(story) = latest {
-                    match state.hot_reload(story, self.wake.clone()) {
-                        Ok(report) => eprintln!("[watch] {report}"),
-                        Err(error) => {
-                            eprintln!("[watch] live reload failed (keeping running session): {error}")
-                        }
+            if let Some(story) = self.reloads.as_ref().and_then(ReloadSlot::take) {
+                match state.hot_reload(story, self.wake.clone()) {
+                    Ok(report) => eprintln!("[watch] {report}"),
+                    Err(error) => {
+                        eprintln!("[watch] live reload failed: {error}")
                     }
                 }
             }

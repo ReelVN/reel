@@ -17,7 +17,6 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc,
     },
     thread,
     time::{Duration, Instant},
@@ -74,7 +73,11 @@ pub(crate) fn snapshot_project(project_root: &Path) -> WatchSnapshot {
         if !dir.is_dir() {
             continue;
         }
-        for entry in walkdir::WalkDir::new(&dir).min_depth(1).into_iter().flatten() {
+        for entry in walkdir::WalkDir::new(&dir)
+            .min_depth(1)
+            .into_iter()
+            .flatten()
+        {
             if !entry.file_type().is_file() {
                 continue;
             }
@@ -143,7 +146,8 @@ pub(crate) fn compile_project_for_watch(
         },
     )?;
 
-    let output_path = project::build_path(&loaded.project_root, &opts.resource_target, opts.profile);
+    let output_path =
+        project::build_path(&loaded.project_root, &opts.resource_target, opts.profile);
     let parent = output_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -153,11 +157,13 @@ pub(crate) fn compile_project_for_watch(
         path: output_path.to_str().map(str::to_owned),
         message: error.to_string(),
     })?;
-    let directory = parent.canonicalize().map_err(|error| WatchCompileError::Message {
-        stage: "output",
-        path: output_path.to_str().map(str::to_owned),
-        message: error.to_string(),
-    })?;
+    let directory = parent
+        .canonicalize()
+        .map_err(|error| WatchCompileError::Message {
+            stage: "output",
+            path: output_path.to_str().map(str::to_owned),
+            message: error.to_string(),
+        })?;
 
     let manifest = distribution::build_manifest(
         &loaded.project_root,
@@ -172,10 +178,12 @@ pub(crate) fn compile_project_for_watch(
         message: error.to_string(),
     })?;
 
-    let artifact = code.finish(Some(&manifest)).map_err(|failure| WatchCompileError::Source {
-        sources: loaded.sources().to_vec(),
-        failure,
-    })?;
+    let artifact = code
+        .finish(Some(&manifest))
+        .map_err(|failure| WatchCompileError::Source {
+            sources: loaded.sources().to_vec(),
+            failure,
+        })?;
 
     output::write(&output_path, &loaded.input, &artifact.bytes, true).map_err(|error| {
         WatchCompileError::Message {
@@ -231,6 +239,9 @@ pub(super) fn run_watch(args: commands::Run) -> io::Result<u8> {
         save_directory: args.save_directory,
     };
 
+    // An edit during compilation or window creation must trigger the first reload.
+    #[cfg(feature = "window")]
+    let initial_snapshot = snapshot_project(&opts.project_root);
     let initial_story = match compile_project_for_watch(&opts) {
         Ok(story) => story,
         Err(error) => {
@@ -246,16 +257,16 @@ pub(super) fn run_watch(args: commands::Run) -> io::Result<u8> {
             "[watch] watching {} for script and resource changes",
             opts.project_root.display()
         );
-        let (tx, rx) = mpsc::channel::<FileStory>();
+        let slot = reel_player::platform::desktop::ReloadSlot::default();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_thread = stop.clone();
         let mut watcher: Option<thread::JoinHandle<()>> = None;
         let run_result = reel_player::platform::desktop::run_story_with_reloads(
             initial_story,
-            rx,
+            slot.clone(),
             |wake| {
                 watcher = Some(thread::spawn(move || {
-                    watch_loop(opts, tx, wake, stop_thread);
+                    watch_loop(opts, initial_snapshot, slot, wake, stop_thread);
                 }));
             },
         );
@@ -286,11 +297,11 @@ pub(super) fn run_watch(args: commands::Run) -> io::Result<u8> {
 #[cfg(feature = "window")]
 fn watch_loop(
     opts: WatchBuildOptions,
-    tx: mpsc::Sender<FileStory>,
+    mut last_built: WatchSnapshot,
+    slot: reel_player::platform::desktop::ReloadSlot,
     wake: reel_core::wake::WakeSignal,
     stop: Arc<AtomicBool>,
 ) {
-    let mut last_built = snapshot_project(&opts.project_root);
     let mut pending: Option<(WatchSnapshot, Instant)> = None;
 
     while !stop.load(Ordering::Relaxed) {
@@ -316,12 +327,22 @@ fn watch_loop(
         }
         let (stable_snapshot, _) = pending.take().unwrap();
         last_built = stable_snapshot;
-        let _ = writeln!(io::stderr().lock(), "[watch] change detected, recompiling...");
-        match compile_project_for_watch(&opts) {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "[watch] change detected, recompiling..."
+        );
+        let result = compile_project_for_watch(&opts);
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let after = snapshot_project(&opts.project_root);
+        if after != last_built {
+            pending = Some((after, Instant::now()));
+            continue;
+        }
+        match result {
             Ok(story) => {
-                if tx.send(story).is_err() {
-                    break;
-                }
+                slot.publish(story);
                 wake.wake();
             }
             Err(error) => {
@@ -360,8 +381,8 @@ mod tests {
         assert!(args.source.is_none());
         assert!(!args.release);
 
-        let cli = Cli::try_parse_from(["reel", "run", "--watch", "--release", "-t", "linux"])
-            .unwrap();
+        let cli =
+            Cli::try_parse_from(["reel", "run", "--watch", "--release", "-t", "linux"]).unwrap();
         let Command::Run(args) = cli.command else {
             panic!("expected Run command");
         };
@@ -381,7 +402,11 @@ mod tests {
         fs::create_dir_all(root.join("src")).unwrap();
         fs::create_dir_all(root.join("resources")).unwrap();
         fs::create_dir_all(root.join("build/linux/debug")).unwrap();
-        fs::write(root.join("src/main.aside"), "fn main() { narrator(\"a\"); }\n").unwrap();
+        fs::write(
+            root.join("src/main.aside"),
+            "fn main() { narrator(\"a\"); }\n",
+        )
+        .unwrap();
 
         let s0 = snapshot_project(root);
         assert_eq!(s0.len(), 1);
@@ -418,8 +443,7 @@ mod tests {
     }
 
     fn advance_dialogue(game: &mut Game) {
-        let InteractionView::Dialogue(dialogue) =
-            game.session.reader().view().interaction.unwrap()
+        let InteractionView::Dialogue(dialogue) = game.session.reader().view().interaction.unwrap()
         else {
             panic!("expected active dialogue");
         };
@@ -445,6 +469,35 @@ mod tests {
         }
         game.wake_input();
         drive_game(game);
+    }
+
+    #[cfg(feature = "window")]
+    #[test]
+    fn suspended_player_receives_only_the_latest_build_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(
+            root.join("src/main.aside"),
+            r#"fn main() { narrator("a"); }"#,
+        )
+        .unwrap();
+        let opts = WatchBuildOptions {
+            project_root: root.to_owned(),
+            resource_target: ResourceTarget::default(),
+            profile: BuildProfile::Debug,
+            assets: None,
+            save_directory: None,
+        };
+        let slot = reel_player::platform::desktop::ReloadSlot::default();
+        let producer = slot.clone();
+        for title in ["first", "second", "last"] {
+            let mut story = compile_project_for_watch(&opts).unwrap();
+            story.options.title = title.into();
+            producer.publish(story);
+        }
+        assert_eq!(slot.take().unwrap().options.title, "last");
+        assert!(slot.take().is_none());
     }
 
     #[test]

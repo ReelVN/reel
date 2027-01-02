@@ -27,14 +27,6 @@ impl std::fmt::Display for HotReloadReport {
 }
 
 impl Game {
-    /// Replace the media backend factory used for newly opened sessions.
-    pub fn set_media_factory(
-        &mut self,
-        factory: impl Fn() -> Box<dyn reel_engine::media::MediaBackend> + 'static,
-    ) {
-        self.media_factory = Some(Box::new(factory));
-    }
-
     /// Capture a [`StorySave`](reel_engine::aside::story::StorySave) from the
     /// active session (if in a saveable chapter) and hot-reload with a newly
     /// compiled story and asset mount using [`ReloadPolicy::BestEffortNearestSite`].
@@ -46,11 +38,29 @@ impl Game {
         options: &crate::player::PlayerOptions,
         now_ns: u64,
     ) -> Result<HotReloadReport, Error> {
+        self.hot_reload_with_media(story, assets, translations, options, now_ns, None)
+    }
+
+    pub(crate) fn hot_reload_with_media(
+        &mut self,
+        story: source::CompiledStory,
+        assets: crate::assets::Assets,
+        translations: std::sync::Arc<reel_engine::localization::Tables>,
+        options: &crate::player::PlayerOptions,
+        now_ns: u64,
+        media_factory: Option<Box<dyn Fn() -> Box<dyn reel_engine::media::MediaBackend>>>,
+    ) -> Result<HotReloadReport, Error> {
         let captured_save = self.session.story_save(&self.media).ok();
 
         let old_reader = self.session.reader();
         let old_id = old_reader.identity();
-        let epoch = Epoch(old_id.epoch.0.checked_add(1).ok_or("session epoch exhausted")?);
+        let epoch = Epoch(
+            old_id
+                .epoch
+                .0
+                .checked_add(1)
+                .ok_or("session epoch exhausted")?,
+        );
         let mut reading = Reading::new_with_read_progress(
             old_id.session_id,
             epoch,
@@ -76,11 +86,20 @@ impl Game {
         }));
         new_session.set_window_info(window_info);
 
-        let mut new_media = self.media_factory.as_ref().map(|factory| factory());
+        let mut new_media = media_factory
+            .as_ref()
+            .or(self.media_factory.as_ref())
+            .map(|factory| factory());
         if self.clock.suspended()
             && let Some(output) = &mut new_media
         {
             output.suspend();
+        }
+
+        if let Err(reason) = drive_to_initial_pause(&mut new_session, &mut new_media, &self.locale)
+        {
+            let _ = new_session.revoke(&mut new_media);
+            return Err(reason.into());
         }
 
         let report = if let Some(save) = captured_save {
@@ -96,6 +115,9 @@ impl Game {
 
         let _ = self.session.revoke(&mut self.media);
         self.initializer = initializer;
+        if media_factory.is_some() {
+            self.media_factory = media_factory;
+        }
         self.media = new_media;
         let format = self.images.shader_format;
         let revision = self.images.content_revision.wrapping_add(1);
@@ -171,13 +193,15 @@ fn drive_to_initial_pause(
                 | Progress::Idle
                 | Progress::Requests
                 | Progress::Finished
-                | Progress::Faulted(_)
-                | Progress::Cancelled
                 | Progress::ExitRequested
                 | Progress::StartRequested(_)
                 | Progress::Read(_)
                 | Progress::Time(_),
             ) => return Ok(()),
+            Ok(Progress::Faulted(fault)) => {
+                return Err(format!("reload startup failed: {fault:?}"));
+            }
+            Ok(Progress::Cancelled) => return Err("reload startup cancelled".into()),
             Err(error) => return Err(error.to_string()),
         }
     }
@@ -190,7 +214,6 @@ fn restore_best_effort(
     locale: &str,
     save: reel_engine::aside::story::StorySave,
 ) -> Result<ReloadOutcome, String> {
-    drive_to_initial_pause(session, devices, locale)?;
     session
         .begin_jump_with_policy(devices, save, ReloadPolicy::BestEffortNearestSite)
         .map_err(|e| e.to_string())?;
@@ -250,8 +273,7 @@ mod tests {
     }
 
     fn advance_dialogue(game: &mut Game) {
-        let InteractionView::Dialogue(dialogue) =
-            game.session.reader().view().interaction.unwrap()
+        let InteractionView::Dialogue(dialogue) = game.session.reader().view().interaction.unwrap()
         else {
             panic!("expected active dialogue");
         };
@@ -345,6 +367,37 @@ mod tests {
             game.session.reader().view().interaction,
             Some(InteractionView::Dialogue(d)) if d.text() == "First v1"
         ));
+    }
+
+    #[test]
+    fn failed_startup_keeps_the_old_session_and_its_input() {
+        for source in [
+            r#"fn main() { narrator("old"); narrator("next"); }"#,
+            r#"fn main() { story.play("ch", {}); } fn ch(s) { narrator("old"); narrator("next"); }"#,
+        ] {
+            let mut game = compiled_game(source);
+            drive_game(&mut game);
+            let old_epoch = game.session.reader().identity().epoch;
+            let broken = compile_story(
+                r#"fn main() { throw "startup failure"; }"#,
+                "reload",
+                1,
+                "main",
+            )
+            .unwrap();
+            let result = game.hot_reload(
+                broken,
+                empty_assets(),
+                Default::default(),
+                &PlayerOptions::default(),
+                1_000,
+            );
+            assert!(result.is_err(), "{result:?}");
+            assert_eq!(game.session.reader().identity().epoch, old_epoch);
+            advance_dialogue(&mut game);
+            assert!(matches!(game.session.reader().view().interaction,
+                Some(InteractionView::Dialogue(d)) if d.text() == "next"));
+        }
     }
 
     #[test]

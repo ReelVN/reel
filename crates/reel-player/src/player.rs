@@ -386,16 +386,21 @@ where
         let Some(game) = self.content.as_deref_mut() else {
             return Err("player has no active story to reload".into());
         };
-        if let Some(factory) = media_factory {
-            game.set_media_factory(factory);
-        }
+        let old_assets = game.assets();
         let now_ns = host.monotonic_now().0;
-        let report = game.hot_reload(story, assets, translations, options, now_ns)?;
+        let report = game.hot_reload_with_media(
+            story,
+            assets,
+            translations,
+            options,
+            now_ns,
+            media_factory,
+        )?;
         game.set_resource_waker(host.wake_callback());
         game.set_frame_capture_enabled(true);
         game.set_window_control_enabled(true);
         self.ui_animation.reset();
-        self.pixel_recovery.cancel(&game.assets());
+        self.pixel_recovery.cancel(&old_assets);
         self.backend.prepare_images(self.root_id, &[])?;
         self.presentation.cancel_preparation(&mut self.backend);
         self.fonts.clear();
