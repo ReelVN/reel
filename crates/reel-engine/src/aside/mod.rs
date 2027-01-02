@@ -43,6 +43,7 @@ pub mod transitions;
 pub use results::geometry::{
     GeometryQuery, GeometryReplies, GeometryReply, NodeGeometry, RevealProjection,
 };
+mod box_shadow;
 mod conditions;
 mod effects;
 mod gradients;

@@ -18,7 +18,7 @@ impl SceneWidget {
         let Some(selected) = self.selection_state().filter(|_| self.node.props.decorated) else {
             return;
         };
-        let x = self.node.props.padding;
+        let x = self.node.props.padding.left;
         let y = self.size.height * 0.5;
         let tint = color(self.node.props.color);
         let tint = tint.with_alpha(tint.components[3] * if ctx.is_disabled() { 0.4 } else { 1. });
@@ -30,7 +30,7 @@ impl SceneWidget {
                         Rect::new(
                             x,
                             self.size.height - 2.,
-                            self.size.width - x,
+                            self.size.width - self.node.props.padding.right,
                             self.size.height,
                         ),
                         tint,

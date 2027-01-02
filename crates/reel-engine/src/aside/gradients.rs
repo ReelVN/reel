@@ -19,7 +19,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         ],
     );
     api.types.push(NamedType::new("reel::types::LinearGradient",
-        "Immutable two-color text paint. Construct with linear_gradient and assign to text_gradient.", Vec::new()));
+        "Immutable two-color linear gradient paint. Construct with linear_gradient and assign to text_gradient or background.", Vec::new()));
 }
 
 pub(super) fn contract() -> aside_host::NativeContract {
@@ -71,15 +71,45 @@ pub(super) fn create(heap: &mut Heap, args: &[Value]) -> Result<Value, AdapterEr
     )?)
 }
 
+pub(super) fn is_gradient(heap: &Heap, value: Value) -> Result<bool, HeapError> {
+    Ok(heap.info(value)?.kind == ObjectKind::Host
+        && heap.host_payload(value, 0)?.as_int() == Some(TAG))
+}
+
 pub(super) fn validate(heap: &Heap, value: Value) -> Result<(), HeapError> {
-    if value.tag() == ValueTag::Null
-        || (heap.info(value)?.kind == ObjectKind::Host
-            && heap.host_payload(value, 0)?.as_int() == Some(TAG))
-    {
+    if value.tag() == ValueTag::Null || is_gradient(heap, value)? {
         Ok(())
     } else {
         Err(HeapError::TypeMismatch)
     }
+}
+
+pub(super) fn validate_background(heap: &Heap, value: Value) -> Result<(), HeapError> {
+    if !is_gradient(heap, value)? {
+        return Err(HeapError::TypeMismatch);
+    }
+    if heap.host_payload(value, 4)?.as_int() != Some(0) {
+        return Err(HeapError::PropertyInput(
+            "background linear_gradient requires space \"bounds\"",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn project_background(
+    heap: &Heap,
+    value: Value,
+) -> Result<reel_ui::stage::StageBackground, AdapterError> {
+    if heap.host_payload(value, 4)?.as_int() != Some(0) {
+        return Err(AdapterError::Input(
+            "background linear_gradient requires space \"bounds\"",
+        ));
+    }
+    Ok(reel_ui::stage::StageBackground::LinearGradient {
+        from: (heap.host_payload(value, 1)?.as_int().unwrap() as u32).to_le_bytes(),
+        to: (heap.host_payload(value, 2)?.as_int().unwrap() as u32).to_le_bytes(),
+        angle: heap.host_payload(value, 3)?.as_float().unwrap(),
+    })
 }
 
 pub(super) fn project(heap: &Heap, value: Value) -> Result<Option<TextGradient>, HeapError> {

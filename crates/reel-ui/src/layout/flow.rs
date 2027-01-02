@@ -6,7 +6,7 @@
 use crate::core::{LayoutCtx, MeasureCtx, WidgetPod};
 use crate::kurbo::{Axis, Point, Size};
 use crate::layout::{LayoutSize, LenDef, LenReq, Length, SizeDef};
-use crate::stage::{FlowOptions, GridOptions, Justify, NodeKind, NodeProps};
+use crate::stage::{EdgeInsets, FlowOptions, GridOptions, Justify, NodeKind, NodeProps};
 use taffy::style::*;
 use taffy::style_helpers::{TaffyAuto, fr, length, minmax};
 use taffy::{Layout, LayoutInput, LayoutOutput, NodeId, RunMode, SizingMode};
@@ -31,8 +31,14 @@ pub trait FlowChildren {
     fn pod(&mut self, index: usize) -> &mut WidgetPod<Self::Widget>;
 
     /// Lay out a visible cursor or main-axis overlay outside the track sequence.
-    /// The inner size excludes the container's padding on both sides.
-    fn layout_overlay(&mut self, index: usize, ctx: &mut LayoutCtx<'_>, inner: Size, padding: f64);
+    /// The inner size excludes the container's padding on all sides.
+    fn layout_overlay(
+        &mut self,
+        index: usize,
+        ctx: &mut LayoutCtx<'_>,
+        inner: Size,
+        padding: EdgeInsets,
+    );
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -57,11 +63,8 @@ fn role(parent: &NodeKind, (kind, props): (&NodeKind, &NodeProps)) -> Role {
     }
 }
 
-fn inner_size(size: Size, padding: f64) -> Size {
-    Size::new(
-        (size.width - padding * 2.).max(0.),
-        (size.height - padding * 2.).max(0.),
-    )
+fn inner_size(size: Size, padding: EdgeInsets) -> Size {
+    padding.size_down(size)
 }
 
 /// Whether this node owns a flex/grid layout.
@@ -109,7 +112,7 @@ pub fn measure_flow(
             // Fixed tracks need no child measurements or algorithm workspace.
             let value = tracks as f64 * f64::from(extent)
                 + tracks.saturating_sub(1) as f64 * gap.map_or(props.gap, f64::from)
-                + 2. * props.padding;
+                + props.padding.axis_sum(axis);
             return Length::px(maximum.map_or(value, |max| value.min(max)));
         }
     }
@@ -371,7 +374,8 @@ fn calculate(
                 SizeDef::new(LenDef::MaxContent, fixed)
             };
             let measured = tree.measure(index, definition, inner.into());
-            let cross = (measured.get_coord(flow_axis.cross()) + 2. * props.padding) as f32;
+            let cross = (measured.get_coord(flow_axis.cross())
+                + props.padding.axis_sum(flow_axis.cross())) as f32;
             if row {
                 size.height = size.height.max(cross);
             } else {
@@ -459,17 +463,20 @@ impl CoreStyle for StyleRef<'_> {
     }
     fn padding(&self) -> taffy::Rect<LengthPercentage> {
         // Child measurements already include their own padding.
-        {
-            let v = length(if self.parent.is_none() {
-                self.props.padding as f32
-            } else {
-                0.
-            });
+        if self.parent.is_none() {
+            let p = self.props.padding;
             taffy::Rect {
-                left: v,
-                right: v,
-                top: v,
-                bottom: v,
+                left: length(p.left as f32),
+                right: length(p.right as f32),
+                top: length(p.top as f32),
+                bottom: length(p.bottom as f32),
+            }
+        } else {
+            taffy::Rect {
+                left: length(0.),
+                right: length(0.),
+                top: length(0.),
+                bottom: length(0.),
             }
         }
     }

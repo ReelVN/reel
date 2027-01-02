@@ -62,7 +62,7 @@ impl StripWindow {
 impl SceneWidget {
     pub(super) fn strip_content(&self) -> Rect {
         let padding = self.node.props.padding;
-        Rect::from_origin_size((padding, padding), self.node.inner_size(self.size))
+        Rect::from_origin_size((padding.left, padding.top), self.node.inner_size(self.size))
     }
     pub(super) fn paint_strip(
         &self,

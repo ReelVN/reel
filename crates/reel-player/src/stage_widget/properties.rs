@@ -624,6 +624,8 @@ impl SceneWidget {
             this.widget.accepts_pointer_interaction(),
             this.widget.accepts_focus(),
         );
+        this.ctx
+            .set_pointer_propagation(this.widget.propagates_pointer_interaction());
         this.ctx.request_cursor_icon_change();
     }
 
@@ -661,6 +663,7 @@ impl SceneWidget {
 
         let accepted_pointer = this.widget.accepts_pointer_interaction();
         let accepted_focus = this.widget.accepts_focus();
+        let propagated_pointer = this.widget.propagates_pointer_interaction();
         let scroll_changed =
             this.widget.scroll.is_some() != matches!(node.kind, NodeKind::Scroll { .. });
         if scroll_changed {
@@ -671,12 +674,16 @@ impl SceneWidget {
         this.widget.node = node.clone();
         let accepts_pointer = this.widget.accepts_pointer_interaction();
         let accepts_focus = this.widget.accepts_focus();
+        let propagates_pointer = this.widget.propagates_pointer_interaction();
         if accepted_pointer != accepts_pointer || accepted_focus != accepts_focus {
             this.ctx.set_interactive(accepts_pointer, accepts_focus);
         } else if scroll_changed {
             // A cursor child may keep the container interactive after its scroll
             // gesture owner is gone. Cancel captures from that previous role.
             this.ctx.invalidate_input_configuration();
+        }
+        if propagated_pointer != propagates_pointer {
+            this.ctx.set_pointer_propagation(propagates_pointer);
         }
     }
 

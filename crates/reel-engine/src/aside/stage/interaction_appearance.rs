@@ -14,6 +14,7 @@ pub(in crate::aside) const PROPERTIES: &[&str] = &[
     "border_width",
     "border_color",
     "corner_radius",
+    "box_shadow",
     "rotation",
     "scale_x",
     "scale_y",

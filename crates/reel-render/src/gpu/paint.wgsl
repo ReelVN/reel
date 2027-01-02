@@ -20,7 +20,7 @@ struct ImageAppearance {
     top_right: vec4<f32>,
     bottom_right: vec4<f32>,
     bottom_left: vec4<f32>,
-    // x.w: plain=0, image=1, gradient paint=2, packed alpha=3, linear-channel packed alpha=4.
+    // x.w: plain=0, image=1, gradient paint=2, packed alpha=3, linear-channel packed alpha=4, blurred rounded rect=5.
     x: vec4<f32>,
     y: vec4<f32>,
     gain_saturation: vec4<f32>,
@@ -32,6 +32,57 @@ struct ImageAppearance {
     view_bounds: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> appearance: ImageAppearance;
+fn erf7(x: f32) -> f32 {
+    let s = x * 1.1283791670955126;
+    let xx = s * s;
+    let t = s + (0.24295 + (0.03395 + 0.0104 * xx) * xx) * (s * xx);
+    return t / sqrt(1.0 + t * t);
+}
+fn blurred_rounded_rect(position: vec2<f32>) -> vec4<f32> {
+    let p = vec2<f32>(
+        dot(appearance.x.xyz, vec3<f32>(position, 1.0)),
+        dot(appearance.y.xyz, vec3<f32>(position, 1.0)),
+    );
+    let half = appearance.top_right.xy;
+    let radius = appearance.top_right.z;
+    let sigma = appearance.top_right.w;
+    let inv_s = 0.7071067811865475 / sigma;
+    if radius <= 0.001 {
+        let ax = 0.5 * (erf7((half.x - p.x) * inv_s) + erf7((half.x + p.x) * inv_s));
+        let ay = 0.5 * (erf7((half.y - p.y) * inv_s) + erf7((half.y + p.y) * inv_s));
+        return appearance.top_left * clamp(ax * ay, 0.0, 1.0);
+    }
+    let inner_y = half.y - radius;
+    let inner_x = half.x - radius;
+    var cov = 0.0;
+    if inner_y > 0.0 {
+        let ax = 0.5 * (erf7((half.x - p.x) * inv_s) + erf7((half.x + p.x) * inv_s));
+        let ay = 0.5 * (erf7((inner_y - p.y) * inv_s) - erf7((-inner_y - p.y) * inv_s));
+        cov += ax * ay;
+    }
+    // Integrate top and bottom rounded caps with 4-point midpoint quadrature.
+    let window = 3.0 * sigma;
+    let inv_sqrt_2pi_sigma = 0.3989422804014327 / sigma;
+    for (var cap = 0; cap < 2; cap = cap + 1) {
+        let lo_raw = select(-half.y, inner_y, cap == 1);
+        let hi_raw = select(-inner_y, half.y, cap == 1);
+        let lo = max(lo_raw, p.y - window);
+        let hi = min(hi_raw, p.y + window);
+        if hi > lo {
+            let step = (hi - lo) * 0.25;
+            for (var i = 0; i < 4; i = i + 1) {
+                let y = lo + (f32(i) + 0.5) * step;
+                let dy = abs(y) - inner_y;
+                let wx = inner_x + sqrt(max(0.0, radius * radius - dy * dy));
+                let ax = 0.5 * (erf7((wx - p.x) * inv_s) + erf7((wx + p.x) * inv_s));
+                let d = (y - p.y) / sigma;
+                let gy = exp(-0.5 * d * d) * inv_sqrt_2pi_sigma;
+                cov += ax * gy * step;
+            }
+        }
+    }
+    return appearance.top_left * clamp(cov, 0.0, 1.0);
+}
 // Stops interpolate in their declared space before entering linear composition.
 fn linear_paint(position: vec2<f32>) -> vec4<f32> {
     var t = dot(appearance.x.xyz, vec3<f32>(position, 1.0));
@@ -65,6 +116,7 @@ fn linear_paint(position: vec2<f32>) -> vec4<f32> {
 fn tint(v: VertexOut, pixel: vec4<f32>) -> vec4<f32> {
     if appearance.x.w == 0.0 { return pixel; }
     if appearance.x.w == 2.0 { return pixel * linear_paint(v.position.xy); }
+    if appearance.x.w == 5.0 { return pixel * blurred_rounded_rect(v.position.xy); }
     var tinted = pixel;
     if appearance.y.w != 0.0 {
         let position = vec3<f32>(v.position.xy, 1.0);

@@ -906,6 +906,10 @@ fn draw_ink(draw: &FrameDraw, aa: f64) -> InkBounds {
             };
             (ink, *transform)
         }
+        FrameDraw::BlurredRoundedRect(d) => {
+            let pad = d.std_dev * 3.;
+            (InkBounds::Rect(d.rect.inflate(pad, pad)), d.transform)
+        }
         _ => return InkBounds::Unbounded,
     };
     if let FrameDraw::Stroke { stroke, .. } = draw

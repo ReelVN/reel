@@ -126,7 +126,7 @@ fn nested_stage_transforms_share_geometry_and_preserve_layout_and_identity() {
                 x: 100.,
                 y: 50.,
                 gap: 8.,
-                padding: 4.,
+                padding: reel_ui::stage::EdgeInsets::all(4.),
                 ..Default::default()
             },
             vec![left, right],

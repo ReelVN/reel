@@ -149,6 +149,12 @@ impl Session {
                 set_host_type(heap, value, "reel::types::LinearGradient")?;
                 self.respond_ready(ticket, value)?;
             }
+            BoxShadow => {
+                let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
+                let value = box_shadow::create(heap, args)?;
+                set_host_type(heap, value, "reel::types::BoxShadow")?;
+                self.respond_ready(ticket, value)?;
+            }
             InteractionAppearance => {
                 let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
                 let value = stage::interaction_appearance::create(heap, args)?;

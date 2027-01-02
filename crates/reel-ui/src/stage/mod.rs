@@ -422,6 +422,134 @@ impl Stretch {
     }
 }
 
+/// Four-sided layout padding in logical pixels, ordered `(top, right, bottom, left)`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EdgeInsets {
+    /// Top inset in logical pixels.
+    pub top: f64,
+    /// Right inset in logical pixels.
+    pub right: f64,
+    /// Bottom inset in logical pixels.
+    pub bottom: f64,
+    /// Left inset in logical pixels.
+    pub left: f64,
+}
+
+impl EdgeInsets {
+    /// Zero padding on all four sides.
+    pub const ZERO: Self = Self::all(0.);
+
+    /// Uniform padding on all four sides.
+    pub const fn all(value: f64) -> Self {
+        Self {
+            top: value,
+            right: value,
+            bottom: value,
+            left: value,
+        }
+    }
+
+    /// Symmetric vertical (`top`/`bottom`) and horizontal (`left`/`right`) padding.
+    pub const fn vh(vertical: f64, horizontal: f64) -> Self {
+        Self {
+            top: vertical,
+            right: horizontal,
+            bottom: vertical,
+            left: horizontal,
+        }
+    }
+
+    /// Explicit padding ordered `(top, right, bottom, left)`.
+    pub const fn new(top: f64, right: f64, bottom: f64, left: f64) -> Self {
+        Self {
+            top,
+            right,
+            bottom,
+            left,
+        }
+    }
+
+    /// Total horizontal padding (`left + right`).
+    pub fn horizontal(self) -> f64 {
+        self.left + self.right
+    }
+
+    /// Total vertical padding (`top + bottom`).
+    pub fn vertical(self) -> f64 {
+        self.top + self.bottom
+    }
+
+    /// Total padding along the requested layout axis.
+    pub fn axis_sum(self, axis: crate::kurbo::Axis) -> f64 {
+        match axis {
+            crate::kurbo::Axis::Horizontal => self.horizontal(),
+            crate::kurbo::Axis::Vertical => self.vertical(),
+        }
+    }
+
+    /// Top-left content origin offset `(left, top)`.
+    pub fn origin(self) -> Vec2 {
+        Vec2::new(self.left, self.top)
+    }
+
+    /// Shrink `size` by the horizontal and vertical padding, clamped to zero.
+    pub fn size_down(self, size: Size) -> Size {
+        Size::new(
+            (size.width - self.horizontal()).max(0.),
+            (size.height - self.vertical()).max(0.),
+        )
+    }
+
+    /// Expand `size` by the horizontal and vertical padding.
+    pub fn size_up(self, size: Size) -> Size {
+        Size::new(
+            size.width + self.horizontal(),
+            size.height + self.vertical(),
+        )
+    }
+}
+
+/// Background paint for a stage node.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum StageBackground {
+    /// Solid sRGB RGBA color.
+    Solid([u8; 4]),
+    /// Two-color linear gradient in the node's border box.
+    LinearGradient {
+        /// Starting stop color in sRGB RGBA.
+        from: [u8; 4],
+        /// Ending stop color in sRGB RGBA.
+        to: [u8; 4],
+        /// Direction in clockwise degrees.
+        angle: f64,
+    },
+}
+
+/// Drop shadow painted behind a stage node's border box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoxShadow {
+    /// Horizontal offset in logical pixels.
+    pub x: f64,
+    /// Vertical offset in logical pixels.
+    pub y: f64,
+    /// Nonnegative Gaussian blur radius in logical pixels.
+    pub blur: f64,
+    /// Spread expansion (positive) or contraction (negative) in logical pixels.
+    pub spread: f64,
+    /// Shadow color in sRGB RGBA.
+    pub color: [u8; 4],
+}
+
+/// Pointer hit-testing participation policy for a stage node.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PointerEvents {
+    /// Participate in pointer hit-testing normally.
+    #[default]
+    Auto,
+    /// Opt out of pointer hit-testing so underlying elements receive hover and clicks.
+    None,
+}
+
 /// Accessibility identity supplied by a native composition.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NodeSemantics {
@@ -461,6 +589,8 @@ pub struct NodeProps {
     /// Include this subtree in stage captures; ordinary presentation is unchanged.
     pub capture_included: bool,
     pub enabled: bool,
+    /// Pointer hit-testing participation policy (`auto` or `none`).
+    pub pointer_events: PointerEvents,
     /// A visible subtree owns input until hidden, removed, or superseded in paint order.
     pub modal: bool,
     pub clip: bool,
@@ -478,7 +608,7 @@ pub struct NodeProps {
     /// Author projection validates at most 32 ranges; progress changes only painting.
     pub reveal_fades: Arc<[crate::core::RevealFadeRange]>,
     pub gap: f64,
-    pub padding: f64,
+    pub padding: EdgeInsets,
     pub font_size: f64,
     pub font_weight: f64,
     pub letter_spacing: f64,
@@ -503,7 +633,10 @@ pub struct NodeProps {
     pub color: [u8; 4],
     /// Immutable foreground paint; explicit inline colors take precedence.
     pub text_gradient: Option<crate::core::TextGradient>,
-    pub background: Option<[u8; 4]>,
+    /// Solid color or linear gradient background; `None` leaves the background transparent.
+    pub background: Option<StageBackground>,
+    /// Optional drop shadow painted behind the node's border box.
+    pub box_shadow: Option<BoxShadow>,
     /// Nonnegative inside-border width in logical pixels; painting clamps it to half the short edge.
     /// Decorations retain the layout and hit rectangle; padding controls the content inset.
     pub border_width: f64,
@@ -557,6 +690,7 @@ impl Default for NodeProps {
             visible: true,
             capture_included: true,
             enabled: true,
+            pointer_events: PointerEvents::Auto,
             modal: false,
             clip: false,
             decorated: true,
@@ -566,7 +700,7 @@ impl Default for NodeProps {
             reveal_fade_step: 0.,
             reveal_fades: Arc::default(),
             gap: 0.,
-            padding: 0.,
+            padding: EdgeInsets::ZERO,
             font_size: 24.,
             font_weight: 400.,
             letter_spacing: 0.,
@@ -585,6 +719,7 @@ impl Default for NodeProps {
             color: [255; 4],
             text_gradient: None,
             background: None,
+            box_shadow: None,
             border_width: 0.,
             border_color: [255; 4],
             corner_radius: 0.,

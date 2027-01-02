@@ -28,6 +28,7 @@ pub(in crate::aside) enum HostTag {
     Scope = -1117,
     Speech = -1118,
     Character = -1119,
+    BoxShadow = -1120,
     Page = -1501,
     Tab = -1502,
 }

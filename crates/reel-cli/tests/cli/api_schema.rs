@@ -64,6 +64,108 @@ fn api_schema_json_is_valid_deterministic_and_canonical() {
         .collect();
     assert!(stop_params.contains(&"fade_out"));
     assert!(!stop_params.contains(&"fade"));
+
+    let props = parsed["node_properties"].as_array().unwrap();
+    let find_prop = |name: &str| {
+        props
+            .iter()
+            .find(|p| p["name"] == name)
+            .unwrap_or_else(|| panic!("missing node property {name}"))
+    };
+
+    let padding = find_prop("padding");
+    let padding_ty = padding["type"].as_str().unwrap();
+    assert!(
+        padding_ty.contains("(int | float, int | float)"),
+        "padding type: {padding_ty}"
+    );
+    assert!(
+        padding_ty.contains("(int | float, int | float, int | float, int | float)"),
+        "padding type: {padding_ty}"
+    );
+    assert_eq!(padding["animatable"], true);
+
+    let background = find_prop("background");
+    let bg_ty = background["type"].as_str().unwrap();
+    assert!(bg_ty.contains("string"), "background type: {bg_ty}");
+    assert!(
+        bg_ty.contains("reel::types::LinearGradient"),
+        "background type: {bg_ty}"
+    );
+    assert_eq!(background["animatable"], true);
+
+    for color_prop in [
+        "color",
+        "background",
+        "border_color",
+        "text_outline_color",
+        "text_shadow_color",
+    ] {
+        assert_eq!(
+            find_prop(color_prop)["animatable"],
+            true,
+            "{color_prop} must be animatable"
+        );
+    }
+
+    let box_shadow_prop = find_prop("box_shadow");
+    assert!(
+        box_shadow_prop["type"]
+            .as_str()
+            .unwrap()
+            .contains("reel::types::BoxShadow")
+    );
+
+    let pointer_events = find_prop("pointer_events");
+    let pe_choices: Vec<&str> = pointer_events["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(pe_choices, vec!["auto", "none"]);
+
+    assert!(
+        parsed["types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "reel::types::BoxShadow"),
+        "reel::types::BoxShadow must be exported"
+    );
+    let box_shadow_fn = parsed["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["symbol"] == "reel::box_shadow")
+        .expect("reel::box_shadow function");
+    let bs_params: Vec<&str> = box_shadow_fn["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(bs_params, vec!["x", "y", "blur", "color", "spread"]);
+
+    let linear_gradient_fn = parsed["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["symbol"] == "reel::linear_gradient")
+        .expect("reel::linear_gradient function");
+    let space_param = linear_gradient_fn["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "space")
+        .expect("linear_gradient space param");
+    let space_choices: Vec<&str> = space_param["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(space_choices, vec!["bounds", "glyph"]);
 }
 
 #[test]

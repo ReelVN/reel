@@ -239,21 +239,47 @@ fn build() -> Vec<Binding> {
     contracts.extend(super::masks::bindings());
     contracts.extend(super::effects::bindings());
     contracts.push(declare!(
-        /// Create a two-color text gradient. Colors use #rrggbb or #rrggbbaa.
-        /// Angle is clockwise in the horizontal paragraph plane: 0 points up and
-        /// 180 points down. The paint follows the paragraph's writing_mode.
-        /// Space is bounds for the complete paragraph or glyph for each em square.
-        /// Assign to text_gradient on text or control captions. Explicit rich-text
-        /// colors override it; outlines and shadows keep their own colors.
+        /// Create a two-color linear gradient. Colors use #rrggbb or #rrggbbaa.
+        /// Angle is clockwise: 0 points up and 180 points down.
+        /// Assign to `text_gradient` (with `space: "bounds"` or `"glyph"`) or to
+        /// `background` (requires `space: "bounds"`). For text, the paint follows
+        /// the paragraph's writing_mode and explicit rich-text colors override it.
         ///
         /// ```aside
         /// fn main() {
-        ///     stage.replace(text("Morning", text_gradient: linear_gradient("#ffffff", "#999999")));
+        ///     stage.replace(column(
+        ///         background: linear_gradient("#1a2433", "#0b0f18", angle: 180),
+        ///     ) {
+        ///         text("Morning", text_gradient: linear_gradient("#ffffff", "#999999"));
+        ///     });
         /// }
         /// ```
         Kind::LinearGradient,
         Pure,
         super::gradients::contract()
+    ));
+    contracts.push(declare!(
+        /// Create an immutable outer box shadow for a stage node.
+        /// `x` and `y` offset the shadow in logical pixels. `blur` is the nonnegative
+        /// blur radius in logical pixels. `color` uses #rrggbb or #rrggbbaa (defaults
+        /// to `#00000066`). `spread` expands or contracts the shadow rectangle before
+        /// blurring. Assign to `box_shadow` on any stage node.
+        ///
+        /// ```aside
+        /// fn main() {
+        ///     stage.replace(column(
+        ///         padding: (12, 20),
+        ///         background: "#1c2230",
+        ///         corner_radius: 12,
+        ///         box_shadow: box_shadow(y: 6, blur: 18, color: "#00000080"),
+        ///     ) {
+        ///         text("Card");
+        ///     });
+        /// }
+        /// ```
+        Kind::BoxShadow,
+        Pure,
+        super::box_shadow::contract()
     ));
     contracts.extend(super::pages::bindings());
     contracts.push(declare!(

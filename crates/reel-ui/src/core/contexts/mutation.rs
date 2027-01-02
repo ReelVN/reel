@@ -51,6 +51,16 @@ impl_context_method!(
             self.invalidate_input_configuration();
         }
 
+        /// Update whether pointer hit-testing descends into this widget's children.
+        pub fn set_pointer_propagation(&mut self, propagates: bool) {
+            let propagates = propagates && !self.widget_state.in_cursor;
+            if self.widget_state.propagates_pointer_interaction == propagates {
+                return;
+            }
+            self.widget_state.propagates_pointer_interaction = propagates;
+            self.invalidate_input_configuration();
+        }
+
         /// Requests a [`paint`](crate::core::Widget::paint) and an
         /// [`accessibility`](crate::core::Widget::accessibility) pass.
         pub fn request_render(&mut self) {

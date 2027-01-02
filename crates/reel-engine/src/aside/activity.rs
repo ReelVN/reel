@@ -86,7 +86,14 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
                     .flat_map(|(_, fields)| fields),
             )
             .filter(|p| p.animatable)
-            .map(|p| (p.name, aside_host::source::nullable(p.source_type())))
+            .map(|p| {
+                let ty = match p.name {
+                    "background" => TypeHint::String,
+                    "padding" => number(),
+                    _ => p.source_type(),
+                };
+                (p.name, aside_host::source::nullable(ty))
+            })
             .collect::<Vec<_>>();
         api.refine("reel::tween", action.clone(), &fields);
     }

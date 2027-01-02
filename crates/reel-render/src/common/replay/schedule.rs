@@ -1,7 +1,7 @@
 //! Project ordinary draws once. Backends only supply resident images and encode the result.
 use super::{GpuError, Stream};
 use crate::common::{
-    gradient,
+    blurred_rect, gradient,
     mesh::{ImageSampling, Mesh},
     retained,
     recording_cache::{Reference, ShapeDependency, Shapes},
@@ -142,7 +142,59 @@ impl<T> Stream<'_, T> {
                 )));
             }
             FrameDraw::External(_) => return Err(unsupported("external producer")),
-            FrameDraw::BlurredRoundedRect(_) => return Err(unsupported("blurred rounded rect")),
+            FrameDraw::BlurredRoundedRect(draw) => {
+                let opacity = alpha(draw.composite)?;
+                let transform = outer * draw.transform;
+                if draw.std_dev <= 0. {
+                    let shape = if draw.radius > 0. {
+                        reel_ui::imaging::record::Geometry::RoundedRect(
+                            draw.rect.to_rounded_rect(draw.radius),
+                        )
+                    } else {
+                        reel_ui::imaging::record::Geometry::Rect(draw.rect)
+                    };
+                    let dependency = ShapeDependency {
+                        transform,
+                        size: self.size,
+                        uv: Affine::IDENTITY,
+                        color: draw
+                            .color
+                            .convert::<LinearSrgb>()
+                            .premultiply()
+                            .components
+                            .map(|v| v * opacity),
+                        sampling: ImageSampling::default(),
+                    };
+                    let mesh = shapes.shape(
+                        self.cursor.drawing,
+                        origin,
+                        (&shape, Fill::NonZero, None),
+                        dependency,
+                        !capture,
+                    )?;
+                    return Ok(Some(Primitive::Color(mesh, None)));
+                }
+                let Some(paint) = blurred_rect::uniform(draw, transform, opacity, at)? else {
+                    return Ok(None);
+                };
+                let pad = draw.std_dev * 3.;
+                let quad = reel_ui::imaging::record::Geometry::Rect(draw.rect.inflate(pad, pad));
+                let dependency = ShapeDependency {
+                    transform,
+                    size: self.size,
+                    uv: Affine::IDENTITY,
+                    color: [1.; 4],
+                    sampling: ImageSampling::default(),
+                };
+                let mesh = shapes.shape(
+                    self.cursor.drawing,
+                    origin,
+                    (&quad, Fill::NonZero, None),
+                    dependency,
+                    !capture,
+                )?;
+                return Ok(Some(Primitive::Color(mesh, Some(paint))));
+            }
         };
 
         let opacity = alpha(composite)?;

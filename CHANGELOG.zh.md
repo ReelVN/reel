@@ -4,6 +4,7 @@
 
 ## 未发布
 
+- UI 节点新增四边 `padding` 元组、`background` 线性渐变（`linear_gradient`）、通过 `reel::box_shadow(...)` 构造的 `box_shadow` 阴影，以及 `pointer_events`（`"auto"` 或 `"none"`）。舞台动画（`tween`、`motion`、`keyframes`）现已支持颜色属性与图像滤镜参数（`saturation`、`brightness`、`color_offset`）。
 - Aside 支持 `while let`，可用 `reel api-schema` 导出 JSON 接口说明。请将书写方向和弹窗位置改为蛇形命名，定长属性改为元组，停止音频的参数改为 `fade_out`，并将 `owner` 放在参数末尾。迁移后重新编译剧本。
 - Rust 宿主可从 `Vm::respond_derive` 获取提交派生属性消耗的工作量。字典查询、索引重建和响应式更新计入虚拟机的时间片预算。
 - Rust 宿主构造 `StorageJob::Save` 时，`record` 字段改为传入 `Box::new(record)`。磁盘上的存档格式不变。

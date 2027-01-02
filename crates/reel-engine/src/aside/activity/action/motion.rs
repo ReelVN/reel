@@ -119,7 +119,7 @@ impl Plan<'_> {
         for index in 0..self.channels {
             let (key, _) = heap.dict_entry(self.fields, index)?;
             let name = model::pose_name(heap, key)?;
-            let field = if is_model {
+            let (field, kind) = if is_model {
                 let field = model::field(heap, target, &name)?;
                 stage::number(
                     heap,
@@ -128,12 +128,26 @@ impl Plan<'_> {
                         field,
                     })?,
                 )?;
-                field
+                (field, super::super::motion::TrackKind::Scalar)
             } else {
-                node_field(heap, stage, target, &name)?
+                let field = node_field(heap, stage, target, &name)?;
+                let kind = super::super::motion::TrackKind::for_property_name(Some(name.as_str()));
+                if matches!(self.operation, Operation::Blend | Operation::Spring)
+                    && kind != super::super::motion::TrackKind::Scalar
+                {
+                    return Err(AdapterError::Input(
+                        "pose drivers require numeric properties",
+                    ));
+                }
+                (field, kind)
             };
             let goal = graph::goal_field(heap, target, field)?;
-            channels.push(Channel { name, field, goal });
+            channels.push(Channel {
+                name,
+                field,
+                goal,
+                kind,
+            });
         }
         let clip = Clip { target, channels };
         match self.operation {
@@ -165,6 +179,7 @@ struct Channel {
     name: model::PoseName,
     field: u32,
     goal: Value,
+    kind: super::super::motion::TrackKind,
 }
 
 struct Clip {
@@ -260,9 +275,9 @@ impl Clip {
                 host: self.target,
                 field: self.channels[slot].field,
             };
-            let number = Value::float(stage::number(heap, value)?);
-            heap.validate_property_write(property, number)?;
-            values[slot] = number;
+            let normalized = self.channels[slot].kind.normalize(heap, value)?;
+            heap.validate_property_write(property, normalized)?;
+            values[slot] = normalized;
         }
         Ok(values)
     }

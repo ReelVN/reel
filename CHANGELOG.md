@@ -4,6 +4,7 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- UI nodes support four-side `padding` tuples, `linear_gradient` fills on `background`, `box_shadow` drop shadows via `reel::box_shadow(...)`, and `pointer_events` (`"auto"` or `"none"`). Stage animations (`tween`, `motion`, `keyframes`) now also animate color properties and image filter adjustments (`saturation`, `brightness`, `color_offset`).
 - Aside supports `while let`. Export the API as JSON with `reel api-schema`. Update scripts to use snake_case writing modes and popup placements, tuples for fixed-size properties, `fade_out` when stopping audio and trailing `owner` arguments. Rebuild compiled stories after migrating.
 - Rust hosts receive the work consumed by derived property commits from `Vm::respond_derive`. Dictionary lookups, index rebuilds and reactive updates count toward VM slice budgets.
 - Rust hosts now pass `Box::new(record)` for the `record` field of `StorageJob::Save`. The on-disk save format is unchanged.

@@ -60,7 +60,7 @@ fn fixture() -> (Fixture, NodeId, NodeId, NodeId, Rc<RefCell<Vec<bool>>>) {
                 height: Some(70.),
                 anchor_x: 0.5,
                 anchor_y: 0.5,
-                background: Some([255, 0, 0, 255]),
+                background: Some(reel_ui::stage::StageBackground::Solid([255, 0, 0, 255])),
                 modal: true,
                 decorated: false,
                 ..Default::default()
@@ -110,7 +110,7 @@ fn fixture() -> (Fixture, NodeId, NodeId, NodeId, Rc<RefCell<Vec<bool>>>) {
             NodeProps {
                 width: Some(640.),
                 height: Some(420.),
-                background: Some([0, 0, 255, 255]),
+                background: Some(reel_ui::stage::StageBackground::Solid([0, 0, 255, 255])),
                 ..Default::default()
             },
             vec![],
