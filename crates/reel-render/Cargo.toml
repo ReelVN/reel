@@ -37,8 +37,8 @@ rayon = { version = "=1.12.0", optional = true }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen-futures = { version = "=0.4.80", optional = true }
 
-[lints.rust]
-unsafe_code = "deny"
+[lints]
+workspace = true
 
 [build-dependencies]
 color = { version = "=0.3.3", optional = true }
