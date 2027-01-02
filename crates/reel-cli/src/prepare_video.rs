@@ -10,6 +10,7 @@ use std::{
     fs::File,
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
+    process::Command,
     sync::OnceLock,
 };
 
@@ -63,8 +64,12 @@ pub fn prepare(
             "video size must be positive and bitrate must be 16000..100000000",
         ));
     }
+    let input = Input {
+        path: source,
+        demuxer: detect_container(source)?,
+    };
     let tools = Tools::discover()?;
-    let mut original = probe(tools, source, false, memory_bytes)?;
+    let mut original = probe(tools, input, false, memory_bytes)?;
     let dimensions = fitted_size(original.size, options.size, options.alpha_layout)?;
     let workspace = workspace_bytes(original.size, dimensions)?;
     if workspace > memory_bytes {
@@ -72,17 +77,138 @@ pub fn prepare(
             "video preparation estimates {workspace} workspace bytes; limit is {memory_bytes}"
         )));
     }
-    original.read_timeline(tools, source, memory_bytes)?;
+    original.read_timeline(tools, input, memory_bytes)?;
     let temporary = tempfile::Builder::new()
         .prefix(".reel-video-")
         .suffix(".mp4")
         .tempfile()?
         .into_temp_path();
+    let mut command = convert_command(
+        tools,
+        input,
+        &temporary,
+        dimensions,
+        options,
+        &original.stream.time_base,
+        memory_bytes,
+    );
+    run(&mut command, "FFmpeg video conversion")?;
+    let converted = probe(
+        tools,
+        Input {
+            path: &temporary,
+            demuxer: "mov",
+        },
+        true,
+        memory_bytes,
+    )?;
+    validate(&original, &converted, dimensions)?;
+    io::copy(&mut File::open(&temporary)?, &mut output)?;
+    Ok(workspace)
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Input<'a> {
+    path: &'a Path,
+    demuxer: &'static str,
+}
+
+const ASF_HEADER_GUID: [u8; 16] = [
+    0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C,
+];
+
+/// Identify an allowlisted single-file video container from leading magic bytes.
+///
+/// Rejects playlist/manifest formats (such as HLS `#EXTM3U`, FFmpeg `ffconcat`,
+/// and MPEG-DASH XML) and unrecognized containers before spawning FFmpeg/FFprobe.
+fn detect_container(source: &Path) -> io::Result<&'static str> {
+    let mut file = File::open(source)?;
+    let mut header = [0u8; 512];
+    let mut read = 0;
+    while read < header.len() {
+        let count = file.read(&mut header[read..])?;
+        if count == 0 {
+            break;
+        }
+        read += count;
+    }
+    detect_container_bytes(&header[..read]).ok_or_else(|| {
+        invalid(format!(
+            "unsupported or unrecognized video container: {}",
+            source.display()
+        ))
+    })
+}
+
+fn detect_container_bytes(header: &[u8]) -> Option<&'static str> {
+    // EBML header used by Matroska (.mkv) and WebM (.webm).
+    if header.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        return Some("matroska");
+    }
+    // ISO Base Media / QuickTime (.mp4, .mov, .m4v, .3gp).
+    if header.len() >= 8 {
+        let box_size = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+        let box_type = &header[4..8];
+        if box_type == b"ftyp" && header.len() >= 12 && (box_size >= 16 || box_size == 1) {
+            return Some("mov");
+        }
+        if matches!(box_type, b"moov" | b"mdat")
+            && (box_size >= 8 || box_size == 1 || (box_size == 0 && box_type == b"mdat"))
+        {
+            return Some("mov");
+        }
+        if header.len() >= 16 && box_size == 8 && box_type == b"wide" && &header[12..16] == b"mdat"
+        {
+            return Some("mov");
+        }
+    }
+    // RIFF AVI (.avi).
+    if header.len() >= 12 && &header[0..4] == b"RIFF" && &header[8..12] == b"AVI " {
+        return Some("avi");
+    }
+    // Ogg container (.ogv, .ogg).
+    if header.starts_with(b"OggS") {
+        return Some("ogg");
+    }
+    // Flash Video (.flv).
+    if header.starts_with(b"FLV\x01") {
+        return Some("flv");
+    }
+    // Advanced Systems Format (.wmv, .asf).
+    if header.starts_with(&ASF_HEADER_GUID) {
+        return Some("asf");
+    }
+    // MPEG-TS (.ts): require three consecutive 188-byte packet sync bytes.
+    if header.len() >= 377 && header[0] == 0x47 && header[188] == 0x47 && header[376] == 0x47 {
+        return Some("mpegts");
+    }
+    None
+}
+
+fn convert_command(
+    tools: &Tools,
+    input: Input<'_>,
+    temporary: &Path,
+    dimensions: [u32; 2],
+    options: Options,
+    time_base: &str,
+    memory_bytes: u64,
+) -> Command {
     let mut command = command(&tools.ffmpeg);
     command.args(["-v", "error", "-nostdin", "-y", "-max_alloc"]);
     command.arg(memory_bytes.to_string());
-    command.args(["-threads", "1", "-copyts", "-start_at_zero", "-i"]);
-    command.arg(source);
+    command.args([
+        "-threads",
+        "1",
+        "-copyts",
+        "-start_at_zero",
+        "-protocol_whitelist",
+        "file",
+        "-f",
+        input.demuxer,
+        "-i",
+    ]);
+    command.arg(input.path);
     match options.alpha_layout {
         AlphaLayout::Native => {
             command.args(["-map", "0:v:0", "-vf"]);
@@ -94,11 +220,16 @@ pub fn prepare(
         AlphaLayout::TopBottom => {
             let width = dimensions[0];
             let height = dimensions[1] / 2;
-            command.args(["-filter_complex", &format!(
-                "[0:v:0]split=2[c][a];[c]crop=iw:ih/2:0:0:exact=1,scale={width}:{height}:flags=lanczos[c1];\
-                 [a]crop=iw:ih/2:0:ih/2:exact=1,scale={width}:{height}:flags=lanczos[a1];\
-                 [c1][a1]vstack=inputs=2,setsar=1[v]"
-            ), "-map", "[v]"]);
+            command.args([
+                "-filter_complex",
+                &format!(
+                    "[0:v:0]split=2[c][a];[c]crop=iw:ih/2:0:0:exact=1,scale={width}:{height}:flags=lanczos[c1];\
+                     [a]crop=iw:ih/2:0:ih/2:exact=1,scale={width}:{height}:flags=lanczos[a1];\
+                     [c1][a1]vstack=inputs=2,setsar=1[v]"
+                ),
+                "-map",
+                "[v]",
+            ]);
         }
     }
     command.args([
@@ -125,7 +256,7 @@ pub fn prepare(
         "-fps_mode:v",
         "passthrough",
         "-enc_time_base:v",
-        &original.stream.time_base,
+        time_base,
         "-b:v",
     ]);
     command.arg(options.bitrate.to_string());
@@ -158,11 +289,7 @@ pub fn prepare(
         "mp4",
     ]);
     command.arg(temporary.as_os_str());
-    run(&mut command, "FFmpeg video conversion")?;
-    let converted = probe(tools, &temporary, true, memory_bytes)?;
-    validate(&original, &converted, dimensions)?;
-    io::copy(&mut File::open(&temporary)?, &mut output)?;
-    Ok(workspace)
+    command
 }
 
 fn invalid(message: impl std::fmt::Display) -> io::Error {
@@ -302,8 +429,13 @@ struct Video {
 }
 
 impl Video {
-    fn read_timeline(&mut self, tools: &Tools, source: &Path, memory_bytes: u64) -> io::Result<()> {
-        let timeline = timeline(tools, source, memory_bytes)?;
+    fn read_timeline(
+        &mut self,
+        tools: &Tools,
+        input: Input<'_>,
+        memory_bytes: u64,
+    ) -> io::Result<()> {
+        let timeline = timeline(tools, input, memory_bytes)?;
         if self.duration <= 0.
             || timeline.frames == 0
             || self.rate <= 0.
@@ -311,7 +443,7 @@ impl Video {
         {
             return Err(invalid(format!(
                 "video needs finite dimensions, duration, frame count and rate: {}",
-                source.display()
+                input.path.display()
             )));
         }
         self.frames = timeline.frames;
@@ -325,10 +457,8 @@ struct Timeline {
     frames: u64,
 }
 
-// Frame timestamps stay on disk, with only one bounded line in memory. This is
-// also the decoded-frame count: validation does not need a second decode pass.
-fn timeline(tools: &Tools, source: &Path, memory_bytes: u64) -> io::Result<Timeline> {
-    let mut command = command(&tools.ffprobe);
+fn timeline_command(ffprobe: &Path, input: Input<'_>, memory_bytes: u64) -> Command {
+    let mut command = command(ffprobe);
     command
         .args([
             "-v",
@@ -337,6 +467,10 @@ fn timeline(tools: &Tools, source: &Path, memory_bytes: u64) -> io::Result<Timel
             &memory_bytes.to_string(),
             "-threads",
             "1",
+            "-protocol_whitelist",
+            "file",
+            "-f",
+            input.demuxer,
             "-select_streams",
             "v:0",
             "-show_frames",
@@ -344,8 +478,16 @@ fn timeline(tools: &Tools, source: &Path, memory_bytes: u64) -> io::Result<Timel
             "frame=best_effort_timestamp:frame_side_data=",
             "-of",
             "csv=p=0",
+            "-i",
         ])
-        .arg(source);
+        .arg(input.path);
+    command
+}
+
+// Frame timestamps stay on disk, with only one bounded line in memory. This is
+// also the decoded-frame count: validation does not need a second decode pass.
+fn timeline(tools: &Tools, input: Input<'_>, memory_bytes: u64) -> io::Result<Timeline> {
+    let mut command = timeline_command(&tools.ffprobe, input, memory_bytes);
     let mut file = run_to_file(&mut command, "FFprobe video frame timestamps")?;
     let mut frames = 0;
     {
@@ -380,31 +522,51 @@ fn next_timestamp(reader: &mut impl BufRead, line: &mut String) -> io::Result<Op
     }
 }
 
-fn probe(tools: &Tools, source: &Path, count_frames: bool, memory_bytes: u64) -> io::Result<Video> {
+fn probe_command(ffprobe: &Path, input: Input<'_>, selection: &str, memory_bytes: u64) -> Command {
+    let mut command = command(ffprobe);
+    command.args([
+        "-v",
+        "error",
+        "-max_alloc",
+        &memory_bytes.to_string(),
+        "-threads",
+        "1",
+        "-protocol_whitelist",
+        "file",
+        "-f",
+        input.demuxer,
+        "-select_streams",
+        selection,
+        "-show_entries",
+        "stream=codec_name,profile,width,height,pix_fmt,has_b_frames,avg_frame_rate,r_frame_rate,time_base,duration,sample_rate,channels:format=duration",
+        "-of",
+        "json",
+        "-i",
+    ]);
+    command.arg(input.path);
+    command
+}
+
+fn probe(
+    tools: &Tools,
+    input: Input<'_>,
+    count_frames: bool,
+    memory_bytes: u64,
+) -> io::Result<Video> {
     let probe_stream = |selection: &str| -> io::Result<(Option<Stream>, Container)> {
-        let mut command = command(&tools.ffprobe);
-        command.args([
-            "-v",
-            "error",
-            "-max_alloc",
-            &memory_bytes.to_string(),
-            "-threads",
-            "1",
-        ]);
-        command.args([
-            "-select_streams", selection, "-show_entries",
-            "stream=codec_name,profile,width,height,pix_fmt,has_b_frames,avg_frame_rate,r_frame_rate,time_base,duration,sample_rate,channels:format=duration",
-            "-of", "json",
-        ]);
-        command.arg(source);
+        let mut command = probe_command(&tools.ffprobe, input, selection, memory_bytes);
         let bytes = run(&mut command, "FFprobe video metadata")?;
         let result: ProbeResult = serde_json::from_slice(&bytes)
             .map_err(|error| invalid(format!("FFprobe metadata: {error}")))?;
         Ok((result.streams.into_iter().next(), result.format))
     };
     let (stream, container) = probe_stream("v:0")?;
-    let stream = stream
-        .ok_or_else(|| invalid(format!("video has no video stream: {}", source.display())))?;
+    let stream = stream.ok_or_else(|| {
+        invalid(format!(
+            "video has no video stream: {}",
+            input.path.display()
+        ))
+    })?;
     let size = [stream.width, stream.height];
     let duration = number(stream.duration.as_deref())
         .or_else(|| number(container.duration.as_deref()))
@@ -416,7 +578,7 @@ fn probe(tools: &Tools, source: &Path, count_frames: bool, memory_bytes: u64) ->
     if size.contains(&0) {
         return Err(invalid(format!(
             "video needs finite dimensions, duration, frame count and rate: {}",
-            source.display()
+            input.path.display()
         )));
     }
     let mut video = Video {
@@ -429,7 +591,7 @@ fn probe(tools: &Tools, source: &Path, count_frames: bool, memory_bytes: u64) ->
         timeline: None,
     };
     if count_frames {
-        video.read_timeline(tools, source, memory_bytes)?;
+        video.read_timeline(tools, input, memory_bytes)?;
     }
     Ok(video)
 }
@@ -573,6 +735,172 @@ mod tests {
     }
 
     #[test]
+    fn container_detection_accepts_single_file_video_headers() {
+        assert_eq!(
+            detect_container_bytes(b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00"),
+            Some("mov")
+        );
+        assert_eq!(
+            detect_container_bytes(b"\x00\x00\x00\x14ftypqt  \x20\x05\x03\x00"),
+            Some("mov")
+        );
+        assert_eq!(
+            detect_container_bytes(b"\x00\x00\x00\x01ftypisom\x00\x00\x00\x00"),
+            Some("mov")
+        );
+        assert_eq!(
+            detect_container_bytes(b"\x00\x00\x00\x20moov\x00\x00\x00\x00"),
+            Some("mov")
+        );
+        assert_eq!(
+            detect_container_bytes(b"\x00\x00\x00\x00mdat\x00\x00\x00\x00"),
+            Some("mov")
+        );
+        assert_eq!(
+            detect_container_bytes(b"\x00\x00\x00\x08wide\x00\x00\x01\x00mdat"),
+            Some("mov")
+        );
+        assert_eq!(
+            detect_container_bytes(&[0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x86, 0x81]),
+            Some("matroska")
+        );
+        assert_eq!(
+            detect_container_bytes(b"RIFF\x24\x00\x00\x00AVI LIST"),
+            Some("avi")
+        );
+        assert_eq!(detect_container_bytes(b"OggS\x00\x02\x00\x00"), Some("ogg"));
+        assert_eq!(
+            detect_container_bytes(b"FLV\x01\x05\x00\x00\x00\x09"),
+            Some("flv")
+        );
+        assert_eq!(detect_container_bytes(&ASF_HEADER_GUID), Some("asf"));
+        let mut mpegts = vec![0u8; 377];
+        mpegts[0] = 0x47;
+        mpegts[188] = 0x47;
+        mpegts[376] = 0x47;
+        assert_eq!(detect_container_bytes(&mpegts), Some("mpegts"));
+    }
+
+    #[test]
+    fn container_detection_rejects_playlists_manifests_and_unknown_formats() {
+        let rejected: &[&[u8]] = &[
+            b"",
+            b"#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:10.0,\nfile:///etc/passwd\n#EXT-X-ENDLIST\n",
+            b"  #EXTM3U\n#EXTINF:1.0,\nsecret.mp4\n",
+            b"ffconcat version 1.0\nfile '/etc/passwd'\n",
+            b"<?xml version=\"1.0\"?><MPD></MPD>",
+            b"[playlist]\nFile1=/etc/passwd\n",
+            b"RIFF\x24\x00\x00\x00WAVEfmt ",
+            b"RIFF\x24\x00\x00\x00WEBPVP8 ",
+            b"the free world is wide",
+            b"the wide world",
+            b"\x00\x00\x00\x08ftypisom",
+            b"\x00\x00\x00\x18ftyp",
+            b"\x89PNG\r\n\x1a\n",
+            b"G is just ASCII 0x47",
+        ];
+        for bytes in rejected {
+            assert_eq!(
+                detect_container_bytes(bytes),
+                None,
+                "unexpectedly accepted {:?}",
+                String::from_utf8_lossy(bytes)
+            );
+        }
+    }
+
+    #[test]
+    fn prepare_rejects_hls_and_concat_playlists_disguised_as_mp4() {
+        let directory = tempfile::Builder::new()
+            .prefix("reel-prepare-video-reject-")
+            .tempdir()
+            .unwrap();
+        let options = Options {
+            size: [320, 240],
+            bitrate: 400_000,
+            alpha_layout: AlphaLayout::Native,
+        };
+        for (name, payload) in [
+            (
+                "hls.mp4",
+                "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10.0,\nfile:///etc/passwd\n#EXT-X-ENDLIST\n",
+            ),
+            ("concat.mp4", "ffconcat version 1.0\nfile '/etc/passwd'\n"),
+        ] {
+            let path = directory.path().join(name);
+            std::fs::write(&path, payload).unwrap();
+            let detect_error = detect_container(&path).unwrap_err();
+            assert_eq!(detect_error.kind(), io::ErrorKind::InvalidInput);
+            let prepare_error = prepare(&path, io::sink(), options, 128 << 20).unwrap_err();
+            assert_eq!(prepare_error.kind(), io::ErrorKind::InvalidInput);
+        }
+    }
+
+    #[test]
+    fn subprocess_commands_enforce_protocol_whitelist_demuxer_and_input_flag() {
+        let tools = Tools {
+            ffmpeg: PathBuf::from("ffmpeg"),
+            ffprobe: PathBuf::from("ffprobe"),
+            encoder: "libx264",
+            identity: String::new(),
+        };
+        let source = Path::new("-leading-dash.mp4");
+        let input = Input {
+            path: source,
+            demuxer: "mov",
+        };
+        let output = Path::new("out.mp4");
+
+        let assert_restricted_input = |command: &Command| {
+            let args: Vec<_> = command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            let input_index = args
+                .iter()
+                .position(|arg| arg == "-i")
+                .expect("missing -i flag");
+            assert_eq!(
+                args.get(input_index + 1).map(String::as_str),
+                Some("-leading-dash.mp4"),
+                "source path must immediately follow -i"
+            );
+            let prefix = &args[..input_index];
+            assert!(
+                prefix
+                    .windows(2)
+                    .any(|pair| pair == ["-protocol_whitelist", "file"]),
+                "missing -protocol_whitelist file before -i in {args:?}"
+            );
+            assert!(
+                prefix.windows(2).any(|pair| pair == ["-f", "mov"]),
+                "missing -f mov before -i in {args:?}"
+            );
+        };
+
+        let convert = convert_command(
+            &tools,
+            input,
+            output,
+            [320, 240],
+            Options {
+                size: [320, 240],
+                bitrate: 400_000,
+                alpha_layout: AlphaLayout::Native,
+            },
+            "1/30",
+            128 << 20,
+        );
+        assert_restricted_input(&convert);
+
+        let probe_cmd = probe_command(&tools.ffprobe, input, "v:0", 128 << 20);
+        assert_restricted_input(&probe_cmd);
+
+        let timeline_cmd = timeline_command(&tools.ffprobe, input, 128 << 20);
+        assert_restricted_input(&timeline_cmd);
+    }
+
+    #[test]
     #[cfg(feature = "ffmpeg-tests")]
     fn external_conversion_preserves_timing_and_packed_layout() {
         let tools = Tools::discover().unwrap();
@@ -626,9 +954,78 @@ mod tests {
                     < 128 << 20
             );
             assert_eq!(
-                probe(tools, &output, true, 128 << 20).unwrap().size,
+                probe(
+                    tools,
+                    Input {
+                        path: &output,
+                        demuxer: "mov",
+                    },
+                    true,
+                    128 << 20,
+                )
+                .unwrap()
+                .size,
                 expected
             );
         }
+    }
+
+    #[test]
+    #[cfg(feature = "ffmpeg-tests")]
+    fn external_prepare_rejects_disguised_hls_playlist_referencing_outside_video() {
+        let tools = Tools::discover().unwrap();
+        let outside = tempfile::Builder::new()
+            .prefix("reel-prepare-video-outside-")
+            .tempdir()
+            .unwrap();
+        let outside_video = outside.path().join("secret.ts");
+        run(
+            command(&tools.ffmpeg)
+                .args([
+                    "-v",
+                    "error",
+                    "-nostdin",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=160x120:rate=30",
+                    "-t",
+                    "0.2",
+                    "-c:v",
+                    "mpeg2video",
+                    "-f",
+                    "mpegts",
+                ])
+                .arg(&outside_video),
+            "test outside segment generation",
+        )
+        .unwrap();
+
+        let project = tempfile::Builder::new()
+            .prefix("reel-prepare-video-project-")
+            .tempdir()
+            .unwrap();
+        let disguised = project.path().join("playlist.mp4");
+        std::fs::write(
+            &disguised,
+            format!(
+                "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXTINF:0.2,\n{}\n#EXT-X-ENDLIST\n",
+                outside_video.display()
+            ),
+        )
+        .unwrap();
+        let error = prepare(
+            &disguised,
+            io::sink(),
+            Options {
+                size: [160, 120],
+                bitrate: 400_000,
+                alpha_layout: AlphaLayout::Native,
+            },
+            128 << 20,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     }
 }
