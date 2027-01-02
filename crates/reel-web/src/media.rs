@@ -126,6 +126,10 @@ impl MediaBackend for BrowserMedia {
         }
     }
 
+    fn check_audio_queue(&self, queued: usize) -> Result<(), String> {
+        crate::audio::check_queue_capacity(queued)
+    }
+
     fn queue_audio(&mut self, id: MediaId, item: AudioQueueItem) -> Result<(), String> {
         let track = self.tracks.get_mut(&id).ok_or("Missing audio track")?;
         track.queue(item)

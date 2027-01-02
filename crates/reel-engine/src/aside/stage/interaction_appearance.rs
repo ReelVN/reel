@@ -5,7 +5,7 @@ use aside_host::PropertySchema;
 use aside_vm::{Heap, HeapError, ObjectKind, Value, ValueTag};
 
 const TAG: i64 = crate::aside::host_tag::HostTag::InteractionAppearance as i64;
-const PROPERTIES: &[&str] = &[
+pub(in crate::aside) const PROPERTIES: &[&str] = &[
     "opacity",
     "invert",
     "color",

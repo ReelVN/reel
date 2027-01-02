@@ -487,6 +487,11 @@ impl Session {
                     .active
                     .as_ref()
                     .is_some_and(|c| c.pending.is_some());
+            if at_target {
+                self.fg
+                    .particles
+                    .materialize_deferred_prewarm(&mut self.fg.stage)?;
+            }
             if at_target && self.stage_ready() {
                 if self
                     .fg
@@ -561,16 +566,23 @@ impl Session {
         let save = &jump.save;
         let event = c.events.get(c.cursor);
         let expected = event.map(|e| &e.site).unwrap_or(&save.pending_target);
-        if site != expected {
+        let skip_state_hash = event.is_some() && jump.rollback;
+        let matches = if skip_state_hash {
+            site.matches_without_state(expected)
+        } else {
+            site == expected
+        };
+        if !matches {
             return Err(site.mismatch(c.cursor, Some(expected)));
         }
         if let Some(data) = event.map(|e| &e.edits).unwrap_or(&save.pending_edits) {
-            let edit = data.begin_apply(
-                &mut self.vm,
-                self.fg.root_owner,
-                c.original.as_ref().ok_or(MISMATCH)?,
-                c.state,
-            )?;
+            let original = match &c.original {
+                Some(index) if index.unchanged(self.vm.heap()) => index,
+                _ => c
+                    .original
+                    .insert(data::StateIndex::capture_sources(self.vm.heap(), c.state)?),
+            };
+            let edit = data.begin_apply(&mut self.vm, self.fg.root_owner, original, c.state)?;
             jump.pending_edit = Some(edit);
             return Ok(());
         }
@@ -585,9 +597,13 @@ impl Session {
         self.fg
             .media
             .retire_unowned(devices, self.vm.heap_mut(), &self.fg.stage)?;
-        self.fg
-            .media
-            .replay_input(devices, &save.positions, event.is_some(), jump.rollback)?;
+        self.fg.media.replay_input(
+            devices,
+            self.vm.heap_mut(),
+            &save.positions,
+            event.is_some(),
+            jump.rollback,
+        )?;
         if let Some(event) = event {
             let outcome = match (&event.outcome_or_err, &mut self.reading.fg.reading_data.active) {
                 (Outcome::Advance, Some(Interaction::Dialogue(d))) => {

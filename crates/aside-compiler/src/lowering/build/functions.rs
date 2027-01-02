@@ -12,7 +12,7 @@ impl Lowerer<'_> {
             if f.kind == h::FunctionKind::Async {
                 return Err(self.b.error(
                     ErrorKind::Unsupported,
-                    "async functions belong to later lowering",
+                    "async functions are not supported; Aside functions can await directly without the 'async' keyword",
                 ));
             }
             let mut parameters = Vec::new();
@@ -54,7 +54,7 @@ impl Lowerer<'_> {
             let context = if f.declared_context.derived && f.declared_context.init {
                 return Err(self.b.error(
                     ErrorKind::Unsupported,
-                    "B01 Context cannot encode combined Derived+Init declarations",
+                    "functions cannot be declared as both derived and init",
                 ));
             } else if f.declared_context.derived {
                 bc::Context::Derived

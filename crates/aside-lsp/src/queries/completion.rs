@@ -294,7 +294,12 @@ impl Workspace {
                         .filter(|item| {
                             matches!(
                                 item.kind,
-                                Some(CompletionItemKind::CLASS | CompletionItemKind::MODULE)
+                                Some(
+                                    CompletionItemKind::CLASS
+                                        | CompletionItemKind::ENUM
+                                        | CompletionItemKind::TYPE_PARAMETER
+                                        | CompletionItemKind::MODULE
+                                )
                             )
                         })
                         .collect());
@@ -320,6 +325,7 @@ impl Workspace {
                     Some(
                         CompletionItemKind::CLASS
                             | CompletionItemKind::ENUM
+                            | CompletionItemKind::TYPE_PARAMETER
                             | CompletionItemKind::MODULE
                     )
                 ) {
@@ -348,6 +354,19 @@ impl Workspace {
                             _ => type_label(module, ty),
                         }),
                         ..Default::default()
+                    })
+                    .collect());
+            }
+            if let Some(ext) =
+                external(module, Some(base), module.facts()[base.0 as usize].symbol)
+                && ext.intrinsic == Some(Intrinsic::EnumType)
+                && let Some(class) = ext.class.as_ref()
+            {
+                return Ok(class
+                    .static_members
+                    .iter()
+                    .map(|member| {
+                        completion(&member.symbol, &member.symbol.name, &snapshot, &self.host)
                     })
                     .collect());
             }

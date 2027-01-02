@@ -7,6 +7,8 @@ pub use modules::*;
 pub use source_types::{SourceDefinition, SourceMember, SourceShape, SourceType};
 
 #[cfg(feature = "frontend")]
+pub(crate) mod admission;
+#[cfg(feature = "frontend")]
 pub(crate) mod analysis;
 #[cfg(feature = "frontend")]
 pub use analysis::{

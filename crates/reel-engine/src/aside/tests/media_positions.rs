@@ -7,6 +7,9 @@ use std::{
 };
 struct Entry {
     audio: Option<AudioRequest>,
+    video: Option<VideoRequest>,
+    volume: f64,
+    queued: Vec<String>,
     position: Duration,
     paused: bool,
     result: Option<MediaResult>,
@@ -39,7 +42,10 @@ impl MediaBackend for Host {
         }
         Ok(self.push(Entry {
             position: request.start_position,
+            volume: request.volume,
             audio: Some(request),
+            video: None,
+            queued: Vec::new(),
             held: false,
             retired: false,
             paused,
@@ -49,10 +55,26 @@ impl MediaBackend for Host {
         }))
     }
     fn commit_audio(&mut self, _: MediaId) {}
+    fn check_audio_queue(&self, queued: usize) -> Result<(), String> {
+        if queued >= 1 {
+            return Err("audio segment capacity exhausted".into());
+        }
+        Ok(())
+    }
+    fn queue_audio(&mut self, id: MediaId, item: AudioQueueItem) -> Result<(), String> {
+        let mut entries = self.0.borrow_mut();
+        let queue = &mut entries[id.0 as usize - 1].queued;
+        self.check_audio_queue(queue.len())?;
+        queue.push(item.source);
+        Ok(())
+    }
     fn play_video(&mut self, request: VideoRequest, paused: bool) -> Result<MediaId, String> {
         Ok(self.push(Entry {
             position: request.start_position,
+            volume: request.volume,
             audio: None,
+            video: Some(request),
+            queued: Vec::new(),
             held: false,
             retired: false,
             paused,
@@ -88,6 +110,7 @@ impl MediaBackend for Host {
         let Entry {
             paused,
             position,
+            volume,
             result,
             ..
         } = &mut entries[id.0 as usize - 1];
@@ -95,6 +118,7 @@ impl MediaBackend for Host {
             MediaCommand::Seek(target) => *position = target,
             MediaCommand::Pause => *paused = true,
             MediaCommand::Resume => *paused = false,
+            MediaCommand::Volume { value, .. } => *volume = value,
             MediaCommand::Stop | MediaCommand::FadeOut(_) => *result = Some(MediaResult::Stopped),
             _ => return Err("unsupported fixture command".into()),
         }
@@ -199,8 +223,9 @@ fn replay_releases_stopped_loops_and_only_cues_the_surviving_track() {
     vm.commit_jump(&mut devices).unwrap();
     let entries = host.0.borrow();
     let held = &entries[67..];
-    assert_eq!(held[65].position, Duration::from_secs(4));
-    assert!(held[65].result.is_none() && held[66].result.is_some());
+    assert_eq!(held.len(), 2);
+    assert_eq!(held[0].position, Duration::from_secs(4));
+    assert!(held[0].result.is_none() && held[1].result.is_some());
 }
 
 #[test]
@@ -332,7 +357,7 @@ fn replay_reclaims_temporaries_and_retires_a_past_movie_without_decoding() {
     vm.commit_jump(&mut devices).unwrap();
     dialogue(&vm.reading, "2047");
     let entries = host.0.borrow();
-    assert!(entries[1].held && entries[1].retired);
+    assert_eq!(entries.len(), 1);
 }
 
 #[test]
@@ -495,4 +520,309 @@ fn continuous_media_and_clock_settle_the_same_sliced_reactive_batch() {
         vm.stage().nodes().any(|node| node.props.opacity == 0.5),
         "delay starved"
     );
+}
+
+#[test]
+fn replay_virtualizes_transient_media_and_materializes_surviving_tracks_once() {
+    let mut vm = models::prepared(
+        r#"
+        fn opening() { story.play("scene", null); }
+        fn scene(s) {
+            saves.track_history(true);
+            let transient_bgm = audio.play("old_bgm", group: "music", looping: true);
+            let transient_sfx = audio.play("click", group: "effects");
+            let temp_video = video("intro.mp4");
+            stage.replace(temp_video);
+            let old_movie = temp_video.play(looping: true);
+            narrator("past_1");
+
+            transient_bgm.stop(fade: 0.5);
+            transient_sfx.stop();
+            old_movie.stop();
+
+            let surviving_bgm = audio.play("theme", group: "music", looping: true);
+            surviving_bgm.volume(0.4, duration: 0.2);
+            surviving_bgm.seek(2.5);
+            surviving_bgm.queue("theme_loop");
+            surviving_bgm.pause();
+
+            let live_video = video("loop.mp4");
+            stage.replace(live_video);
+            let surviving_video = live_video.play(looping: true, cover: "poster.png");
+            surviving_video.seek(1.25);
+
+            narrator("past_2");
+            narrator("target");
+        }
+    "#,
+    );
+    let host = Host::default();
+    let mut devices: MediaOutput = Some(Box::new(host.clone()));
+    flush(&mut vm, &mut devices, 0.);
+    dialogue(&vm.reading, "past_1");
+    reveal_and_advance(&mut vm.reading);
+    flush(&mut vm, &mut devices, 0.);
+    dialogue(&vm.reading, "past_2");
+    reveal_and_advance(&mut vm.reading);
+    flush(&mut vm, &mut devices, 0.);
+    dialogue(&vm.reading, "target");
+
+    let live_count = host.0.borrow().len();
+    let group = vm.reading.view().history[2].interaction_id().generation();
+    vm.history_jump(&mut devices, group).unwrap();
+    assert!(
+        (0..16).any(|_| vm
+            .advance_jump(&mut devices, "en", SliceBudget::default(), || 0)
+            .unwrap())
+    );
+    vm.commit_jump(&mut devices).unwrap();
+    dialogue(&vm.reading, "target");
+
+    let entries = host.0.borrow();
+    let replayed = &entries[live_count..];
+    // Only the 2 surviving tracks (surviving_bgm + surviving_video) were opened on the backend.
+    assert_eq!(replayed.len(), 2);
+    let bgm = replayed
+        .iter()
+        .find(|e| e.audio.as_ref().is_some_and(|a| a.source == "theme"))
+        .expect("surviving BGM materialized");
+    assert_eq!(bgm.volume, 0.4);
+    assert_eq!(bgm.position, Duration::from_secs_f64(2.5));
+    assert!(bgm.paused);
+    assert_eq!(bgm.queued, ["theme_loop"]);
+    assert!(bgm.result.is_none());
+
+    let movie = replayed
+        .iter()
+        .find(|e| e.video.as_ref().is_some_and(|v| v.source == "loop.mp4"))
+        .expect("surviving video materialized");
+    assert_eq!(movie.position, Duration::from_secs_f64(1.25));
+    assert!(!movie.paused);
+    assert!(movie.result.is_none());
+}
+
+#[test]
+fn abort_jump_drops_virtualized_media_without_touching_parked_media_or_leaking_roots() {
+    let mut vm = models::prepared(
+        r#"
+        fn opening() { story.play("scene", null); }
+        fn scene(s) {
+            saves.track_history(true);
+            let bgm = audio.play("theme", group: "music", looping: true);
+            narrator("one");
+            let temp = audio.play("sfx", group: "effects");
+            narrator("two");
+            bgm.volume(0.8);
+            narrator("three");
+        }
+    "#,
+    );
+    let host = Host::default();
+    let mut devices: MediaOutput = Some(Box::new(host.clone()));
+    flush(&mut vm, &mut devices, 0.);
+    reveal_and_advance(&mut vm.reading);
+    flush(&mut vm, &mut devices, 0.);
+    reveal_and_advance(&mut vm.reading);
+    flush(&mut vm, &mut devices, 0.);
+    dialogue(&vm.reading, "three");
+    host.set(0, 7.5, None);
+
+    let before_entries = host.0.borrow().len();
+    let before_roots = vm.vm.heap().stats().roots;
+    let group = vm.reading.view().history[1].interaction_id().generation();
+    vm.history_jump(&mut devices, group).unwrap();
+    // Step turn by turn until replay admits virtual media during replaying_past without reaching target.
+    let mut ready = false;
+    for _ in 0..32 {
+        let mut calls = 0u64;
+        let budget = SliceBudget {
+            deadline_ns: Some(1),
+            ..Default::default()
+        };
+        ready = vm
+            .advance_jump(&mut devices, "en", budget, || {
+                calls += 1;
+                u64::from(calls > 1)
+            })
+            .unwrap();
+        if vm.fg.media.active() || ready {
+            break;
+        }
+    }
+    assert!(!ready);
+    assert!(vm.jumping());
+    assert!(vm.fg.media.active());
+    // Virtualized replay must not have opened any new backend streams yet.
+    assert_eq!(host.0.borrow().len(), before_entries);
+
+    vm.abort_jump(&mut devices).unwrap();
+    assert!(!vm.jumping());
+    dialogue(&vm.reading, "three");
+
+    // Parked foreground's live BGM must remain untouched and active.
+    let entries = host.0.borrow();
+    assert_eq!(entries.len(), before_entries);
+    assert!(!entries[0].retired);
+    assert!(entries[0].result.is_none());
+    assert_eq!(entries[0].position, Duration::from_secs_f64(7.5));
+    drop(entries);
+
+    collect(&mut vm);
+    assert_eq!(vm.vm.heap().stats().roots, before_roots);
+}
+
+#[test]
+fn past_audio_reports_queue_capacity_before_the_target() {
+    let mut vm = models::prepared(r#"
+        fn opening() { story.play("scene", null); }
+        fn scene(s) {
+            let p = audio.play("theme", group: "music");
+            p.queue("first");
+            let mut full = false;
+            try { p.queue("second"); } catch error { full = true; }
+            if !full { throw "extra queue entry accepted"; }
+            narrator("past");
+            p.stop();
+            narrator("target");
+        }
+    "#);
+    let host = Host::default();
+    let mut devices: MediaOutput = Some(Box::new(host.clone()));
+    flush(&mut vm, &mut devices, 0.);
+    dialogue(&vm.reading, "past");
+    reveal_and_advance(&mut vm.reading);
+    flush(&mut vm, &mut devices, 0.);
+    dialogue(&vm.reading, "target");
+    let save = vm.story_save(&devices).unwrap();
+    vm.begin_jump(&mut devices, save).unwrap();
+    assert!(
+        vm.advance_jump(&mut devices, "en", SliceBudget::default(), || 0)
+            .unwrap()
+    );
+    vm.commit_jump(&mut devices).unwrap();
+    dialogue(&vm.reading, "target");
+    assert_eq!(host.0.borrow().len(), 1);
+}
+
+#[test]
+fn checkpoint_hit_and_delta_replay_integrate_with_virtualization_and_abort() {
+    let mut vm = models::prepared(
+        r#"
+        fn opening() { story.play("ch", { n: 0 }); }
+        fn ch(s) {
+            saves.track_history(true);
+            s.n += 1;
+            narrator("s0");
+            s.n += 1;
+            narrator("s1");
+            s.n += 1;
+            narrator("s2");
+            let temp = audio.play("transient_bgm", group: "music", looping: true);
+            s.n += 1;
+            narrator("s3");
+            temp.stop();
+            let keep = audio.play("surviving_bgm", group: "music", looping: true);
+            keep.volume(0.5);
+            s.n += 1;
+            narrator("s4");
+            s.n += 1;
+            narrator("s5");
+        }
+    "#,
+    );
+    // Capture coarse checkpoints every 2 interactions (cursors 0, 2) and no hot ring,
+    // so jumping to s2 hits at 0 delta while jumping to s5 restores cursor 2 and replays delta 2..5.
+    vm.set_checkpoint_config(super::super::story::CheckpointConfig {
+        hot_capacity: 0,
+        coarse_interval: 2,
+        coarse_capacity: 8,
+        max_bytes: 64 * 1024 * 1024,
+    });
+    let host = Host::default();
+    let mut devices: MediaOutput = Some(Box::new(host.clone()));
+    flush(&mut vm, &mut devices, 0.);
+    let mut save_s2 = None;
+    for step in 0..5 {
+        if step == 2 {
+            dialogue(&vm.reading, "s2");
+            save_s2 = Some(vm.story_save(&devices).unwrap());
+        }
+        reveal_and_advance(&mut vm.reading);
+        flush(&mut vm, &mut devices, 0.);
+    }
+    dialogue(&vm.reading, "s5");
+    assert_eq!(host.0.borrow().len(), 2);
+
+    // 1) Checkpoint hit at target (cursor 2, 0 delta events): tampered target state
+    // is still rejected deterministically even on a 0-delta checkpoint hit.
+    let mut bad_s2 = save_s2.unwrap();
+    bad_s2.corrupt_target_state();
+    vm.begin_jump(&mut devices, bad_s2).unwrap();
+    vm.story.set_rollback(true);
+    let err = vm
+        .advance_jump(&mut devices, "en", SliceBudget::default(), || 0)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("chapter state changed"), "{err}");
+    assert!(!vm.jumping());
+
+    // 2) Coarse-checkpoint delta replay to s5 (restores cursor 2, replays delta 2..5):
+    // - transient_bgm is virtualized and never opened on the backend
+    // - surviving_bgm is materialized once at target
+    // - rollback skips intermediate delta state hashes and verifies target once
+    let before_entries = host.0.borrow().len();
+    let group_s5 = vm.reading.view().history[5].interaction_id().generation();
+    vm.history_jump(&mut devices, group_s5).unwrap();
+    assert!(
+        (0..16).any(|_| vm
+            .advance_jump(&mut devices, "en", SliceBudget::default(), || 0)
+            .unwrap())
+    );
+    assert_eq!(vm.last_jump_replayed_events(), 3);
+    assert_eq!(vm.fg.story.state_hash_count(), 1);
+    vm.commit_jump(&mut devices).unwrap();
+    dialogue(&vm.reading, "s5");
+    {
+        let entries = host.0.borrow();
+        let replayed = &entries[before_entries..];
+        assert_eq!(replayed.len(), 1);
+        assert_eq!(
+            replayed[0].audio.as_ref().unwrap().source,
+            "surviving_bgm"
+        );
+        assert_eq!(replayed[0].volume, 0.5);
+    }
+
+    // 3) Abort mid-delta from coarse checkpoint while virtualized media is active:
+    // virtualized media is discarded without opening backend streams or leaking roots.
+    let before_abort_entries = host.0.borrow().len();
+    let before_roots = vm.vm.heap().stats().roots;
+    let group_s5_after = vm.reading.view().history[5].interaction_id().generation();
+    vm.history_jump(&mut devices, group_s5_after).unwrap();
+    let mut ready = false;
+    for _ in 0..64 {
+        let mut calls = 0u64;
+        let budget = SliceBudget {
+            deadline_ns: Some(1),
+            ..Default::default()
+        };
+        ready = vm
+            .advance_jump(&mut devices, "en", budget, || {
+                calls += 1;
+                u64::from(calls > 1)
+            })
+            .unwrap();
+        if vm.fg.media.active() || ready {
+            break;
+        }
+    }
+    assert!(!ready);
+    assert!(vm.fg.media.active());
+    assert_eq!(host.0.borrow().len(), before_abort_entries);
+    vm.abort_jump(&mut devices).unwrap();
+    assert!(!vm.jumping());
+    assert_eq!(host.0.borrow().len(), before_abort_entries);
+    dialogue(&vm.reading, "s5");
+    collect(&mut vm);
+    assert_eq!(vm.vm.heap().stats().roots, before_roots);
 }

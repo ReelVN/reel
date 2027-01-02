@@ -49,15 +49,16 @@ fn long_keyframes_admit_once_and_seek_without_visiting_missed_keys() {
 
 #[test]
 fn motion_rejects_invalid_descriptions_before_claiming_properties() {
-    let code = r#"fn opening() {
+    let code = r#"fn dynamic(value) { value }
+    fn opening() {
         let pose = model({sway: 0});
         let actor = stack();
         stage.replace(actor);
         let mut rejected = 0;
         try { let bad = motion(pose, {unknown: 1}); } catch err { rejected += 1; }
-        try { let bad = motion(actor, {visible: 1}); } catch err { rejected += 1; }
+        try { let bad = motion(actor, dynamic({visible: 1})); } catch err { rejected += 1; }
         try { let bad = motion(pose, {sway: 1}, from: {other: 1}); } catch err { rejected += 1; }
-        try { let bad = keyframes(pose, [(0,{sway:0}), (0,{sway:1})]); } catch err { rejected += 1; }
+        try { let bad = keyframes(pose, dynamic([(0,{sway:0}), (0,{sway:1})])); } catch err { rejected += 1; }
         try { let bad = keyframes(pose, [(0,{sway:0}), (1,{other:1})]); } catch err { rejected += 1; }
         let keys = [];
         for i in 0..257 { keys.append((i, {sway: i})); }
@@ -66,7 +67,7 @@ fn motion_rejects_invalid_descriptions_before_claiming_properties() {
         try { let bad = warp_field(1,1, |u,v| (u, 3)); } catch err { rejected += 1; }
         try { let bad = warp_field(1,1, |u,v| { throw "sample"; }); } catch err { rejected += 1; }
         try { let bad = spring(pose, {sway:bind(pose.sway)}); } catch err { rejected += 1; }
-        try { let bad = spring(pose, {sway:0}, damping:0); } catch err { rejected += 1; }
+        try { let bad = spring(pose, {sway:0}, damping:dynamic(0)); } catch err { rejected += 1; }
         try { let bad = blend_pose(pose, pose, model({sway:0}), 1); } catch err { rejected += 1; }
         if rejected != 12 || pose.sway != 0 { throw "invalid clip accepted"; }
         await parallel(

@@ -205,7 +205,8 @@ fn video_nodes_share_activity_ownership_and_keep_terminal_frames() {
         "main",
     )
     .unwrap();
-    let code = r#"fn opening() {
+    let code = r#"fn dynamic(value) { value }
+    fn opening() {
         let movie = video("movie.mp4", width: 320, height: 180);
         stage.replace(movie);
         let a = movie.play(start: 0.2, end: 0.8, rate: 0.25);
@@ -216,7 +217,7 @@ fn video_nodes_share_activity_ownership_and_keep_terminal_frames() {
         let mut invalid = 0;
         try { a.rate(1, duration: 0.1); } catch error { invalid += 1; }
         try { a.rate(4.1); } catch error { invalid += 1; }
-        try { movie.play(rate: 0); } catch error { invalid += 1; }
+        try { movie.play(rate: dynamic(0)); } catch error { invalid += 1; }
         if invalid != 3 { throw "invalid video rates"; }
         narrator("paused");
         a.seek(0.6);

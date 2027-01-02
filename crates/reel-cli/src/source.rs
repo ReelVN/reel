@@ -234,12 +234,67 @@ impl Run {
     }
 
     fn check(&mut self, args: commands::Check) -> Result<(), Exit> {
-        let loaded = self.load(Some(&args.project))?;
-        let compilation = loaded
-            .check_resource_literals_with_progress(&args.resource_target, &mut |event| {
-                self.update(event)
-            });
-        let (checked, warnings) = self.source_result(&loaded, compilation)?;
+        const MAX_FIX_PASSES: usize = 8;
+        let mut applied_fixes = Vec::new();
+        let (loaded, checked, warnings) = if args.fix {
+            let mut pass = 0usize;
+            loop {
+                let loaded = self.load(Some(&args.project))?;
+                let compilation = loaded.check_resource_literals_with_progress(
+                    &args.resource_target,
+                    &mut |event| self.update(event),
+                );
+                match compilation {
+                    Ok((checked, warnings)) => {
+                        if pass < MAX_FIX_PASSES {
+                            let fixed = reel_cli::fix::apply_fixes(
+                                &loaded.project_root,
+                                loaded.sources(),
+                                &warnings,
+                            )
+                            .map_err(|error| self.failed(2, "fix", None, error))?;
+                            if !fixed.is_empty() {
+                                applied_fixes.extend(fixed);
+                                pass += 1;
+                                continue;
+                            }
+                        }
+                        break (loaded, checked, warnings);
+                    }
+                    Err(failure) => {
+                        if pass < MAX_FIX_PASSES {
+                            let fixed = reel_cli::fix::apply_fixes(
+                                &loaded.project_root,
+                                loaded.sources(),
+                                &failure.diagnostics,
+                            )
+                            .map_err(|error| self.failed(2, "fix", None, error))?;
+                            if !fixed.is_empty() {
+                                applied_fixes.extend(fixed);
+                                pass += 1;
+                                continue;
+                            }
+                        }
+                        self.progress.stop();
+                        source_error_with_fixes(
+                            self.json,
+                            loaded.sources(),
+                            failure,
+                            Some(&applied_fixes),
+                        )?;
+                        return Err(Exit::Reported(1));
+                    }
+                }
+            }
+        } else {
+            let loaded = self.load(Some(&args.project))?;
+            let compilation = loaded.check_resource_literals_with_progress(
+                &args.resource_target,
+                &mut |event| self.update(event),
+            );
+            let (checked, warnings) = self.source_result(&loaded, compilation)?;
+            (loaded, checked, warnings)
+        };
         distribution::check_config(&loaded.project_root)
             .map_err(|error| self.failed(1, "distribution", None, error))?;
         self.progress.finish("Checked");
@@ -249,7 +304,7 @@ impl Run {
             print_diagnostics(loaded.sources(), &warnings, None)?;
             Vec::new()
         };
-        compilation_report(
+        compilation_report_with_fixes(
             &checked,
             None,
             None,
@@ -257,6 +312,7 @@ impl Run {
             &loaded.entry,
             &diagnostics,
             None,
+            args.fix.then_some(applied_fixes.as_slice()),
         )?;
         Ok(())
     }
@@ -415,9 +471,31 @@ fn compilation_report(
     diagnostics: &[Value],
     packed: Option<&Exported>,
 ) -> io::Result<()> {
+    compilation_report_with_fixes(
+        checked,
+        built,
+        cleanup_warning,
+        json_format,
+        entry,
+        diagnostics,
+        packed,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compilation_report_with_fixes(
+    checked: &reel_cli::Checked,
+    built: Option<(&reel_cli::Artifact, &Path)>,
+    cleanup_warning: Option<&str>,
+    json_format: bool,
+    entry: &str,
+    diagnostics: &[Value],
+    packed: Option<&Exported>,
+    applied_fixes: Option<&[reel_cli::fix::AppliedFix]>,
+) -> io::Result<()> {
     if json_format {
-        report_json(
-            &json!({"schema_version": 1, "status": if built.is_some() { "built" } else { "verified" }, "source": SOURCE,
+        let mut payload = json!({"schema_version": 1, "status": if built.is_some() { "built" } else { "verified" }, "source": SOURCE,
             "scope": if built.is_some() { "static-compilation-asb" } else { "static-compilation" },
             "executed": false, "runtime_admitted": false, "release_package": false, "diagnostics": diagnostics,
             "encoded_bytes": built.map_or(checked.compilation.program.stats().encoded_bytes, |(a, _)| a.bytecode_bytes),
@@ -429,9 +507,31 @@ fn compilation_report(
             "artifact": built.map(|(a, output)| json!({"path": output.to_str(), "format": "ASB", "major": reel_package::VERSION, "minor": 0,
                 "bytes": a.bytes.len(), "blake3": a.blake3, "game_entry": a.game_entry, "module_only": a.game_entry.is_none(),
                 "profile": a.profile.name(), "source_included": a.profile == BuildProfile::Debug,
-                "atomic_visibility": true, "power_loss_durability": "not_promised", "cleanup_warning": cleanup_warning}))}),
-        )?;
+                "atomic_visibility": true, "power_loss_durability": "not_promised", "cleanup_warning": cleanup_warning}))});
+        if let Some(fixes) = applied_fixes {
+            payload["fixed"] = json!(fixes.len());
+            payload["applied_fixes"] = json!(
+                fixes
+                    .iter()
+                    .map(|f| json!({
+                        "source": f.source,
+                        "message": f.message,
+                        "replacement": f.replacement,
+                    }))
+                    .collect::<Vec<_>>()
+            );
+        }
+        report_json(&payload)?;
     } else {
+        if let Some(fixes) = applied_fixes
+            && !fixes.is_empty()
+        {
+            let mut out = io::stdout().lock();
+            writeln!(out, "Fixed {} issue(s):", fixes.len())?;
+            for fix in fixes {
+                writeln!(out, "  {}: {}", fix.source, fix.message)?;
+            }
+        }
         writeln!(io::stdout().lock(), "{SOURCE}: check passed ({entry})")?;
         if let Some((artifact, output)) = built {
             writeln!(
@@ -510,13 +610,43 @@ fn source_error(
     sources: &[SourceModule],
     failed: reel_cli::Failure,
 ) -> io::Result<()> {
+    source_error_with_fixes(json_format, sources, failed, None)
+}
+
+fn source_error_with_fixes(
+    json_format: bool,
+    sources: &[SourceModule],
+    failed: reel_cli::Failure,
+    applied_fixes: Option<&[reel_cli::fix::AppliedFix]>,
+) -> io::Result<()> {
     if json_format {
         let diagnostics = diagnostic_data(sources, &failed.diagnostics, failed.code.as_deref());
-        report_json(
-            &json!({"schema_version": 1, "status": "error", "source": SOURCE, "limits": package_limits_json(),
-                    "stage": failed.stage, "executed": false, "diagnostics": diagnostics}),
-        )?;
+        let mut payload = json!({"schema_version": 1, "status": "error", "source": SOURCE, "limits": package_limits_json(),
+                "stage": failed.stage, "executed": false, "diagnostics": diagnostics});
+        if let Some(fixes) = applied_fixes {
+            payload["fixed"] = json!(fixes.len());
+            payload["applied_fixes"] = json!(
+                fixes
+                    .iter()
+                    .map(|f| json!({
+                        "source": f.source,
+                        "message": f.message,
+                        "replacement": f.replacement,
+                    }))
+                    .collect::<Vec<_>>()
+            );
+        }
+        report_json(&payload)?;
     } else {
+        if let Some(fixes) = applied_fixes
+            && !fixes.is_empty()
+        {
+            let mut err = io::stderr().lock();
+            writeln!(err, "Fixed {} issue(s), remaining errors:", fixes.len())?;
+            for fix in fixes {
+                writeln!(err, "  {}: {}", fix.source, fix.message)?;
+            }
+        }
         print_diagnostics(sources, &failed.diagnostics, failed.code.as_deref())?;
     }
     Ok(())

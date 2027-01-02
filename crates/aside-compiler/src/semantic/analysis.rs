@@ -184,11 +184,20 @@ fn analyze_hir(
         };
         let (work, exhausted) =
             super::effects::check(std::slice::from_mut(module), limits, &mut diagnostics);
+        let admission_work = super::admission::check(
+            std::slice::from_mut(module),
+            limits,
+            &mut diagnostics,
+        );
         analysis
             .diagnostics
             .extend(diagnostics.into_iter().map(|item| item.diagnostic));
         analysis.exhausted |= exhausted;
-        analysis.stats.work_units = analysis.stats.work_units.saturating_add(work);
+        analysis.stats.work_units = analysis
+            .stats
+            .work_units
+            .saturating_add(work)
+            .saturating_add(admission_work);
         module.stats.work_units = analysis.stats.work_units;
     }
     analysis
@@ -277,7 +286,7 @@ fn infer_source_types(
                 .saturating_sub(analysis.diagnostics.len());
             analysis
                 .diagnostics
-                .extend(inferred_await_diagnostics(module).take(remaining));
+                .extend(inferred_await_diagnostics(module, resolver).take(remaining));
             work
         }
         Err(work) => {
@@ -303,24 +312,26 @@ fn infer_source_types(
 
 pub(super) fn inferred_await_diagnostics(
     module: &AnalyzedModule,
-) -> impl Iterator<Item = Diagnostic> + '_ {
-    fn non_awaitable(ty: &TypeHint) -> bool {
+    resolver: &mut dyn ModuleResolver,
+) -> impl Iterator<Item = Diagnostic> {
+    fn non_awaitable(ty: &TypeHint, resolver: &mut dyn ModuleResolver) -> bool {
         match ty {
-            TypeHint::Union(cases) => !cases.is_empty() && cases.iter().all(non_awaitable),
-            TypeHint::Any
-            | TypeHint::Named(_)
-            | TypeHint::Future
-            | TypeHint::Closure
-            | TypeHint::Callable(..) => false,
+            TypeHint::Union(cases) => {
+                !cases.is_empty() && cases.iter().all(|case| non_awaitable(case, resolver))
+            }
+            TypeHint::Named(name) => {
+                resolver.resolve_type_await(name).is_none() && resolver.has_closed_members(name)
+            }
+            TypeHint::Any | TypeHint::Future | TypeHint::Closure | TypeHint::Callable(..) => false,
             _ => true,
         }
     }
-    module.inferred_awaits.iter().filter_map(|&node| {
+    module.inferred_awaits.iter().filter_map(move |&node| {
         let crate::hir::Form::Unary { value, .. } = module.hir.node(node).form else {
             unreachable!("await candidate must be a prefix expression");
         };
         let result = module.source_types.value(value)?;
-        non_awaitable(&result.ty).then(|| invalid_await(&module.hir, node))
+        non_awaitable(&result.ty, resolver).then(|| invalid_await(&module.hir, node))
     })
 }
 

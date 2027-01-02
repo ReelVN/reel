@@ -38,6 +38,9 @@ pub(super) fn validate(
         && vm.vm.heap().host_payload(value, Slot::Result as u32)?.tag() == ValueTag::Null
     {
         let id = playback_id(vm.vm.heap(), value)?;
+        if virtualize::is_virtual(id) {
+            return Ok(());
+        }
         // Maintenance may have collected a terminal before the VM publishes
         // it at the next reactive sample. The cue will settle at that boundary.
         if vm
