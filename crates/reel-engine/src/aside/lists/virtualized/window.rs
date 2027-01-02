@@ -206,7 +206,7 @@ impl Session {
             let e = self.vm.heap().sequence_get(work.rows, i)?;
             let child = entry(self.vm.heap(), e, Entry::Node)?;
             if child.tag() != ValueTag::Null
-                && self.stage.discard_unmounted(self.vm.heap_mut(), child)?
+                && self.fg.stage.discard_unmounted(self.vm.heap_mut(), child)?
             {
                 clear_row(self.vm.heap_mut(), e)?;
             }
@@ -315,7 +315,7 @@ impl Session {
                     }
                     self.vm.heap_mut().end_derived(work.output)?;
                     let host = node(self.vm.heap(), work.state)?;
-                    self.stage
+                    self.fg.stage
                         .reconcile_list(self.vm.heap_mut(), host, work.children)?;
                     for i in 0..self.vm.heap().sequence_len(old)? {
                         let e = self.vm.heap().sequence_get(old, i)?;
@@ -333,7 +333,7 @@ impl Session {
                     }
                     put(self.vm.heap_mut(), work.state, S::Mounted, work.rows)?;
                     commit_projection(self.vm.heap_mut(), work.state, true)?;
-                    self.stage.publish_virtual(self.vm.heap(), host)?;
+                    self.fg.stage.publish_virtual(self.vm.heap(), host)?;
                     put(self.vm.heap_mut(), work.state, S::Candidate, Value::NULL)?;
                     self.virtual_target_arm(work.state)?;
                     self.respond_ready(t, host)?;
@@ -344,7 +344,7 @@ impl Session {
                 if child.tag() == ValueTag::Null {
                     return Err(AdapterError::Input("virtual list build must return a node"));
                 }
-                self.stage.id(self.vm.heap(), child)?;
+                self.fg.stage.id(self.vm.heap(), child)?;
                 let e = self.vm.heap().sequence_get(work.rows, work.index)?;
                 self.vm.heap_mut().set_field(e, Entry::Node as u32, child)?;
                 self.vm.heap_mut().array_push(work.children, child)?;
@@ -375,9 +375,9 @@ impl Session {
                 return Ok(false);
             }
             let host = node(h, s)?;
-            let id = self.stage.id(h, host)?;
+            let id = self.fg.stage.id(h, host)?;
             if !matches!(
-                self.stage.scene.node(id).map(|n| &n.kind),
+                self.fg.stage.scene.node(id).map(|n| &n.kind),
                 Some(NodeKind::VirtualList(_))
             ) || get(h, s, S::Target)?.tag() != ValueTag::Null
                 || get(h, s, S::Navigation)?.tag() != ValueTag::Null

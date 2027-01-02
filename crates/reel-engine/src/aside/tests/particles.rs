@@ -31,7 +31,7 @@ fn paused_particle_owner_retires_without_advancing_time() {
     models::advance_dialogue(&mut vm);
     assert!(matches!(vm.reading.view().interaction,
             Some(crate::InteractionView::Dialogue(d)) if d.text()=="cancelled"));
-    assert!(!vm.particles.has_active());
+    assert!(!vm.fg.particles.has_active());
     assert_eq!(batch(&vm).samples().count(), 0);
 }
 
@@ -97,7 +97,7 @@ fn particle_scope_and_owner_cancel_only_their_batches() {
     assert_eq!(batch(&vm).batches.len(), 1);
     models::advance_dialogue(&mut vm);
     collect(&mut vm);
-    assert!(!vm.particles.has_active());
+    assert!(!vm.fg.particles.has_active());
     assert!(
         vm.stage()
             .nodes()

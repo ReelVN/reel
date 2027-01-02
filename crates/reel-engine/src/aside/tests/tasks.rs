@@ -51,9 +51,9 @@ fn callback_retirement_preserves_next_task_and_wait_order() {
         "ABC",
         "retiring A must leave B next, then C can run while B awaits"
     );
-    assert_eq!(vm.scheduler.callbacks().len(), 1);
+    assert_eq!(vm.fg.scheduler.callbacks().len(), 1);
     assert!(
-        vm.scheduler.callbacks()[0]
+        vm.fg.scheduler.callbacks()[0]
             .wait()
             .is_some_and(|wait| vm.vm.wait_is_pending(wait))
     );
@@ -73,7 +73,7 @@ fn callback_retirement_preserves_next_task_and_wait_order() {
         "ABCACRb",
         "the resumed task follows the resolver's synchronous segment"
     );
-    assert!(vm.scheduler.callbacks().is_empty());
+    assert!(vm.fg.scheduler.callbacks().is_empty());
     for label in ["A", "C"] {
         click(&mut vm, label);
     }
@@ -95,7 +95,7 @@ fn session_shutdown_releases_waiting_script_task_roots() {
 
     let mut vm = prepared(code);
     drive(&mut vm, true);
-    assert_eq!(vm.scheduler.callbacks().len(), 1);
+    assert_eq!(vm.fg.scheduler.callbacks().len(), 1);
     vm.revoke(&mut None).unwrap();
     for _ in 0..100_000 {
         if !vm.cleanup_pending() {
@@ -105,7 +105,7 @@ fn session_shutdown_releases_waiting_script_task_roots() {
             .unwrap();
     }
     assert!(!vm.cleanup_pending());
-    assert!(vm.scheduler.callbacks().is_empty());
+    assert!(vm.fg.scheduler.callbacks().is_empty());
     collect(&mut vm);
     assert_eq!(vm.vm.heap().stats().roots, 0);
 }
@@ -146,5 +146,5 @@ fn task_fault_keeps_original_source_as_a_cause_after_gc_and_await() {
         }
         collect(&mut vm);
     }
-    assert!(vm.scheduler.callbacks().is_empty());
+    assert!(vm.fg.scheduler.callbacks().is_empty());
 }

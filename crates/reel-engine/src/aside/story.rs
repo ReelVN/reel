@@ -13,6 +13,7 @@ use std::{
 };
 
 mod jump;
+mod session;
 use jump::Jump;
 
 type Data = Arc<DataDocument>;
@@ -199,12 +200,22 @@ struct StoryConfig {
 #[derive(Default)]
 pub(super) struct StoryRunner {
     config: Option<StoryConfig>,
-    active: Option<Chapter>,
     jump: Option<Box<Jump>>,
-    track_history: bool,
 }
 
 impl StoryRunner {
+    pub(super) fn jump_in_progress(&self) -> bool {
+        self.jump.is_some()
+    }
+}
+
+#[derive(Default)]
+pub(super) struct StoryForeground {
+    active: Option<Chapter>,
+    track_history: bool,
+}
+
+impl StoryForeground {
     pub(super) fn event_index(&self) -> usize {
         self.active.as_ref().map_or(0, |c| c.cursor)
     }
@@ -218,13 +229,10 @@ impl StoryRunner {
         c.playback_counts[lane] += 1;
         Some((c.cursor as u64) << 32 | index)
     }
-    pub(super) fn jump_in_progress(&self) -> bool {
-        self.jump.is_some()
-    }
-    pub(super) fn replaying_past(&self) -> bool {
+    pub(super) fn replaying_past(&self, jumping: bool) -> bool {
         matches!(
             &self.active,
-            Some(c) if self.jump.is_some() && c.setup_task.is_none() && c.cursor < c.events.len()
+            Some(c) if jumping && c.setup_task.is_none() && c.cursor < c.events.len()
         )
     }
 
@@ -266,8 +274,8 @@ impl StoryRunner {
         }
     }
 
-    pub(super) fn can_save(&self) -> bool {
-        self.jump.is_none()
+    pub(super) fn can_save(&self, jumping: bool) -> bool {
+        !jumping
             && self.active.as_ref().is_some_and(|c| {
                 c.setup_task.is_none()
                     && c.allow_save
@@ -277,8 +285,8 @@ impl StoryRunner {
             })
     }
 
-    pub(super) fn can_jump(&self, group: u64) -> bool {
-        self.jump.is_none()
+    pub(super) fn can_jump(&self, jumping: bool, group: u64) -> bool {
+        !jumping
             && self.active.as_ref().is_some_and(|c| {
                 c.setup_task.is_none()
                     && c.allow_rollback
@@ -289,6 +297,7 @@ impl StoryRunner {
 
     pub(super) fn completed(
         &mut self,
+        jumping: bool,
         heap: &Heap,
         session: &mut Reading,
         outcome: &CompletionOutcome,
@@ -296,7 +305,7 @@ impl StoryRunner {
         if let Some(c) = self.active.as_mut()
             && let Some(site) = c.pending.take()
         {
-            if self.jump.is_some() {
+            if jumping {
                 c.advance();
                 return Ok(());
             }
@@ -306,7 +315,7 @@ impl StoryRunner {
                     if let Some((range, _)) = c.future.take() {
                         c.events.truncate(c.cursor);
                         c.history.retain(|(id, _)| !range.contains(id));
-                        session.reading_data.history.remove_range(range);
+                        session.fg.reading_data.history.remove_range(range);
                     }
                     Outcome::Selected(key.clone())
                 }
@@ -406,7 +415,7 @@ impl Chapter {
     }
 
     fn trim(&mut self, session: &Reading) {
-        let history = &session.reading_data.history;
+        let history = &session.fg.reading_data.history;
         while self.history.front().is_some_and(|(id, _)| {
             history
                 .first()
@@ -466,20 +475,20 @@ impl Chapter {
                     index,
                     site,
                     session
-                        .reading_data
+                        .fg.reading_data
                         .history
                         .prefix_through(group)
                         .ok_or(MISMATCH)?,
                     vec![],
                 )
             } else {
-                let revealed = match &session.reading_data.active {
+                let revealed = match &session.fg.reading_data.active {
                     Some(Interaction::Dialogue(d)) => {
                         d.lines().iter().map(|l| l.revealed_count).collect()
                     }
                     _ => vec![],
                 };
-                let mut prefix = session.reading_data.history.clone();
+                let mut prefix = session.fg.reading_data.history.clone();
                 if let Some((range, _)) = &self.future {
                     prefix.remove_range(range.clone());
                 }
@@ -510,572 +519,6 @@ impl Chapter {
             history_prefix,
             reading_presentation,
         })
-    }
-}
-
-impl Session {
-    /// Capture a pending story interaction without saving the caller or retaining VM handles.
-    pub fn story_save(&mut self, devices: &MediaOutput) -> Result<StorySave> {
-        self.live()?;
-        self.story.settle(self.vm.heap_mut())?;
-        if !self.story.can_save() {
-            return Err(AdapterError::Input("story is not at a saveable input"));
-        }
-        let mut save =
-            self.story
-                .active
-                .as_ref()
-                .unwrap()
-                .save(self.vm.heap(), &self.reading, None)?;
-        save.positions = self.media.positions(devices);
-        Ok(save)
-    }
-
-    /// Return to a retained history group using its completed event prefix.
-    pub fn history_jump(&mut self, devices: &mut MediaOutput, group: u64) -> Result<()> {
-        if !self.story.can_jump(group) {
-            return Err(AdapterError::Input("rollback is unavailable"));
-        }
-        let save = self.story.active.as_ref().unwrap().save(
-            self.vm.heap(),
-            &mut self.reading,
-            Some(group),
-        )?;
-        self.begin_jump(devices, save)?;
-        self.story.jump.as_mut().unwrap().rollback = true;
-        Ok(())
-    }
-
-    fn start_chapter(
-        &mut self,
-        play: Play,
-        entry: Data,
-        owner: RootOwner,
-    ) -> Result<(Chapter, TaskId)> {
-        let value = entry.materialize(&mut self.vm, owner, true, HashMap::new())?;
-        let state = self.vm.heap_mut().add_root(owner, RootKind::Host, value)?;
-        let target_fn = play.context.unwrap_or(play.function);
-        let task = match self.vm.start(
-            target_fn,
-            &[value],
-            RootOwner(self.owner.owner_id().0),
-            Context::Ordinary,
-        ) {
-            Ok(task) => task,
-            Err(err) => {
-                self.vm.heap_mut().release_root(state)?;
-                return Err(err.into());
-            }
-        };
-        let setup_task = play.context.map(|_| task);
-        let chapter = Chapter {
-            play,
-            entry,
-            state,
-            setup_task,
-            original: None,
-            events: vec![],
-            cursor: 0,
-            playback_counts: Default::default(),
-            future: None,
-            occurrences: HashMap::new(),
-            next_site: None,
-            pending: None,
-            issuing: None,
-            recording: None,
-            operations: vec![],
-            allow_save: true,
-            allow_rollback: true,
-            history: VecDeque::new(),
-            chapter_start: 0,
-        };
-        Ok((chapter, task))
-    }
-    pub(super) fn dispatch_story(
-        &mut self,
-        ticket: HostTicket,
-        kind: Kind,
-    ) -> Result<NativeDispatch> {
-        if self.task() != Some(ticket.task) {
-            return Err(AdapterError::Input(
-                "story commands require the foreground task",
-            ));
-        }
-        let args = self.vm.host_arguments(ticket)?;
-        match kind {
-            Kind::StoryConfigure => {
-                if self.story.active.is_some() {
-                    return Err(AdapterError::Input(
-                        "story.configure must be called outside an active chapter",
-                    ));
-                }
-                let module = self.vm.program().package().functions
-                    [ticket.location.code.function.index()]
-                .module;
-                let game_id = if args[0].same_bits(Value::NULL) {
-                    let p = self.vm.program().package();
-                    p.symbols[p.modules[module.index()].path.index()].clone()
-                } else {
-                    text::read_string(self.vm.heap(), args[0])?
-                };
-                let story_ver = self
-                    .vm
-                    .heap()
-                    .as_int(args[1])
-                    .ok_or(AdapterError::Input("expected an integer story version"))?;
-                let context = if args[2].same_bits(Value::NULL) {
-                    None
-                } else {
-                    let f = self.vm.unbound_function(args[2])?;
-                    validate_unary_handler(self.vm.program(), f, "story context builder")?;
-                    Some(f)
-                };
-                let resume = if args[3].same_bits(Value::NULL) {
-                    None
-                } else {
-                    let f = self.vm.unbound_function(args[3])?;
-                    validate_unary_handler(self.vm.program(), f, "story resume handler")?;
-                    Some(f)
-                };
-                self.story.config = Some(StoryConfig {
-                    game_id,
-                    story_ver,
-                    context,
-                    resume,
-                });
-                self.respond_ready(ticket, Value::NULL)?;
-            }
-            Kind::StoryPlay => {
-                Self::check_wait_context(ticket)?;
-                if self.story.active.is_some() {
-                    return Err(AdapterError::Input("a chapter is already active"));
-                }
-                let name = text::read_string(self.vm.heap(), args[0])?;
-                let story_ver = if args[2].same_bits(Value::NULL) {
-                    self.story.config.as_ref().map_or(1, |c| c.story_ver)
-                } else {
-                    self.vm
-                        .heap()
-                        .as_int(args[2])
-                        .ok_or(AdapterError::Input("expected an integer story version"))?
-                };
-                let module = self.vm.program().package().functions
-                    [ticket.location.code.function.index()]
-                .module;
-                let game_id = if args[3].same_bits(Value::NULL) {
-                    if let Some(cfg) = &self.story.config {
-                        cfg.game_id.clone()
-                    } else {
-                        let p = self.vm.program().package();
-                        p.symbols[p.modules[module.index()].path.index()].clone()
-                    }
-                } else {
-                    text::read_string(self.vm.heap(), args[3])?
-                };
-                let context = self.story.config.as_ref().and_then(|c| c.context);
-                let chapter_id = if name.contains("::") {
-                    name
-                } else {
-                    let p = self.vm.program().package();
-                    format!(
-                        "{}::{name}",
-                        p.symbols[p.modules[module.index()].path.index()]
-                    )
-                };
-                let entry = DataDocument::capture(self.vm.heap(), args[1])?;
-                let function = chapter_function(&mut self.vm, &chapter_id, context, &entry)?;
-                let wait = ticket.wait_id();
-                let play = Play {
-                    parent: Parent::Caller {
-                        task: ticket.task,
-                        wait,
-                    },
-                    function,
-                    context,
-                    game_id,
-                    story_ver,
-                    chapter_id,
-                };
-                self.respond(ticket, HostResponse::Pending(wait))?;
-                match self.start_chapter(play, entry, self.root_owner) {
-                    Ok((mut chapter, task)) => {
-                        chapter.chapter_start = self.reading.next_interaction.unwrap_or(u64::MAX);
-                        self.scheduler.set_main(Some(task));
-                        self.story.active = Some(chapter);
-                    }
-                    Err(error) => {
-                        let value = self.vm.heap_mut().alloc_string(&format!("{error:?}"))?;
-                        self.vm
-                            .complete(wait, VmCompletion::Error(NewFault::thrown(value)))?;
-                    }
-                }
-            }
-            Kind::StoryRecord => {
-                self.dispatch_scope(ticket, "reel::story::record")?
-            }
-            _ => {
-                let c = self.story.active.as_mut().ok_or(MISMATCH)?;
-                if c.recording.is_some() || c.setup_task.is_some() {
-                    return Err(AdapterError::Input(
-                        "chapter directives are unavailable inside story.record or context setup",
-                    ));
-                }
-                match kind {
-                    Kind::AllowSave => c.allow_save = args[0].as_bool().unwrap(),
-                    Kind::AllowRollback => c.allow_rollback = args[0].as_bool().unwrap(),
-                    Kind::StorySite => {
-                        c.next_site = Some(text::read_string(self.vm.heap(), args[0])?)
-                    }
-                    _ => unreachable!(),
-                }
-                self.respond_ready(ticket, Value::NULL)?;
-            }
-        }
-        Ok(NativeDispatch::Ready { work: 1 })
-    }
-
-    pub(super) fn return_chapter(&mut self, delivery: DeliveryId) -> Result<bool> {
-        let Some(mut chapter) = self.story.active.take() else {
-            return Ok(false);
-        };
-        let fault = self.vm.delivery_fault(delivery)?;
-        if chapter.setup_task == Some(delivery.task()) && fault.is_none() {
-            let ctx = self.vm.delivery_value(delivery)?;
-            let state = self.vm.heap().root_value(chapter.state)?;
-            let task = match self.vm.start(
-                chapter.play.function,
-                &[state, ctx],
-                RootOwner(self.owner.owner_id().0),
-                Context::Ordinary,
-            ) {
-                Ok(task) => task,
-                Err(error) => {
-                    self.story.active = Some(chapter);
-                    return Err(error.into());
-                }
-            };
-            self.vm.discard_delivery(delivery)?;
-            chapter.setup_task = None;
-            self.scheduler.set_main(Some(task));
-            self.story.active = Some(chapter);
-            return Ok(true);
-        }
-        if self.story.jump.is_some() {
-            self.story.active = Some(chapter);
-            return Err(match fault {
-                Some(fault) => AdapterError::Replay(self.describe_fault(fault)?),
-                None => AdapterError::Input("chapter ended before reaching the saved interaction"),
-            });
-        }
-        match chapter.play.parent {
-            Parent::Caller { task, wait } => {
-                let result = if let Some(fault) = fault {
-                    // The parked native owns neither the setup nor the chapter
-                    // task's fault. Preserve it as the cause at the call site.
-                    VmCompletion::Error(NewFault {
-                        value: self.vm.heap().fault_value(fault.id)?,
-                        code: fault.code,
-                        cause: Some(fault.id),
-                    })
-                } else {
-                    VmCompletion::Ready(self.vm.delivery_value(delivery)?)
-                };
-                self.vm.complete(wait, result)?;
-                self.vm.discard_delivery(delivery)?;
-                self.scheduler.set_main(Some(task));
-                self.release_chapter(chapter)?;
-                Ok(true)
-            }
-            Parent::Resume(resume_fn) => {
-                if fault.is_some() {
-                    self.release_chapter(chapter)?;
-                    return Ok(false);
-                }
-                let value = self.vm.delivery_value(delivery)?;
-                let task = self.vm.start(
-                    resume_fn,
-                    &[value],
-                    RootOwner(self.owner.owner_id().0),
-                    Context::Ordinary,
-                )?;
-                self.vm.discard_delivery(delivery)?;
-                self.scheduler.set_main(Some(task));
-                self.release_chapter(chapter)?;
-                Ok(true)
-            }
-        }
-    }
-
-    fn release_chapter(&mut self, chapter: Chapter) -> Result<()> {
-        self.vm.heap_mut().release_root(chapter.state)?;
-        for (_, root) in chapter.operations {
-            self.vm.heap_mut().release_root(root)?;
-        }
-        Ok(())
-    }
-    pub(super) fn gate_story_call(
-        &mut self,
-        devices: &mut MediaOutput,
-        ticket: HostTicket,
-        binding: &registry::Binding,
-    ) -> Result<bool> {
-        let foreground = self.task() == Some(ticket.task);
-        let Some(c) = &mut self.story.active else {
-            return Ok(false);
-        };
-        let is_seeking = self.story.jump.is_some();
-        let symbol = binding.contract.symbol.as_str();
-        let args = self.vm.host_arguments(ticket)?;
-        let arg = args.first().copied();
-        let op = match binding.invoke {
-            Route::Native(kind) => Some(kind),
-            _ => None,
-        };
-        // A speed override belongs to the line being replayed. All other
-        // game settings affect the live host and remain forbidden.
-        if let Some(jump) = &mut self.story.jump
-            && matches!(op, Some(Kind::GameConfigure))
-            && args.iter().enumerate().all(|(i, v)| i == 4 || v.same_bits(Value::NULL))
-        {
-            if !args[4].same_bits(Value::NULL) {
-                jump.text_speed = game::text_speed(self.vm.heap(), args[4])?;
-            }
-            self.respond_ready(ticket, Value::NULL)?;
-            return Ok(true);
-        }
-        if c.setup_task.is_some() {
-            // Storage handles read-only setup requests in dispatch_save.
-            // Window, locale and mixer settings belong to the live session.
-            if is_seeking
-                && ((matches!(binding.replay, ReplayPolicy::Forbidden)
-                    && !matches!(op, Some(Kind::Save)))
-                    || (matches!(op, Some(Kind::AudioGroupVolume))
-                        && !args[1].same_bits(Value::NULL)))
-            {
-                return Err(AdapterError::Replay(format!(
-                    "{}: {symbol} is forbidden during story setup",
-                    self.location_text(ticket.location)
-                )));
-            }
-            return Ok(false);
-        }
-        if !is_seeking && (!foreground || c.recording.is_some()) {
-            return Ok(false);
-        }
-        match binding.replay {
-            ReplayPolicy::Pure => return Ok(false),
-            ReplayPolicy::Forbidden if is_seeking => {
-                return Err(AdapterError::Replay(format!(
-                    "{}: {symbol} is forbidden during story replay",
-                    self.location_text(ticket.location)
-                )));
-            }
-            ReplayPolicy::LiveOnly if is_seeking => {
-                let value = match op {
-                    Some(Kind::Activity(_) | Kind::Speech(_)) => return Ok(false),
-                    Some(Kind::Transition) => {
-                        self.apply_change(ticket)?;
-                        return Ok(true);
-                    }
-                    Some(Kind::Result(results::Command::Presented)) => {
-                        self.replay_presentation(None)?
-                    }
-                    _ => Value::NULL,
-                };
-                self.respond_ready(ticket, value)?;
-                return Ok(true);
-            }
-            ReplayPolicy::Recorded if !matches!(op, Some(Kind::Choose)) => (),
-            _ => return Ok(false),
-        }
-        if !foreground {
-            // Background tasks wait on their own draft sources, outside the log.
-            return if matches!(
-                op,
-                Some(Kind::ClockNext | Kind::Playback(media::PlaybackCall::Await))
-            ) {
-                Ok(false)
-            } else {
-                Err(AdapterError::Replay(format!(
-                    "{}: background call to {symbol} during story replay",
-                    self.location_text(ticket.location)
-                )))
-            };
-        }
-        if ticket.input != NativeInput::Entry || c.issuing.is_some() {
-            return Ok(false);
-        }
-        let key = if matches!(
-            op,
-            Some(Kind::StoryRecord | Kind::Persistent | Kind::AssetRead)
-        ) {
-            text::read_string(self.vm.heap(), args[0])?
-        } else {
-            String::new()
-        };
-        let site = c.site(&self.vm, ticket, symbol, &key)?;
-        if is_seeking {
-            let event = c.events.get(c.cursor);
-            let Some(event) = event.filter(|e| e.site == site) else {
-                return Err(site.mismatch(c.cursor, event.map(|e| &e.site)));
-            };
-            let owner = self.root_owner;
-            let response = match &event.outcome_or_err {
-                Outcome::Returned(data) => {
-                    HostResponse::Ready(data.restore(&mut self.vm, owner)?)
-                }
-                Outcome::Random(seed) => HostResponse::Ready(aside_std::allocate_random_resource(
-                    self.vm.heap_mut(),
-                    *seed,
-                )?),
-                Outcome::Error(kind, data) => HostResponse::Error(NewFault {
-                    value: data.restore(&mut self.vm, owner)?,
-                    code: aside_vm::FaultCode::core(*kind),
-                    cause: None,
-                }),
-                Outcome::Geometry(result) if matches!(op, Some(Kind::Geometry)) => {
-                    let result = result.clone();
-                    HostResponse::Ready(self.replay_presentation(Some(&result))?)
-                }
-                Outcome::Operation(result) => {
-                    let value = match result {
-                        Ok(data) => Ok(data.restore(&mut self.vm, owner)?),
-                        Err(data) => Err(data.restore(&mut self.vm, owner)?),
-                    };
-                    HostResponse::Ready(self.completed_operation(value)?)
-                }
-                _ => return Err(MISMATCH),
-            };
-            if let (Some(Kind::ClockNext), HostResponse::Ready(ticks)) = (op, &response) {
-                self.activities
-                    .replay_tick(self.vm.heap_mut(), arg.unwrap(), *ticks)?;
-            }
-            if matches!(op, Some(Kind::Playback(media::PlaybackCall::Await))) {
-                self.media
-                    .consumed(devices, self.vm.heap_mut(), arg.unwrap(), &response)?;
-            }
-            self.respond(ticket, response)?;
-            self.story.active.as_mut().unwrap().advance();
-            return Ok(true);
-        }
-        if matches!(op, Some(Kind::StoryRecord)) {
-            c.recording = Some((ticket.frame, site));
-        } else {
-            c.issuing = Some((ticket.wait_id(), site));
-        }
-        Ok(false)
-    }
-
-    pub(super) fn record_response(
-        &mut self,
-        ticket: HostTicket,
-        response: &mut HostResponse<'_>,
-    ) -> Result<()> {
-        if self.story.jump.is_some() || self.task() != Some(ticket.task) {
-            return Ok(());
-        }
-        let Some(c) = &mut self.story.active else {
-            return Ok(());
-        };
-        if c.setup_task.is_some() {
-            return Ok(());
-        }
-        if matches!(
-            response,
-            HostResponse::CallScript { .. } | HostResponse::Continue(_) | HostResponse::Pending(_)
-        ) {
-            return Ok(());
-        }
-        let binding = self.natives.binding(ticket);
-        let record = matches!(binding.invoke, Route::Native(Kind::StoryRecord));
-        let Some(site) = (if record {
-            c.recording
-                .take_if(|(frame, _)| *frame == ticket.frame)
-                .map(|p| p.1)
-        } else {
-            c.issuing.take().map(|p| p.1)
-        }) else {
-            return Ok(());
-        };
-        if record && c.edits(self.vm.heap(), &site)?.is_some() {
-            return Err(AdapterError::Input(
-                "change chapter state after story.record returns",
-            ));
-        }
-        let heap = self.vm.heap_mut();
-        let outcome_or_err = match *response {
-            HostResponse::Ready(v) if binding.contract.symbol == "std::random" => {
-                Outcome::Random(aside_std::random_resource_state(heap, v)?)
-            }
-            HostResponse::Ready(v) if !record && results::kind(heap, v).is_ok() => {
-                let root = heap.add_root(self.root_owner, RootKind::Host, v)?;
-                c.operations.push((c.cursor, root));
-                Outcome::Advance
-            }
-            HostResponse::Ready(v) => Outcome::Returned(DataDocument::capture(heap, v)?),
-            HostResponse::Error(e) => {
-                Outcome::Error(e.code.kind, DataDocument::capture(heap, e.value)?)
-            }
-            HostResponse::ForwardFault(id) => Outcome::Error(
-                heap.fault_info(id)?.kind,
-                DataDocument::capture(heap, heap.fault_value(id)?)?,
-            ),
-            _ => unreachable!(),
-        };
-        // A callback can return (or throw) an alias of live chapter data.
-        // Give the caller the same detached result it will see after a load.
-        if record {
-            match &outcome_or_err {
-                Outcome::Returned(data) if matches!(response, HostResponse::Ready(v)
-                    if v.tag() == aside_vm::ValueTag::Object) =>
-                {
-                    *response = HostResponse::Ready(data.restore(&mut self.vm, self.root_owner)?);
-                }
-                Outcome::Error(kind, data) => {
-                    *response = HostResponse::Error(NewFault {
-                        value: data.restore(&mut self.vm, self.root_owner)?,
-                        code: aside_vm::FaultCode::core(*kind),
-                        cause: None,
-                    });
-                }
-                _ => (),
-            }
-        }
-        c.push(site, outcome_or_err, None);
-        Ok(())
-    }
-
-    pub(super) fn mark_input(
-        &mut self,
-        ticket: HostTicket,
-        interaction: InteractionId,
-        input: &story_wait::StoryInput,
-    ) -> Result<()> {
-        let Some(c) = &mut self.story.active else {
-            return Ok(());
-        };
-        if c.recording.is_some() || c.setup_task.is_some() {
-            return Ok(());
-        }
-        let key = match input {
-            story_wait::StoryInput::Advance(_) => String::new(),
-            story_wait::StoryInput::Choice(keys) => {
-                let mut ids = keys.entries.iter().map(|e| &e.key).collect::<Vec<_>>();
-                ids.sort_unstable();
-                format!("{ids:?}")
-            }
-        };
-        let site = c.site(
-            &self.vm,
-            ticket,
-            &self.natives.binding(ticket).contract.symbol,
-            &key,
-        )?;
-        if self.story.track_history && matches!(input, story_wait::StoryInput::Advance(_)) {
-            c.history.push_back((interaction.generation(), c.cursor));
-        }
-        c.pending = Some(site);
-        Ok(())
     }
 }
 

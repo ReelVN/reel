@@ -36,7 +36,7 @@ fn retained_history(rows: usize) {
     history.sync(&mut heap, &session, None, roots).unwrap();
     collect(&mut heap);
     let before = heap.stats();
-    let capacity = session.reading_data.history.capacity();
+    let capacity = session.fg.reading_data.history.capacity();
     let original = history.value;
     let group = heap.sequence_get(original, 0).unwrap();
     let lines = heap
@@ -85,7 +85,7 @@ fn retained_history(rows: usize) {
     assert!(after.payload_bytes < before.payload_bytes / 2);
     assert_eq!(after.pending_bytes, 0);
     // The append page retains capacity for future entries.
-    assert!(session.reading_data.history.capacity() < capacity / 2);
+    assert!(session.fg.reading_data.history.capacity() < capacity / 2);
 }
 
 #[test]

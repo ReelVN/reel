@@ -9,7 +9,7 @@ impl Session {
         input: &reel_ui::stage::NodeWheel,
     ) -> Result<bool, AdapterError> {
         self.live()?;
-        let Some((target, callback)) = self.stage.input_wheel(self.vm.heap(), input)? else {
+        let Some((target, callback)) = self.fg.stage.input_wheel(self.vm.heap(), input)? else {
             return Ok(false);
         };
         self.start_callback_with_event(CallbackTarget::Node(input.node), callback, |heap| {
@@ -31,12 +31,12 @@ impl Session {
         input: &reel_ui::stage::NodePointer,
     ) -> Result<bool, AdapterError> {
         self.live()?;
-        let Some((target, callback)) = self.stage.input_pointer(self.vm.heap(), input)? else {
+        let Some((target, callback)) = self.fg.stage.input_pointer(self.vm.heap(), input)? else {
             return Ok(false);
         };
         use reel_ui::stage::PointerPhase;
         if input.phase == PointerPhase::Moved
-            && let Some((handler, event)) = self.scheduler.pending_move(input.node)
+            && let Some((handler, event)) = self.fg.scheduler.pending_move(input.node)
             && handler.same_bits(callback)
         {
             if let Some(event) = event {
@@ -78,7 +78,7 @@ impl Session {
         input: &reel_ui::stage::NodeKey,
     ) -> Result<bool, AdapterError> {
         self.live()?;
-        let Some((target, callback)) = self.stage.input_key(self.vm.heap(), input)? else {
+        let Some((target, callback)) = self.fg.stage.input_key(self.vm.heap(), input)? else {
             return Ok(false);
         };
         use reel_ui::input::ActionPhase;
@@ -120,19 +120,19 @@ impl Session {
         events: &[reel_ui::stage::NodeEvent],
     ) -> Result<bool, AdapterError> {
         self.live()?;
-        let origin = self.stage.feedback_origin(
+        let origin = self.fg.stage.feedback_origin(
             self.vm.heap(),
-            self.scheduler.batch_closed() && self.reactive_settled(),
+            self.fg.scheduler.batch_closed() && self.reactive_settled(),
         );
         let mut changed = false;
         let mut callbacks = Vec::new();
         for event in events {
             match event {
                 reel_ui::stage::NodeEvent::Interaction(event) => {
-                    if self.stage.interaction(self.vm.heap_mut(), event)? {
+                    if self.fg.stage.interaction(self.vm.heap_mut(), event)? {
                         changed = true;
                         if let Some((target, callback)) = self
-                            .stage
+                            .fg.stage
                             .interaction_callback(self.vm.heap(), event.node)?
                         {
                             callbacks
@@ -146,7 +146,7 @@ impl Session {
                     if event.input {
                         self.virtual_scroll_input(event.node)?;
                     }
-                    let (updated, accepted_y) = self.stage.scroll(self.vm.heap_mut(), event)?;
+                    let (updated, accepted_y) = self.fg.stage.scroll(self.vm.heap_mut(), event)?;
                     changed |= updated;
                     if !event.input && accepted_y {
                         self.virtual_scroll_layout(event)?;
@@ -159,7 +159,7 @@ impl Session {
             }
         }
         if changed {
-            self.stage.record_change(origin);
+            self.fg.stage.record_change(origin);
             self.sync_stage()?;
         }
         // Each callback sees the complete batch's current node state and its
@@ -187,7 +187,7 @@ impl Session {
     /// Current node liveness, ancestor flags and modal scope are checked before task creation.
     pub(super) fn click(&mut self, node: NodeId) -> Result<bool, AdapterError> {
         self.live()?;
-        let Some((target, closure)) = self.stage.click(self.vm.heap(), node)? else {
+        let Some((target, closure)) = self.fg.stage.click(self.vm.heap(), node)? else {
             return Ok(false);
         };
         self.start_callback_with_event(CallbackTarget::Node(node), closure, |heap| {
@@ -204,7 +204,7 @@ impl Session {
         input: &reel_ui::stage::NodePopupDismiss,
     ) -> Result<bool, AdapterError> {
         self.live()?;
-        let Some((target, callback)) = self.stage.dismiss_popup(self.vm.heap(), input.node)? else {
+        let Some((target, callback)) = self.fg.stage.dismiss_popup(self.vm.heap(), input.node)? else {
             return Ok(false);
         };
         self.start_callback_with_event(CallbackTarget::Node(input.node), callback, |heap| {
@@ -221,7 +221,7 @@ impl Session {
         link: &reel_ui::stage::NodeLink,
     ) -> Result<bool, AdapterError> {
         self.live()?;
-        let Some((target, callback)) = self.stage.text_link(self.vm.heap(), link)? else {
+        let Some((target, callback)) = self.fg.stage.text_link(self.vm.heap(), link)? else {
             return Ok(false);
         };
         self.start_callback_with_event(CallbackTarget::Node(link.node), callback, |heap| {
@@ -235,7 +235,7 @@ impl Session {
         action: &reel_ui::stage::NodeAction,
     ) -> Result<bool, AdapterError> {
         self.live()?;
-        let Some(selected) = self.stage.input_action(self.vm.heap_mut(), action)? else {
+        let Some(selected) = self.fg.stage.input_action(self.vm.heap_mut(), action)? else {
             return Ok(false);
         };
         use reel_ui::input::ActionPhase;
@@ -276,10 +276,10 @@ impl Session {
         change: &reel_ui::stage::NodeChange,
     ) -> Result<bool, AdapterError> {
         self.live()?;
-        let Some((target, closure, value)) = self.stage.change(self.vm.heap_mut(), change)? else {
+        let Some((target, closure, value)) = self.fg.stage.change(self.vm.heap_mut(), change)? else {
             return Ok(false);
         };
-        self.stage.record_change(stage::ProjectionOrigin::Authored);
+        self.fg.stage.record_change(stage::ProjectionOrigin::Authored);
         self.sync_stage()?;
         if closure.tag() != ValueTag::Null {
             self.start_callback_with_event(CallbackTarget::Node(change.node), closure, |heap| {
@@ -333,7 +333,7 @@ impl Session {
         } else {
             None
         };
-        self.scheduler.start_callback(
+        self.fg.scheduler.start_callback(
             &mut self.vm,
             &mut self.reading,
             target,

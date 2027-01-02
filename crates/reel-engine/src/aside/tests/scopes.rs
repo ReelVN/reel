@@ -50,7 +50,7 @@ fn scope_nodes_share_mount_admission_and_retire_only_registered_subtrees() {
 
     let mut vm = prepared(code);
     drive(&mut vm, true);
-    assert!(vm.scopes.live.is_empty());
+    assert!(vm.fg.scopes.live.is_empty());
     assert_eq!(vm.stage().nodes().count(), 2);
     assert!(
         vm.stage()
@@ -149,8 +149,8 @@ fn effect_scope_owner_retirement_preserves_outer_catch_and_finally() {
             .nodes()
             .any(|n| n.kind == NodeKind::Text("outer continued".into()))
     );
-    assert!(vm.scopes.live.is_empty());
-    assert!(vm.scheduler.callbacks().is_empty());
+    assert!(vm.fg.scopes.live.is_empty());
+    assert!(vm.fg.scheduler.callbacks().is_empty());
 }
 
 #[test]
@@ -174,8 +174,8 @@ fn effect_scope_cancels_particles_clock_and_presentation_requests() {
 
     let mut vm = prepared(code);
     drive(&mut vm, true);
-    assert!(!vm.particles.has_active());
-    assert!(!vm.activities.has_active());
+    assert!(!vm.fg.particles.has_active());
+    assert!(!vm.fg.activities.has_active());
     assert!(
         vm.stage()
             .nodes()
@@ -190,7 +190,7 @@ mod overrides;
 #[track_caller]
 fn step_to_scope_exit(vm: &mut Session, requested: fn(ScopeExit) -> bool) {
     let pending = |vm: &Session| {
-        vm.scopes
+        vm.fg.scopes
             .live
             .iter()
             .filter_map(|scope| scope.exit)
@@ -256,9 +256,9 @@ fn scope_cancel_self_and_pending_request_preserve_outer_fault_boundary() {
             step_to_scope_exit(&mut vm, |exit| matches!(exit, ScopeExit::Cancel));
         }
         drive(&mut vm, true);
-        assert!(vm.scopes.live.is_empty());
-        assert!(vm.scheduler.callbacks().is_empty());
-        assert!(!vm.activities.has_active());
+        assert!(vm.fg.scopes.live.is_empty());
+        assert!(vm.fg.scheduler.callbacks().is_empty());
+        assert!(!vm.fg.activities.has_active());
         assert!(
             vm.stage()
                 .nodes()
@@ -306,7 +306,7 @@ fn scope_and_override_shared_methods_keep_receivers_through_gc_and_retirement() 
     );
     reveal_and_advance(&mut vm.reading);
     drive(&mut vm, true);
-    assert!(vm.scopes.live.is_empty());
+    assert!(vm.fg.scopes.live.is_empty());
     assert_eq!(vm.stage().nodes().count(), 1);
     assert!(
         vm.stage()

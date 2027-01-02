@@ -270,5 +270,5 @@ fn video_nodes_share_activity_ownership_and_keep_terminal_frames() {
     collect(&mut vm);
     vm.sync_stage().unwrap();
     vm.maintain_media(&mut devices).unwrap();
-    assert!(!vm.media.active());
+    assert!(!vm.fg.media.active());
 }

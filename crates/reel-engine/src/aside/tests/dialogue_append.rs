@@ -146,7 +146,7 @@ fn clear_during_wait_preserves_advance_and_clears_display() {
     let mut vm = models::prepared(&code);
     models::drive(&mut vm, false);
     let id = vm.reading.view().interaction.unwrap().id();
-    let pending = vm.scheduler.interaction().unwrap().wait;
+    let pending = vm.fg.scheduler.interaction().unwrap().wait;
     vm.reading
         .handle_local_input(vm.reading.root_owner(), InputAction::Advance(id))
         .unwrap();
@@ -163,7 +163,7 @@ fn clear_during_wait_preserves_advance_and_clears_display() {
         .unwrap();
     assert!(vm.click(clear).unwrap());
     models::drive(&mut vm, true);
-    assert_eq!(vm.scheduler.interaction().unwrap().wait, pending);
+    assert_eq!(vm.fg.scheduler.interaction().unwrap().wait, pending);
     assert_eq!(vm.reading.view().interaction.unwrap().id(), id);
     assert!(
         matches!(vm.reading.view().interaction, Some(InteractionView::Dialogue(d))

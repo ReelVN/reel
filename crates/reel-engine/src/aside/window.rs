@@ -50,7 +50,6 @@ pub(super) struct Window {
     pub(super) input_hints: super::input_hints::State,
     info: Arc<WindowInfo>,
     pointer: Option<[f64; 2]>,
-    pub(super) pointer_revision: Option<RootToken>,
     serial: u64,
     pending: Option<Pending>,
 }
@@ -151,7 +150,7 @@ impl Session {
         Ok(true)
     }
     pub(super) fn invalidate_pointer_observation(&mut self) -> Result<(), AdapterError> {
-        observable::changed(self.vm.heap_mut(), self.window.pointer_revision)
+        observable::changed(self.vm.heap_mut(), self.fg.roots.pointer)
     }
     pub fn has_window_requests(&self) -> bool {
         self.active()
@@ -159,19 +158,19 @@ impl Session {
                 !pending.claimed
                     && pending
                         .presentation
-                        .is_none_or(|request| self.results.presentation_reached(request))
+                        .is_none_or(|request| self.fg.results.presentation_reached(request))
             })
     }
     pub fn pointer_owner_permits_input(&self, owner: NodeId) -> Result<bool, AdapterError> {
-        self.stage.permits_input(self.vm.heap(), owner)
+        self.fg.stage.permits_input(self.vm.heap(), owner)
     }
     /// Check current script ownership and input flags before applying focus.
     /// A target retired while its request waits returns false.
     pub fn focus_target_permits_input(&self, target: NodeId) -> Result<bool, AdapterError> {
-        if self.stage.scene.node(target).is_none() {
+        if self.fg.stage.scene.node(target).is_none() {
             return Ok(false);
         }
-        self.stage.permits_input(self.vm.heap(), target)
+        self.fg.stage.permits_input(self.vm.heap(), target)
     }
     pub(super) fn dispatch_window(
         &mut self,
@@ -186,8 +185,8 @@ impl Session {
             if self.vm.heap().reactive_evaluating() {
                 observable::observe(
                     self.vm.heap_mut(),
-                    self.root_owner,
-                    &mut self.window.pointer_revision,
+                    self.fg.root_owner,
+                    &mut self.fg.roots.pointer,
                 )?;
             }
             let state = match self.window.pointer {
@@ -223,14 +222,14 @@ impl Session {
                 }
                 WindowCommand::ClearFocus {
                     owner: if anchor.tag() == ValueTag::Null {
-                        self.stage.scene.root()
+                        self.fg.stage.scene.root()
                     } else {
-                        Some(self.stage.id(self.vm.heap(), anchor)?)
+                        Some(self.fg.stage.id(self.vm.heap(), anchor)?)
                     },
                 }
             } else {
                 WindowCommand::Focus {
-                    target: self.stage.id(self.vm.heap(), target)?,
+                    target: self.fg.stage.id(self.vm.heap(), target)?,
                     visibility,
                 }
             };
@@ -243,7 +242,7 @@ impl Session {
                 stage::number(self.vm.heap(), args[1])?,
             ];
             let owner = args[2];
-            let id = self.stage.id(self.vm.heap(), owner)?;
+            let id = self.fg.stage.id(self.vm.heap(), owner)?;
             self.submit_window(
                 ticket,
                 WindowCommand::MovePointer {
@@ -344,9 +343,9 @@ impl Session {
             command,
             WindowCommand::Focus { .. } | WindowCommand::ClearFocus { .. }
         ) {
-            self.results.create_focus(&mut self.vm, owner)?
+            self.fg.results.create_focus(&mut self.vm, owner)?
         } else {
-            self.results.create_window(&mut self.vm, owner)?
+            self.fg.results.create_window(&mut self.vm, owner)?
         };
         if matches!(command, WindowCommand::MovePointer { .. })
             && !self.window.info.capabilities.pointer_move
@@ -360,17 +359,17 @@ impl Session {
         }
         let presentation = match command {
             WindowCommand::Focus { target, .. } => {
-                let target = self.stage.value(self.vm.heap(), target)?;
+                let target = self.fg.stage.value(self.vm.heap(), target)?;
                 results::attach(self.vm.heap_mut(), result, target)?;
-                Some(self.results.request_presentation()?)
+                Some(self.fg.results.request_presentation()?)
             }
-            WindowCommand::ClearFocus { .. } => Some(self.results.request_presentation()?),
+            WindowCommand::ClearFocus { .. } => Some(self.fg.results.request_presentation()?),
             _ => None,
         };
         let root = self
             .vm
             .heap_mut()
-            .add_root(self.root_owner, RootKind::Host, result)?;
+            .add_root(self.fg.root_owner, RootKind::Host, result)?;
         self.window.serial += 1;
         self.window.pending = Some(Pending {
             request: WindowRequest {
@@ -399,7 +398,7 @@ impl Session {
         let Some(pending) = self.window.pending.as_mut().filter(|pending| {
             !pending.claimed
                 && pending.presentation.is_none_or(|request| {
-                    presentation_available && self.results.presentation_reached(request)
+                    presentation_available && self.fg.results.presentation_reached(request)
                 })
         }) else {
             return Ok(None);
@@ -447,7 +446,7 @@ impl Session {
         }
         self.vm.heap_mut().release_root(pending.root)?;
         self.window.pending = None;
-        self.results.changed();
+        self.fg.results.changed();
         Ok(())
     }
 

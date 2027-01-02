@@ -179,7 +179,7 @@ fn modal_click_validation_reads_script_writes_before_projection() {
         before.chunk_allocations,
         vm.vm.heap().stats().chunk_allocations
     );
-    assert!(vm.scheduler.callbacks().is_empty());
+    assert!(vm.fg.scheduler.callbacks().is_empty());
     assert!(vm.click(close).unwrap());
     drive(&mut vm, false);
     assert!(vm.click(blocked).unwrap());
@@ -210,14 +210,14 @@ fn retiring_a_future_target_wakes_waiters_of_paused_compositions_without_clock_t
     let waiter = button(&vm, "wait");
     vm.click(waiter).unwrap();
     pump(&mut vm);
-    assert_eq!(vm.scheduler.callbacks().len(), 1);
+    assert_eq!(vm.fg.scheduler.callbacks().len(), 1);
     let retire = button(&vm, "retire");
     vm.click(retire).unwrap();
     pump(&mut vm);
     collect(&mut vm);
     assert_eq!(text_x(&vm, "count"), 1.);
-    assert!(vm.scheduler.callbacks().is_empty());
-    assert!(!vm.activities.has_active());
+    assert!(vm.fg.scheduler.callbacks().is_empty());
+    assert!(!vm.fg.activities.has_active());
 }
 
 #[test]

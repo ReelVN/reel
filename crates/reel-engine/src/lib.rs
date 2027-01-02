@@ -266,6 +266,14 @@ impl std::fmt::Display for InputRejection {
 
 impl std::error::Error for InputRejection {}
 
+/// Foreground-scoped reading state swapped atomically during story jumps.
+#[derive(Debug, Default)]
+pub(crate) struct ReadingForeground {
+    pub(crate) reading_data: reading::ReadingData,
+    pub(crate) reading_id: reading::ReadingId,
+    pub(crate) parked_readings: Vec<reading::ParkedReading>,
+}
+
 /// Reading contexts, input permissions and the pending interaction of one run.
 #[derive(Debug)]
 pub struct Reading {
@@ -276,10 +284,8 @@ pub struct Reading {
     next_owner: Option<u64>,
     next_interaction: Option<u64>,
     last_input_sequence: Option<InputSequence>,
-    reading_data: reading::ReadingData,
-    reading_id: reading::ReadingId,
+    fg: ReadingForeground,
     next_reading: Option<u64>,
-    parked_readings: Vec<reading::ParkedReading>,
     auto_delay: std::time::Duration,
     read_progress: ReadProgress,
     history_limits: HistoryLimits,
@@ -313,10 +319,8 @@ impl Reading {
             next_owner: Some(2),
             next_interaction: Some(1),
             last_input_sequence: None,
-            reading_data: reading::ReadingData::default(),
-            reading_id: reading::ReadingId::default(),
+            fg: ReadingForeground::default(),
             next_reading: Some(1),
-            parked_readings: Vec::new(),
             auto_delay: std::time::Duration::from_secs(2),
             read_progress,
             history_limits: HistoryLimits::default(),
@@ -325,6 +329,10 @@ impl Reading {
 
     pub fn identity(&self) -> SessionIdentity {
         self.identity
+    }
+
+    pub(crate) fn swap_foreground(&mut self, other: &mut ReadingForeground) {
+        std::mem::swap(&mut self.fg, other);
     }
 
     /// Changes when a UI owner loses permission.
@@ -345,7 +353,7 @@ impl Reading {
     pub fn clear_read_progress(&mut self) -> Result<(), SessionError> {
         let mut progress = ReadProgress::default();
         let contexts =
-            std::iter::once(&self.reading_data).chain(self.parked_readings.iter().map(|p| &p.data));
+            std::iter::once(&self.fg.reading_data).chain(self.fg.parked_readings.iter().map(|p| &p.data));
         let reserve = contexts
             .filter_map(|data| match &data.active {
                 Some(Interaction::Dialogue(d)) => Some(d.lines.len().max(d.pending_read_ids.len())),
@@ -358,8 +366,8 @@ impl Reading {
             .try_reserve(reserve)
             .map_err(|_| SessionError::AllocationFailed)?;
         self.read_progress = progress;
-        for data in std::iter::once(&mut self.reading_data)
-            .chain(self.parked_readings.iter_mut().map(|p| &mut p.data))
+        for data in std::iter::once(&mut self.fg.reading_data)
+            .chain(self.fg.parked_readings.iter_mut().map(|p| &mut p.data))
         {
             if let Some(Interaction::Dialogue(dialogue)) = &mut data.active {
                 dialogue.previously_read = false;
@@ -375,23 +383,23 @@ impl Reading {
     }
 
     pub fn set_skip_reading(&mut self, enabled: bool, unread: bool, after_choices: bool) {
-        self.reading_data
+        self.fg.reading_data
             .control
             .set_skip(enabled, unread, after_choices);
         self.check_skip_boundary();
     }
 
     fn check_skip_boundary(&mut self) {
-        if (matches!(&self.reading_data.active, Some(Interaction::Choice(_)))
-            && !self.reading_data.control.skip_after_choices())
-            || matches!(&self.reading_data.active, Some(Interaction::Dialogue(d)) if !d.previously_read && !self.reading_data.control.skip_unread())
+        if (matches!(&self.fg.reading_data.active, Some(Interaction::Choice(_)))
+            && !self.fg.reading_data.control.skip_after_choices())
+            || matches!(&self.fg.reading_data.active, Some(Interaction::Dialogue(d)) if !d.previously_read && !self.fg.reading_data.control.skip_unread())
         {
-            self.reading_data.control.set_skip(false, false, false);
+            self.fg.reading_data.control.set_skip(false, false, false);
         }
     }
 
     pub fn reading(&self) -> ReadingState {
-        ReadingState::new(self.reading_data.control, self.auto_delay)
+        ReadingState::new(self.fg.reading_data.control, self.auto_delay)
     }
 
     pub fn set_auto_reading(&mut self, enabled: bool, delay: Option<std::time::Duration>) {
@@ -399,22 +407,22 @@ impl Reading {
             && self.auto_delay != delay
         {
             self.auto_delay = delay;
-            for data in std::iter::once(&mut self.reading_data)
-                .chain(self.parked_readings.iter_mut().map(|p| &mut p.data))
+            for data in std::iter::once(&mut self.fg.reading_data)
+                .chain(self.fg.parked_readings.iter_mut().map(|p| &mut p.data))
             {
                 data.control.changed();
             }
         }
-        self.reading_data.control.set_auto(enabled);
+        self.fg.reading_data.control.set_auto(enabled);
     }
 
     /// Set the resolved author condition without changing reveal or manual input.
     pub fn set_auto_condition(&mut self, ready: bool) {
-        self.reading_data.control.set_auto_condition(ready);
+        self.fg.reading_data.control.set_auto_condition(ready);
     }
 
     pub fn pause_reading(&mut self, paused: bool) {
-        self.reading_data.control.pause(paused);
+        self.fg.reading_data.control.pause(paused);
     }
 
     pub fn view(&self) -> SessionView<'_> {
@@ -422,14 +430,14 @@ impl Reading {
             identity: self.identity,
             status: self.status,
             interaction: self
-                .reading_data
+                .fg.reading_data
                 .active
                 .as_ref()
                 .map(|active| match active {
                     Interaction::Dialogue(dialogue) => InteractionView::Dialogue(dialogue),
                     Interaction::Choice(choice) => InteractionView::Choice(choice),
                 }),
-            history: &self.reading_data.history,
+            history: &self.fg.reading_data.history,
         }
     }
 
@@ -528,7 +536,7 @@ impl Reading {
                 lines: history_lines,
                 page_locale: copy_text(page_locale)?,
             };
-            self.reading_data
+            self.fg.reading_data
                 .history
                 .reserve_append()
                 .map_err(|_| SessionError::AllocationFailed)?;
@@ -606,13 +614,13 @@ impl Reading {
             lines: records,
             page_locale: copy_text(locale)?,
         };
-        self.reading_data
+        self.fg.reading_data
             .history
             .reserve_append()
             .map_err(|_| SessionError::AllocationFailed)?;
         self.next_interaction = id.generation.checked_add(1);
-        self.reading_data.history.push(group);
-        self.reading_data
+        self.fg.reading_data.history.push(group);
+        self.fg.reading_data
             .history
             .enforce_limits(self.history_limits);
         Ok(())
@@ -675,7 +683,7 @@ impl Reading {
         id: InteractionId,
         graphemes_per_line: usize,
     ) -> Result<bool, SessionError> {
-        let paused = self.reading_data.control.paused();
+        let paused = self.fg.reading_data.control.paused();
         let dialogue = self.reveal_dialogue_mut(owner, id)?;
         if paused {
             return Ok(false);
@@ -705,7 +713,7 @@ impl Reading {
         if !player_speed.is_finite() || player_speed < 0. {
             return Err(SessionError::InvalidTextSpeed);
         }
-        let paused = self.reading_data.control.paused();
+        let paused = self.fg.reading_data.control.paused();
         let dialogue = self.reveal_dialogue_mut(owner, id)?;
         if paused {
             return Ok(false);
@@ -724,7 +732,7 @@ impl Reading {
     ) -> Result<&mut DialogueInteraction, SessionError> {
         self.validate_main_owner(owner)?;
         let active = self
-            .reading_data
+            .fg.reading_data
             .active
             .as_mut()
             .ok_or(SessionError::NoActiveInteraction)?;
@@ -739,12 +747,12 @@ impl Reading {
 
     /// Whether a terminal interaction record is ready for its waiting task.
     pub fn completion_pending(&self) -> bool {
-        self.reading_data.completion.is_some()
+        self.fg.reading_data.completion.is_some()
     }
 
     /// Claim the single terminal record once. This does not execute or resume a task.
     pub fn take_completion(&mut self) -> Option<Completion> {
-        self.reading_data.completion.take()
+        self.fg.reading_data.completion.take()
     }
 
     fn ensure_running(&self) -> Result<(), SessionError> {
@@ -771,13 +779,13 @@ impl Reading {
 
     fn prepare_interaction(&self, owner: OwnerHandle) -> Result<InteractionId, SessionError> {
         self.validate_main_owner(owner)?;
-        if self.reading_data.active.as_ref().is_some_and(|active| {
+        if self.fg.reading_data.active.as_ref().is_some_and(|active| {
             !matches!(active,
             Interaction::Dialogue(d) if d.open && !d.awaiting_advance)
         }) {
             return Err(SessionError::InteractionActive);
         }
-        if self.reading_data.completion.is_some() {
+        if self.fg.reading_data.completion.is_some() {
             return Err(SessionError::CompletionPending);
         }
         Ok(InteractionId {
@@ -794,7 +802,7 @@ impl Reading {
 
     fn finish_input(&mut self, outcome: CompletionOutcome, mark_read: bool) {
         let mut interaction = self
-            .reading_data
+            .fg.reading_data
             .active
             .take()
             .expect("active interaction reserves completion");
@@ -820,10 +828,10 @@ impl Reading {
             }
         }
         if matches!(&interaction, Interaction::Dialogue(d) if d.open) {
-            self.reading_data.active = Some(interaction);
+            self.fg.reading_data.active = Some(interaction);
         }
-        debug_assert!(self.reading_data.completion.is_none());
-        self.reading_data.completion = Some(Completion {
+        debug_assert!(self.fg.reading_data.completion.is_none());
+        self.fg.reading_data.completion = Some(Completion {
             interaction_id,
             owner: self.root_owner(),
             outcome,
@@ -832,15 +840,15 @@ impl Reading {
     }
 
     fn cancel_interaction(&mut self) {
-        if let Some(interaction) = self.reading_data.active.take() {
-            debug_assert!(self.reading_data.completion.is_none());
-            self.reading_data.completion = Some(Completion {
+        if let Some(interaction) = self.fg.reading_data.active.take() {
+            debug_assert!(self.fg.reading_data.completion.is_none());
+            self.fg.reading_data.completion = Some(Completion {
                 interaction_id: interaction.id(),
                 owner: self.root_owner(),
                 outcome: CompletionOutcome::Cancelled,
                 delivery: CompletionDelivery::CleanupOnly,
             });
-        } else if let Some(completion) = &mut self.reading_data.completion {
+        } else if let Some(completion) = &mut self.fg.reading_data.completion {
             // A result already committed stays the unique terminal result. Its
             // dead owner makes it cleanup-only, regardless of the original result.
             completion.delivery = CompletionDelivery::CleanupOnly;

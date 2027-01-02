@@ -238,7 +238,7 @@ impl Session {
             let (output, s) = if let Some(output) = self.vm.reactive_output(t)? {
                 let s = self.vm.heap().derived_state(output)?;
                 if self
-                    .stage
+                    .fg.stage
                     .id(self.vm.heap(), node(self.vm.heap(), s)?)
                     .is_err()
                 {
@@ -257,7 +257,7 @@ impl Session {
             } else {
                 let origin = self.stage_origin(t);
                 let (args, heap) = self.vm.host_arguments_and_heap(t)?;
-                let host = self.stage.create(
+                let host = self.fg.stage.create(
                     heap,
                     stage::shape::Shape::VirtualList,
                     &args[4..],

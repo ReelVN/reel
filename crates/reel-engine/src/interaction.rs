@@ -379,13 +379,13 @@ impl PreparedInteraction {
 
     pub(super) fn commit(self, session: &mut super::Reading) -> InteractionId {
         let id = self.id();
-        session.reading_data.active = Some(self.interaction);
+        session.fg.reading_data.active = Some(self.interaction);
         session.next_interaction = id.generation.checked_add(1);
         session.check_skip_boundary();
         if let Some(history) = self.history {
-            session.reading_data.history.push(history);
+            session.fg.reading_data.history.push(history);
             session
-                .reading_data
+                .fg.reading_data
                 .history
                 .enforce_limits(session.history_limits);
         }

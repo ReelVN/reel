@@ -158,7 +158,7 @@ fn pause_source_update(vm: &mut Session, action: &str, pause: Pause) {
             return;
         }
         if matches!(pause, Pause::Scheduled)
-            && vm.scheduler.batch_closed()
+            && vm.fg.scheduler.batch_closed()
             && vm.vm.heap().derived_pending()
         {
             vm.run_slice(
@@ -172,8 +172,8 @@ fn pause_source_update(vm: &mut Session, action: &str, pause: Pause) {
                 || 0,
             )
             .unwrap();
-            assert!(vm.scheduler.derived().is_some());
-            assert!(vm.scheduler.ticket().is_none());
+            assert!(vm.fg.scheduler.derived().is_some());
+            assert!(vm.fg.scheduler.ticket().is_none());
             return;
         }
     }

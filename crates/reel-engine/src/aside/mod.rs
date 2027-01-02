@@ -73,6 +73,7 @@ use aside_vm::{
 };
 
 mod error;
+mod foreground;
 pub use error::AdapterError;
 
 // Reel continuations keep the active fault chain across script calls and work slices.
@@ -138,20 +139,11 @@ pub struct Session {
     origins: Vec<location::Origin>,
     story: story::StoryRunner,
     owner: OwnerHandle,
-    root_owner: RootOwner,
-    scheduler: scheduler::Scheduler,
-    scopes: scopes::Scopes,
-    transitions: transitions::Transitions,
-    stage: stage::StageBinding,
-    activities: activity::Activities,
-    results: results::Results,
+    fg: foreground::Foreground,
     requests: Requests,
     window: window::Window,
-    particles: particles::Particles,
-    media: media::Media,
     translations: localization::Translations,
     game: std::sync::Arc<GameSettings>,
-    narratives: narrative::Contexts,
 }
 
 // Every pending producer keeps the session alive after main returns, and
@@ -159,14 +151,15 @@ pub struct Session {
 // these response slots. The root scan releases their VM handles separately.
 #[derive(Default)]
 struct Requests {
-    saves: saves::Saves,
+    // Claims keep session-wide serial numbers even when a jump draft is discarded.
+    save_serial: u64,
     captures: capture::Captures,
     assets: assets::AssetReads,
 }
 
 impl Requests {
     fn active(&self) -> bool {
-        self.saves.active() || self.captures.active() || self.assets.active()
+        self.captures.active() || self.assets.active()
     }
 
     pub(super) fn clear(&mut self) {
@@ -190,7 +183,7 @@ impl Session {
         &mut self,
         limits: reel_ui::widgets::TextInputEditingLimits,
     ) {
-        self.stage.editing_limits = limits;
+        self.fg.stage.editing_limits = limits;
     }
     /// Load the linked story and its validated effects.
     fn load_story(
@@ -200,7 +193,7 @@ impl Session {
     ) -> Result<Self, AdapterError> {
         story.validate()?;
         let mut vm = Self::load_program(session, story.program, limits)?;
-        vm.stage.set_effect_products(vm.vm.heap(), story.effects)?;
+        vm.fg.stage.set_effect_products(vm.vm.heap(), story.effects)?;
         Ok(vm)
     }
     /// Share the current compilation with a fresh session. The host selects
@@ -214,7 +207,7 @@ impl Session {
             program: self.vm.program().clone(),
             initializer,
             entry,
-            effects: self.stage.effect_products.clone(),
+            effects: self.fg.stage.effect_products.clone(),
         }
     }
     /// Start a bare program.
@@ -258,20 +251,11 @@ impl Session {
             origins: Vec::new(),
             story: Default::default(),
             owner,
-            root_owner: RootOwner(owner.owner_id().0),
-            scheduler: scheduler::Scheduler::default(),
-            scopes: scopes::Scopes::default(),
-            transitions: transitions::Transitions::default(),
-            stage,
-            activities: activity::Activities::default(),
-            results: results::Results::default(),
+            fg: foreground::Foreground::new(RootOwner(owner.owner_id().0), stage),
             requests: Requests::default(),
             window: window::Window::default(),
-            particles: particles::Particles::default(),
-            media: media::Media::default(),
             translations: Default::default(),
             game: std::sync::Arc::new(GameSettings::default()),
-            narratives: narrative::Contexts::default(),
         })
     }
 
@@ -289,7 +273,7 @@ impl Session {
         &self.vm
     }
     pub fn logical_time(&self) -> f64 {
-        self.activities.time()
+        self.fg.activities.time()
     }
 
     /// Format a still-rooted fault's author value without traversing object graphs.
@@ -331,47 +315,47 @@ impl Session {
     /// Compare with the host's consumed watermark before merging stage versions.
     /// Revisions produced without a projection boundary are application updates.
     pub fn stage_authored_revision(&self) -> u64 {
-        self.stage.authored_revision()
+        self.fg.stage.authored_revision()
     }
     pub fn stage(&self) -> &reel_ui::stage::Stage {
-        &self.stage.scene
+        &self.fg.stage.scene
     }
 
     pub(super) fn reactive_settled(&self) -> bool {
-        self.scheduler.derived().is_none() && !self.vm.heap().derived_pending()
+        self.fg.scheduler.derived().is_none() && !self.vm.heap().derived_pending()
     }
 
     pub(super) fn lifetime_revisions(&self) -> LifetimeRevisions {
         LifetimeRevisions {
             host: self.vm.heap().host_retirement_revision(),
-            stage: self.stage.retirement_revision,
+            stage: self.fg.stage.retirement_revision,
         }
     }
 
     pub(super) fn note_owner_retired(&mut self) {
-        self.results.owners_changed();
-        self.particles.owners_changed();
-        self.activities.after_script();
+        self.fg.results.owners_changed();
+        self.fg.particles.owners_changed();
+        self.fg.activities.after_script();
     }
 
     fn animation_work_pending(&self) -> bool {
-        self.activities.pending()
-            || self.particles.needs_work(self.stage.retirement_revision)
-            || self.transitions.pending(self.activities.time())
+        self.fg.activities.pending()
+            || self.fg.particles.needs_work(self.fg.stage.retirement_revision)
+            || self.fg.transitions.pending(self.fg.activities.time())
     }
 
     fn cadence_producers_active(&self) -> bool {
-        self.particles.needs_time() || self.transitions.needs_time()
+        self.fg.particles.needs_time() || self.fg.transitions.needs_time()
     }
 
     fn publication_pipeline_settled(&self) -> bool {
-        self.scheduler.batch_closed() && !self.animation_work_pending()
+        self.fg.scheduler.batch_closed() && !self.animation_work_pending()
     }
 
     /// A whole virtual row has returned and ordinary observers have settled.
     /// The host may now synchronize mounted properties before recording feedback.
     pub fn virtual_feedback_boundary(&self) -> bool {
-        if !self.publication_pipeline_settled() || self.scheduler.derived().is_some() {
+        if !self.publication_pipeline_settled() || self.fg.scheduler.derived().is_some() {
             return false;
         }
         let mut outputs = self.vm.heap().pending_derived_outputs().peekable();
@@ -382,7 +366,7 @@ impl Session {
     pub fn virtual_feedback_ready(&self) -> bool {
         self.virtual_feedback_boundary()
             && self
-                .stage
+                .fg.stage
                 .mounted_properties_current(self.vm.heap())
                 .unwrap_or(false)
     }
@@ -394,7 +378,7 @@ impl Session {
         if !self.reactive_settled() && !self.virtual_feedback_boundary() {
             return Ok(());
         }
-        self.stage.sync(self.vm.heap_mut())
+        self.fg.stage.sync(self.vm.heap_mut())
     }
     /// Author execution has reached a commit boundary and the stage's complete
     /// activity/reactive batch has settled. Synchronous construction and writes
@@ -402,45 +386,48 @@ impl Session {
     pub fn stage_ready(&self) -> bool {
         self.publication_pipeline_settled()
             && self.reactive_settled()
-            && self.stage.pages_ready(self.vm.heap())
+            && self.fg.stage.pages_ready(self.vm.heap())
     }
     /// Advance the session's monotonic logical clock, independently of VM slice
     /// timing. Work counts graph nodes, transitions and cleanup steps, each with
     /// fixed-schema property work. Drain pending before publishing the new frame.
     fn advance_time(&mut self, seconds: f64, work: u32) -> Result<ActivityProgress, AdapterError> {
         self.live()?;
-        self.activities.observe_time(seconds)?;
+        self.fg.activities.observe_time(seconds)?;
         let sample = self.reactive_settled();
         let media_woke = sample && self.sample_media_positions()?;
         self.sync_effect_reading();
         if sample {
-            self.particles.begin(seconds)?;
+            self.fg.particles.begin(seconds)?;
         }
         let particle_work = self.maintain_particles(work)?;
         // An existing time batch keeps its target, even after its first write
         // invalidates observers. New time is sampled only once those observers
         // have settled; cleanup and partially sampled graph work still drain.
         let mut progress = if sample {
-            self.activities
+            self.fg.activities
                 .advance(&mut self.vm, work - particle_work)?
         } else {
-            self.activities.drain(&mut self.vm, work - particle_work)?
+            self.fg.activities.drain(&mut self.vm, work - particle_work)?
         };
         progress.work += particle_work;
         progress.woke |= media_woke
-            | self.particles.take_wake()
-            | self.activities.maintain(&mut self.vm, &mut self.story)?;
-        if !self.activities.pending() {
+            | self.fg.particles.take_wake()
+            | self
+                .fg
+                .activities
+                .maintain(&mut self.vm, &mut self.fg.story)?;
+        if !self.fg.activities.pending() {
             let transition = self.advance_transitions(work - progress.work)?;
             progress.work += transition.work;
             progress.woke |= transition.woke;
             progress.pending |= transition.pending;
         }
-        progress.pending |= self.particles.needs_work(self.stage.retirement_revision);
-        if self.scheduler.batch_closed() && sample {
+        progress.pending |= self.fg.particles.needs_work(self.fg.stage.retirement_revision);
+        if self.fg.scheduler.batch_closed() && sample {
             self.sync_narrative()?;
         }
-        progress.woke |= self.vm.heap().derived_pending() || self.scheduler.derived().is_some();
+        progress.woke |= self.vm.heap().derived_pending() || self.fg.scheduler.derived().is_some();
         Ok(progress)
     }
 
@@ -449,7 +436,7 @@ impl Session {
     }
 
     pub fn activities_need_time(&self) -> bool {
-        self.active() && (self.activities.needs_time() || self.cadence_producers_active())
+        self.active() && (self.fg.activities.needs_time() || self.cadence_producers_active())
     }
 
     /// Whether active clocks, tweens, particles or transitions require repeated
@@ -457,7 +444,7 @@ impl Session {
     /// [`Self::activities_poll_after`] still reports those deadlines normally.
     pub fn continuous_time_pending(&self) -> bool {
         self.active()
-            && (self.activities.continuous_time_pending() || self.cadence_producers_active())
+            && (self.fg.activities.continuous_time_pending() || self.cadence_producers_active())
     }
 
     /// Delay from the latest logical sample to the next presentation cadence sample.
@@ -466,7 +453,7 @@ impl Session {
             .game
             .animation_rate(self.window_info().refresh_rate_millihertz);
         rate.map_or(std::time::Duration::ZERO, |rate| {
-            cadence::poll_after(self.activities.time(), rate)
+            cadence::poll_after(self.fg.activities.time(), rate)
         })
     }
 
@@ -477,7 +464,7 @@ impl Session {
         }
         let sampling = self.animation_sample_after();
         let particles = self.cadence_producers_active().then_some(sampling);
-        match (self.activities.poll_after(sampling), particles) {
+        match (self.fg.activities.poll_after(sampling), particles) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         }
@@ -488,13 +475,13 @@ impl Session {
     /// combined while a previous drawing occupies the frame production slot.
     pub fn activities_deadline_after(&self) -> Option<std::time::Duration> {
         (self.active())
-            .then(|| self.activities.deadline_poll_after(&self.vm))
+            .then(|| self.fg.activities.deadline_poll_after(&self.vm))
             .flatten()
     }
 
     fn check_ticket(&self, ticket: HostTicket) -> Result<&[Value], AdapterError> {
         self.live()?;
-        if self.scheduler.ticket() != Some(ticket)
+        if self.fg.scheduler.ticket() != Some(ticket)
             || self.task_owner(ticket.task) != Some(ticket.owner)
         {
             return Err(AdapterError::Input("foreign or consumed native ticket"));
@@ -504,7 +491,7 @@ impl Session {
     }
 
     fn native_call(&mut self, ticket: HostTicket) -> NativeCall<'_> {
-        self.scheduler.native_call(&mut self.vm, ticket)
+        self.fg.scheduler.native_call(&mut self.vm, ticket)
     }
 
     fn respond(
@@ -624,7 +611,7 @@ impl Session {
         if self.task() != Some(ticket.task) {
             return Err(AdapterError::Vm(VmError::Effect));
         }
-        if self.scheduler.interaction().is_some() {
+        if self.fg.scheduler.interaction().is_some() {
             return Err(AdapterError::Input("wait already occupied"));
         }
         Ok(())
@@ -646,7 +633,7 @@ impl Session {
         };
         self.respond_language_error(ticket, kind, details)?;
         self.reject_transition(ticket)?;
-        self.activities
+        self.fg.activities
             .cancel_native(self.vm.heap_mut(), ticket.task)
     }
 
@@ -773,7 +760,7 @@ impl Session {
     pub fn gc_step(&mut self, budget: GcBudget) -> Result<GcProgress, AdapterError> {
         let progress = self.vm.gc_step(budget)?;
         if progress.cycle_complete {
-            self.results.owners_changed();
+            self.fg.results.owners_changed();
         }
         Ok(progress)
     }

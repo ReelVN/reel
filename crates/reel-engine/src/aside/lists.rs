@@ -253,7 +253,7 @@ impl Session {
         child: Value,
     ) -> Result<(), AdapterError> {
         if child.tag() != ValueTag::Null {
-            self.stage.id(self.vm.heap(), child)?;
+            self.fg.stage.id(self.vm.heap(), child)?;
             self.vm.heap_mut().array_push(work.pending_layout, child)?;
         }
         let candidate = self.vm.heap().sequence_get(work.entries, work.index)?;
@@ -336,7 +336,7 @@ impl Session {
             let (output, state) = if let Some(output) = self.vm.reactive_output(ticket)? {
                 let state = self.vm.heap().derived_state(output)?;
                 let node = self.vm.heap().sequence_get(state, State::Node as u32)?;
-                if self.stage.id(self.vm.heap(), node).is_err() {
+                if self.fg.stage.id(self.vm.heap(), node).is_err() {
                     self.vm.heap_mut().disconnect_derived(output)?;
                     return self.respond_ready(ticket, Value::NULL);
                 }
@@ -348,7 +348,7 @@ impl Session {
                 layout.extend([Value::bool(false), justify, Value::NULL]);
                 layout.extend_from_slice(properties);
                 let origin = self.stage_origin(ticket);
-                let node = self.stage.create(
+                let node = self.fg.stage.create(
                     self.vm.heap_mut(),
                     stage::shape::Shape::Column,
                     &layout,
@@ -428,7 +428,7 @@ impl Session {
                             .vm
                             .heap()
                             .sequence_get(work.state, State::Node as u32)?;
-                        self.stage
+                        self.fg.stage
                             .reconcile_list(self.vm.heap_mut(), node, work.pending_layout)?;
                         self.vm.heap_mut().set_field(
                             work.state,

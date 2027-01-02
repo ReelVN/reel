@@ -3,10 +3,10 @@ use aside_vm::PropertyId;
 use reel_ui::stage::effect::EffectValue;
 
 fn property(vm: &Session, id: reel_ui::stage::NodeId, field: stage::NodeProperty) -> PropertyId {
-    let host = vm.stage.value(vm.vm.heap(), id).unwrap();
+    let host = vm.fg.stage.value(vm.vm.heap(), id).unwrap();
     PropertyId {
         host,
-        field: vm.stage.property_offset(vm.vm.heap(), host).unwrap() + field.index() as u32,
+        field: vm.fg.stage.property_offset(vm.vm.heap(), host).unwrap() + field.index() as u32,
     }
 }
 
@@ -57,7 +57,7 @@ fn unrelated_array_writes_leave_the_mounted_tree_current() {
             .set_field(private, 0, Value::int(i))
             .unwrap();
     }
-    assert!(vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
+    assert!(vm.fg.stage.mounted_properties_current(vm.vm.heap()).unwrap());
     vm.sync_stage().unwrap();
 }
 
@@ -81,10 +81,10 @@ fn update_x(writes: i64) {
             .write_host_property(x, Value::int(i), true)
             .unwrap();
     }
-    assert!(!vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
+    assert!(!vm.fg.stage.mounted_properties_current(vm.vm.heap()).unwrap());
     vm.sync_stage().unwrap();
     assert_eq!(vm.stage().node(child).unwrap().props.x, writes as f64);
-    assert!(vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
+    assert!(vm.fg.stage.mounted_properties_current(vm.vm.heap()).unwrap());
     assert_eq!(vm.stage().node(child).unwrap().props.y, 0.);
 }
 
@@ -121,7 +121,7 @@ fn distinct_513_nodes_reach_their_final_values() {
     );
     collect(&mut vm);
     vm.sync_stage().unwrap();
-    assert!(vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
+    assert!(vm.fg.stage.mounted_properties_current(vm.vm.heap()).unwrap());
 }
 
 #[test]
@@ -214,7 +214,7 @@ fn opening() {
             )
             .unwrap();
     }
-    assert!(!vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
+    assert!(!vm.fg.stage.mounted_properties_current(vm.vm.heap()).unwrap());
     vm.sync_stage().unwrap();
     for id in [root, child] {
         assert_eq!(

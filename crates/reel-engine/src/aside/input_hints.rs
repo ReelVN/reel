@@ -1,11 +1,10 @@
 //! Observable presentation hints for the host's current input devices.
 use super::{AdapterError, HostTicket, Session, observable, set_host_type};
-use aside_vm::{Heap, RootKind, RootToken, Value};
+use aside_vm::{Heap, RootKind, Value};
 use reel_ui::input::{GamepadLayout, InputHints};
 
 #[derive(Default)]
 pub(super) struct State {
-    pub(super) root: Option<RootToken>,
     current: InputHints,
 }
 const TYPE: &str = "reel::types::InputInfo";
@@ -112,7 +111,7 @@ impl Session {
         if state.current == hints {
             return Ok(false);
         }
-        if let Some(root) = state.root {
+        if let Some(root) = self.fg.roots.input_hints {
             let heap = self.vm.heap_mut();
             let value = heap.root_value(root)?;
             for (index, (before, after)) in [
@@ -139,7 +138,7 @@ impl Session {
     pub(super) fn dispatch_input_hints(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
         let heap = self.vm.heap_mut();
         let state = &mut self.window.input_hints;
-        let value = if let Some(root) = state.root {
+        let value = if let Some(root) = self.fg.roots.input_hints {
             heap.root_value(root)?
         } else {
             let source = heap.alloc_string(state.current.source.as_str())?;
@@ -152,7 +151,8 @@ impl Session {
                 &[],
             )?;
             set_host_type(heap, value, TYPE)?;
-            state.root = Some(heap.add_root(self.root_owner, RootKind::Host, value)?);
+            self.fg.roots.input_hints =
+                Some(heap.add_root(self.fg.root_owner, RootKind::Host, value)?);
             value
         };
         self.respond_ready(ticket, value)

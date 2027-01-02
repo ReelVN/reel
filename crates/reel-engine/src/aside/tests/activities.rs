@@ -101,7 +101,7 @@ fn observable_clock_coalesces_deadlines_and_keeps_activity_ownership() {
     }
     models::drive(&mut vm, false);
     assert!(!vm.activities_need_time());
-    assert!(!vm.activities.has_active());
+    assert!(!vm.fg.activities.has_active());
     assert!(!vm.continuous_time_pending());
 }
 
@@ -332,7 +332,7 @@ fn deep_graph_admission_and_execution_survive_gc_between_every_work_slice() {
     }
     assert!(slices >= 256);
     while vm.activities_pending() {
-        vm.activities.drain(&mut vm.vm, 1).unwrap();
+        vm.fg.activities.drain(&mut vm.vm, 1).unwrap();
         collect(&mut vm);
     }
     let mut woke = false;

@@ -76,7 +76,7 @@ fn speech_chain_keeps_receiver_playback_and_each_advancement_checkpoint() {
     models::drive(&mut vm, true);
     let id = vm.reading.view().interaction.unwrap().id();
     assert!(matches!(
-        vm.scheduler.interaction().unwrap().kind,
+        vm.fg.scheduler.interaction().unwrap().kind,
         PendingInteractionKind::Reveal
     ));
     assert_eq!(advance(&mut vm.reading), InputOutcome::Pending);
@@ -123,17 +123,17 @@ fn speech_entry_continuations_yield_before_reveal_or_advance_is_armed() {
 
     let mut vm = models::prepared(code);
     dispatch_entry(&mut vm, "reel::speech::revealed");
-    assert!(vm.scheduler.interaction().is_none());
+    assert!(vm.fg.scheduler.interaction().is_none());
     assert!(matches!(vm.reading.view().interaction,
             Some(InteractionView::Dialogue(d)) if !d.awaiting_advance()));
     models::drive(&mut vm, true);
     assert!(matches!(
-        vm.scheduler.interaction().unwrap().kind,
+        vm.fg.scheduler.interaction().unwrap().kind,
         PendingInteractionKind::Reveal
     ));
     reveal(&mut vm.reading, 1.);
     dispatch_entry(&mut vm, "reel::speech::append");
-    assert!(vm.scheduler.interaction().is_none());
+    assert!(vm.fg.scheduler.interaction().is_none());
     assert!(matches!(vm.reading.view().interaction,
             Some(InteractionView::Dialogue(d)) if d.text()=="AB" && !d.awaiting_advance()));
     assert!(vm.reading.read_progress().ids().next().is_none());

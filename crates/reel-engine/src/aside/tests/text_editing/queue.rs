@@ -258,7 +258,7 @@ fn editing_queue_rejects_before_mutation_and_node_retirement_releases_accepted_p
         max_text_bytes: 2,
     });
     let node = editor_id(&vm);
-    let host = vm.stage.value(vm.vm.heap(), node).unwrap();
+    let host = vm.fg.stage.value(vm.vm.heap(), node).unwrap();
     assert!(
         vm.vm
             .bind_host_method(host, "not_registered")
@@ -338,7 +338,7 @@ fn script_value_write_discards_the_invalidated_journal_before_projection() {
     editor.send(&mut vm);
     drive(&mut vm);
     let old_id = replay_id(&vm, node);
-    let host = vm.stage.value(vm.vm.heap(), node).unwrap();
+    let host = vm.fg.stage.value(vm.vm.heap(), node).unwrap();
     vm.click(button(&vm, "replace")).unwrap();
     let mut found = false;
     let budget = SessionBudget::RetryMinimum(instructions(1));
@@ -368,7 +368,7 @@ fn script_value_write_discards_the_invalidated_journal_before_projection() {
         reel_ui::widgets::TextSelection::default(),
         "invalid UTF-8 midpoint normalizes to the preceding boundary"
     );
-    let host = vm.stage.value(vm.vm.heap(), node).unwrap();
+    let host = vm.fg.stage.value(vm.vm.heap(), node).unwrap();
     let fields = vm.vm.heap().host_fields(host).unwrap();
     for name in ["can_undo", "can_redo"] {
         let field = (0..vm.vm.heap().dict_len(fields).unwrap())

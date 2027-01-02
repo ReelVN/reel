@@ -266,7 +266,7 @@ impl Session {
     fn transition_value(&self, index: usize, slot: u32) -> Result<Value, AdapterError> {
         let heap = self.vm.heap();
         Ok(heap.sequence_get(
-            heap.root_value(self.transitions.live[index].state.root)?,
+            heap.root_value(self.fg.transitions.live[index].state.root)?,
             slot,
         )?)
     }
@@ -276,7 +276,7 @@ impl Session {
             return None;
         }
         // New serials append to the queue. Retirement preserves the surviving order.
-        self.transitions
+        self.fg.transitions
             .live
             .items()
             .binary_search_by_key(&id.serial, |entry| entry.state.serial)
@@ -284,7 +284,7 @@ impl Session {
     }
 
     fn transition_owner_live(&self, index: usize) -> Result<bool, AdapterError> {
-        let entry = &self.transitions.live[index];
+        let entry = &self.fg.transitions.live[index];
         if entry.state.finished {
             return Ok(true);
         }
@@ -292,15 +292,15 @@ impl Session {
             scopes::owner_live(self.vm.heap(), self.transition_value(index, OWNER)?)
                 && entry
                     .target
-                    .is_none_or(|target| self.stage.scene.node(target).is_some()),
+                    .is_none_or(|target| self.fg.stage.scene.node(target).is_some()),
         )
     }
 
     pub(super) fn transitions_pending(&self) -> bool {
-        if self.transitions.checked_lifetimes == Some(self.lifetime_revisions()) {
+        if self.fg.transitions.checked_lifetimes == Some(self.lifetime_revisions()) {
             return false;
         }
-        (0..self.transitions.live.len()).any(|index| {
+        (0..self.fg.transitions.live.len()).any(|index| {
             !self
                 .transition_owner_live(index)
                 .expect("live transition root")
@@ -308,23 +308,23 @@ impl Session {
     }
 
     fn close_transition(&mut self, index: usize) -> Result<(), AdapterError> {
-        let transition = self.transitions.live.remove(index).unwrap();
+        let transition = self.fg.transitions.live.remove(index).unwrap();
         self.vm.heap_mut().release_root(transition.state.root)?;
-        self.transitions.changed();
-        if let Some((_, cursor)) = &mut self.transitions.round
+        self.fg.transitions.changed();
+        if let Some((_, cursor)) = &mut self.fg.transitions.round
             && index < *cursor
         {
             *cursor -= 1;
         }
-        if let Some((_, cursor)) = &mut self.transitions.finish
+        if let Some((_, cursor)) = &mut self.fg.transitions.finish
             && index < *cursor
         {
             *cursor -= 1;
         }
-        if self.transitions.live.is_empty() {
-            self.transitions.live = Default::default();
-            self.transitions.round = None;
-            self.transitions.finish = None;
+        if self.fg.transitions.live.is_empty() {
+            self.fg.transitions.live = Default::default();
+            self.fg.transitions.round = None;
+            self.fg.transitions.finish = None;
         }
         Ok(())
     }
@@ -334,8 +334,8 @@ impl Session {
         task: TaskId,
         after: Option<FrameId>,
     ) -> Result<(), AdapterError> {
-        for index in (0..self.transitions.live.len()).rev() {
-            let state = &self.transitions.live[index].state;
+        for index in (0..self.fg.transitions.live.len()).rev() {
+            let state = &self.fg.transitions.live[index].state;
             if state.task == task && after.is_none_or(|frame| state.frame.0 > frame.0) {
                 self.close_transition(index)?;
             }
@@ -345,38 +345,38 @@ impl Session {
 
     pub(super) fn maintain_transitions(&mut self) -> Result<(), AdapterError> {
         let lifetimes = self.lifetime_revisions();
-        if self.transitions.checked_lifetimes == Some(lifetimes) {
+        if self.fg.transitions.checked_lifetimes == Some(lifetimes) {
             return Ok(());
         }
         let mut index = 0;
-        while index < self.transitions.live.len() {
+        while index < self.fg.transitions.live.len() {
             if self.transition_owner_live(index)? {
                 index += 1;
                 continue;
             }
-            let state = &self.transitions.live[index].state;
+            let state = &self.fg.transitions.live[index].state;
             let (task, frame) = (state.task, state.frame);
             self.cancel_native_region(task, frame)?;
             self.close_transition(index)?;
         }
         // Cancellation can retire another owner; observe that on the next turn.
-        self.transitions.checked_lifetimes = Some(lifetimes);
+        self.fg.transitions.checked_lifetimes = Some(lifetimes);
         Ok(())
     }
 
     pub fn transition_revision(&self) -> u64 {
-        self.transitions.revision
+        self.fg.transitions.revision
     }
 
     pub(super) fn sync_effect_reading(&mut self) {
         let skipping = self.reading.skipping_effects();
-        self.activities.set_skipping(skipping);
-        if self.transitions.skipping != skipping {
-            self.transitions.skipping = skipping;
+        self.fg.activities.set_skipping(skipping);
+        if self.fg.transitions.skipping != skipping {
+            self.fg.transitions.skipping = skipping;
             if let Some(reading) = skipping
-                && self.transitions.active()
+                && self.fg.transitions.active()
             {
-                self.transitions.finish = Some((reading, 0));
+                self.fg.transitions.finish = Some((reading, 0));
             }
         }
     }
@@ -387,18 +387,18 @@ impl Session {
     ) -> Result<ActivityProgress, AdapterError> {
         let mut used = 0;
         let mut changed = false;
-        if let Some((reading, mut index)) = self.transitions.finish {
-            while index < self.transitions.live.len() && used < budget {
+        if let Some((reading, mut index)) = self.fg.transitions.finish {
+            while index < self.fg.transitions.live.len() && used < budget {
                 changed |= self.finish_transition(index, reading)?;
                 used += 1;
                 index += 1;
             }
-            self.transitions.finish =
-                (index < self.transitions.live.len()).then_some((reading, index));
+            self.fg.transitions.finish =
+                (index < self.fg.transitions.live.len()).then_some((reading, index));
             if changed {
-                self.transitions.changed();
+                self.fg.transitions.changed();
             }
-            if self.transitions.finish.is_some() {
+            if self.fg.transitions.finish.is_some() {
                 return Ok(ActivityProgress {
                     work: used,
                     pending: true,
@@ -407,8 +407,8 @@ impl Session {
             }
         }
         let mut progress = self
-            .transitions
-            .advance(self.activities.time(), budget - used);
+            .fg.transitions
+            .advance(self.fg.activities.time(), budget - used);
         progress.work += used;
         progress.woke |= changed;
         Ok(progress)
@@ -419,7 +419,7 @@ impl Session {
         index: usize,
         reading: ReadingId,
     ) -> Result<bool, AdapterError> {
-        let state = &self.transitions.live[index].state;
+        let state = &self.fg.transitions.live[index].state;
         if state.skip_reading != Some(reading)
             || state.duration == 0.
             || state.phase == TransitionPhase::FinalPending
@@ -427,7 +427,7 @@ impl Session {
         {
             return Ok(false);
         }
-        let entry = &mut self.transitions.live[index];
+        let entry = &mut self.fg.transitions.live[index];
         let state = &mut entry.state;
         state.duration = 0.;
         state.elapsed = 0.;
@@ -452,7 +452,7 @@ impl Session {
     pub fn transition_frame_pending(&self) -> bool {
         self.active()
             && self
-                .transitions
+                .fg.transitions
                 .live
                 .iter()
                 .any(|entry| matches!(entry.old, OldDrawing::Requested(_)))
@@ -460,7 +460,7 @@ impl Session {
 
     /// Project each unfinished transition for the current candidate.
     pub fn transition_views(&self) -> impl Iterator<Item = TransitionView<'_>> + Clone + '_ {
-        self.transitions.live.iter().filter_map(|entry| {
+        self.fg.transitions.live.iter().filter_map(|entry| {
             if entry.state.finished {
                 return None;
             }
@@ -484,7 +484,7 @@ impl Session {
         let Some(index) = self.transition_index(id) else {
             return Ok(None);
         };
-        let transition = &self.transitions.live[index];
+        let transition = &self.fg.transitions.live[index];
         let Some(wait) = transition.state.wait else {
             return Ok(None);
         };
@@ -528,10 +528,10 @@ impl Session {
             ),
         };
         self.vm.complete(wait, completion)?;
-        let transition = &mut self.transitions.live[index];
+        let transition = &mut self.fg.transitions.live[index];
         transition.old = drawing;
         transition.state.wait = None;
-        self.transitions.changed();
+        self.fg.transitions.changed();
         Ok(true)
     }
 
@@ -554,7 +554,7 @@ impl Session {
         if !self.transition_owner_live(index)? {
             return Ok(Ignored);
         }
-        let entry = &mut self.transitions.live[index];
+        let entry = &mut self.fg.transitions.live[index];
         let state = &mut entry.state;
         if state.phase != receipt.phase || state.finished {
             return Ok(Ignored);
@@ -574,7 +574,7 @@ impl Session {
             }
             TransitionPhase::NewPending => {
                 state.phase = TransitionPhase::Playing;
-                state.last_time = accepted_time.max(self.activities.time());
+                state.last_time = accepted_time.max(self.fg.activities.time());
                 Started
             }
             TransitionPhase::FinalPending => {
@@ -586,7 +586,7 @@ impl Session {
             }
             TransitionPhase::Changing | TransitionPhase::Playing => return Ok(Ignored),
         };
-        self.transitions.changed();
+        self.fg.transitions.changed();
         Ok(accepted)
     }
 
@@ -594,10 +594,10 @@ impl Session {
         if value.tag() == ValueTag::Null {
             return Ok(None);
         }
-        let target = self.stage.id(self.vm.heap(), value)?;
+        let target = self.fg.stage.id(self.vm.heap(), value)?;
         let mut ancestor = target;
         loop {
-            let node = self.stage.scene.node(ancestor).unwrap();
+            let node = self.fg.stage.scene.node(ancestor).unwrap();
             if matches!(node.kind, NodeKind::Cursor) {
                 return Err(AdapterError::Input(
                     "transition target must be in the stage body",
@@ -608,7 +608,7 @@ impl Session {
             };
             ancestor = parent;
         }
-        if Some(ancestor) != self.stage.scene.root() {
+        if Some(ancestor) != self.fg.stage.scene.root() {
             return Err(AdapterError::Input("transition target must be mounted"));
         }
         Ok(Some(target))
@@ -623,7 +623,7 @@ impl Session {
                 if ancestor == current {
                     return true;
                 }
-                let Some(node) = self.stage.scene.node(current) else {
+                let Some(node) = self.fg.stage.scene.node(current) else {
                     return false;
                 };
                 if matches!(node.kind, NodeKind::Popup(_)) {
@@ -665,7 +665,7 @@ impl Session {
             let target = self.transition_target(target_value)?;
             let duration = stage::nonnegative(self.vm.heap(), args[2])?;
             let skip_reading = activity::skip_finishes(self.vm.heap(), args[10])?
-                .then_some(self.reading.reading_id);
+                .then_some(self.reading.fg.reading_id);
             let duration =
                 if skip_reading.is_some() && self.reading.skipping_effects() == skip_reading {
                     0.
@@ -691,7 +691,7 @@ impl Session {
                     "transition change requires a zero-argument callback",
                 ));
             }
-            if self.transitions.live.iter().any(|entry| {
+            if self.fg.transitions.live.iter().any(|entry| {
                 !entry.state.finished && self.transition_targets_overlap(target, entry.target)
             }) {
                 return Err(AdapterError::Input(
@@ -699,7 +699,7 @@ impl Session {
                 ));
             }
             let serial = self
-                .transitions
+                .fg.transitions
                 .serial
                 .checked_add(1)
                 .ok_or(AdapterError::Input("transition identity exhausted"))?;
@@ -721,17 +721,17 @@ impl Session {
             } else {
                 None
             };
-            self.transitions.live.reserve_one(self.vm.heap())?;
+            self.fg.transitions.live.reserve_one(self.vm.heap())?;
             let heap = self.vm.heap_mut();
             let state = heap.alloc_array(&[owner, target_value, change, Value::NULL])?;
-            let root = heap.add_root(self.root_owner, RootKind::Host, state)?;
+            let root = heap.add_root(self.fg.root_owner, RootKind::Host, state)?;
             if let Err(error) = self.continue_at(ticket, 0, &[state]) {
                 self.vm.heap_mut().release_root(root)?;
                 return Err(error);
             }
-            self.transitions.serial = serial;
-            self.transitions.checked_lifetimes = None;
-            self.transitions.live.push_reserved(Transition {
+            self.fg.transitions.serial = serial;
+            self.fg.transitions.checked_lifetimes = None;
+            self.fg.transitions.live.push_reserved(Transition {
                 state: TransitionState {
                     serial,
                     task: ticket.task,
@@ -746,7 +746,7 @@ impl Session {
                     duration,
                     easing,
                     elapsed: 0.,
-                    last_time: self.activities.time(),
+                    last_time: self.fg.activities.time(),
                     finished: false,
                     skip_reading,
                 },
@@ -754,7 +754,7 @@ impl Session {
                 old: OldDrawing::Absent,
                 mask,
             });
-            self.transitions.changed();
+            self.fg.transitions.changed();
         } else if ticket.input == NativeInput::CallbackCancelled {
             let value = self.vm.heap_mut().alloc_string("TransitionCancelled")?;
             self.respond(
@@ -767,7 +767,7 @@ impl Session {
             )?;
         } else {
             let index = self
-                .transitions
+                .fg.transitions
                 .live
                 .iter()
                 .position(|entry| {
@@ -785,9 +785,9 @@ impl Session {
                     let state = self
                         .vm
                         .heap()
-                        .root_value(self.transitions.live[index].state.root)?;
+                        .root_value(self.fg.transitions.live[index].state.root)?;
                     self.vm.heap_mut().set_field(state, RETURNED, result)?;
-                    let entry = &mut self.transitions.live[index];
+                    let entry = &mut self.fg.transitions.live[index];
                     entry.state.phase = if entry.state.duration == 0. {
                         TransitionPhase::FinalPending
                     } else {
@@ -796,7 +796,7 @@ impl Session {
                     self.wait_for_transition(ticket, index)?;
                 }
                 NativeInput::WaitingReturned
-                    if self.transitions.live[index].state.phase
+                    if self.fg.transitions.live[index].state.phase
                         == TransitionPhase::FinalPending =>
                 {
                     let value = self.transition_value(index, RETURNED)?;
@@ -804,22 +804,22 @@ impl Session {
                     self.respond_ready(ticket, value)?;
                 }
                 NativeInput::Continue { .. } | NativeInput::WaitingReturned => {
-                    let phase = self.transitions.live[index].state.phase;
+                    let phase = self.fg.transitions.live[index].state.phase;
                     if phase == TransitionPhase::OldPending
-                        && matches!(self.transitions.live[index].old, OldDrawing::Absent)
+                        && matches!(self.fg.transitions.live[index].old, OldDrawing::Absent)
                     {
-                        let request = self.results.request_presentation()?;
-                        self.transitions.live[index].old = OldDrawing::Requested(request);
+                        let request = self.fg.results.request_presentation()?;
+                        self.fg.transitions.live[index].old = OldDrawing::Requested(request);
                         self.wait_for_transition(ticket, index)?;
                     } else {
                         let closure = self.transition_value(index, CHANGE)?;
                         let value = self
                             .vm
                             .heap()
-                            .root_value(self.transitions.live[index].state.root)?;
-                        self.transitions.live[index].state.phase = TransitionPhase::Changing;
+                            .root_value(self.fg.transitions.live[index].state.root)?;
+                        self.fg.transitions.live[index].state.phase = TransitionPhase::Changing;
                         self.call_script(ticket, closure, &[], 1, &[value])?;
-                        self.transitions.changed();
+                        self.fg.transitions.changed();
                     }
                 }
                 _ => return Err(AdapterError::Input("unexpected transition continuation")),
@@ -834,15 +834,15 @@ impl Session {
         index: usize,
     ) -> Result<(), AdapterError> {
         let wait = ticket.wait_id();
-        self.transitions.live[index].state.wait = Some(wait);
+        self.fg.transitions.live[index].state.wait = Some(wait);
         self.respond(ticket, HostResponse::Pending(wait))?;
-        self.transitions.changed();
+        self.fg.transitions.changed();
         Ok(())
     }
 
     pub(super) fn reject_transition(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
         if let Some(index) =
-            self.transitions.live.iter().position(|entry| {
+            self.fg.transitions.live.iter().position(|entry| {
                 entry.state.task == ticket.task && entry.state.frame == ticket.frame
             })
         {

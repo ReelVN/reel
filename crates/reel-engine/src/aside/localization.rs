@@ -1,6 +1,6 @@
 use super::{AdapterError, HostTicket, Session, observable, rich_text, text};
 use crate::localization::Tables;
-use aside_vm::{Heap, RootToken, Value, ValueTag};
+use aside_vm::{Heap, Value, ValueTag};
 use std::sync::Arc;
 
 pub(super) fn describe(api: &mut aside_host::source::Api) {
@@ -22,7 +22,6 @@ pub(super) struct Translations {
     tables: Arc<Tables>,
     pub(super) locale: Option<String>,
     rows: std::cell::RefCell<crate::localization::Misses>,
-    pub(super) revision: Option<RootToken>,
 }
 
 impl Session {
@@ -91,13 +90,13 @@ impl Session {
                 return Err(AdapterError::Input("empty locale"));
             }
             if locale != self.locale() {
-                observable::changed(self.vm.heap_mut(), self.translations.revision)?;
+                observable::changed(self.vm.heap_mut(), self.fg.roots.language)?;
             }
             self.translations.locale = Some(locale);
             return self.respond_ready(ticket, Value::NULL);
         }
-        let revision = &mut self.translations.revision;
-        observable::observe(self.vm.heap_mut(), self.root_owner, revision)?;
+        let revision = &mut self.fg.roots.language;
+        observable::observe(self.vm.heap_mut(), self.fg.root_owner, revision)?;
         let args = self.vm.host_arguments(ticket)?;
         let result = if let &[source, id, params, language] = args {
             let heap = self.vm.heap();
