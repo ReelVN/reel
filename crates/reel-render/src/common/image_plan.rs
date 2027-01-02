@@ -60,7 +60,7 @@ pub(crate) fn collect<'a>(
     };
     let mut seen = HashSet::new();
     let mut drawings = SmallVec::<[_; 2]>::new();
-    let mut visited_drawings = SmallVec::<[*const _; 2]>::new();
+    let mut visited_drawings = HashSet::new();
     for frame in frames {
         let at = frame.commands().get(0).map_or(
             RecordLocation {
@@ -75,12 +75,11 @@ pub(crate) fn collect<'a>(
     }
     while let Some((frame, fallback_at)) = drawings.pop() {
         let ptr = frame as *const _;
-        if visited_drawings.contains(&ptr) {
+        if !visited_drawings.insert(ptr) {
             continue;
         }
-        visited_drawings.push(ptr);
         let resources = frame.resources();
-        let mut visited = SmallVec::<[_; 4]>::new();
+        let mut visited = HashSet::new();
         let mut used = SmallVec::<[(ResourceHandle, RecordLocation); 8]>::new();
         let mut streams = SmallVec::<[_; 4]>::new();
         streams.push((frame.commands(), Some(0)));
@@ -156,9 +155,8 @@ pub(crate) fn collect<'a>(
                             }
                         }
                         if let Some(mask) = group.mask
-                            && !visited.contains(&mask.mask)
+                            && visited.insert(mask.mask)
                         {
-                            visited.push(mask.mask);
                             let definition =
                                 frame.masks().get(&mask.mask).ok_or(GpuError::Unsupported {
                                     at,

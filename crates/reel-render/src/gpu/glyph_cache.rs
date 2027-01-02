@@ -3,7 +3,7 @@
 use super::{Gpu, GpuError, glyph};
 use crate::common::glyph_key::CachedRun;
 use guillotiere::{AllocId, AtlasAllocator, size2};
-use hashbrown::HashMap;
+use hashbrown::{HashMap, HashSet};
 use reel_core::budget::{BudgetPool, Domain};
 use reel_ui::{
     frame::{FrameDrawing, FrameGlyphRun, InkBounds, RecordLocation},
@@ -109,6 +109,9 @@ impl crate::common::glyph_plan::Prepare for Preparation<'_> {
             {
                 let entries = self.cache.entries.lock().unwrap();
                 let cached = entries.get(&key);
+                // Keep short runs allocation-free. For long runs, avoid a
+                // growing linear search per missing glyph under the cache lock.
+                let mut pending = HashSet::new();
                 for (index, position) in run.glyphs.iter().enumerate().skip(first) {
                     let id = position.id;
                     if frame.glyphs.contains_key(&id) {
@@ -116,7 +119,14 @@ impl crate::common::glyph_plan::Prepare for Preparation<'_> {
                     }
                     if let Some(glyph) = cached.and_then(|run| run.glyphs.get(&id)) {
                         frame.glyphs.insert(id, glyph.clone());
-                    } else if !missing.iter().any(|(pending, _)| *pending == id) {
+                        continue;
+                    }
+                    let first_miss = if run.glyphs.len() - first <= 32 {
+                        !missing.iter().any(|(pending, _)| *pending == id)
+                    } else {
+                        pending.insert(id)
+                    };
+                    if first_miss {
                         missing.push((id, index));
                     }
                 }
