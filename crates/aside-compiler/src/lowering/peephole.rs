@@ -15,8 +15,11 @@ pub(super) fn optimize(f: &mut Function, b: &mut Budget) -> Result<(), Box<Error
         return Ok(());
     }
     clean_moves(f, b)?;
-    thread_jumps(f, b)?;
+    // A jump from outside a protected region may only land at its entry.
+    // Even if a trampoline and its successor are both inside, bypassing the
+    // entry would send the incoming edge into the protected interior.
     if f.regions.is_empty() {
+        thread_jumps(f, b)?;
         prune_unreachable(f, b)?;
     }
     Ok(())
@@ -62,18 +65,10 @@ fn clean_moves(f: &mut Function, b: &mut Budget) -> Result<(), Box<Error>> {
     Ok(())
 }
 
-/// Thread terminator targets through empty `Jump` trampoline blocks that remain
-/// within the exact same set of exception regions.
+/// Thread empty jump trampolines in a function without exception regions.
 fn thread_jumps(f: &mut Function, b: &mut Budget) -> Result<(), Box<Error>> {
     let block_count = f.blocks.len();
     b.work(block_count as u64)?;
-    let mut layout_pos = b.filled(block_count, u32::MAX)?;
-    for (pos, &id) in f.layout.iter().enumerate() {
-        if let Some(slot) = layout_pos.get_mut(id.0 as usize) {
-            *slot = pos as u32;
-        }
-    }
-
     let mut trampoline = b.filled(block_count, None)?;
     for &id in &f.layout {
         let block = &f.blocks[id.0 as usize];
@@ -81,11 +76,7 @@ fn thread_jumps(f: &mut Function, b: &mut Budget) -> Result<(), Box<Error>> {
             && let Some((Terminator::Jump(next), _)) = block.terminator
             && next != id
         {
-            let a = layout_pos[id.0 as usize];
-            let c = layout_pos.get(next.0 as usize).copied().unwrap_or(u32::MAX);
-            if a != u32::MAX && c != u32::MAX && same_regions(&f.regions, a, c) {
-                trampoline[id.0 as usize] = Some(next);
-            }
+            trampoline[id.0 as usize] = Some(next);
         }
     }
 
@@ -120,7 +111,6 @@ fn thread_jumps(f: &mut Function, b: &mut Budget) -> Result<(), Box<Error>> {
     }
 
     b.release(trampoline);
-    b.release(layout_pos);
     Ok(())
 }
 
@@ -135,20 +125,6 @@ fn resolve(mut target: BlockId, trampoline: &[Option<BlockId>]) -> BlockId {
         target = *next;
     }
     target
-}
-
-fn same_regions(regions: &[Region], a: u32, b: u32) -> bool {
-    regions.iter().all(|r| {
-        r.protected.contains(&a) == r.protected.contains(&b)
-            && r.catch
-                .as_ref()
-                .is_some_and(|(range, _)| range.contains(&a))
-                == r.catch
-                    .as_ref()
-                    .is_some_and(|(range, _)| range.contains(&b))
-            && r.finally.as_ref().is_some_and(|range| range.contains(&a))
-                == r.finally.as_ref().is_some_and(|range| range.contains(&b))
-    })
 }
 
 /// Remove blocks unreachable from the entry block when there are no exception regions.

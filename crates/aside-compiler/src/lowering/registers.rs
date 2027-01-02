@@ -120,7 +120,7 @@ pub(crate) fn assign_local_slots(
     })
 }
 
-fn is_body_binding(symbol: &h::Symbol) -> bool {
+pub(super) fn is_body_binding(symbol: &h::Symbol) -> bool {
     symbol.kind == h::SymbolKind::Super
         || !matches!(
             symbol.initialization,

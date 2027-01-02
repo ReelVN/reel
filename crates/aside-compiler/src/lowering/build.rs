@@ -2,13 +2,13 @@ mod arguments;
 mod chains;
 mod classes;
 mod collections;
-mod inline;
 mod composition;
 pub(super) mod constants;
 mod demand;
 mod enumerations;
 mod expressions;
 mod functions;
+mod inline;
 mod literals;
 mod locations;
 mod native_values;
@@ -903,7 +903,7 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
         for owned_index in 0..l.owned[owned].len() {
             let sym = l.owned[owned][owned_index];
             let symbol = &l.m.symbols()[sym.0 as usize];
-            if !body_binding(symbol) {
+            if !super::registers::is_body_binding(symbol) {
                 continue;
             }
             l.b.span = symbol.declaration;
@@ -1387,14 +1387,6 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
         self.l.package.functions[self.ir.output.index()] = self.def;
         self.l.b.push(&mut self.l.functions, self.ir)
     }
-}
-
-fn body_binding(symbol: &h::Symbol) -> bool {
-    symbol.kind == h::SymbolKind::Super
-        || !matches!(
-            symbol.initialization,
-            h::Initialization::Parameter | h::Initialization::External
-        )
 }
 
 fn binary(operator: K) -> Option<bc::Opcode> {

@@ -359,7 +359,10 @@ fn make_dyn(n, s: string) -> Msg {
 }
 fn main_test() { make_dyn("wrong", "ok"); }
 "#;
-    assert_eq!(run_fn_fault(dynamic_enum_fault, "main_test"), FaultKind::Type);
+    assert_eq!(
+        run_fn_fault(dynamic_enum_fault, "main_test"),
+        FaultKind::Type
+    );
 
     let dynamic_record_fault = r#"
 fn write_dyn(r: { x: int }, v) {
@@ -458,6 +461,22 @@ fn constant_folding_preserves_faults_and_negative_zero() {
         }
         other => panic!("expected Returned(-0.0), got {other:?}"),
     }
+}
+
+#[test]
+fn jump_threading_preserves_protected_entry_before_a_loop() {
+    let source = r#"
+fn test() -> int {
+    let mut result = 0;
+    try {
+        loop { throw 1; }
+    } catch error {
+        result = 7;
+    }
+    result
+}
+"#;
+    assert_eq!(run_fn_int(source, "test"), 7);
 }
 
 #[test]

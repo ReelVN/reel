@@ -508,7 +508,11 @@ impl FunctionBuilder<'_, '_> {
         let mut dead = self.registers.dead_slots();
         let mut live_local = [false; bc::MAX_REGISTERS as usize];
         let span = self.span(n);
-        self.l.b.work(self.registers.high as u64)?;
+        // Disjoint scopes can share slots, so local count is no longer
+        // bounded by the register high-water mark.
+        self.l
+            .b
+            .work(self.registers.high as u64 + self.locals.len() as u64)?;
         for &(symbol, id, _) in &self.locals {
             let symbol = &self.l.m.symbols()[symbol.0 as usize];
             let scope = self.l.m.scopes()[symbol.scope.0 as usize].span;
@@ -745,10 +749,15 @@ impl FunctionBuilder<'_, '_> {
                     .operations
                     .last_mut()
                     .expect("last load");
-                last.instruction =
-                    bc::Instruction::new(bc::Opcode::EqNumber, out.operand(), right.operand(), id.0);
+                last.instruction = bc::Instruction::new(
+                    bc::Opcode::EqNumber,
+                    out.operand(),
+                    right.operand(),
+                    id.0,
+                );
                 last.span = span;
-                self.registers.written(bc::Opcode::EqNumber, out.operand(), 0);
+                self.registers
+                    .written(bc::Opcode::EqNumber, out.operand(), 0);
                 self.release(right);
                 if out != left {
                     self.release(left);
