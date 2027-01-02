@@ -269,7 +269,7 @@ impl Vm {
                 let hint =
                     self.member_hints
                         .probe(caller.code.function, caller.pc, object, version);
-                if let Some((position, current, hit)) =
+                if let Some((position, current, hit, probe_work)) =
                     self.heap
                         .dict_point(read, Value::NULL, Some(name), hint, false)
                 {
@@ -282,10 +282,11 @@ impl Vm {
                             version,
                         );
                     }
+                    let extra_work = work.saturating_add(probe_work);
                     if let Some(value) = current {
                         return Ok(Some(ResolvedCall {
                             target: self.dynamic_target(value, None)?,
-                            extra_work: work,
+                            extra_work,
                             extra_bytes: 0,
                             observe: None,
                             deferred_bind: None,
@@ -295,7 +296,7 @@ impl Vm {
                         Builtin::lookup(ObjectKind::Dict, name).ok_or(FaultKind::MissingKey)?;
                     return Ok(Some(ResolvedCall {
                         target: Target::DirectBuiltin(object, method),
-                        extra_work: work,
+                        extra_work,
                         extra_bytes: 0,
                         observe: None,
                         deferred_bind: None,

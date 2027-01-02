@@ -307,7 +307,8 @@ impl Vm {
                 Const::Text { len, .. } => u64::from(*len),
                 _ => 0,
             };
-            (len + 3, self.heap.append_growth(builder, 2)?)
+            let rehash = self.heap.dict_rehash_work(builder, true)?;
+            (len + 3 + rehash, self.heap.append_growth(builder, 2)?)
         } else {
             (
                 2 + self.heap.array_item_work(builder)?,
@@ -357,10 +358,11 @@ impl Vm {
                 let key = self
                     .materialize_constant(key)?
                     .expect("verified scalar key");
-                let pos = self
+                let (pos, probe_work) = self
                     .heap
                     .dict_index_candidate(builder, key)?
                     .expect("verified key type");
+                meter.charge_extra_work(probe_work);
                 self.heap.dict_store(builder, pos, key, value)
             } else {
                 self.heap.array_push(builder, value)

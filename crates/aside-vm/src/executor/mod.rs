@@ -43,6 +43,8 @@ pub(super) struct NativeParameters {
     pub(super) read_only_leaf: Option<ReadOnlyLeaf>,
 }
 mod reactive;
+#[cfg(test)]
+mod reactive_tests;
 mod text;
 use crate::type_checks as types;
 use builtins::Builtin;
@@ -538,6 +540,7 @@ struct TaskState {
     fault_build: Option<FaultBuild>,
     blocked: Option<ResourceBlocked>,
     model_copy: Option<models::ModelCopy>,
+    deferred_work: u64,
 }
 impl TaskState {
     fn roots(&self, part: usize) -> Option<&[Value]> {
@@ -889,6 +892,7 @@ impl Vm {
         self.select_task(task)?;
         self.slices += 1;
         let mut meter = Meter::new(budget);
+        meter.charge_extra_work(std::mem::take(&mut self.active.deferred_work));
         let result = match self.run(&mut meter, &mut now) {
             Err(VmError::Source(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 Ok(RunOutcome::ResourceBlocked(ResourceBlocked {
@@ -901,6 +905,7 @@ impl Vm {
             }
             result => result,
         };
+        self.active.deferred_work = meter.deferred_work;
         self.cumulative_instructions += u64::from(meter.usage.instructions);
         self.cumulative_work += meter.usage.work;
         self.last_usage = meter.usage;
@@ -930,6 +935,10 @@ impl Vm {
         }
         self.active.blocked = None;
         loop {
+            if m.deferred_work != 0 {
+                m.usage.required_work = m.deferred_work;
+                return Ok(RunOutcome::BudgetYield(m.usage));
+            }
             if let Some(blocked) = self.active.blocked {
                 return Ok(RunOutcome::ResourceBlocked(blocked));
             }

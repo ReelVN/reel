@@ -563,9 +563,12 @@ impl Vm {
             let key = self.value(s.env, 2)?;
             let lookup = self.heap.dict_key_work(key)? + 1;
             if meter.admits(0, lookup + 1, 0)
-                && let Some(position) = self.heap.dict_index_candidate(dict, key)?
+                && let Some((position, probe_work)) = self.heap.dict_index_candidate(dict, key)?
             {
-                meter.commit(0, lookup, 0);
+                if !meter.take(0, lookup.saturating_add(probe_work), 0) {
+                    meter.charge_rejected_probe(lookup.saturating_add(probe_work));
+                    return Ok(false);
+                }
                 work.entry = position.min(scan_len);
                 work.matched = position < scan_len;
                 s.set_dict_work(Some(work));
@@ -603,7 +606,40 @@ impl Vm {
         } else {
             0
         };
-        let mut cost = (1, extra);
+        let mut cost = (1u64, extra);
+        if store && !matches!(work.action, DictAction::SetHost { .. }) && !work.matched {
+            cost.0 = cost
+                .0
+                .saturating_add(self.heap.dict_rehash_work(dict, true)?);
+        }
+        let invalidation = if store {
+            match work.action {
+                DictAction::SetHost { object, .. } if work.matched => {
+                    let host = self.value(s.regs, object.operand())?;
+                    self.heap
+                        .reactive_invalidation_work(host, Some(work.entry))?
+                }
+                DictAction::Set(_)
+                | DictAction::EntryOrInsert { filled: true, .. }
+                | DictAction::Spread(_)
+                | DictAction::Build { .. } => {
+                    let field = if work.matched {
+                        if self.heap.is_model_dict(dict)? {
+                            Some(self.heap.model_field(dict, work.entry)?)
+                        } else {
+                            Some(work.entry)
+                        }
+                    } else {
+                        Some(u32::MAX)
+                    };
+                    self.heap.reactive_invalidation_work(dict, field)?
+                }
+                _ => 0,
+            }
+        } else {
+            0
+        };
+        cost.0 = cost.0.saturating_add(invalidation);
         if let Some((_, _, bytes, trusted)) = hint {
             // Bounded metadata reads, short-key bytes and comparison are paid
             // before probing. A mismatch keeps the original ordered scan.
@@ -701,6 +737,7 @@ impl Vm {
                 meter.usage.work += host_lookup_work;
                 return Ok(false);
             }
+            meter.note_invalidation(invalidation);
             None
         };
         if let Some((entry, symbol, _, trusted)) = hint

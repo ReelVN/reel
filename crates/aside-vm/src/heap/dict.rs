@@ -24,6 +24,7 @@ impl DictRead<'_> {
     pub(crate) fn named_field(&self, name: &str) -> Result<Option<(u32, Value)>, HeapError> {
         self.heap
             .dict_fast_find_str(self.data, name)
+            .0
             .map(|field| Ok((field, self.value(field)?)))
             .transpose()
     }
@@ -44,13 +45,13 @@ impl DictRead<'_> {
             crate::executor::DictHint::Positional(p0, p1) => {
                 let bytes = name.as_bytes();
                 if let Some(&(stored_key, _)) = self.data.entries.get(p0 as usize)
-                    && self.heap.key_equals_str(stored_key, bytes)
+                    && self.heap.key_equals_str(stored_key, bytes).0
                 {
                     return Ok((Some((p0, self.value(p0)?)), true));
                 }
                 if let Some(p1) = p1
                     && let Some(&(stored_key, _)) = self.data.entries.get(p1 as usize)
-                    && self.heap.key_equals_str(stored_key, bytes)
+                    && self.heap.key_equals_str(stored_key, bytes).0
                 {
                     return Ok((Some((p1, self.value(p1)?)), true));
                 }
@@ -239,7 +240,9 @@ impl Heap {
         self.ensure_object_slot()?;
         let bytes = size_of::<Dict>() as u64 + Values::allocation_bytes(u64::from(slots));
         self.ensure_bytes(bytes)?;
+        let mut key_blocks = 0;
         for &(key, value) in entries {
+            key_blocks += self.dict_key_work(key)?;
             self.barrier(key)?;
             self.barrier(value)?;
         }
@@ -247,6 +250,7 @@ impl Heap {
         let bytes = bytes + index.allocation_size() as u64;
         let payload = Payload::Dict(Box::new(Dict {
             entries: entries.to_vec(),
+            key_blocks,
             index,
         }));
         let dict = self.allocate(ObjectKind::Dict, payload, None, bytes);
@@ -306,12 +310,14 @@ impl Heap {
                 if let Err(error) = self.bind_host_property(property, value) {
                     // No VM/GC step can observe the provisional field. Failed binding
                     // admission preserves the original entries and iterator versions.
+                    let blocks = self.dict_key_work(key_value)?;
                     let key = self.key(dict)?;
                     let object = self.objects.get_mut(key).unwrap();
                     let Payload::Dict(dict_data) = &mut object.payload else {
                         unreachable!()
                     };
                     dict_data.entries.pop();
+                    dict_data.key_blocks -= blocks;
                     let mut freed = std::mem::take(&mut dict_data.index).allocation_size() as u64;
                     if dict_data.entries.is_empty() {
                         freed += dict_data.entry_bytes();
@@ -354,6 +360,11 @@ impl Heap {
             return Err(HeapError::OutOfBounds);
         }
         let append = position == dict_data.len();
+        let blocks = if append {
+            self.dict_key_work(key_value)?
+        } else {
+            0
+        };
         let extra = if append { dict_data.growth() } else { 0 };
         let mapping_bytes = if append && model {
             self.model_append_bytes(dict)?
@@ -381,6 +392,7 @@ impl Heap {
         };
         if append {
             dict_data.entries.push((key_value, value));
+            dict_data.key_blocks += blocks;
             if let Some(hash) = hash {
                 dict_data
                     .index
@@ -487,14 +499,20 @@ impl Heap {
         let len = entries.len();
         let mut work = 0;
         while work < budget && cursor.result.is_none() {
-            if cursor.offset.is_none() && cursor.entry == 0 {
-                if let Some(pos) = self.dict_fast_find_str(entries.data, cursor.key) {
-                    work += 1;
+            if cursor.offset.is_none()
+                && cursor.entry == 0
+                && entries.data.index.capacity() != 0
+                && budget > 1
+            {
+                let (pos, probe_work) = self.dict_fast_find_str(entries.data, cursor.key);
+                work = work
+                    .saturating_add(u32::try_from(probe_work).unwrap_or(u32::MAX).max(1))
+                    .min(budget);
+                if let Some(pos) = pos {
                     cursor.entry = pos;
                     cursor.result = Some(Some(entries.value(pos)?));
                     break;
                 } else {
-                    work += 1;
                     cursor.entry = len;
                     cursor.result = Some(None);
                     break;
