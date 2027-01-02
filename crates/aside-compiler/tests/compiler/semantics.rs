@@ -107,11 +107,10 @@ fn finally_await_is_lexically_forbidden_even_on_short_circuit_paths() {
 }
 #[test]
 fn pattern_alternatives_and_nonmatching_arms_are_valid_source() {
-    let m = valid("let (x,_) | (x,_,_) = (1,2); let y:int=x;");
-    assert!(matches!(
-        m.types()[symbols(&m, "x")[0].1.ty.0 as usize],
-        Type::Int
-    ));
+    rejects(
+        "let (x,_) | (x,_,_) = (1,2); let y:int=x;",
+        DiagnosticCode::ExpectedPattern,
+    );
     valid("match 1 {(a,b)=>0,_=>1,}");
 }
 #[test]
@@ -281,7 +280,10 @@ fn await_diagnoses_inferred_ordinary_results_and_accepts_unknown_or_future_resul
     assert!(corrected.contains("/* result */ helper()"));
     valid(&corrected);
     valid("fn obtain(callback) { callback() } fn main(callback) { await obtain(callback); }");
-    valid("async fn read() { 4 } fn helper() { read() } fn main() { await helper(); }");
+    rejects(
+        "async fn read() { 4 } fn helper() { read() } fn main() { await helper(); }",
+        DiagnosticCode::InvalidControl,
+    );
 }
 #[test]
 fn lexical_scope_shadowing_and_precise_reads() {
@@ -378,13 +380,23 @@ fn patterns_or_atomic_defaults_and_assignment() {
     );
     rejects("let (x,x)=(1,2);", DiagnosticCode::PatternBindings);
     rejects("let (a,b)=(1,);", DiagnosticCode::TypeMismatch);
-    valid("let mut a=0; let mut b=0; (a,b)=(1,2);");
+    rejects(
+        "let mut a=0; let mut b=0; (a,b)=(1,2);",
+        DiagnosticCode::InvalidAssignment,
+    );
     rejects(
         "let a=0; let mut b=0; (a,b)=(1,2);",
         DiagnosticCode::ImmutableBinding,
     );
-    valid("let {name, score:points=0,...rest}={name:1};");
-    valid("fn f(v){if let (x,y)=v {x+y;}else{null;} while let (a,b)=v {break;}}");
+    rejects(
+        "let {name, score:points=0,...rest}={name:1};",
+        DiagnosticCode::ExpectedPattern,
+    );
+    valid("fn f(v){if let (x,y)=v {x+y;}else{null;}}");
+    rejects(
+        "fn f(v){while let (a,b)=v {break;}}",
+        DiagnosticCode::InvalidControl,
+    );
     rejects(
         "fn f(v){if let x=v {} else {x;}}",
         DiagnosticCode::UnknownName,
@@ -465,13 +477,17 @@ fn bound_method_aliases_constructor_arguments_and_inherited_receivers() {
 #[test]
 fn async_generator_yield_and_for_await_keep_distinct_function_roles() {
     let m = valid(
-        "async fn task(p){await p} gen fn values(n){let received=yield n; return received;} fn consume(source){for await item in source{item;}} let pending=task(null); let generator=values(1);",
+        "gen fn values(n){let received=yield n; return received;} let generator=values(1);",
     );
-    assert!(m.functions().iter().any(|f| f.kind == FunctionKind::Async));
     assert!(
         m.functions()
             .iter()
             .any(|f| f.kind == FunctionKind::Generator)
+    );
+    rejects("async fn task(p){await p}", DiagnosticCode::InvalidControl);
+    rejects(
+        "fn consume(source){for await item in source{item;}}",
+        DiagnosticCode::InvalidControl,
     );
     rejects("fn f(){yield 1;}", DiagnosticCode::InvalidControl);
     rejects("gen fn f(p){await p;}", DiagnosticCode::NoWait);

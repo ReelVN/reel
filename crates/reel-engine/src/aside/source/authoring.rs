@@ -21,6 +21,7 @@ use std::{
 
 mod calls;
 mod effects;
+mod properties;
 mod resources;
 
 use effects::CompiledEffect;

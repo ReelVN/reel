@@ -107,7 +107,13 @@ fn declaration_node(source: &Source, span: TextRange) -> Option<aside_compiler::
         .filter(|node| {
             matches!(
                 node.kind(),
-                K::FnDecl | K::LetDecl | K::ClassDecl | K::Param
+                K::FnDecl
+                    | K::LetDecl
+                    | K::ClassDecl
+                    | K::EnumDecl
+                    | K::EnumVariant
+                    | K::TypeAliasDecl
+                    | K::Param
             ) && node.text_range().contains_range(span)
         })
         .min_by_key(|node| u32::from(node.text_range().len()))
@@ -391,9 +397,13 @@ fn target_at(module: EditorModule<'_>, offset: usize) -> Option<(Target<'_>, Tex
                 name.span == range
             }
             Form::TypeAlias { name, .. } => name.span == range,
+            Form::EnumCase { variant, .. } => variant.span == range,
             Form::Function { name, .. } | Form::Class { name, .. } => {
                 name.is_some_and(|name| name.span == range)
             }
+            _ if matches!(hir.node(node).kind, HirKind::Enum | HirKind::EnumVariant) => hir
+                .tokens(node)
+                .any(|token| token.kind == K::Ident && token.span == range),
             Form::Member { key, .. } => key.span == range,
             Form::Field {
                 key: FieldKey::Name(key),
@@ -453,13 +463,15 @@ fn target_at(module: EditorModule<'_>, offset: usize) -> Option<(Target<'_>, Tex
                 .map(|(index, _)| SymbolId(index as u32))
         });
         if let Some(external) = external(module, Some(node), symbol)
-            && !(external.intrinsic == Some(Intrinsic::TypeAlias)
-                && symbol.is_some_and(|id| {
-                    !matches!(
-                        module.symbols()[id.0 as usize].kind,
-                        SymbolKind::Import | SymbolKind::Host
-                    )
-                }))
+            && !(matches!(
+                external.intrinsic,
+                Some(Intrinsic::TypeAlias | Intrinsic::EnumType)
+            ) && symbol.is_some_and(|id| {
+                !matches!(
+                    module.symbols()[id.0 as usize].kind,
+                    SymbolKind::Import | SymbolKind::Host
+                )
+            }))
         {
             return Some((Target::External(external), range));
         }
@@ -472,6 +484,20 @@ fn target_at(module: EditorModule<'_>, offset: usize) -> Option<(Target<'_>, Tex
                 } => key,
                 _ => continue,
             };
+            return Some((
+                Target::Member {
+                    node,
+                    key,
+                    ty: facts.ty,
+                },
+                range,
+            ));
+        }
+        if hir.node(node).kind == HirKind::EnumVariant
+            && let Some(key) = hir
+                .tokens(node)
+                .find(|token| token.kind == K::Ident && token.span == range)
+        {
             return Some((
                 Target::Member {
                     node,
@@ -602,6 +628,7 @@ fn external_kind(symbol: &ExternalSymbol, snapshot: &Snapshot) -> CompletionItem
     match symbol.intrinsic {
         Some(Intrinsic::EnumType) => return CompletionItemKind::ENUM,
         Some(Intrinsic::EnumCase) => return CompletionItemKind::ENUM_MEMBER,
+        Some(Intrinsic::TypeAlias) => return CompletionItemKind::TYPE_PARAMETER,
         _ => (),
     }
     if symbol.namespace.is_some()
@@ -681,11 +708,20 @@ fn source_completion(
     if let Some(external) = external(module, None, Some(id)) {
         let mut item = completion(external, name, snapshot, host);
         if !matches!(symbol.kind, SymbolKind::Import | SymbolKind::Host)
-            && external.intrinsic != Some(Intrinsic::EnumType)
+            && !matches!(
+                external.intrinsic,
+                Some(Intrinsic::EnumType | Intrinsic::TypeAlias)
+            )
         {
             item.kind = Some(symbol_kind(symbol.kind));
-            if external.intrinsic == Some(Intrinsic::TypeAlias) {
-                item.detail = Some(local_label(module, source, id));
+        }
+        if external.intrinsic == Some(Intrinsic::TypeAlias)
+            && !matches!(symbol.kind, SymbolKind::Import | SymbolKind::Host)
+        {
+            item.detail = Some(local_label(module, source, id));
+            if item.documentation.is_none() {
+                item.documentation = source_docs(source, symbol.declaration)
+                    .map(Documentation::String);
             }
         }
         return item;

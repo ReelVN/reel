@@ -21,6 +21,7 @@ mod author_audio;
 mod build;
 mod build_targets;
 mod check;
+mod check_fix;
 mod conversion_dependencies;
 mod distribution;
 mod editor;

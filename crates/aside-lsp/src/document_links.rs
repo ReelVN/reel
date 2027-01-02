@@ -25,7 +25,18 @@ impl Workspace {
         }
         let source = self.open_source(uri)?;
         let (roots, _) = self.effective_roots(uri);
-        let doc_dir = uri_path(uri).and_then(|path| path.parent().map(Path::to_path_buf));
+        let doc_path = uri_path(uri);
+        let doc_dir = doc_path
+            .as_deref()
+            .and_then(|path| path.parent().map(Path::to_path_buf));
+        let resource_root = doc_path
+            .as_deref()
+            .and_then(|path| self.source_watch_root_for(path));
+        let asset_roots = AssetRoots {
+            doc_dir: doc_dir.as_deref(),
+            resource_root: resource_root.as_deref(),
+            roots: &roots,
+        };
         let mut links = Vec::new();
         let mut seen = BTreeSet::new();
 
@@ -45,8 +56,7 @@ impl Workspace {
                     collect_asset_link(
                         source,
                         &node,
-                        doc_dir.as_deref(),
-                        &roots,
+                        &asset_roots,
                         encoding,
                         &mut seen,
                         &mut links,
@@ -150,11 +160,16 @@ impl Workspace {
     }
 }
 
+struct AssetRoots<'a> {
+    doc_dir: Option<&'a Path>,
+    resource_root: Option<&'a Path>,
+    roots: &'a [ModuleRoot],
+}
+
 fn collect_asset_link(
     source: &Source,
     node: &SyntaxNode,
-    doc_dir: Option<&Path>,
-    roots: &[ModuleRoot],
+    asset_roots: &AssetRoots<'_>,
     encoding: Encoding,
     seen: &mut BTreeSet<(u32, u32)>,
     links: &mut Vec<DocumentLink>,
@@ -189,7 +204,7 @@ fn collect_asset_link(
         return;
     }
 
-    let Some(resolved) = resolve_asset_file(raw, doc_dir, roots) else {
+    let Some(resolved) = resolve_asset_file(raw, asset_roots) else {
         return;
     };
     let Ok(target) = file_uri(&resolved) else {
@@ -227,12 +242,30 @@ fn looks_like_relative_asset_path(raw: &str) -> bool {
         .all(|component| matches!(component, Component::Normal(_) | Component::CurDir))
 }
 
-fn resolve_asset_file(raw: &str, doc_dir: Option<&Path>, roots: &[ModuleRoot]) -> Option<PathBuf> {
+fn resolve_asset_file(raw: &str, asset_roots: &AssetRoots<'_>) -> Option<PathBuf> {
+    if let Some(res_root) = asset_roots.resource_root {
+        let direct = res_root.join(raw);
+        if direct.is_file() {
+            return Some(direct);
+        }
+        if let Some(stripped) = raw.strip_prefix("resources/") {
+            let under_res = res_root.join(stripped);
+            if under_res.is_file() {
+                return Some(under_res);
+            }
+        }
+        if let Some(parent) = res_root.parent() {
+            let from_parent = parent.join(raw);
+            if from_parent.is_file() {
+                return Some(from_parent);
+            }
+        }
+    }
     let mut bases = Vec::new();
-    if let Some(dir) = doc_dir {
+    if let Some(dir) = asset_roots.doc_dir {
         bases.push(dir.to_path_buf());
     }
-    for root in roots {
+    for root in asset_roots.roots {
         if !bases.contains(&root.path) {
             bases.push(root.path.clone());
         }

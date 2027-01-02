@@ -9,6 +9,7 @@ English · [简体中文](CHANGELOG.zh.md)
 - Native players load inactive translations on demand and limit table sizes. Desktop playback validates MP4 headers and limits video to 3840×2160. Loose resource paths and translation directories reject symbolic links on supported platforms.
 - Video conversion checks the container header and accepts only recognized single-file formats. Playlists and manifests are rejected before FFmpeg runs.
 - The Aside language server now supports symbol renaming, folding ranges, workspace symbol search, document links and quick fixes.
+- The compiler and language server catch unsupported constructs, invalid UI properties and missing resources earlier. Use `reel check --fix` to apply structured fixes to unchanged project sources.
 - Retired object and root slots no longer reduce the number of live objects and roots an Aside VM can hold.
 - Story jumps apply large saved edits in slices. Cancelling a jump restores the auto-advance delay and releases newly frozen collections. Invalid save keys and conflicting edit mappings are rejected before applying edits.
 

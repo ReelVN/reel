@@ -230,10 +230,12 @@ pub(super) fn preflight(
         if node.kind == H::ArrayPattern
             || (node.kind == H::RestPattern && matches!(node.form, Form::Name { .. }))
         {
-            return Err(b.error(
-                ErrorKind::Unsupported,
-                format!("{:?} is outside L04 lowering support", node.kind),
-            ));
+            let message = if node.kind == H::ArrayPattern {
+                "array destructuring patterns are not supported; index into the array instead"
+            } else {
+                "rest pattern bindings ('..name') are not supported"
+            };
+            return Err(b.error(ErrorKind::Unsupported, message));
         }
         if node.kind == H::Spread
             && node.parent.is_none_or(|parent| {
@@ -245,7 +247,7 @@ pub(super) fn preflight(
         {
             return Err(b.error(
                 ErrorKind::Unsupported,
-                "spread awaits ordered builder lowering",
+                "spread ('...') is only supported in call arguments, array literals, and object literals",
             ));
         }
         if let Form::Binary { left, .. } = node.form
@@ -283,7 +285,10 @@ pub(super) fn preflight(
                 }
             )
         {
-            return Err(b.error(ErrorKind::Unsupported, "while let is not supported"));
+            return Err(b.error(
+                ErrorKind::Unsupported,
+                "'while let' loops are not supported; use 'loop' with 'match' instead",
+            ));
         }
         if node.kind == H::Member {
             let id = h::NodeId(i as u32);

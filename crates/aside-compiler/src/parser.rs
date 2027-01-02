@@ -306,7 +306,7 @@ impl Parser<'_> {
     }
     fn expect(&mut self, kind: K) {
         if !self.eat(kind) {
-            self.error(D::ExpectedToken, format!("expected {kind:?}"));
+            self.error(D::ExpectedToken, format!("expected {}", kind.expected_label()));
         }
     }
     fn error_at(&mut self, code: D, range: TextRange, message: impl Into<String>) {
@@ -1009,7 +1009,28 @@ impl Parser<'_> {
         self.start(K::LetDecl);
         self.expect(K::Let);
         self.eat(K::Mut);
+        let pattern_start = self.range().start();
+        let valid_field_name = self.peek() == K::Ident
+            && self.text() != "_"
+            && matches!(self.nth(1), K::Colon | K::Eq | K::Semi);
         self.pattern();
+        if field && !valid_field_name {
+            let end = self.tokens[..self.cursor]
+                .iter()
+                .rev()
+                .find(|token| !token.kind.is_trivia())
+                .map_or(pattern_start, |token| token.range.end());
+            let range = if end >= pattern_start {
+                TextRange::new(pattern_start, end)
+            } else {
+                self.range()
+            };
+            self.error_at(
+                D::ExpectedPattern,
+                range,
+                "class fields must have a simple identifier name; destructuring and '_' patterns are not allowed",
+            );
+        }
         if self.eat(K::Colon) {
             self.ty();
         }
@@ -1283,7 +1304,7 @@ impl Parser<'_> {
                 self.expr(0, true, true);
             }
             self.expect(K::FatArrow);
-            if self.peek() == K::LBrace {
+            if self.peek() == K::LBrace && !self.object_statement_ahead() {
                 self.block();
             } else {
                 self.expr(0, false, true);
