@@ -1,7 +1,7 @@
 //! Context-owned observable narrative data, independent of its presentation.
 mod contexts;
 mod history;
-pub(super) use contexts::Contexts;
+pub(super) use contexts::{Contexts, ContextsSnapshot};
 
 #[derive(Clone, Copy)]
 pub(super) enum Command {
@@ -444,6 +444,7 @@ enum ReadingField {
     AutoReady,
 }
 
+#[derive(Clone)]
 pub(super) struct Narrative {
     dialogue: Value,
     choice: Value,

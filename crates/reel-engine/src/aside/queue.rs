@@ -81,6 +81,25 @@ impl<T> ChargedQueue<T> {
         self.data.iter()
     }
 
+    pub(super) fn to_vec(&self) -> Vec<T>
+    where
+        T: Clone,
+    {
+        self.data.iter().cloned().collect()
+    }
+
+    pub(super) fn from_vec(heap: &Heap, items: Vec<T>) -> Result<Self, AdapterError> {
+        if items.is_empty() {
+            return Ok(Self::default());
+        }
+        let mut queue = Self::default();
+        for item in items {
+            queue.reserve_one(heap)?;
+            queue.push_reserved(item);
+        }
+        Ok(queue)
+    }
+
     pub(super) fn iter_mut(&mut self) -> vec_deque::IterMut<'_, T> {
         self.data.iter_mut()
     }

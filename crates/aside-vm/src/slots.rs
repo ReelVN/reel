@@ -20,6 +20,7 @@ pub(crate) fn index<K: Key>(key: K) -> usize {
     key.data().as_ffi() as u32 as usize
 }
 
+#[derive(Clone)]
 enum Slot<T> {
     Occupied(T),
     Retired,
@@ -29,6 +30,7 @@ enum Slot<T> {
 type ObjectSlot = (Slot<crate::heap::Object>, u32);
 const _: () = assert!(size_of::<ObjectSlot>() <= 48);
 
+#[derive(Clone)]
 pub(crate) struct Slots<K: Key, T> {
     map: Option<SlotMap<K, Slot<T>>>,
     limit: usize,
@@ -141,6 +143,18 @@ impl<K: Key, T> Slots<K, T> {
         // one u32 version per slot and a sentinel at index zero.
         let stride = size_of::<(Slot<T>, u32)>();
         (capacity as u64 + 1) * stride as u64
+    }
+
+    #[inline]
+    pub fn capacity(&self) -> usize {
+        self.map.as_ref().unwrap().capacity()
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &T> {
+        self.map.as_ref().unwrap().values().filter_map(|slot| match slot {
+            Slot::Occupied(v) => Some(v),
+            Slot::Retired => None,
+        })
     }
 
     pub fn drop_storage(&mut self) {

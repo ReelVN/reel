@@ -202,6 +202,16 @@ impl<T> ChargedVec<T> {
         Ok(Self { data, charge })
     }
 
+    pub fn charged_bytes(&self) -> u64 {
+        self.charge.bytes()
+    }
+
+    pub fn from_vec(usage: &HeapBudgetUsage, data: Vec<T>) -> Result<Self, HeapError> {
+        let mut vec = Self::new(usage, data.len())?;
+        vec.data.extend(data);
+        Ok(vec)
+    }
+
     // Callers check the logical limit before mutating a task. Account for
     // both allocations during growth and keep the original on failure.
     #[inline]

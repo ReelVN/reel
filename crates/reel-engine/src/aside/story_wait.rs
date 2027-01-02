@@ -7,6 +7,7 @@ use super::{
 use crate::{Completion, CompletionDelivery, CompletionOutcome, InteractionId, OwnerHandle, Reading};
 use aside_vm::{Heap, Value};
 
+#[derive(Clone)]
 pub(super) enum StoryInput {
     // Either null or the Speech receiver, still rooted by the native frame.
     Advance(Value),
@@ -33,6 +34,7 @@ impl StoryInput {
     }
 }
 
+#[derive(Clone)]
 pub(super) enum PendingInteractionKind {
     // Playback observation never claims a result or arms advancement.
     Reveal,
@@ -51,6 +53,7 @@ impl PendingInteractionKind {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct PendingInteraction {
     pub(super) kind: PendingInteractionKind,
     pub(super) interaction: InteractionId,

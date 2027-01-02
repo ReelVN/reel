@@ -55,7 +55,7 @@ pub struct GcProgress {
 
 /// Categories of charged GC work in collection order.
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Collector {
     pub phase: GcPhase,
     pub cycle: u64,

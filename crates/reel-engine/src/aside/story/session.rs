@@ -63,7 +63,7 @@ impl Session {
             state,
             setup_task,
             original: None,
-            events: vec![],
+            events: EventLog::new(),
             cursor: 0,
             playback_counts: Default::default(),
             future: None,
@@ -254,6 +254,7 @@ impl Session {
                 None => AdapterError::Input("chapter ended before reaching the saved interaction"),
             });
         }
+        self.story.checkpoints.clear();
         match chapter.play.parent {
             Parent::Caller { task, wait } => {
                 let result = if let Some(fault) = fault {

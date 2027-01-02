@@ -188,7 +188,36 @@ pub(super) struct Transitions {
     checked_lifetimes: Option<LifetimeRevisions>,
 }
 
+pub(super) struct TransitionsSnapshot {
+    serial: u64,
+    revision: u64,
+    time: f64,
+    skipping: Option<ReadingId>,
+}
+
 impl Transitions {
+    pub(super) fn snapshot_if_clean(&self) -> Option<TransitionsSnapshot> {
+        if !self.live.is_empty() || self.round.is_some() || self.finish.is_some() {
+            return None;
+        }
+        Some(TransitionsSnapshot {
+            serial: self.serial,
+            revision: self.revision,
+            time: self.time,
+            skipping: self.skipping,
+        })
+    }
+
+    pub(super) fn restore_snapshot(snapshot: &TransitionsSnapshot) -> Self {
+        Self {
+            serial: snapshot.serial,
+            revision: snapshot.revision,
+            time: snapshot.time,
+            skipping: snapshot.skipping,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn clear(&mut self) {
         let had_live = !self.live.is_empty();
         self.live = Default::default();

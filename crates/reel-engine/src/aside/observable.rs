@@ -6,7 +6,7 @@ use hashbrown::HashMap;
 
 /// Static field names are shared by live records, without keeping retired
 /// records or their schemas alive. Restore starts a fresh weak cache.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct SchemaKeys(HashMap<&'static str, RootHandle>);
 
 impl SchemaKeys {

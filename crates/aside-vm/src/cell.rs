@@ -37,6 +37,7 @@ pub(crate) struct OpenSlot {
     pub slot: u32,
 }
 
+#[derive(Clone)]
 pub(crate) struct CellState {
     /// Owner task slot and stack offset.
     pub open: Option<OpenSlot>,

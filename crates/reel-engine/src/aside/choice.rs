@@ -125,11 +125,13 @@ impl ChoiceReader {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct RetainedKey {
     pub(super) key: String,
     pub(super) value: Value,
 }
 
+#[derive(Clone)]
 pub(super) struct RetainedKeys {
     pub(super) root: RootToken,
     pub(super) entries: Vec<RetainedKey>,

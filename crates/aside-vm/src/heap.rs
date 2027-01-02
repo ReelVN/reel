@@ -8,6 +8,8 @@ mod properties;
 mod reactive;
 mod read;
 mod roots;
+mod snapshot;
+pub use snapshot::HeapSnapshot;
 pub(crate) use read::ObjectRead;
 mod storage;
 pub(crate) use reactive::{Capture, DerivedSlot};
@@ -271,6 +273,7 @@ impl HostPropertyValidator {
 static IMMUTABLE_HOST: HostPropertyValidator =
     HostPropertyValidator::new(|_, _, _, _| Err(HeapError::ReadOnly));
 
+#[derive(Clone)]
 pub(crate) struct Root {
     pub value: Value,
     pub owner: RootOwner,

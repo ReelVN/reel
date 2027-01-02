@@ -114,6 +114,7 @@ pub(super) fn is_scope(heap: &Heap, value: Value) -> bool {
         .is_ok_and(|tag| tag.as_int() == Some(TAG))
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Scope {
     pub task: TaskId,
     pub frame: FrameId,
@@ -135,7 +136,29 @@ pub(super) struct Scopes {
     pub(super) roots: std::ops::Range<u32>,
 }
 
+pub(super) struct ScopesSnapshot {
+    live: Vec<Scope>,
+    checked_retirement: Option<u64>,
+    roots: std::ops::Range<u32>,
+}
+
 impl Scopes {
+    pub(super) fn snapshot(&self) -> ScopesSnapshot {
+        ScopesSnapshot {
+            live: self.live.to_vec(),
+            checked_retirement: self.checked_retirement,
+            roots: self.roots.clone(),
+        }
+    }
+
+    pub(super) fn restore(snapshot: &ScopesSnapshot, heap: &Heap) -> Result<Self, AdapterError> {
+        Ok(Self {
+            live: ChargedQueue::from_vec(heap, snapshot.live.clone())?,
+            checked_retirement: snapshot.checked_retirement,
+            roots: snapshot.roots.clone(),
+        })
+    }
+
     pub(super) fn clear(&mut self) {
         *self = Self::default();
     }

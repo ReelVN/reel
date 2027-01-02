@@ -10,7 +10,7 @@ pub const CHUNK_METADATA_BYTES: u64 = 0;
 pub const VALUE_CHUNK_BYTES: u64 = VALUE_CHUNK_LEN as u64 * size_of::<Value>() as u64;
 pub const BYTE_CHUNK_BYTES: u64 = BYTE_CHUNK_LEN as u64;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Values {
     data: Vec<Value>,
 }
@@ -123,6 +123,7 @@ impl Values {
 // The short alternative fits in the spare space of an owned Vec.
 const SSO_CAP: usize = 15;
 
+#[derive(Clone)]
 pub(crate) enum Bytes {
     Inline([u8; SSO_CAP], u8),
     Owned(Vec<u8>),
@@ -229,6 +230,7 @@ impl Bytes {
     }
 }
 
+#[derive(Clone)]
 pub(crate) enum Payload {
     BigInt(i64),
     Cell(Box<crate::cell::CellState>),

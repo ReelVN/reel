@@ -54,7 +54,7 @@ pub(crate) fn fast_hash_scalar(heap: &crate::Heap, value: Value) -> Option<u64> 
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Dict {
     pub entries: Vec<(Value, Value)>,
     pub index: HashTable<u32>,

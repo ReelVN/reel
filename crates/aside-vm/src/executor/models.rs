@@ -32,7 +32,78 @@ impl Drop for ModelCopy {
     }
 }
 
+pub(super) struct ModelCopySnapshot {
+    frame: FrameId,
+    roots: Value,
+    result: Value,
+    objects: Vec<CopyObject>,
+    identities: HashMap<crate::RootHandle, usize>,
+    cursor: usize,
+    validating: bool,
+}
+
+impl ModelCopySnapshot {
+    pub(super) fn retained_bytes(&self) -> u64 {
+        (size_of::<Self>()
+            + self.objects.len() * size_of::<CopyObject>()
+            + self.identities.len() * size_of::<(crate::RootHandle, usize)>()) as u64
+    }
+
+    pub(super) fn required_bytes(&self) -> u64 {
+        (self.objects.len() * size_of::<CopyObject>()
+            + 2 * (self.identities.len() + 1) * (size_of::<(crate::RootHandle, usize)>() + 1)
+            + 64) as u64
+    }
+
+    pub(super) fn restore(&self, usage: &HeapBudgetUsage) -> Result<ModelCopy, HeapError> {
+        let mut objects = Vec::new();
+        objects
+            .try_reserve_exact(self.objects.len())
+            .map_err(|_| HeapError::AllocationFailure)?;
+        objects.extend_from_slice(&self.objects);
+        let mut identities = HashMap::new();
+        identities
+            .try_reserve(self.identities.len())
+            .map_err(|_| HeapError::AllocationFailure)?;
+        for (&k, &v) in &self.identities {
+            identities.insert(k, v);
+        }
+        let charge = (objects.capacity() * size_of::<CopyObject>()
+            + 2 * (identities.capacity() + 1) * (size_of::<(crate::RootHandle, usize)>() + 1)
+            + 64) as u64;
+        usage.ensure(charge)?;
+        usage.charge(charge);
+        Ok(ModelCopy {
+            frame: self.frame,
+            roots: self.roots,
+            result: self.result,
+            objects,
+            identities,
+            cursor: self.cursor,
+            validating: self.validating,
+            charge,
+            usage: usage.clone(),
+        })
+    }
+}
+
 impl ModelCopy {
+    pub(super) fn snapshot(&self) -> ModelCopySnapshot {
+        ModelCopySnapshot {
+            frame: self.frame,
+            roots: self.roots,
+            result: self.result,
+            objects: self.objects.clone(),
+            identities: self.identities.clone(),
+            cursor: self.cursor,
+            validating: self.validating,
+        }
+    }
+
+    pub(super) fn charged_bytes(&self) -> u64 {
+        self.charge
+    }
+
     fn new(heap: &mut Heap, frame: FrameId, defaults: Value) -> Result<Self, HeapError> {
         let mut copy = Self {
             frame,

@@ -28,7 +28,7 @@ fn vec_growth_bytes<T>(len: usize, cap: usize) -> u64 {
     ((next - cap) * size_of::<T>()) as u64
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct SubscriberBucket {
     pub entries: Vec<Value>,
     index: HashTable<u32>,
@@ -137,7 +137,7 @@ impl SubscriberBucket {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct ReactiveSubscribers {
     pub whole: SubscriberBucket,
     pub fields: Vec<(u32, SubscriberBucket)>,

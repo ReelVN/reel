@@ -687,7 +687,7 @@ pub struct NodeRevision {
     pub children: u64,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct StoredNode {
     node: StageNode,
     revision: NodeRevision,
@@ -712,7 +712,7 @@ impl From<StageNode> for StoredNode {
     }
 }
 
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Stage {
     root: Option<NodeId>,
     nodes: BTreeMap<NodeId, StoredNode>,
@@ -725,6 +725,14 @@ pub struct Stage {
     popup_count: usize,
 }
 impl Stage {
+    /// Drop cached projected effect instances so off-heap snapshots do not keep
+    /// host-budgeted `EffectInstance` allocations alive; syncing rebuilds them.
+    pub fn clear_projected_effects(&mut self) {
+        for stored in self.nodes.values_mut() {
+            stored.node.props.effect = None;
+        }
+    }
+
     /// Whether floating nodes exist; ordinary stages keep the direct modal traversal.
     pub fn has_popups(&self) -> bool {
         self.popup_count != 0

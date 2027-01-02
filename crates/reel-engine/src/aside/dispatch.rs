@@ -14,6 +14,20 @@ impl Session {
         locale: &str,
         budget: NativeBudget,
     ) -> Result<NativeDispatch, AdapterError> {
+        let result = self.dispatch_inner(devices, ticket, locale, budget)?;
+        if matches!(result, NativeDispatch::Published { .. }) && !self.jumping() {
+            self.maybe_capture_checkpoint();
+        }
+        Ok(result)
+    }
+
+    fn dispatch_inner(
+        &mut self,
+        devices: &mut MediaOutput,
+        ticket: HostTicket,
+        locale: &str,
+        budget: NativeBudget,
+    ) -> Result<NativeDispatch, AdapterError> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::HostCall);
         let work = budget.with_minimum(1);
         let argument_count = self.check_ticket(ticket)?.len() as u32;

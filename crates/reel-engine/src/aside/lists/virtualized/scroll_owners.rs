@@ -28,6 +28,10 @@ pub(in crate::aside) struct ScrollGeometry {
     pub(in crate::aside) limit: f64,
 }
 impl ScrollOwners {
+    pub(in crate::aside) fn is_empty(&self) -> bool {
+        self.owners.is_empty() && self.lists.is_empty() && self.layout.is_empty()
+    }
+
     pub(in crate::aside) fn bind(&mut self, list: NodeId, owner: NodeId) {
         if self.lists.get(&list) == Some(&owner) {
             return;

@@ -1,44 +1,64 @@
 //! One temporary foreground borrows the running VM and its mounted devices.
+//!
+//! Previous foreground state is held off-heap as a [`VmSnapshot`] alongside a
+//! lightweight [`HandoffStash`] for media handoff and rollback metadata, so
+//! live heap memory is not retained across jumps and `abort_jump` restores the
+//! original VM and foreground cleanly.
 use super::*;
+use aside_vm::executor::VmSnapshot;
 use std::mem::swap;
 
 pub(super) struct Jump {
     pub(super) save: StorySave,
-    parked: ParkedForeground,
+    saved: SavedForeground,
+    stash: HandoffStash,
     ready: bool,
+    needs_initial_replay_input: bool,
+    start_cursor: usize,
     pub(super) rollback: bool,
     pub(super) text_speed: f64,
 }
 
-struct ParkedForeground {
-    session: foreground::Foreground,
+enum SavedSession {
+    OffHeap(Box<foreground::ForegroundSnapshot>),
+    Live(Box<foreground::Foreground>),
+}
+
+impl SavedSession {
+    fn root_owner(&self) -> RootOwner {
+        match self {
+            Self::OffHeap(snap) => snap.root_owner,
+            Self::Live(fg) => fg.root_owner,
+        }
+    }
+
+    fn chapter_id(&self) -> Option<&str> {
+        match self {
+            Self::OffHeap(snap) => snap
+                .story
+                .active
+                .as_ref()
+                .map(|c| c.play.chapter_id.as_str()),
+            Self::Live(fg) => fg.story.active.as_ref().map(|c| c.play.chapter_id.as_str()),
+        }
+    }
+}
+
+struct SavedForeground {
+    vm: VmSnapshot,
+    session: SavedSession,
     reading: crate::ReadingForeground,
 }
 
-impl ParkedForeground {
-    fn exchange(&mut self, host: &mut Session) {
-        swap(&mut self.session, &mut host.fg);
-        host.fg.stage.invalidate_mounted_fields();
-        host.reading.swap_foreground(&mut self.reading);
-    }
+struct RollbackSource {
+    events: EventLog,
+    history: VecDeque<(u64, usize)>,
+    future_site: Option<Site>,
+}
 
-    fn discard(mut self, host: &mut Session) -> Result<()> {
-        self.session
-            .scheduler
-            .retire(&mut host.vm, &mut host.reading)?;
-        let heap = host.vm.heap_mut();
-        self.session.activities.revoke(heap)?;
-        self.session.stage.retire_nodes(heap)?;
-        heap.release_owner_step(self.session.root_owner, &mut 0, u32::MAX);
-        heap.request_collection();
-        if self.session.root_owner.0 != host.owner.owner_id().0 {
-            host.reading.revoke_owner(OwnerHandle {
-                identity: host.owner.identity,
-                id: crate::OwnerId(self.session.root_owner.0),
-            })?;
-        }
-        Ok(())
-    }
+struct HandoffStash {
+    media: Vec<media::HandoffTransport>,
+    rollback: Option<RollbackSource>,
 }
 
 impl Session {
@@ -57,8 +77,8 @@ impl Session {
         self.jumping() && self.fg.saves.active()
     }
 
-    /// Park the current foreground and start replay in the same VM. Version
-    /// checks precede allocation, and live tasks retain their original waits.
+    /// Snapshot the current foreground off-heap and start replay (or restore
+    /// from the nearest checkpoint) in the same VM.
     pub fn begin_jump(&mut self, devices: &mut MediaOutput, mut save: StorySave) -> Result<()> {
         self.live()?;
         if self.jumping() {
@@ -94,6 +114,8 @@ impl Session {
                 save.story_ver
             )));
         }
+
+        // Validate the target chapter function before mutating session state.
         let play = Play {
             function: chapter_function(&mut self.vm, &save.chapter_id, context, &save.entry_state)?,
             parent,
@@ -102,37 +124,199 @@ impl Session {
             chapter_id: save.chapter_id.clone(),
             story_ver,
         };
-        let stage = self.fg.stage.fresh(self.vm.heap())?;
-        let owner = self.reading.create_owner()?;
-        let root_owner = RootOwner(owner.owner_id().0);
-        let (mut chapter, task) =
-            match self.start_chapter(play, save.entry_state.clone(), root_owner) {
-                Ok(pair) => pair,
+
+        let checkpoint = self.story.checkpoints.find_nearest(&save);
+
+        let stash = HandoffStash {
+            media: self.fg.media.extract_handoff_stash(),
+            rollback: self.fg.story.active.as_ref().map(|c| RollbackSource {
+                events: c.events.clone(),
+                history: c.history.clone(),
+                future_site: c
+                    .future
+                    .as_ref()
+                    .and_then(|f| f.1.clone())
+                    .or_else(|| c.pending.clone()),
+            }),
+        };
+
+        let old_vm_tasks = self.fg.scheduler.vm_task_ids();
+        let old_root_owner = self.fg.root_owner;
+        let old_track_history = self.fg.story.track_history;
+        let old_reading_id = self.reading.fg.reading_id;
+        let vm_snapshot = self.vm.snapshot()?;
+        let saved_reading = self.reading.fg.clone();
+
+        if let Some(cp) = checkpoint {
+            // Capture the previous foreground off-heap before restoring the checkpoint.
+            let saved_session = if let Some(snap) = self.fg.snapshot_if_clean() {
+                let placeholder_stage = self.fg.stage.fresh(self.vm.heap())?;
+                let _dropped = std::mem::replace(
+                    &mut self.fg,
+                    foreground::Foreground::new(old_root_owner, placeholder_stage),
+                );
+                SavedSession::OffHeap(Box::new(snap))
+            } else {
+                let placeholder_stage = self.fg.stage.fresh(self.vm.heap())?;
+                let old_fg = std::mem::replace(
+                    &mut self.fg,
+                    foreground::Foreground::new(old_root_owner, placeholder_stage),
+                );
+                SavedSession::Live(Box::new(old_fg))
+            };
+
+            let saved = SavedForeground {
+                vm: vm_snapshot,
+                session: saved_session,
+                reading: saved_reading,
+            };
+
+            let restore_result: Result<usize> = (|| {
+                self.vm.restore(&cp.vm)?;
+                let mut restored_fg = self.fg.restore_snapshot(&cp.fg, self.vm.heap())?;
+                restored_fg.story.track_history = old_track_history;
+                let start_cursor = {
+                    let chapter = restored_fg.story.active.as_mut().ok_or(MISMATCH)?;
+                    chapter.events = std::mem::take(&mut save.events);
+                    chapter.future = None;
+                    chapter.cursor
+                };
+                self.fg = restored_fg;
+                self.fg.stage.invalidate_mounted_fields();
+                let mut restored_reading = cp.reading.clone();
+                self.reading.swap_foreground(&mut restored_reading);
+                Ok(start_cursor)
+            })();
+
+            let start_cursor = match restore_result {
+                Ok(cursor) => cursor,
                 Err(error) => {
-                    self.reading.revoke_owner(owner)?;
+                    // Restore original VM and foreground on failure.
+                    let _ = self.vm.restore(&saved.vm);
+                    match saved.session {
+                        SavedSession::OffHeap(snap) => {
+                            if let Ok(restored) = self.fg.restore_snapshot(&snap, self.vm.heap()) {
+                                self.fg = restored;
+                            }
+                        }
+                        SavedSession::Live(old_fg) => {
+                            self.fg = *old_fg;
+                        }
+                    }
+                    let mut restored_reading = saved.reading;
+                    self.reading.swap_foreground(&mut restored_reading);
+                    self.fg.stage.invalidate_mounted_fields();
                     return Err(error);
                 }
             };
-        chapter.events = std::mem::take(&mut save.events);
-        let mut session_fg = foreground::Foreground::new(root_owner, stage);
-        session_fg.story.track_history = self.fg.story.track_history;
-        session_fg.story.active = Some(chapter);
-        session_fg.scheduler.set_main(Some(task));
-        let mut draft = ParkedForeground {
-            session: session_fg,
-            reading: crate::ReadingForeground {
-                reading_id: self.reading.fg.reading_id,
-                ..Default::default()
-            },
+
+            self.story.last_jump_replayed_events = 0;
+            self.story.jump = Some(Box::new(Jump {
+                save,
+                saved,
+                stash,
+                ready: false,
+                needs_initial_replay_input: true,
+                start_cursor,
+                rollback: false,
+                text_speed: cp.text_speed,
+            }));
+            return Ok(());
+        }
+
+        // Checkpoint miss: park the previous foreground off-heap, retire its
+        // live VM tasks/roots so the draft does not double-count heap memory,
+        // and replay from chapter entry.
+        let saved_session = if let Some(snap) = self.fg.snapshot_if_clean() {
+            let placeholder_stage = self.fg.stage.fresh(self.vm.heap())?;
+            let _dropped = std::mem::replace(
+                &mut self.fg,
+                foreground::Foreground::new(old_root_owner, placeholder_stage),
+            );
+            SavedSession::OffHeap(Box::new(snap))
+        } else {
+            let placeholder_stage = self.fg.stage.fresh(self.vm.heap())?;
+            let old_fg = std::mem::replace(
+                &mut self.fg,
+                foreground::Foreground::new(old_root_owner, placeholder_stage),
+            );
+            SavedSession::Live(Box::new(old_fg))
         };
-        draft.exchange(self);
+
+        let saved = SavedForeground {
+            vm: vm_snapshot,
+            session: saved_session,
+            reading: saved_reading,
+        };
+
+        let start_result: Result<foreground::Foreground> = (|| {
+            for task in old_vm_tasks {
+                scheduler::retire_task(&mut self.vm, task)?;
+            }
+            let heap = self.vm.heap_mut();
+            heap.release_owner_step(old_root_owner, &mut 0, u32::MAX);
+            heap.request_collection();
+
+            let stage = self.fg.stage.fresh(self.vm.heap())?;
+            let owner = self.reading.create_owner()?;
+            let root_owner = RootOwner(owner.owner_id().0);
+            let (mut chapter, task) =
+                match self.start_chapter(play, save.entry_state.clone(), root_owner) {
+                    Ok(pair) => pair,
+                    Err(error) => {
+                        let _ = self.reading.revoke_owner(owner);
+                        return Err(error);
+                    }
+                };
+            chapter.events = std::mem::take(&mut save.events);
+            let mut draft_fg = foreground::Foreground::new(root_owner, stage);
+            draft_fg.story.track_history = old_track_history;
+            draft_fg.story.active = Some(chapter);
+            draft_fg.scheduler.set_main(Some(task));
+            Ok(draft_fg)
+        })();
+
+        let draft_fg = match start_result {
+            Ok(fg) => fg,
+            Err(error) => {
+                let _ = self.vm.restore(&saved.vm);
+                match saved.session {
+                    SavedSession::OffHeap(snap) => {
+                        if let Ok(restored) = self.fg.restore_snapshot(&snap, self.vm.heap()) {
+                            self.fg = restored;
+                        }
+                    }
+                    SavedSession::Live(old_fg) => {
+                        self.fg = *old_fg;
+                    }
+                }
+                let mut restored_reading = saved.reading;
+                self.reading.swap_foreground(&mut restored_reading);
+                self.fg.stage.invalidate_mounted_fields();
+                return Err(error);
+            }
+        };
+
+        self.fg = draft_fg;
+        self.fg.stage.invalidate_mounted_fields();
+        let mut draft_reading = crate::ReadingForeground {
+            reading_id: old_reading_id,
+            ..Default::default()
+        };
+        self.reading.swap_foreground(&mut draft_reading);
+
+        self.story.last_jump_replayed_events = 0;
         self.story.jump = Some(Box::new(Jump {
             save,
-            parked: draft,
+            saved,
+            stash,
             ready: false,
+            needs_initial_replay_input: false,
+            start_cursor: 0,
             rollback: false,
             text_speed: self.game.text_speed,
         }));
+
         let save = &self.story.jump.as_ref().unwrap().save;
         let imported = save
             .history_prefix
@@ -173,6 +357,19 @@ impl Session {
         budget: SliceBudget,
         now: &mut impl FnMut() -> u64,
     ) -> Result<bool> {
+        if self
+            .story
+            .jump
+            .as_ref()
+            .is_some_and(|j| j.needs_initial_replay_input)
+        {
+            self.story
+                .jump
+                .as_mut()
+                .unwrap()
+                .needs_initial_replay_input = false;
+            self.replay_input(devices)?;
+        }
         for turn in 0..4096 {
             if self.jump_ready()
                 || (turn != 0 && budget.deadline_ns.is_some_and(|end| now() >= end))
@@ -203,7 +400,11 @@ impl Session {
                 {
                     self.sync_narrative()?;
                     self.sync_stage()?;
-                    self.story.jump.as_mut().unwrap().ready = true;
+                    let cursor = self.fg.story.event_index();
+                    let jump = self.story.jump.as_mut().unwrap();
+                    jump.ready = true;
+                    self.story.last_jump_replayed_events =
+                        cursor.saturating_sub(jump.start_cursor);
                 }
                 break;
             }
@@ -304,28 +505,25 @@ impl Session {
                     line.revealed_count = (*count).min(line.grapheme_boundaries.len() - 1);
                 }
             }
-            if jump.rollback {
-                let old = jump.parked.session.story.active.as_ref().unwrap();
-                if let Some(offset) = old.events[c.cursor..]
-                    .iter()
+            if jump.rollback
+                && let Some(old) = jump.stash.rollback.as_ref()
+                && let Some(offset) = old
+                    .events
+                    .iter_from(c.cursor)
                     .position(|e| matches!(e.outcome_or_err, Outcome::Selected(_)))
-                {
-                    let first = self.reading.next_interaction.unwrap_or(u64::MAX);
-                    for &(id, index) in old.history.iter().filter(|(_, i)| *i > c.cursor + offset) {
-                        let log = &jump.parked.reading.reading_data.history;
-                        if let Some(at) = log.find_interaction(id) {
-                            c.history
-                                .push_back((self.reading.import_history(log[at].clone())?, index));
-                        }
+            {
+                let first = self.reading.next_interaction.unwrap_or(u64::MAX);
+                for &(id, index) in old.history.iter().filter(|(_, i)| *i > c.cursor + offset) {
+                    let log = &jump.saved.reading.reading_data.history;
+                    if let Some(at) = log.find_interaction(id) {
+                        c.history
+                            .push_back((self.reading.import_history(log[at].clone())?, index));
                     }
-                    c.future = Some((
-                        first..self.reading.next_interaction.unwrap_or(u64::MAX),
-                        old.future
-                            .as_ref()
-                            .and_then(|f| f.1.clone())
-                            .or_else(|| old.pending.clone()),
-                    ));
                 }
+                c.future = Some((
+                    first..self.reading.next_interaction.unwrap_or(u64::MAX),
+                    old.future_site.clone(),
+                ));
             }
             c.trim(&self.reading);
         }
@@ -333,14 +531,33 @@ impl Session {
         Ok(())
     }
 
-    /// Drop unaccepted work and resume the original scene and tasks.
+    /// Drop unaccepted work and resume the original scene and tasks from the off-heap snapshot.
     pub fn abort_jump(&mut self, devices: &mut MediaOutput) -> Result<()> {
-        let Some(mut jump) = self.story.jump.take() else {
+        let Some(jump) = self.story.jump.take() else {
             return Ok(());
         };
-        jump.parked.exchange(self);
-        self.fg.media.discard(devices, &mut jump.parked.session.media);
-        jump.parked.discard(self)
+        self.fg.media.discard_all(devices);
+        let draft_owner = self.fg.root_owner;
+        let saved_owner = jump.saved.session.root_owner();
+        if draft_owner != saved_owner && draft_owner.0 != self.owner.owner_id().0 {
+            self.reading.revoke_owner(OwnerHandle {
+                identity: self.owner.identity,
+                id: crate::OwnerId(draft_owner.0),
+            })?;
+        }
+        self.vm.restore(&jump.saved.vm)?;
+        match jump.saved.session {
+            SavedSession::OffHeap(snap) => {
+                self.fg = self.fg.restore_snapshot(&snap, self.vm.heap())?;
+            }
+            SavedSession::Live(old_fg) => {
+                self.fg = *old_fg;
+            }
+        }
+        let mut restored_reading = jump.saved.reading;
+        self.reading.swap_foreground(&mut restored_reading);
+        self.fg.stage.invalidate_mounted_fields();
+        Ok(())
     }
 
     /// Hand off the prepared chapter after the host accepts its frame.
@@ -349,29 +566,46 @@ impl Session {
             return Err(MISMATCH);
         }
         let mut jump = self.story.jump.take().unwrap();
+        let old_chapter_id = jump.saved.session.chapter_id().map(str::to_owned);
+        let new_chapter_id = self
+            .fg
+            .story
+            .active
+            .as_ref()
+            .map(|c| c.play.chapter_id.clone());
         if let Some(c) = &mut self.fg.story.active
             && c.future.is_some()
+            && let Some(rollback) = &mut jump.stash.rollback
         {
-            swap(
-                &mut c.events,
-                &mut jump.parked.session.story.active.as_mut().unwrap().events,
-            );
+            swap(&mut c.events, &mut rollback.events);
         }
         self.requests.captures.discard_pending();
         self.requests.assets.cancel_pending();
         self.window.discard_pending();
-        self.fg
-            .media
-            .handoff(devices, &mut jump.parked.session.media, self.vm.heap_mut())?;
-        jump.parked.discard(self)?;
+        self.fg.media.handoff_from_stash(
+            devices,
+            &mut jump.stash.media,
+            self.vm.heap_mut(),
+        )?;
+        let old_owner = jump.saved.session.root_owner();
+        if old_owner != self.fg.root_owner && old_owner.0 != self.owner.owner_id().0 {
+            self.reading.revoke_owner(OwnerHandle {
+                identity: self.owner.identity,
+                id: crate::OwnerId(old_owner.0),
+            })?;
+        }
         if jump.text_speed != self.game.text_speed {
             Arc::make_mut(&mut self.game).text_speed = jump.text_speed;
+        }
+        if old_chapter_id != new_chapter_id {
+            self.story.checkpoints.clear();
         }
         Ok(())
     }
 
     pub(in crate::aside) fn close_chapter(&mut self, devices: &mut MediaOutput) -> Result<()> {
         self.abort_jump(devices)?;
+        self.story.checkpoints.clear();
         if let Some(chapter) = self.fg.story.active.take() {
             if let Parent::Caller { task, .. } = chapter.play.parent {
                 scheduler::retire_task(&mut self.vm, task)?;

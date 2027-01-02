@@ -51,13 +51,42 @@ pub(in crate::aside) struct Contexts {
     pub(super) skip_input: Option<NodeId>,
     selection: Option<(Value, RootToken)>,
 }
+#[derive(Clone)]
 pub(in crate::aside) struct Context {
     parent: ReadingId,
     scope: FrameId,
     model: Option<Narrative>,
 }
 
+pub(in crate::aside) struct ContextsSnapshot {
+    current: Option<Narrative>,
+    frames: Vec<Context>,
+    skip_input: Option<NodeId>,
+    selection: Option<(Value, RootToken)>,
+}
+
 impl Contexts {
+    pub(in crate::aside) fn snapshot(&self) -> ContextsSnapshot {
+        ContextsSnapshot {
+            current: self.current.clone(),
+            frames: self.frames.to_vec(),
+            skip_input: self.skip_input,
+            selection: self.selection,
+        }
+    }
+
+    pub(in crate::aside) fn restore(
+        snapshot: &ContextsSnapshot,
+        heap: &Heap,
+    ) -> Result<Self, AdapterError> {
+        Ok(Self {
+            current: snapshot.current.clone(),
+            frames: ChargedQueue::from_vec(heap, snapshot.frames.clone())?,
+            skip_input: snapshot.skip_input,
+            selection: snapshot.selection,
+        })
+    }
+
     pub(in crate::aside) fn clear(&mut self) {
         // Reading owner-root retirement releases the VM roots. Clearing drops
         // stale RootTokens, retired skip_input NodeId, and queue storage now.

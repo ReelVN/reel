@@ -232,7 +232,48 @@ pub(super) struct Results {
     owned_dirty: bool,
     owner_revision: u64,
 }
+pub(super) struct ResultsSnapshot {
+    type_ids: [Option<aside_vm::HostTypeId>; Kind::COUNT],
+    geometry_keys: super::observable::SchemaKeys,
+    stage_revision: u64,
+    requested: u64,
+    presented: u64,
+    accepted_frames: i64,
+    owner_revision: u64,
+}
+
 impl Results {
+    pub(super) fn snapshot_if_clean(&self) -> Option<ResultsSnapshot> {
+        if !self.waits.is_empty()
+            || !self.presentations.is_empty()
+            || !self.owned.is_empty()
+        {
+            return None;
+        }
+        Some(ResultsSnapshot {
+            type_ids: self.type_ids,
+            geometry_keys: self.geometry_keys.clone(),
+            stage_revision: self.stage_revision,
+            requested: self.requested,
+            presented: self.presented,
+            accepted_frames: self.accepted_frames,
+            owner_revision: self.owner_revision,
+        })
+    }
+
+    pub(super) fn restore_snapshot(snapshot: &ResultsSnapshot) -> Self {
+        Self {
+            type_ids: snapshot.type_ids,
+            geometry_keys: snapshot.geometry_keys.clone(),
+            stage_revision: snapshot.stage_revision,
+            requested: snapshot.requested,
+            presented: snapshot.presented,
+            accepted_frames: snapshot.accepted_frames,
+            owner_revision: snapshot.owner_revision,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn request_presentation(&mut self) -> Result<u64, AdapterError> {
         self.requested = self
             .requested

@@ -625,6 +625,8 @@ mod script_body;
 mod script_frames;
 use parameters::CallArguments;
 mod script_step;
+mod snapshot;
+pub use snapshot::VmSnapshot;
 mod task_control;
 mod upvalues;
 

@@ -95,7 +95,7 @@ struct Entry {
     validation: u64,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(in crate::heap) struct Assignments(Records<Input>);
 
 impl PropertyWrites for Assignments {
@@ -132,6 +132,7 @@ impl Assignments {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Batch {
     pub(in crate::heap) script: bool,
     pub(in crate::heap) publication: bool,

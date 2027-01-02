@@ -12,7 +12,7 @@ const RETAIN_CAP_BYTES: u64 = 256 * size_of::<Value>() as u64;
 pub(crate) const BASE_BYTES: u64 =
     size_of::<Dependencies>() as u64 + SMALL as u64 * size_of::<Value>() as u64;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Dependencies {
     pub values: Values,
     // Even offsets index the first read of a source, odd offsets a specific

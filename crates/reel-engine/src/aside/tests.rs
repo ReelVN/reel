@@ -7,6 +7,7 @@ use story_wait::{PendingInteractionKind, StoryInput};
 mod activities;
 mod asset_reads;
 mod buttons;
+mod checkpoints;
 mod clock_batches;
 mod conditions;
 mod content_identity;

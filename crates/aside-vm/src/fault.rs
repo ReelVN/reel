@@ -155,6 +155,7 @@ pub(crate) enum FaultData {
     CausesView,
 }
 pub(crate) const FAULT_NODE_BYTES: u64 = std::mem::size_of::<FaultPayload>() as u64;
+#[derive(Clone)]
 pub(crate) struct FaultPayload {
     pub data: FaultData,
     pub edges: [Value; 3],

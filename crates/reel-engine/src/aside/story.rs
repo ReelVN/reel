@@ -12,8 +12,12 @@ use std::{
     sync::Arc,
 };
 
+mod checkpoint;
+mod event_log;
 mod jump;
 mod session;
+pub use checkpoint::{CheckpointConfig, CheckpointStats};
+pub(in crate::aside) use event_log::EventLog;
 use jump::Jump;
 
 type Data = Arc<DataDocument>;
@@ -79,7 +83,7 @@ pub struct StorySave {
     /// Stable chapter name used by story.play.
     pub chapter_id: String,
     entry_state: Data,
-    pub(in crate::aside) events: Vec<StoryEvent>,
+    pub(in crate::aside) events: EventLog,
     pending_target: Site,
     pending_edits: Option<data::Edit>,
     chapter_start: u64,
@@ -98,7 +102,7 @@ impl StorySave {
             + size_of::<Self>()
             + self.game_id.capacity()
             + self.chapter_id.capacity()
-            + self.events.capacity() * size_of::<StoryEvent>()
+            + self.events.backing_bytes()
             + self.reading_presentation.capacity() * size_of::<usize>()
             + self.positions.capacity() * size_of::<media::MediaPosition>()
             + self
@@ -173,7 +177,7 @@ struct Chapter {
     state: RootToken,
     setup_task: Option<TaskId>,
     original: Option<data::StateIndex>,
-    events: Vec<StoryEvent>,
+    events: EventLog,
     cursor: usize,
     playback_counts: [u32; crate::audio::AudioGroup::ALL.len() + 1],
     future: Option<(std::ops::Range<u64>, Option<Site>)>,
@@ -201,12 +205,38 @@ struct StoryConfig {
 pub(super) struct StoryRunner {
     config: Option<StoryConfig>,
     jump: Option<Box<Jump>>,
+    checkpoints: checkpoint::CheckpointStore,
+    last_jump_replayed_events: usize,
 }
 
 impl StoryRunner {
     pub(super) fn jump_in_progress(&self) -> bool {
         self.jump.is_some()
     }
+}
+
+#[derive(Clone)]
+struct ChapterSnapshot {
+    play: Play,
+    entry: Data,
+    state: RootToken,
+    events: EventLog,
+    cursor: usize,
+    playback_counts: [u32; crate::audio::AudioGroup::ALL.len() + 1],
+    future: Option<(std::ops::Range<u64>, Option<Site>)>,
+    occurrences: HashMap<(String, String), u32>,
+    next_site: Option<String>,
+    pending: Option<Site>,
+    allow_save: bool,
+    allow_rollback: bool,
+    history: VecDeque<(u64, usize)>,
+    chapter_start: u64,
+}
+
+#[derive(Clone)]
+pub(super) struct StoryForegroundSnapshot {
+    active: Option<ChapterSnapshot>,
+    track_history: bool,
 }
 
 #[derive(Default)]
@@ -216,6 +246,74 @@ pub(super) struct StoryForeground {
 }
 
 impl StoryForeground {
+    pub(super) fn snapshot_if_clean(&self) -> Option<StoryForegroundSnapshot> {
+        let active = match &self.active {
+            None => None,
+            Some(c) => {
+                if c.setup_task.is_some()
+                    || c.recording.is_some()
+                    || c.issuing.is_some()
+                    || !c.operations.is_empty()
+                {
+                    return None;
+                }
+                Some(ChapterSnapshot {
+                    play: c.play.clone(),
+                    entry: c.entry.clone(),
+                    state: c.state,
+                    events: c.events.clone(),
+                    cursor: c.cursor,
+                    playback_counts: c.playback_counts,
+                    future: c.future.clone(),
+                    occurrences: c.occurrences.clone(),
+                    next_site: c.next_site.clone(),
+                    pending: c.pending.clone(),
+                    allow_save: c.allow_save,
+                    allow_rollback: c.allow_rollback,
+                    history: c.history.clone(),
+                    chapter_start: c.chapter_start,
+                })
+            }
+        };
+        Some(StoryForegroundSnapshot {
+            active,
+            track_history: self.track_history,
+        })
+    }
+
+    pub(super) fn restore_snapshot(
+        snapshot: &StoryForegroundSnapshot,
+        heap: &Heap,
+    ) -> Result<Self> {
+        let active = match &snapshot.active {
+            None => None,
+            Some(c) => Some(Chapter {
+                play: c.play.clone(),
+                entry: c.entry.clone(),
+                state: c.state,
+                setup_task: None,
+                original: Some(data::StateIndex::capture(heap, c.state)?),
+                events: c.events.clone(),
+                cursor: c.cursor,
+                playback_counts: c.playback_counts,
+                future: c.future.clone(),
+                occurrences: c.occurrences.clone(),
+                next_site: c.next_site.clone(),
+                pending: c.pending.clone(),
+                issuing: None,
+                recording: None,
+                operations: Vec::new(),
+                allow_save: c.allow_save,
+                allow_rollback: c.allow_rollback,
+                history: c.history.clone(),
+                chapter_start: c.chapter_start,
+            }),
+        };
+        Ok(Self {
+            active,
+            track_history: snapshot.track_history,
+        })
+    }
     pub(super) fn event_index(&self) -> usize {
         self.active.as_ref().map_or(0, |c| c.cursor)
     }
@@ -514,7 +612,7 @@ impl Chapter {
             story_ver: self.play.story_ver,
             chapter_id: self.play.chapter_id.clone(),
             entry_state: self.entry.clone(),
-            events: self.events[..count].to_vec(),
+            events: self.events.prefix(count),
             pending_target: pending_target.clone(),
             history_prefix,
             reading_presentation,

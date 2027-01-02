@@ -1,6 +1,6 @@
 //! Coalesced weak notifications for the heap's host.
 use super::{Heap, HeapError, RootHandle, ObjRef, Object, ObjectKind, Value};
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Changes {
     pub(super) details: slab::Slab<super::object::Details>,
     pub(super) defaults: super::ObjectExtras,

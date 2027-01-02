@@ -294,7 +294,30 @@ pub(super) struct Particles {
     revision: u64,
     pub(super) woke: bool,
 }
+pub(super) struct ParticlesSnapshot {
+    time: f64,
+    revision: u64,
+}
+
 impl Particles {
+    pub(super) fn snapshot_if_clean(&self) -> Option<ParticlesSnapshot> {
+        if !self.live.is_empty() {
+            return None;
+        }
+        Some(ParticlesSnapshot {
+            time: self.time,
+            revision: self.revision,
+        })
+    }
+
+    pub(super) fn restore_snapshot(snapshot: &ParticlesSnapshot) -> Self {
+        Self {
+            time: snapshot.time,
+            revision: snapshot.revision,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn owners_changed(&mut self) {
         self.remaining = self.live.len();
     }

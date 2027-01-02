@@ -337,6 +337,27 @@ pub(super) struct StageBinding {
     field_charge: aside_vm::HeapReservation,
     pub(super) editing_limits: reel_ui::widgets::TextInputEditingLimits,
 }
+pub(super) struct StageSnapshot {
+    scene: Stage,
+    effect_products: Arc<super::source::EffectProducts>,
+    retirement_revision: u64,
+    handles: BTreeMap<NodeId, NodeBindingSnapshot>,
+    page_stacks: std::collections::BTreeSet<NodeId>,
+    root: Option<RootToken>,
+    property_keys: super::observable::SchemaKeys,
+    editing_limits: reel_ui::widgets::TextInputEditingLimits,
+}
+
+#[derive(Clone, Copy)]
+struct NodeBindingSnapshot {
+    shape: shape::Shape,
+    handle: RootHandle,
+    interaction_offset: u32,
+    properties: property_values::PropertyState,
+    overrides: bool,
+    source: NodeSource,
+}
+
 struct NodeBinding {
     shape: shape::Shape,
     handle: RootHandle,
@@ -911,6 +932,93 @@ impl StageBinding {
         empty.retirement_revision = self.retirement_revision;
         empty.editing_limits = self.editing_limits;
         Ok(empty)
+    }
+
+    pub(super) fn snapshot_if_clean(&self) -> Option<StageSnapshot> {
+        if !self.virtual_scrolls.is_empty()
+            || self
+                .handles
+                .values()
+                .any(|h| h.input.is_some() || h.editor.is_some() || h.warp_source.is_some())
+        {
+            return None;
+        }
+        let handles = self
+            .handles
+            .iter()
+            .map(|(&id, binding)| {
+                (
+                    id,
+                    NodeBindingSnapshot {
+                        shape: binding.shape,
+                        handle: binding.handle,
+                        interaction_offset: binding.interaction_offset,
+                        properties: binding.properties,
+                        overrides: binding.overrides,
+                        source: binding.source,
+                    },
+                )
+            })
+            .collect();
+        let mut scene = self.scene.clone();
+        scene.clear_projected_effects();
+        Some(StageSnapshot {
+            scene,
+            effect_products: self.effect_products.clone(),
+            retirement_revision: self.retirement_revision,
+            handles,
+            page_stacks: self.page_stacks.clone(),
+            root: self.root,
+            property_keys: self.property_keys.clone(),
+            editing_limits: self.editing_limits,
+        })
+    }
+
+    pub(super) fn restore_snapshot(
+        &self,
+        snapshot: &StageSnapshot,
+        heap: &Heap,
+    ) -> Result<Self, AdapterError> {
+        let handles = snapshot
+            .handles
+            .iter()
+            .map(|(&id, node)| {
+                (
+                    id,
+                    NodeBinding {
+                        shape: node.shape,
+                        handle: node.handle,
+                        interaction_offset: node.interaction_offset,
+                        properties: node.properties,
+                        fields_version: 0,
+                        projection_dirty: true,
+                        overrides: node.overrides,
+                        input: None,
+                        editor: None,
+                        source: node.source,
+                        warp_source: None,
+                    },
+                )
+            })
+            .collect();
+        Ok(Self {
+            last_sync: None,
+            pending_origin: Some(ProjectionOrigin::Authored),
+            checked_detached_roots: None,
+            projection_index: Default::default(),
+            scene: snapshot.scene.clone(),
+            effect_products: snapshot.effect_products.clone(),
+            effect_projection: self.effect_projection.fresh(),
+            retirement_revision: snapshot.retirement_revision,
+            virtual_scrolls: Default::default(),
+            handles,
+            page_stacks: snapshot.page_stacks.clone(),
+            root: snapshot.root,
+            property_keys: snapshot.property_keys.clone(),
+            field_entries: Vec::new(),
+            field_charge: heap.budget_usage().reserve(0)?,
+            editing_limits: snapshot.editing_limits,
+        })
     }
 
     pub(super) fn retire_scene(

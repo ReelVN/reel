@@ -69,7 +69,7 @@ enum Capacity {
 }
 
 // A minimum belongs to the interrupted VM operation.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct SliceMinimum {
     work: u64,
     allocation: u64,
@@ -97,6 +97,7 @@ impl SliceMinimum {
 }
 
 /// Both the soft grant and the hard-capacity retry belong to one task step.
+#[derive(Clone, Copy)]
 pub(super) struct TaskSlice {
     pub(super) id: TaskId,
     minimum: SliceMinimum,

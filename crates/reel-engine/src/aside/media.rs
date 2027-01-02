@@ -14,7 +14,7 @@ use aside_vm::{Heap, HeapError, RootKind, RootToken, Value, ValueTag};
 use reel_ui::stage::NodeId;
 use std::time::Duration;
 mod handoff;
-pub(super) use handoff::MediaPosition;
+pub(super) use handoff::{HandoffTransport, MediaPosition, MediaSnapshot};
 mod api;
 mod ducking;
 mod session;

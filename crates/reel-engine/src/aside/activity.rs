@@ -502,7 +502,54 @@ pub(super) struct Activities {
     checked_wait_revision: u64,
 }
 
+pub(super) struct ActivitiesSnapshot {
+    skipping: Option<ReadingId>,
+    skip_pending: Option<ReadingId>,
+    terminal_results: Option<RootToken>,
+    time: f64,
+    observed_time: f64,
+    target_time: f64,
+    serial: u64,
+    checked_wait_revision: u64,
+}
+
 impl Activities {
+    pub(super) fn snapshot_if_clean(&self) -> Option<ActivitiesSnapshot> {
+        if !self.live.is_empty()
+            || !self.jobs.is_empty()
+            || !self.events.is_empty()
+            || !self.waits.is_empty()
+            || self.native.is_some()
+            || self.round.is_some()
+        {
+            return None;
+        }
+        Some(ActivitiesSnapshot {
+            skipping: self.skipping,
+            skip_pending: self.skip_pending,
+            terminal_results: self.terminal_results,
+            time: self.time,
+            observed_time: self.observed_time,
+            target_time: self.target_time,
+            serial: self.serial,
+            checked_wait_revision: self.checked_wait_revision,
+        })
+    }
+
+    pub(super) fn restore_snapshot(snapshot: &ActivitiesSnapshot) -> Self {
+        Self {
+            skipping: snapshot.skipping,
+            skip_pending: snapshot.skip_pending,
+            terminal_results: snapshot.terminal_results,
+            time: snapshot.time,
+            observed_time: snapshot.observed_time,
+            target_time: snapshot.target_time,
+            serial: snapshot.serial,
+            checked_wait_revision: snapshot.checked_wait_revision,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn time(&self) -> f64 {
         self.time
     }

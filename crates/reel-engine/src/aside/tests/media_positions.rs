@@ -317,6 +317,13 @@ fn replay_reclaims_temporaries_and_retires_a_past_movie_without_decoding() {
     host.set(0, 1., Some(MediaResult::Completed));
     flush(&mut vm, &mut devices, 1.);
     let save = vm.story_save(&devices).unwrap();
+    // Explicitly exercise full chapter replay from entry 0 (checkpoint miss).
+    vm.set_checkpoint_config(super::super::story::CheckpointConfig {
+        hot_capacity: 0,
+        coarse_interval: 0,
+        coarse_capacity: 0,
+        max_bytes: 0,
+    });
     collect(&mut vm);
     let before = vm.vm.heap().stats().collections;
     vm.begin_jump(&mut devices, save).unwrap();

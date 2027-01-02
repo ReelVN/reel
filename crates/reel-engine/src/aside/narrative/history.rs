@@ -52,6 +52,7 @@ fn retain_tail(
     result
 }
 
+#[derive(Clone)]
 pub(super) struct History {
     pub value: Value,
     groups: usize,

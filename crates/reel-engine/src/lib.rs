@@ -267,7 +267,7 @@ impl std::fmt::Display for InputRejection {
 impl std::error::Error for InputRejection {}
 
 /// Foreground-scoped reading state swapped atomically during story jumps.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct ReadingForeground {
     pub(crate) reading_data: reading::ReadingData,
     pub(crate) reading_id: reading::ReadingId,

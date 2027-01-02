@@ -3,6 +3,7 @@ use super::*;
 use crate::payload::dict::{HASH_THRESHOLD, index_growth, mix64};
 use hashbrown::HashTable;
 
+#[derive(Clone)]
 pub(super) struct Records<T> {
     pub items: Vec<(PropertyId, T)>,
     index: HashTable<u32>,

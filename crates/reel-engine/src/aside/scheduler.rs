@@ -17,6 +17,7 @@ pub(super) enum Command {
     Start(source::StoryFunction),
 }
 
+#[derive(Clone)]
 struct MainTask {
     execution: OrdinaryTask,
     // A story interaction can only belong to this main task. Callbacks may
@@ -24,6 +25,7 @@ struct MainTask {
     interaction: Option<PendingInteraction>,
 }
 
+#[derive(Clone, Copy)]
 struct OrdinaryTask {
     slice: TaskSlice,
     wait: Option<WaitId>,
@@ -136,28 +138,59 @@ pub(super) fn retire_task(vm: &mut Vm, task: TaskId) -> Result<(), AdapterError>
     Ok(())
 }
 
+pub(super) struct SchedulerSnapshot {
+    main: Option<MainTask>,
+    batch_open: bool,
+    ordinary_step_executed: bool,
+    cursor: usize,
+    blocked_revision: Option<u64>,
+    checked_lifetimes: Option<(LifetimeRevisions, u64)>,
+}
+
 impl Scheduler {
-    pub(super) fn retire(
-        &mut self,
-        vm: &mut Vm,
-        session: &mut Reading,
-    ) -> Result<(), AdapterError> {
-        for callback in self.callbacks.drain(..) {
-            retire_task(vm, callback.execution.slice.id)?;
-            vm.heap_mut().release_owner_step(
-                RootOwner(callback.owner.owner_id().0),
-                &mut 0,
-                u32::MAX,
-            );
-            session.revoke_owner(callback.owner)?;
+    pub(super) fn snapshot_if_clean(&self) -> Option<SchedulerSnapshot> {
+        if !self.callbacks.is_empty()
+            || self.command.is_some()
+            || self.derived.is_some()
+            || !matches!(self.handoff, HostHandoff::Vacant)
+        {
+            return None;
         }
-        if let Some(derived) = self.derived.take() {
-            retire_task(vm, derived.id)?;
+        Some(SchedulerSnapshot {
+            main: self.main.clone(),
+            batch_open: self.batch_open,
+            ordinary_step_executed: self.ordinary_step_executed,
+            cursor: self.cursor,
+            blocked_revision: self.blocked_revision,
+            checked_lifetimes: self.checked_lifetimes,
+        })
+    }
+
+    pub(super) fn restore_snapshot(snapshot: &SchedulerSnapshot) -> Self {
+        Self {
+            main: snapshot.main.clone(),
+            handoff: HostHandoff::Vacant,
+            command: None,
+            batch_open: snapshot.batch_open,
+            ordinary_step_executed: snapshot.ordinary_step_executed,
+            derived: None,
+            callbacks: VecDeque::new(),
+            cursor: snapshot.cursor,
+            blocked_revision: snapshot.blocked_revision,
+            checked_lifetimes: snapshot.checked_lifetimes,
         }
-        if let Some(main) = self.main.take() {
-            retire_task(vm, main.execution.slice.id)?;
+    }
+
+    /// Collect all live VM task IDs owned by this scheduler without mutating it.
+    pub(super) fn vm_task_ids(&self) -> Vec<TaskId> {
+        let mut ids = Vec::with_capacity(self.callbacks.len() + usize::from(self.main.is_some()));
+        for cb in &self.callbacks {
+            ids.push(cb.execution.slice.id);
         }
-        Ok(())
+        if let Some(main) = &self.main {
+            ids.push(main.execution.slice.id);
+        }
+        ids
     }
     // A failed native response must leave this session schedulable and the
     // same ticket available to retry. Only an accepted answer stops the VM.

@@ -10,7 +10,128 @@ pub(in crate::aside) struct MediaPosition {
     playback: u64,
 }
 
+/// Lightweight record of a previous foreground's backend media transport for
+/// continuous-music handoff or cancellation without retaining VM roots.
+pub(in crate::aside) struct HandoffTransport {
+    id: MediaId,
+    continuous: Option<String>,
+    latest_position: Duration,
+    ended: bool,
+}
+
+#[derive(Clone)]
+pub(in crate::aside) struct MediaSnapshot {
+    last_time: f64,
+    keys: observable::SchemaKeys,
+}
+
 impl Media {
+    pub(in crate::aside) fn snapshot_if_clean(&self) -> Option<MediaSnapshot> {
+        if !self.live.is_empty()
+            || !self.waits.is_empty()
+            || !self.cues.is_empty()
+            || !self.ducks.is_empty()
+        {
+            return None;
+        }
+        Some(MediaSnapshot {
+            last_time: self.last_time,
+            keys: self.keys.clone(),
+        })
+    }
+
+    pub(in crate::aside) fn restore_snapshot(snapshot: &MediaSnapshot) -> Self {
+        Self {
+            last_time: snapshot.last_time,
+            keys: snapshot.keys.clone(),
+            ..Self::default()
+        }
+    }
+
+    pub(in crate::aside) fn extract_handoff_stash(&self) -> Vec<HandoffTransport> {
+        self.live
+            .iter()
+            .map(|live| {
+                let continuous = match &live.transport {
+                    Transport::Audio { continuous, .. } => continuous.clone(),
+                    _ => None,
+                };
+                HandoffTransport {
+                    id: live.id,
+                    continuous,
+                    latest_position: live.latest_position,
+                    ended: live.ended(),
+                }
+            })
+            .collect()
+    }
+
+    pub(in crate::aside) fn discard_all(&mut self, devices: &mut MediaOutput) {
+        if let Some(backend) = devices.as_deref_mut() {
+            for live in self.live.drain(..).filter(|l| !l.ended()) {
+                backend.retire(live.id, MediaRetirement::Cancelled);
+            }
+        }
+    }
+
+    pub(in crate::aside) fn handoff_from_stash(
+        &mut self,
+        devices: &mut MediaOutput,
+        stashed: &mut Vec<HandoffTransport>,
+        heap: &mut Heap,
+    ) -> Result<(), AdapterError> {
+        let Some(backend) = devices.as_deref_mut() else {
+            stashed.clear();
+            return Ok(());
+        };
+        for live in &mut self.live {
+            let Transport::Audio {
+                continuous,
+                pending_start,
+            } = &mut live.transport
+            else {
+                continue;
+            };
+            *pending_start = None;
+            if let Some(slot) = continuous
+                && let Some(old) = stashed.iter_mut().find(|l| {
+                    !l.ended
+                        && l.continuous.as_deref() == Some(slot.as_str())
+                        && backend.same_music(l.id, live.id)
+                })
+            {
+                let object = heap.root_value(live.root)?;
+                heap.set_host_payload(object, Slot::Id as u32, Value::int(old.id.0 as i64))?;
+                for duck in self.ducks.iter_mut() {
+                    duck.transfer(live.id, old.id);
+                }
+                swap(&mut live.id, &mut old.id);
+                live.latest_position = backend.position(live.id).unwrap_or(old.latest_position);
+                old.continuous = None;
+            } else {
+                backend.commit_audio(live.id);
+            }
+        }
+        for old in stashed.drain(..).filter(|l| !l.ended) {
+            backend.retire(old.id, MediaRetirement::Cancelled);
+        }
+        for live in &mut self.live {
+            if let Transport::Video { resume, .. } = live.transport {
+                backend.hold_video(live.id, false);
+                if resume && let Err(message) = backend.command(live.id, MediaCommand::Resume) {
+                    backend.retire(live.id, MediaRetirement::Cancelled);
+                    live.finish(MediaCompletion::new(
+                        MediaResult::Failed(message),
+                        live.latest_position,
+                    ));
+                    self.pending_terminals += 1;
+                }
+            }
+        }
+        backend.maintain(Duration::ZERO);
+        Ok(())
+    }
+
     /// Awaiting a completed transport during replay must not start its sound again.
     pub(in crate::aside) fn consumed(
         &mut self,
@@ -184,71 +305,5 @@ impl Media {
         }
         self.retire_ducks(devices)?;
         Ok(ready)
-    }
-
-    pub(in crate::aside) fn discard(&mut self, devices: &mut MediaOutput, old: &mut Self) {
-        if let Some(backend) = devices.as_deref_mut() {
-            for live in old.live.drain(..).filter(|l| !l.ended()) {
-                backend.retire(live.id, MediaRetirement::Cancelled);
-            }
-        }
-    }
-
-    pub(in crate::aside) fn handoff(
-        &mut self,
-        devices: &mut MediaOutput,
-        old: &mut Self,
-        heap: &mut Heap,
-    ) -> Result<(), AdapterError> {
-        let Some(backend) = devices.as_deref_mut() else {
-            return Ok(());
-        };
-        for live in &mut self.live {
-            let Transport::Audio {
-                continuous,
-                pending_start,
-            } = &mut live.transport
-            else {
-                continue;
-            };
-            *pending_start = None;
-            if let Some(slot) = continuous
-                && let Some(old) = old.live.iter_mut().find(|l| {
-                    matches!(&l.transport,Transport::Audio{continuous:Some(s),..} if s==slot)
-                        && backend.same_music(l.id, live.id)
-                })
-            {
-                let object = heap.root_value(live.root)?;
-                heap.set_host_payload(object, Slot::Id as u32, Value::int(old.id.0 as i64))?;
-                for duck in self.ducks.iter_mut() {
-                    duck.transfer(live.id, old.id);
-                }
-                swap(&mut live.id, &mut old.id);
-                live.latest_position = backend.position(live.id).unwrap_or(old.latest_position);
-                old.transport = Transport::Audio {
-                    continuous: None,
-                    pending_start: None,
-                };
-            } else {
-                backend.commit_audio(live.id);
-            }
-        }
-        self.discard(devices, old);
-        let backend = devices.as_deref_mut().unwrap();
-        for live in &mut self.live {
-            if let Transport::Video { resume, .. } = live.transport {
-                backend.hold_video(live.id, false);
-                if resume && let Err(message) = backend.command(live.id, MediaCommand::Resume) {
-                    backend.retire(live.id, MediaRetirement::Cancelled);
-                    live.finish(MediaCompletion::new(
-                        MediaResult::Failed(message),
-                        live.latest_position,
-                    ));
-                    self.pending_terminals += 1;
-                }
-            }
-        }
-        backend.maintain(Duration::ZERO);
-        Ok(())
     }
 }

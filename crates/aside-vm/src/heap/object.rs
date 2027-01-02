@@ -1,6 +1,7 @@
 //! Fixed-size hot slots. Only writes and special object state need a side entry.
 use super::{changes::Changes, *};
 
+#[derive(Clone)]
 pub(crate) struct ObjectExtras {
     pub host_state: u64,
     pub initializers: Value,
@@ -47,11 +48,13 @@ impl Default for ObjectExtras {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Details {
     versions: (u64, u64),
     extras: ObjectExtras,
 }
 
+#[derive(Clone)]
 pub(crate) struct Object {
     pub payload: Payload,
     pub kind: ObjectKind,

@@ -29,8 +29,9 @@ pub use fault::{
 pub use gc::{GcBudget, GcPhase, GcProgress};
 pub use heap::{
     DictLookupProgress, DictLookupStatus, DictRead, DictStringLookup, Heap, HeapError, HeapLimits,
-    HeapStats, HostPropertyValidator, ObjectInfo, ObjectKind, PropertyBatch, PropertyBatchProgress,
-    PropertyId, PropertyRead, PropertyWrites, RootKind, RootOwner, RootToken,
+    HeapSnapshot, HeapStats, HostPropertyValidator, ObjectInfo, ObjectKind, PropertyBatch,
+    PropertyBatchProgress, PropertyId, PropertyRead, PropertyWrites, RootKind, RootOwner,
+    RootToken,
 };
 pub use host_types::{HostCallableSupport, HostMethodSupport, HostTypeId, HostTypeSupport};
 pub use payload::{
