@@ -209,7 +209,9 @@ impl Fixture {
             .downcast::<StageWidget>()
             .unwrap()
             .nodes
-            .clone()
+            .iter()
+            .map(|(&node, &widget)| (node, widget))
+            .collect()
     }
 }
 fn affine(actual: Affine, expected: [f64; 6]) {

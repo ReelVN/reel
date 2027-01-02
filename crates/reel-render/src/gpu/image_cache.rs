@@ -6,10 +6,10 @@ use super::{
     resources::{self, Image},
 };
 use crate::common::resources::{CachedImages, FrameRequest, ResidentImage, UploadOwners};
+use hashbrown::{HashMap, hash_map::Entry};
 use reel_core::budget::{BudgetPool, Domain};
 use reel_ui::resources::{ResourceHandle, ResourceLease, ResourcePixels, ResourceView};
 use std::{
-    collections::{HashMap, hash_map::Entry},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},

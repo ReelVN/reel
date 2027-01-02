@@ -1,7 +1,7 @@
 use super::GpuError;
+use hashbrown::HashMap;
 use reel_core::budget::{BudgetPool, Domain};
 use reel_ui::resources::ResourceHandle;
-use std::collections::HashMap;
 
 pub(crate) struct CachedImages<T> {
     entries: HashMap<ResourceHandle, (u64, T)>,

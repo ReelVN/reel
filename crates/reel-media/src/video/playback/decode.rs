@@ -22,34 +22,44 @@ impl PendingAudio {
         end: f64,
     ) -> bool {
         let step = 1. / f64::from(self.packet.sample_rate);
-        loop {
-            if *position + step / 2. >= end {
-                return true;
-            }
-            let silent = *position + step / 2. < self.packet.pts;
-            if !silent && self.index == self.packet.frames.len() {
-                return true;
-            }
-            let frame = if silent {
-                Frame::ZERO
-            } else {
-                let [left, right] = self.packet.frames[self.index];
-                Frame::new(left, right)
-            };
-            if producer
-                .push(Sample {
-                    frame,
-                    end: *position + step,
-                })
-                .is_err()
-            {
-                return false;
-            }
-            *position += step;
-            if !silent {
-                self.index += 1;
-            }
+        let finished = |position: f64, index: usize, packet: &AudioFrames| {
+            position + step / 2. >= end
+                || (position + step / 2. >= packet.pts && index == packet.frames.len())
+        };
+        if finished(*position, self.index, &self.packet) {
+            return true;
         }
+        let slots = producer.slots();
+        if slots == 0 {
+            return false;
+        }
+        let mut done = false;
+        if let Ok(chunk) = producer.write_chunk_uninit(slots) {
+            chunk.fill_from_iter(std::iter::from_fn(|| {
+                if *position + step / 2. >= end {
+                    done = true;
+                    return None;
+                }
+                let silent = *position + step / 2. < self.packet.pts;
+                if !silent && self.index == self.packet.frames.len() {
+                    done = true;
+                    return None;
+                }
+                let frame = if silent {
+                    Frame::ZERO
+                } else {
+                    let [left, right] = self.packet.frames[self.index];
+                    self.index += 1;
+                    Frame::new(left, right)
+                };
+                *position += step;
+                Some(Sample {
+                    frame,
+                    end: *position,
+                })
+            }));
+        }
+        done || finished(*position, self.index, &self.packet)
     }
 }
 

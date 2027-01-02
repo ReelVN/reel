@@ -308,7 +308,7 @@ impl VirtualListState {
     pub(super) fn covers_viewport(
         &self,
         view: &VirtualListView,
-        nodes: &BTreeMap<NodeId, WidgetId>,
+        nodes: &hashbrown::HashMap<NodeId, WidgetId>,
         geometry: &reel_ui::app::PresentedGeometryView,
         pending: Option<&BTreeSet<NodeId>>,
     ) -> bool {

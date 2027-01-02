@@ -260,27 +260,51 @@ impl Converter {
     }
     fn render<T: DeviceSample>(&mut self, out: &mut [T], fill: &mut crate::PcmFill) {
         let channels = self.format.channel_map.len();
+        let channel_map = self.format.channel_map.as_slice();
         for device_chunk in out.chunks_mut(self.format.max_pull_frames as usize * channels) {
             let frames = device_chunk.len() / channels;
             let stereo = &mut self.scratch[..frames * 2];
             stereo.fill(0.0);
             fill(stereo);
-            for (input, output) in stereo
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .zip(device_chunk.chunks_exact_mut(channels))
-            {
-                let left = if input[0].is_finite() { input[0] } else { 0.0 };
-                let right = if input[1].is_finite() { input[1] } else { 0.0 };
-                for (sample, map) in output.iter_mut().zip(&self.format.channel_map) {
-                    *sample = T::from_pcm(match map {
+            match channel_map {
+                [ChannelMap::Left, ChannelMap::Right] => {
+                    for (input, output) in stereo
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .zip(device_chunk.as_chunks_mut::<2>().0)
+                    {
+                        output[0] = T::from_pcm(if input[0].is_finite() { input[0] } else { 0.0 });
+                        output[1] = T::from_pcm(if input[1].is_finite() { input[1] } else { 0.0 });
+                    }
+                }
+                [ChannelMap::MonoAverage] => {
+                    for (input, output) in stereo.as_chunks::<2>().0.iter().zip(device_chunk) {
+                        let left = if input[0].is_finite() { input[0] } else { 0.0 };
+                        let right = if input[1].is_finite() { input[1] } else { 0.0 };
                         // Multiply before adding to avoid overflow of finite f32 samples.
-                        ChannelMap::MonoAverage => 0.5 * left + 0.5 * right,
-                        ChannelMap::Left => left,
-                        ChannelMap::Right => right,
-                        ChannelMap::Silence => 0.0,
-                    });
+                        *output = T::from_pcm(0.5 * left + 0.5 * right);
+                    }
+                }
+                _ => {
+                    for (input, output) in stereo
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .zip(device_chunk.chunks_exact_mut(channels))
+                    {
+                        let left = if input[0].is_finite() { input[0] } else { 0.0 };
+                        let right = if input[1].is_finite() { input[1] } else { 0.0 };
+                        for (sample, map) in output.iter_mut().zip(channel_map) {
+                            *sample = T::from_pcm(match map {
+                                // Multiply before adding to avoid overflow of finite f32 samples.
+                                ChannelMap::MonoAverage => 0.5 * left + 0.5 * right,
+                                ChannelMap::Left => left,
+                                ChannelMap::Right => right,
+                                ChannelMap::Silence => 0.0,
+                            });
+                        }
+                    }
                 }
             }
         }
