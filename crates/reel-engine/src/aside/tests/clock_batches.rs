@@ -107,11 +107,11 @@ fn revoking_a_session_clears_narrative_and_scope_state() {
     }"#;
     let mut vm = models::prepared(source);
     models::drive(&mut vm, false);
-    assert!(vm.narratives.current.is_some());
+    assert!(vm.fg.narratives.current.is_some());
     assert!(vm.display_page().is_some());
 
     vm.revoke(&mut None).unwrap();
-    assert!(vm.narratives.current.is_none());
+    assert!(vm.fg.narratives.current.is_none());
     assert!(vm.display_page().is_none());
     vm.sync_reading().unwrap();
     while vm.cleanup_pending() {

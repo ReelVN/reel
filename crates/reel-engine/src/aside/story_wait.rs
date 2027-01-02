@@ -110,7 +110,7 @@ impl Session {
             .mark_input(ticket, interaction, &reply)
             .and_then(|()| self.respond(ticket, HostResponse::Pending(ticket.wait_id())))
         {
-            self.story.cancel_pending(interaction);
+            self.fg.story.cancel_pending(interaction);
             reply.release(self.vm.heap_mut())?;
             return Err(error);
         }
@@ -124,7 +124,7 @@ impl Session {
         interaction: InteractionId,
         kind: PendingInteractionKind,
     ) {
-        self.scheduler.install_interaction(
+        self.fg.scheduler.install_interaction(
             ticket.task,
             PendingInteraction {
                 kind,
@@ -132,7 +132,7 @@ impl Session {
                 wait: ticket.wait_id(),
             },
         );
-        self.stage.record_change(stage::ProjectionOrigin::Authored);
+        self.fg.stage.record_change(stage::ProjectionOrigin::Authored);
     }
 
     /// Whether story interaction playback or input has a result for the next VM slice.
@@ -140,7 +140,7 @@ impl Session {
     pub fn completion_pending(&self) -> bool {
         self.reading.completion_pending()
             || self
-                .scheduler
+                .fg.scheduler
                 .interaction()
                 .is_some_and(|pending| match &pending.kind {
                     PendingInteractionKind::Reveal => self
@@ -157,7 +157,7 @@ impl Session {
     }
 
     pub(super) fn cancel_story_wait(&mut self, task: TaskId) -> Result<(), AdapterError> {
-        if let Some(pending) = self.scheduler.take_interaction(task) {
+        if let Some(pending) = self.fg.scheduler.take_interaction(task) {
             pending.cancel(&mut self.reading, self.vm.heap_mut())?;
         }
         Ok(())

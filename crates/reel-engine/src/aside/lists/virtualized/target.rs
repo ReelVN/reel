@@ -56,18 +56,18 @@ impl Session {
         &self,
         s: Value,
     ) -> Result<Option<ScrollGeometry>, AdapterError> {
-        let list = self.stage.id(self.vm.heap(), node(self.vm.heap(), s)?)?;
-        Ok(self.stage.virtual_scrolls.geometry(list))
+        let list = self.fg.stage.id(self.vm.heap(), node(self.vm.heap(), s)?)?;
+        Ok(self.fg.stage.virtual_scrolls.geometry(list))
     }
     pub(in crate::aside) fn virtual_scroll_input(
         &mut self,
         scroll: NodeId,
     ) -> Result<(), AdapterError> {
-        let Some(lists) = self.stage.virtual_scrolls.get(scroll) else {
+        let Some(lists) = self.fg.stage.virtual_scrolls.get(scroll) else {
             return Ok(());
         };
         for &list in lists.iter() {
-            let host = self.stage.value(self.vm.heap(), list)?;
+            let host = self.fg.stage.value(self.vm.heap(), list)?;
             let s = state(self.vm.heap(), host)?;
             if get(self.vm.heap(), s, S::Target)?.tag() != ValueTag::Null {
                 self.virtual_target_cancel(s)?;
@@ -82,11 +82,11 @@ impl Session {
         &mut self,
         event: &reel_ui::stage::NodeScroll,
     ) -> Result<(), AdapterError> {
-        let Some(lists) = self.stage.virtual_scrolls.get(event.node) else {
+        let Some(lists) = self.fg.stage.virtual_scrolls.get(event.node) else {
             return Ok(());
         };
         for &list in lists.iter() {
-            let host = self.stage.value(self.vm.heap(), list)?;
+            let host = self.fg.stage.value(self.vm.heap(), list)?;
             let s = state(self.vm.heap(), host)?;
             let t = get(self.vm.heap(), s, S::Target)?;
             if t.tag() == ValueTag::Null {
@@ -127,9 +127,9 @@ impl Session {
                 ));
             }
         };
-        let id = self.stage.id(self.vm.heap(), host)?;
+        let id = self.fg.stage.id(self.vm.heap(), host)?;
         if !matches!(
-            self.stage.scene.node(id).unwrap().kind,
+            self.fg.stage.scene.node(id).unwrap().kind,
             NodeKind::VirtualList(_)
         ) {
             return Err(AdapterError::Input("scroll_to requires a virtual list"));
@@ -137,8 +137,8 @@ impl Session {
         let s = state(self.vm.heap(), host)?;
         self.virtual_target_cancel(s)?;
         let result = self
-            .results
-            .create_presentation(&mut self.vm, self.root_owner, host, None)?;
+            .fg.results
+            .create_presentation(&mut self.vm, self.fg.root_owner, host, None)?;
         let target = self.vm.heap_mut().alloc_array(&[
             key,
             Value::int(align),
@@ -160,7 +160,7 @@ impl Session {
             let result = field(self.vm.heap(), t, T::Result)?;
             if result.tag() != ValueTag::Null && results::pending(self.vm.heap_mut(), result)? {
                 results::finish_task(self.vm.heap_mut(), result, results::TaskResult::Cancelled)?;
-                self.results.changed();
+                self.fg.results.changed();
             }
             put(self.vm.heap_mut(), s, S::Target, Value::NULL)?;
             put(self.vm.heap_mut(), s, S::Navigation, Value::NULL)?;
@@ -172,11 +172,11 @@ impl Session {
         owner: Value,
         result: Value,
     ) -> Result<(), AdapterError> {
-        let Ok(id) = self.stage.id(self.vm.heap(), owner) else {
+        let Ok(id) = self.fg.stage.id(self.vm.heap(), owner) else {
             return Ok(());
         };
         if !matches!(
-            self.stage.scene.node(id).unwrap().kind,
+            self.fg.stage.scene.node(id).unwrap().kind,
             NodeKind::VirtualList(_)
         ) {
             return Ok(());
@@ -217,7 +217,7 @@ impl Session {
         }
         let result = field(self.vm.heap(), t, T::Result)?;
         if result.tag() != ValueTag::Null && results::pending(self.vm.heap_mut(), result)? {
-            self.results.disarm_presentation(&mut self.vm, result)?;
+            self.fg.results.disarm_presentation(&mut self.vm, result)?;
         }
         self.vm
             .heap_mut()
@@ -431,9 +431,9 @@ impl Session {
             self.vm.heap_mut().set_field(nav, 4, Value::bool(true))?;
             commit_projection(self.vm.heap_mut(), s, false)?;
             let host = node(self.vm.heap(), s)?;
-            self.stage.publish_virtual(self.vm.heap(), host)?;
+            self.fg.stage.publish_virtual(self.vm.heap(), host)?;
         } else {
-            self.results
+            self.fg.results
                 .arm_presentation(&mut self.vm, target.result, child)?;
         }
         self.vm

@@ -15,10 +15,10 @@ impl Session {
             .natives
             .page_produce
             .ok_or(AdapterError::Input("missing page producer"))?;
-        let task = self.results.create_task(&mut self.vm, root)?;
+        let task = self.fg.results.create_task(&mut self.vm, root)?;
         let request = self.vm.heap_mut().alloc_array(&[root, e, task])?;
         let closure = self.vm.bind_native(request, function)?;
-        self.scheduler.start_callback(
+        self.fg.scheduler.start_callback(
             &mut self.vm,
             &mut self.reading,
             CallbackTarget::Result(task),
@@ -36,7 +36,7 @@ impl Session {
     ) -> Result<(), AdapterError> {
         let args = self.vm.host_arguments(t)?;
         let (root, key) = (args[0], args[1]);
-        self.stage.id(self.vm.heap(), root)?;
+        self.fg.stage.id(self.vm.heap(), root)?;
         let s = state(self.vm.heap(), root)?;
         if get(self.vm.heap(), s, S::Tag)?.as_int() != Some(PAGE) {
             return Err(AdapterError::Input("expected page stack"));
@@ -60,7 +60,7 @@ impl Session {
                     Value::bool(false)
                 } else {
                     let wrapper = get(self.vm.heap(), e, E::Wrapper)?;
-                    self.stage.remove_node(self.vm.heap_mut(), wrapper)?;
+                    self.fg.stage.remove_node(self.vm.heap_mut(), wrapper)?;
                     if get(self.vm.heap(), s, S::Selected)?.same_bits(e) {
                         put(self.vm.heap_mut(), s, S::Selected, Value::NULL)?;
                     }
@@ -99,13 +99,13 @@ impl Session {
                 .wrapping_add(1),
         );
         let producer = self.page_task(root, e, true)?;
-        let task = self.results.create_task(&mut self.vm, root)?;
+        let task = self.fg.results.create_task(&mut self.vm, root)?;
         let request = self
             .vm
             .heap_mut()
             .alloc_array(&[root, key, serial, producer])?;
         let closure = self.vm.bind_native(request, commit)?;
-        self.scheduler.start_callback(
+        self.fg.scheduler.start_callback(
             &mut self.vm,
             &mut self.reading,
             CallbackTarget::Result(task),
@@ -152,7 +152,7 @@ impl Session {
         let request = self.vm.host_arguments(t)?[0];
         let root = get(self.vm.heap(), request, 0u32)?;
         let e = get(self.vm.heap(), request, 1u32)?;
-        self.stage.id(self.vm.heap(), root)?;
+        self.fg.stage.id(self.vm.heap(), root)?;
         if t.input == NativeInput::Entry {
             let build = get(self.vm.heap(), e, E::Build)?;
             self.call_script(t, build, &[], 0, &[request])
@@ -160,18 +160,18 @@ impl Session {
             self.forward_host_fault(t)
         } else {
             let node = self.vm.host_resume_value(t)?;
-            let candidate = self.stage.id(self.vm.heap(), node);
+            let candidate = self.fg.stage.id(self.vm.heap(), node);
             let unattached = candidate.as_ref().is_ok_and(|id| {
-                self.stage
+                self.fg.stage
                     .scene
                     .node(*id)
                     .is_some_and(|node| node.parent.is_none())
-                    && self.stage.scene.root() != Some(*id)
+                    && self.fg.stage.scene.root() != Some(*id)
             });
             if !unattached {
-                let id = self.stage.id(self.vm.heap(), root)?;
+                let id = self.fg.stage.id(self.vm.heap(), root)?;
                 let origin = self
-                    .stage
+                    .fg.stage
                     .scene
                     .node(id)
                     .unwrap()
@@ -191,13 +191,13 @@ impl Session {
             let children = self.vm.heap_mut().alloc_array(&[node])?;
             args.push(children);
             let origin = self.stage_origin(t);
-            let wrapper = self.stage.create(
+            let wrapper = self.fg.stage.create(
                 self.vm.heap_mut(),
                 stage::shape::Shape::Stack,
                 &args,
                 origin,
             )?;
-            self.stage
+            self.fg.stage
                 .add_node(self.vm.heap_mut(), root, wrapper, None)?;
             put(self.vm.heap_mut(), e, E::Node, node)?;
             put(self.vm.heap_mut(), e, E::Wrapper, wrapper)?;

@@ -137,13 +137,13 @@ impl Session {
         let ty = geometry
             .map(|_| self.vm.heap().host_type("reel::types::GeometryRequest"))
             .transpose()?;
-        let request = self.results.create_typed(&mut self.vm, Value::NULL, Kind::Presentation, ty)?;
+        let request = self.fg.results.create_typed(&mut self.vm, Value::NULL, Kind::Presentation, ty)?;
         let heap = self.vm.heap_mut();
         let (state, payload) = match geometry {
             None => (State::Resolved, Value::NULL),
             Some(Recorded::Measured(g)) => (
                 State::Resolved,
-                value(heap, &mut self.results.geometry_keys, **g)?,
+                value(heap, &mut self.fg.results.geometry_keys, **g)?,
             ),
             Some(Recorded::Unavailable) => (State::Rejected, unavailable(heap)?),
             Some(Recorded::Cancelled) => (State::Cancelled, Value::NULL),
@@ -161,9 +161,9 @@ impl Session {
         }
         let arguments = self.vm.host_arguments(ticket)?;
         let (target, relative, requested_owner) = (arguments[0], arguments[1], arguments[2]);
-        self.stage.id(self.vm.heap(), target)?;
+        self.fg.stage.id(self.vm.heap(), target)?;
         if relative.tag() != ValueTag::Null {
-            self.stage.id(self.vm.heap(), relative)?;
+            self.fg.stage.id(self.vm.heap(), relative)?;
         }
         let owner = self.activity_owner(ticket.task, requested_owner)?;
         let result = self.request_geometry(target, relative, owner, None)?;
@@ -179,8 +179,8 @@ impl Session {
     ) -> Result<Value, AdapterError> {
         let ty = self.vm.heap().host_type("reel::types::GeometryRequest")?;
         let result =
-            self.results
-                .create_presentation(&mut self.vm, self.root_owner, owner, Some(ty))?;
+            self.fg.results
+                .create_presentation(&mut self.vm, self.fg.root_owner, owner, Some(ty))?;
         let query = if let Some([before, after]) = margins {
             self.vm.heap_mut().alloc_array(&[
                 target,
@@ -194,7 +194,7 @@ impl Session {
         self.vm
             .heap_mut()
             .set_host_payload(result, Slot::Attachment as u32, query)?;
-        self.results
+        self.fg.results
             .arm_presentation(&mut self.vm, result, Value::NULL)?;
         Ok(result)
     }
@@ -203,7 +203,7 @@ impl Session {
     pub fn geometry_queries(
         &self,
     ) -> impl Iterator<Item = Result<GeometryQuery, AdapterError>> + '_ {
-        self.results.presentation_roots().filter_map(|root| {
+        self.fg.results.presentation_roots().filter_map(|root| {
             let query = (|| -> Result<Option<GeometryQuery>, AdapterError> {
                 let heap = self.vm.heap();
                 let result = heap.root_value(root)?;
@@ -219,11 +219,11 @@ impl Session {
                 let relative = heap.sequence_get(query, 1)?;
                 Ok(Some(GeometryQuery {
                     sequence: heap.sequence_get(barrier, 0)?.as_int().unwrap() as u64,
-                    node: self.stage.id(heap, heap.sequence_get(query, 0)?)?,
+                    node: self.fg.stage.id(heap, heap.sequence_get(query, 0)?)?,
                     relative_to: if relative.tag() == ValueTag::Null {
                         None
                     } else {
-                        Some(self.stage.id(heap, relative)?)
+                        Some(self.fg.stage.id(heap, relative)?)
                     },
                     reveal_margins: if heap.sequence_len(query)? == 4 {
                         Some([
@@ -291,10 +291,10 @@ impl Session {
         identity: &StageIdentity,
         replies: &[GeometryReply],
     ) -> Result<(), AdapterError> {
-        if replies.is_empty() || identity != self.stage.scene.identity() {
+        if replies.is_empty() || identity != self.fg.stage.scene.identity() {
             return Ok(());
         }
-        for root in self.results.presentations.iter().copied() {
+        for root in self.fg.results.presentations.iter().copied() {
             let heap = self.vm.heap_mut();
             let result = heap.root_value(root)?;
             if state(heap, result)? != State::Pending
@@ -324,8 +324,8 @@ impl Session {
                                 .map(Value::float),
                         )?
                     } else {
-                        self.story.accept_geometry(heap, result, geometry)?;
-                        value(heap, &mut self.results.geometry_keys, geometry)?
+                        self.fg.story.accept_geometry(heap, result, geometry)?;
+                        value(heap, &mut self.fg.results.geometry_keys, geometry)?
                     };
                     heap.set_field(barrier, 1, value)?;
                 }
@@ -335,7 +335,7 @@ impl Session {
                 }
             }
         }
-        self.results.changed();
+        self.fg.results.changed();
         Ok(())
     }
 }

@@ -63,7 +63,7 @@ impl Session {
         &mut self,
         event: &NodeVirtualList,
     ) -> Result<bool, AdapterError> {
-        let Some(scene) = self.stage.scene.node(event.node) else {
+        let Some(scene) = self.fg.stage.scene.node(event.node) else {
             return Ok(false);
         };
         let NodeKind::VirtualList(view) = &scene.kind else {
@@ -73,9 +73,9 @@ impl Session {
         if view.revision != event.revision {
             return Ok(false);
         }
-        let host = self.stage.value(self.vm.heap(), event.node)?;
+        let host = self.fg.stage.value(self.vm.heap(), event.node)?;
         let s = state(self.vm.heap(), host)?;
-        let scroll = self.stage.value(self.vm.heap(), event.scroll)?;
+        let scroll = self.fg.stage.value(self.vm.heap(), event.scroll)?;
         let scroll_y = aside_vm::PropertyId {
             host: scroll,
             field: stage::scroll::ScrollField::Y.index() as u32,
@@ -89,10 +89,10 @@ impl Session {
             scale: event.scroll_scale,
             limit: event.scroll_limit,
         };
-        let previous_geometry = self.stage.virtual_scrolls.geometry(event.node);
-        self.stage.virtual_scrolls.feedback(event.node, geometry);
+        let previous_geometry = self.fg.stage.virtual_scrolls.geometry(event.node);
+        self.fg.stage.virtual_scrolls.feedback(event.node, geometry);
         let follow = matches!(
-            self.stage.scene.node(event.scroll).map(|n| &n.kind),
+            self.fg.stage.scene.node(event.scroll).map(|n| &n.kind),
             Some(NodeKind::Scroll {
                 follow_end: true,
                 ..
@@ -149,7 +149,7 @@ impl Session {
             changed = true;
         }
         if !self
-            .stage
+            .fg.stage
             .virtual_scrolls
             .measurements_applied(event, epoch)
         {
@@ -276,7 +276,7 @@ impl Session {
             changed = true;
         }
         if valid {
-            self.stage
+            self.fg.stage
                 .virtual_scrolls
                 .remember_measurements(event, epoch);
         }

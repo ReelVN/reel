@@ -358,7 +358,7 @@ fn seek_updates_derived_position_and_freezes_repeated_cue_result() {
         reveal_and_advance(&mut vm.reading);
         flush(&mut vm, &mut devices, 0.);
         dialogue(&vm.reading, "done");
-        assert!(!vm.media.active());
+        assert!(!vm.fg.media.active());
     }
 }
 

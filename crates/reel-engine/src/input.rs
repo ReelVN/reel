@@ -86,11 +86,11 @@ impl Reading {
             return Err(InputRejection::DuplicateOrOutOfOrder);
         }
         self.last_input_sequence = Some(sequence);
-        if self.reading_data.control.paused() {
+        if self.fg.reading_data.control.paused() {
             return Err(InputRejection::ReadingPaused);
         }
         let active = self
-            .reading_data
+            .fg.reading_data
             .active
             .as_mut()
             .ok_or(InputRejection::NoActiveInteraction)?;

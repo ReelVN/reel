@@ -51,10 +51,10 @@ impl Session {
                 let option = get(self.vm.heap(), e, E::Node)?;
                 self.vm.heap_mut().array_push(children, option)?;
             }
-            self.stage
+            self.fg.stage
                 .reconcile_list(self.vm.heap_mut(), root, children)?;
-            let id = self.stage.id(self.vm.heap(), root)?;
-            self.stage.sync_tree(self.vm.heap_mut(), id)?;
+            let id = self.fg.stage.id(self.vm.heap(), root)?;
+            self.fg.stage.sync_tree(self.vm.heap_mut(), id)?;
             put(self.vm.heap_mut(), s, S::Initialized, Value::bool(true))?;
             self.vm.heap_mut().end_derived(output)?;
             return self.respond_ready(t, root);
@@ -99,11 +99,11 @@ impl Session {
             Value::NULL
         };
         if content.tag() != ValueTag::Null {
-            self.stage.id(self.vm.heap(), content).map_err(|_| {
+            self.fg.stage.id(self.vm.heap(), content).map_err(|_| {
                 AdapterError::Input("tab content factory must return a Node or null")
             })?;
             let option = get(self.vm.heap(), e, E::Node)?;
-            self.stage
+            self.fg.stage
                 .add_node(self.vm.heap_mut(), option, content, None)?;
         }
         self.continue_at(
@@ -136,7 +136,7 @@ impl Session {
         props[stage::NodeProperty::Decorated.index()] = Value::bool(decorated);
         args.extend(props);
         let origin = self.stage_origin(t);
-        let option = self.stage.create(
+        let option = self.fg.stage.create(
             self.vm.heap_mut(),
             stage::shape::Shape::Radio,
             &args,
@@ -181,8 +181,8 @@ impl Session {
         if index < self.vm.heap().sequence_len(entries)? {
             let e = self.vm.heap().sequence_get(entries, index)?;
             let option = get(self.vm.heap(), e, E::Node)?;
-            if option.tag() != ValueTag::Null && self.stage.id(self.vm.heap(), option).is_ok() {
-                self.stage.remove_node(self.vm.heap_mut(), option)?;
+            if option.tag() != ValueTag::Null && self.fg.stage.id(self.vm.heap(), option).is_ok() {
+                self.fg.stage.remove_node(self.vm.heap_mut(), option)?;
             }
             let phase = error.map_or(TAB_ABORT, |kind| TAB_ABORT_ERROR + kind as u64);
             self.continue_at(
@@ -192,7 +192,7 @@ impl Session {
             )
         } else {
             let root = get(self.vm.heap(), s, S::Root)?;
-            self.stage.discard_unmounted(self.vm.heap_mut(), root)?;
+            self.fg.stage.discard_unmounted(self.vm.heap_mut(), root)?;
             if let Some(kind) = error {
                 self.respond_language_error(t, kind, value)
             } else {
@@ -218,8 +218,8 @@ impl Session {
         self.vm.heap_mut().set_derived_state(output, s)?;
         self.vm.heap_mut().set_host_payload(row, 0, output)?;
         let closure = self.vm.bind_native(output, function)?;
-        let node = self.stage.id(self.vm.heap(), root)?;
-        self.scheduler.start_callback(
+        let node = self.fg.stage.id(self.vm.heap(), root)?;
+        self.fg.scheduler.start_callback(
             &mut self.vm,
             &mut self.reading,
             CallbackTarget::Node(node),
@@ -233,7 +233,7 @@ impl Session {
         let output = self.vm.host_arguments(t)?[0];
         let s = self.vm.heap().derived_state(output)?;
         let root = get(self.vm.heap(), s, 0u32)?;
-        if self.stage.id(self.vm.heap(), root).is_err() {
+        if self.fg.stage.id(self.vm.heap(), root).is_err() {
             self.vm.heap_mut().disconnect_derived(output)?;
             self.respond_ready(t, Value::NULL)
         } else if t.input == NativeInput::Entry {

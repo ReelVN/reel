@@ -171,7 +171,7 @@ impl Session {
         budget: u32,
     ) -> Result<NativeDispatch, AdapterError> {
         self.check_story_wait_context(ticket)?;
-        let mut reader = match self.scheduler.reader().take() {
+        let mut reader = match self.fg.scheduler.reader().take() {
             Some(CallReader::Choice(reader)) => reader,
             Some(_) => {
                 unreachable!("the issued ticket cannot change routes")
@@ -181,12 +181,12 @@ impl Session {
                     return Err(AdapterError::Input("choose arity"));
                 };
                 let options = *options;
-                ChoiceReader::new(self.vm.heap_mut(), options, self.root_owner)?
+                ChoiceReader::new(self.vm.heap_mut(), options, self.fg.root_owner)?
             }
         };
         let result = match reader.step(self.vm.heap_mut(), budget) {
             Ok((false, work)) => {
-                *self.scheduler.reader() = Some(CallReader::Choice(reader));
+                *self.fg.scheduler.reader() = Some(CallReader::Choice(reader));
                 return Ok(NativeDispatch::Decoding { work });
             }
             Ok((true, work)) => self
@@ -195,7 +195,7 @@ impl Session {
             Err(error) => Err(error),
         };
         if matches!(result, Err(AdapterError::AwaitRange)) {
-            *self.scheduler.reader() = Some(CallReader::Choice(reader));
+            *self.fg.scheduler.reader() = Some(CallReader::Choice(reader));
         } else {
             reader.release(self.vm.heap_mut())?;
         }
@@ -228,7 +228,7 @@ impl Session {
             })
             .collect();
         let publication = self.reading.prepare_choice(self.owner, &inputs)?;
-        let keys = RetainedKeys::new(self.vm.heap_mut(), self.root_owner, entries)?;
+        let keys = RetainedKeys::new(self.vm.heap_mut(), self.fg.root_owner, entries)?;
         let interaction = publication.id();
         self.accept_story_input(ticket, interaction, StoryInput::Choice(keys))?;
         publication.commit(&mut self.reading);

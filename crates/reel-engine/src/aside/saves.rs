@@ -170,17 +170,14 @@ struct Restoring {
 }
 
 #[derive(Default)]
-pub(super) struct Saves {
-    serial: u64,
+pub(super) struct PendingSaves {
     pending: ChargedQueue<Pending>,
     restores: ChargedQueue<Restoring>,
 }
 
-impl Saves {
-    pub(super) fn exchange_pending(&mut self, other: &mut Self) {
-        // Claims keep session-wide serial numbers even when the draft is discarded.
-        std::mem::swap(&mut self.pending, &mut other.pending);
-        std::mem::swap(&mut self.restores, &mut other.restores);
+impl PendingSaves {
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
     }
     pub(super) fn active(&self) -> bool {
         !self.pending.is_empty() || !self.restores.is_empty()
@@ -356,7 +353,7 @@ impl Session {
     pub fn has_save_requests(&self) -> bool {
         self.active()
             && self
-                .requests
+                .fg
                 .saves
                 .pending
                 .iter()
@@ -373,7 +370,7 @@ impl Session {
             let enabled = arg
                 .as_bool()
                 .ok_or(AdapterError::Input("history tracking requires a bool"))?;
-            self.story.track_history(enabled);
+            self.fg.story.track_history(enabled);
             Value::NULL
         } else {
             let group = arg
@@ -385,7 +382,7 @@ impl Session {
                 return Ok(NativeDispatch::Ready { work: 1 });
             }
             Value::bool(
-                self.story.can_jump(group)
+                self.fg.story.can_jump(self.jumping(), group)
                     && self
                         .reading
                         .view()
@@ -403,7 +400,10 @@ impl Session {
         budget: NativeBudget,
     ) -> Result<NativeDispatch, AdapterError> {
         budget.run_atomic(1, || {
-            self.respond_ready(ticket, Value::bool(self.story.can_save()))
+            self.respond_ready(
+                ticket,
+                Value::bool(self.fg.story.can_save(self.jumping())),
+            )
         })
     }
 
@@ -432,7 +432,7 @@ impl Session {
                             return Err(AdapterError::Input("save thumbnail requires WebP bytes"));
                         }
                         let (captured, spent) =
-                            capture_argument(self.scheduler.reader(), &self.vm, args[2], work)?;
+                            capture_argument(self.fg.scheduler.reader(), &self.vm, args[2], work)?;
                         used = spent;
                         let Some(captured) = captured else {
                             return Ok(NativeDispatch::Decoding { work: spent });
@@ -500,7 +500,7 @@ impl Session {
             "reel::persistent::delete" => (SaveOperation::DeleteData { key }, None, None),
             "reel::persistent::write" => {
                 let (captured, spent) =
-                    capture_argument(self.scheduler.reader(), &self.vm, args[1], work)?;
+                    capture_argument(self.fg.scheduler.reader(), &self.vm, args[1], work)?;
                 used = spent;
                 let Some(Captured { data, charge }) = captured else {
                     return Ok(NativeDispatch::Decoding { work: spent });
@@ -514,7 +514,7 @@ impl Session {
     }
 
     fn new_operation(&mut self) -> Result<Value, AdapterError> {
-        let object = self.results.create_operation(&mut self.vm)?;
+        let object = self.fg.results.create_operation(&mut self.vm)?;
         let heap = self.vm.heap_mut();
         let fields = heap.host_fields(object)?;
         let status = heap.alloc_string("pending")?;
@@ -567,18 +567,17 @@ impl Session {
                 "only storage reads are allowed during replay setup",
             ));
         }
-        let saves = &mut self.requests.saves;
-        let serial = saves
-            .serial
+        let serial = self
+            .requests
+            .save_serial
             .checked_add(1)
             .ok_or(AdapterError::Input("save request identity exhausted"))?;
-        saves.pending.reserve_one(self.vm.heap())?;
+        self.fg.saves.pending.reserve_one(self.vm.heap())?;
         let object = self.new_operation()?;
-        let saves = &mut self.requests.saves;
         let heap = self.vm.heap_mut();
-        let root = heap.add_root(self.root_owner, RootKind::Host, object)?;
+        let root = heap.add_root(self.fg.root_owner, RootKind::Host, object)?;
         let fallback = match fallback {
-            Some(value) => match heap.add_root(self.root_owner, RootKind::Host, value) {
+            Some(value) => match heap.add_root(self.fg.root_owner, RootKind::Host, value) {
                 Ok(fallback) => Some(fallback),
                 Err(error) => {
                     heap.release_root(root)?;
@@ -587,8 +586,8 @@ impl Session {
             },
             None => None,
         };
-        saves.serial = serial;
-        saves.pending.push_reserved(Pending {
+        self.requests.save_serial = serial;
+        self.fg.saves.pending.push_reserved(Pending {
             serial,
             operation: Some(operation),
             reply: Reply {
@@ -605,7 +604,7 @@ impl Session {
         if !self.active() {
             return None;
         }
-        self.requests.saves.claim(self.owner.identity)
+        self.fg.saves.claim(self.owner.identity)
     }
 
     /// Accept one response to a claimed request. Further deliveries return false
@@ -618,10 +617,10 @@ impl Session {
         if !self.accepts(id.session) {
             return Ok(false);
         }
-        self.requests.saves.accept(
+        self.fg.saves.accept(
             &mut self.vm,
-            self.root_owner,
-            &mut self.results,
+            self.fg.root_owner,
+            &mut self.fg.results,
             id.serial,
             result,
         )
@@ -629,13 +628,13 @@ impl Session {
 
     /// Whether accepted read responses still need incremental reconstruction.
     pub fn save_results_pending(&self) -> bool {
-        !self.requests.saves.restores.is_empty()
+        !self.fg.saves.restores.is_empty()
     }
 
     /// Rebuild a read result under the same work budget as other VM adapters.
     pub fn maintain_save_results(&mut self, work: u32) -> Result<(), AdapterError> {
-        self.requests
+        self.fg
             .saves
-            .advance(&mut self.vm, &mut self.results, work)
+            .advance(&mut self.vm, &mut self.fg.results, work)
     }
 }

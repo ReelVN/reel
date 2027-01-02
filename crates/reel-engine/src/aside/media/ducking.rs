@@ -41,8 +41,8 @@ impl Session {
                 "audio duck requires distinct playbacks and gain in 0..1",
             ));
         }
-        let target = active_audio(&self.media.live, heap, args[0])?;
-        let voice = active_audio(&self.media.live, heap, args[1])?;
+        let target = active_audio(&self.fg.media.live, heap, args[0])?;
+        let voice = active_audio(&self.fg.media.live, heap, args[1])?;
         if heap.host_payload(args[0], Slot::Started as u32)?.tag() == ValueTag::Null
             || heap.host_payload(args[1], Slot::Started as u32)?.tag() == ValueTag::Null
         {
@@ -56,7 +56,7 @@ impl Session {
                 gain,
                 release,
             };
-            self.media.apply_duck(devices, heap, layer, attack)?;
+            self.fg.media.apply_duck(devices, heap, layer, attack)?;
         }
         self.respond_ready(ticket, args[0])
     }

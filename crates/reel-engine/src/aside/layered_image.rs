@@ -266,7 +266,7 @@ impl Session {
             let existing = if let Some(output) = self.vm.reactive_output(ticket)? {
                 let state = self.vm.heap().derived_state(output)?;
                 let node = self.vm.heap().sequence_get(state, State::Node as u32)?;
-                if self.stage.id(self.vm.heap(), node).is_err() {
+                if self.fg.stage.id(self.vm.heap(), node).is_err() {
                     return budget.run_atomic(1, || {
                         self.vm.heap_mut().disconnect_derived(output)?;
                         self.respond_ready(ticket, Value::NULL)
@@ -338,7 +338,7 @@ impl Session {
                     break cost;
                 }
                 let node = work.state(self.vm.heap(), State::Node)?;
-                self.stage
+                self.fg.stage
                     .reconcile_list(self.vm.heap_mut(), node, work.children)?;
                 self.vm
                     .heap_mut()
@@ -371,7 +371,7 @@ impl Session {
             let origin = self.stage_origin(ticket);
             let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
             let node =
-                self.stage
+                self.fg.stage
                     .create(heap, stage::shape::Shape::LayeredImage, &args[1..], origin)?;
             let output = self.vm.heap_mut().alloc_derived(Value::NULL)?;
             let defaults = defaults(self.vm.heap_mut(), node)?;
@@ -509,7 +509,7 @@ impl Session {
             }
             if creating {
                 let origin = self.stage_origin(ticket);
-                node = self.stage.create(
+                node = self.fg.stage.create(
                     self.vm.heap_mut(),
                     stage::shape::Shape::Image,
                     &constructor,

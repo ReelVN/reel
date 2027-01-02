@@ -208,7 +208,7 @@ pub(super) fn package(
                 .replace('>', "&gt;"),
         );
     for path in files {
-        let target = staging.join(&player).join(path.file_name().unwrap());
+        let target = staging.join(&player).join(super::file_name_os(&path)?);
         result.bytes += copy(&path, &target)?;
     }
     fs::write(staging.join("index.html"), &index)?;

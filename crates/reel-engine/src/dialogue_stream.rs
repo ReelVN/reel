@@ -59,7 +59,7 @@ impl Reading {
     }
 
     pub(crate) fn clear_dialogue_advance_request(&mut self) {
-        if let Some(Interaction::Dialogue(dialogue)) = &mut self.reading_data.active {
+        if let Some(Interaction::Dialogue(dialogue)) = &mut self.fg.reading_data.active {
             for line in &mut dialogue.lines {
                 line.advance_requested = false;
             }
@@ -103,7 +103,7 @@ impl Reading {
         id: InteractionId,
     ) -> Result<&DialogueInteraction, SessionError> {
         self.ensure_running()?;
-        match &self.reading_data.active {
+        match &self.fg.reading_data.active {
             Some(Interaction::Dialogue(d)) if d.id == id && d.open && !d.awaiting_advance => Ok(d),
             _ => Err(SessionError::InvalidDialogueHandle),
         }
@@ -118,10 +118,10 @@ impl Reading {
             return Err(SessionError::MainOwnerRequired);
         }
         self.open_dialogue(id)?;
-        if self.reading_data.completion.is_some() {
+        if self.fg.reading_data.completion.is_some() {
             return Err(SessionError::CompletionPending);
         }
-        let Some(Interaction::Dialogue(d)) = &mut self.reading_data.active else {
+        let Some(Interaction::Dialogue(d)) = &mut self.fg.reading_data.active else {
             unreachable!()
         };
         d.awaiting_advance = true;
@@ -153,9 +153,9 @@ impl Reading {
         // Appended combining marks may extend the last visible grapheme. Keep that
         // whole grapheme visible rather than hiding its already displayed base.
         let revealed = boundaries.partition_point(|&b| b < line.reveal().visible_bytes.end);
-        let history_index = self.reading_data.history.find_interaction(id.generation);
+        let history_index = self.fg.reading_data.history.find_interaction(id.generation);
         let history_text = if let Some(index) = history_index {
-            if let Some(previous) = self.reading_data.history[index].lines.first() {
+            if let Some(previous) = self.fg.reading_data.history[index].lines.first() {
                 match history {
                     HistoryInput::Omit => None,
                     HistoryInput::Display if previous.content.styled() == line.content.styled() => {
@@ -187,7 +187,7 @@ impl Reading {
                     .ok_or(SessionError::AllocationFailed)?,
             )
             .map_err(|_| SessionError::AllocationFailed)?;
-        let Some(Interaction::Dialogue(d)) = &mut self.reading_data.active else {
+        let Some(Interaction::Dialogue(d)) = &mut self.fg.reading_data.active else {
             unreachable!()
         };
         d.pending_read_ids
@@ -208,12 +208,12 @@ impl Reading {
         line.advance_requested = false;
         d.revision = d.revision.wrapping_add(1);
         if let (Some(index), Some(text)) = (history_index, history_text) {
-            self.reading_data.history.edit(index, |group| {
+            self.fg.reading_data.history.edit(index, |group| {
                 group.lines[0].content.fallback = text;
             });
         }
         d.text_revision = d.text_revision.wrapping_add(1);
-        self.reading_data
+        self.fg.reading_data
             .history
             .enforce_limits(self.history_limits);
         self.check_skip_boundary();

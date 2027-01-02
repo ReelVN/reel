@@ -14,21 +14,21 @@ pub(crate) struct ParkedReading {
 impl Reading {
     /// The foreground reading can finish eligible effects between its stopping points.
     pub(crate) fn skipping_effects(&self) -> Option<ReadingId> {
-        if !self.reading_data.control.skipping() {
+        if !self.fg.reading_data.control.skipping() {
             return None;
         }
-        match &self.reading_data.active {
+        match &self.fg.reading_data.active {
             Some(Interaction::Choice(_)) => None,
             Some(Interaction::Dialogue(line)) if !line.reveal_skippable => None,
-            _ => Some(self.reading_id),
+            _ => Some(self.fg.reading_id),
         }
     }
 
     pub(crate) fn prepare_reading(&mut self) -> Result<ReadingId, SessionError> {
         self.ensure_running()?;
-        if self.reading_data.completion.is_some()
+        if self.fg.reading_data.completion.is_some()
             || matches!(
-                &self.reading_data.active,
+                &self.fg.reading_data.active,
                 Some(Interaction::Choice(_))
                     | Some(Interaction::Dialogue(crate::DialogueInteraction {
                         awaiting_advance: true,
@@ -38,7 +38,7 @@ impl Reading {
         {
             return Err(SessionError::InteractionActive);
         }
-        self.parked_readings
+        self.fg.parked_readings
             .try_reserve(1)
             .map_err(|_| SessionError::AllocationFailed)?;
         let id = self.next_reading.ok_or(SessionError::IdentityExhausted)?;
@@ -49,25 +49,25 @@ impl Reading {
     pub(crate) fn push_reading(&mut self, id: ReadingId) {
         let ReadingId(id) = id;
         self.next_reading = id.checked_add(1).filter(|&id| id <= i64::MAX as u64);
-        self.reading_data.control.set_skip(false, false, false);
+        self.fg.reading_data.control.set_skip(false, false, false);
         let mut data = ReadingData::default();
-        data.control.activate_after(self.reading_data.control);
-        let parent = std::mem::replace(&mut self.reading_data, data);
-        self.parked_readings.push(ParkedReading {
-            id: self.reading_id,
+        data.control.activate_after(self.fg.reading_data.control);
+        let parent = std::mem::replace(&mut self.fg.reading_data, data);
+        self.fg.parked_readings.push(ParkedReading {
+            id: self.fg.reading_id,
             data: parent,
         });
-        self.reading_id = ReadingId(id);
+        self.fg.reading_id = ReadingId(id);
     }
 
     pub(crate) fn pop_reading(&mut self) {
-        let mut parent = self.parked_readings.pop().unwrap();
+        let mut parent = self.fg.parked_readings.pop().unwrap();
         parent
             .data
             .control
-            .activate_after(self.reading_data.control);
-        self.reading_data = parent.data;
-        self.reading_id = parent.id;
+            .activate_after(self.fg.reading_data.control);
+        self.fg.reading_data = parent.data;
+        self.fg.reading_id = parent.id;
     }
 
     /// Temporarily select a retained context for one synchronous host operation.
@@ -77,29 +77,29 @@ impl Reading {
         id: ReadingId,
         body: impl FnOnce(&mut Self) -> T,
     ) -> Result<T, SessionError> {
-        if self.reading_id == id {
+        if self.fg.reading_id == id {
             return Ok(body(self));
         }
         let index = self
-            .parked_readings
+            .fg.parked_readings
             .iter()
             .position(|p| p.id == id)
             .ok_or(SessionError::InvalidReadingContext)?;
         std::mem::swap(
-            &mut self.reading_data,
-            &mut self.parked_readings[index].data,
+            &mut self.fg.reading_data,
+            &mut self.fg.parked_readings[index].data,
         );
         let value = body(self);
         std::mem::swap(
-            &mut self.reading_data,
-            &mut self.parked_readings[index].data,
+            &mut self.fg.reading_data,
+            &mut self.fg.parked_readings[index].data,
         );
         Ok(value)
     }
 
     pub(crate) fn reserve_parent_read_progress(&mut self) -> Result<(), SessionError> {
         let parent = self
-            .parked_readings
+            .fg.parked_readings
             .last()
             .ok_or(SessionError::InvalidReadingContext)?;
         if let Some(Interaction::Dialogue(dialogue)) = &parent.data.active {

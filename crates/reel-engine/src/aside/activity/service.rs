@@ -308,7 +308,7 @@ impl Activities {
     pub fn maintain(
         &mut self,
         vm: &mut Vm,
-        story: &mut crate::aside::story::StoryRunner,
+        story: &mut crate::aside::story::StoryForeground,
     ) -> Result<bool, AdapterError> {
         if self.round.is_some() {
             return Ok(false);

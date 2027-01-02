@@ -300,7 +300,7 @@ fn transition_callback_fault_identity_and_task_cancel_release_state() {
     let mut vm = prepared(code);
     drive(&mut vm, true);
     assert!(vm.transition_views().next().is_none());
-    assert!(vm.scheduler.callbacks().is_empty());
+    assert!(vm.fg.scheduler.callbacks().is_empty());
     assert!(
         vm.stage()
             .nodes()
@@ -362,8 +362,8 @@ fn transition_finished_continuation_returns_after_its_target_is_retired() {
     accept_final(&mut vm);
     // This is the same retirement path as a node.remove host call from
     // another task, before the completed transition's native return runs.
-    let target = vm.stage.value(vm.vm.heap(), target_id).unwrap();
-    vm.stage.remove_node(vm.vm.heap_mut(), target).unwrap();
+    let target = vm.fg.stage.value(vm.vm.heap(), target_id).unwrap();
+    vm.fg.stage.remove_node(vm.vm.heap_mut(), target).unwrap();
     assert!(vm.transition_views().next().is_none());
     drive(&mut vm, true);
     assert!(

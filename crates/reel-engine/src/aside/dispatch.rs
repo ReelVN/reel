@@ -21,12 +21,12 @@ impl Session {
         if self.gate_story_call(devices, ticket, binding)? {
             return Ok(NativeDispatch::Ready { work: 1 });
         }
-        let mut call = self.scheduler.native_call(&mut self.vm, ticket);
+        let mut call = self.fg.scheduler.native_call(&mut self.vm, ticket);
         let (kind, symbol) = match binding.invoke {
             Route::Native(kind) => (kind, binding.contract.symbol.as_str()),
             Route::Configure(schema) => {
                 return call.deliver(|vm, ticket| {
-                    stage::configure::runtime::dispatch(&self.stage, vm, ticket, schema, budget)
+                    stage::configure::runtime::dispatch(&self.fg.stage, vm, ticket, schema, budget)
                 });
             }
             _ if work == 0 => return Ok(NativeDispatch::need_work(1)),
@@ -34,7 +34,7 @@ impl Session {
                 let (work, response) = match binding.invoke {
                     Route::Stage(invoke) => (
                         1,
-                        invoke(&mut self.stage, call.vm, ticket)?.map(HostResponse::Ready),
+                        invoke(&mut self.fg.stage, call.vm, ticket)?.map(HostResponse::Ready),
                     ),
                     Route::Standard(handler) => handler.invoke(call.vm, ticket, work)?,
                     _ => unreachable!(),
@@ -57,7 +57,7 @@ impl Session {
             SaveAvailability => return self.dispatch_save_availability(ticket, budget),
             List => return self.dispatch_list(ticket, budget),
             ActionConstruct(constructor) => {
-                return activity::action::construct(call, &self.stage, constructor, budget);
+                return activity::action::construct(call, &self.fg.stage, constructor, budget);
             }
             Emit => return self.dispatch_emit(ticket, budget),
             CharacterSpeak => return self.character_speak(devices, ticket, locale, budget),
@@ -70,7 +70,7 @@ impl Session {
             }
             TextInput(command) => {
                 let (progress, change) =
-                    stage::text_input::dispatch(&mut self.stage, call, command, budget)?;
+                    stage::text_input::dispatch(&mut self.fg.stage, call, command, budget)?;
                 if let Some((node, target, closure, value)) = change {
                     self.start_text_callback(node, target, closure, value)?;
                 }
@@ -89,9 +89,9 @@ impl Session {
                     let origin = self.stage_origin(ticket);
                     let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
                     let value = if shape == stage::shape::Shape::ScrollBar {
-                        self.stage.create_scrollbar(heap, args, origin)?
+                        self.fg.stage.create_scrollbar(heap, args, origin)?
                     } else {
-                        self.stage.create(heap, shape, args, origin)?
+                        self.fg.stage.create(heap, shape, args, origin)?
                     };
                     self.respond_ready(ticket, value)
                 });
@@ -108,15 +108,15 @@ impl Session {
             }
             StageReplace => {
                 let node = self.vm.host_arguments(ticket)?[0];
-                self.stage
-                    .replace(self.vm.heap_mut(), self.root_owner, node)?;
+                self.fg.stage
+                    .replace(self.vm.heap_mut(), self.fg.root_owner, node)?;
                 self.respond_ready(ticket, Value::NULL)?;
             }
             ScrollbarOffset { relative } => {
                 let args = self.vm.host_arguments(ticket)?;
                 let (bar, amount) = (args[0], stage::number(self.vm.heap(), args[1])?);
                 let value =
-                    self.stage
+                    self.fg.stage
                         .scrollbar_offset(self.vm.heap_mut(), bar, amount, relative)?;
                 self.respond_ready(ticket, value)?;
             }
@@ -125,7 +125,7 @@ impl Session {
                 let entry = self.vm.unbound_function(value)?;
                 source::validate_entry(self.vm.program(), entry)
                     .map_err(|_| AdapterError::Input("game.start requires an ordinary function with no captures or required parameters"))?;
-                self.scheduler.request_command(
+                self.fg.scheduler.request_command(
                     &mut self.vm,
                     ticket,
                     scheduler::Command::Start(entry),
@@ -140,7 +140,7 @@ impl Session {
             Save => return self.dispatch_save(ticket, symbol, work),
             Persistent => return self.dispatch_persistent(ticket, symbol, work),
             GameExit => {
-                self.scheduler
+                self.fg.scheduler
                     .request_command(&mut self.vm, ticket, scheduler::Command::Exit)?
             }
             LinearGradient => {
@@ -157,7 +157,7 @@ impl Session {
             }
             ImageSkin => {
                 let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
-                let value = stage::image_skin::create(&self.stage, heap, args)?;
+                let value = stage::image_skin::create(&self.fg.stage, heap, args)?;
                 self.respond_ready(ticket, value)?;
             }
             Texture => {
@@ -176,7 +176,7 @@ impl Session {
                 let function = self.vm.unbound_function(args[0])?;
                 let parameters = args[1];
                 let definition =
-                    self.stage
+                    self.fg.stage
                         .effect_products
                         .get(function)
                         .ok_or(AdapterError::Input(
@@ -272,7 +272,7 @@ impl Session {
             }
             ClockNext => {
                 Self::check_wait_context(ticket)?;
-                let response = self.activities.next_tick(&self.vm, ticket)?;
+                let response = self.fg.activities.next_tick(&self.vm, ticket)?;
                 self.respond(ticket, response)?;
             }
             Character => self.character(ticket)?,
@@ -290,13 +290,13 @@ impl Session {
         request: activity::Request,
         work: u32,
     ) -> Result<NativeDispatch, AdapterError> {
-        if !self.activities.native_pending() {
+        if !self.fg.activities.native_pending() {
             let args = self.vm.host_arguments(ticket)?;
             match request {
                 activity::Request::Start(start) => {
                     let [source, owner, paused] = [args[0], args[1], args[2]];
                     let skip = (!matches!(start, activity::Start::Clock))
-                        .then(|| (args[3], self.reading.reading_id));
+                        .then(|| (args[3], self.reading.fg.reading_id));
                     let owner = if owner.tag() == aside_vm::ValueTag::Null {
                         self.default_activity_owner(ticket.task)?
                     } else {
@@ -309,10 +309,10 @@ impl Session {
                         paused,
                         skip,
                     };
-                    self.activities.begin_run(
+                    self.fg.activities.begin_run(
                         self.vm.heap_mut(),
-                        &self.stage,
-                        self.root_owner,
+                        &self.fg.stage,
+                        self.fg.root_owner,
                         ticket.task,
                         launch,
                     )?;
@@ -330,9 +330,9 @@ impl Session {
                     if command == activity::Command::Await {
                         Self::check_wait_context(ticket)?;
                     }
-                    self.activities.begin_command(
+                    self.fg.activities.begin_command(
                         self.vm.heap_mut(),
-                        self.root_owner,
+                        self.fg.root_owner,
                         ticket.task,
                         target,
                         command,
@@ -341,8 +341,8 @@ impl Session {
                 }
             }
         }
-        let call = self.scheduler.native_call(&mut self.vm, ticket);
-        self.activities
-            .advance_native(call, &self.stage, self.root_owner, work)
+        let call = self.fg.scheduler.native_call(&mut self.vm, ticket);
+        self.fg.activities
+            .advance_native(call, &self.fg.stage, self.fg.root_owner, work)
     }
 }

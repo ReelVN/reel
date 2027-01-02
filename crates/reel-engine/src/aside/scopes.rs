@@ -169,7 +169,7 @@ impl Session {
         } else {
             requested
         };
-        validate_owner(self.vm.heap(), &self.stage, owner)?;
+        validate_owner(self.vm.heap(), &self.fg.stage, owner)?;
         Ok(owner)
     }
 
@@ -189,7 +189,7 @@ impl Session {
     }
 
     pub(super) fn current_scope(&self, task: TaskId) -> Result<Option<Value>, AdapterError> {
-        self.scopes
+        self.fg.scopes
             .live
             .iter()
             .rev()
@@ -204,20 +204,20 @@ impl Session {
     }
 
     pub(super) fn scopes_pending(&self) -> bool {
-        !self.scopes.live.is_empty()
-            && self.scopes.checked_retirement != Some(self.vm.heap().host_retirement_revision())
+        !self.fg.scopes.live.is_empty()
+            && self.fg.scopes.checked_retirement != Some(self.vm.heap().host_retirement_revision())
     }
 
     fn close_scope(&mut self, index: usize) -> Result<(), AdapterError> {
-        self.end_reading(self.scopes.live[index].frame)?;
-        let root = self.scopes.live[index].root;
+        self.end_reading(self.fg.scopes.live[index].frame)?;
+        let root = self.fg.scopes.live[index].root;
         let heap = self.vm.heap_mut();
         let value = heap.root_value(root)?;
         let overrides = heap.host_payload(value, 3)?;
         if overrides.tag() != ValueTag::Null {
             while heap.sequence_len(overrides)? != 0 {
                 let token = heap.sequence_get(overrides, heap.sequence_len(overrides)? - 1)?;
-                self.stage.remove_layer(heap, token)?;
+                self.fg.stage.remove_layer(heap, token)?;
                 heap.array_pop(overrides)?;
             }
         }
@@ -225,13 +225,13 @@ impl Session {
         if nodes.tag() != ValueTag::Null {
             while heap.sequence_len(nodes)? != 0 {
                 let node = heap.sequence_get(nodes, heap.sequence_len(nodes)? - 1)?;
-                self.stage.remove_node(heap, node)?;
+                self.fg.stage.remove_node(heap, node)?;
                 heap.array_pop(nodes)?;
             }
         }
         heap.retire_host(value)?;
         heap.release_root(root)?;
-        self.scopes.live.remove(index);
+        self.fg.scopes.live.remove(index);
         self.note_owner_retired();
         Ok(())
     }
@@ -247,8 +247,8 @@ impl Session {
     ) -> Result<(), AdapterError> {
         self.cancel_task_transitions(task, after)?;
         if after.is_some() {
-            self.activities.cancel_native(self.vm.heap_mut(), task)?;
-            self.scheduler.retire_issued(self.vm.heap_mut(), task)?;
+            self.fg.activities.cancel_native(self.vm.heap_mut(), task)?;
+            self.fg.scheduler.retire_issued(self.vm.heap_mut(), task)?;
             self.cancel_story_wait(task)?;
         }
         self.close_task_scopes(task, after)
@@ -259,8 +259,8 @@ impl Session {
         task: TaskId,
         after: Option<FrameId>,
     ) -> Result<(), AdapterError> {
-        for index in (0..self.scopes.live.len()).rev() {
-            let scope = &self.scopes.live[index];
+        for index in (0..self.fg.scopes.live.len()).rev() {
+            let scope = &self.fg.scopes.live[index];
             if scope.task == task && after.is_none_or(|frame| scope.frame.0 > frame.0) {
                 self.close_scope(index)?;
             }
@@ -297,8 +297,8 @@ impl Session {
         }
         let retirement = self.vm.heap().host_retirement_revision();
         let mut index = 0;
-        while index < self.scopes.live.len() {
-            let scope = &self.scopes.live[index];
+        while index < self.fg.scopes.live.len() {
+            let scope = &self.fg.scopes.live[index];
             let object = self.vm.heap().root_value(scope.root)?;
             let owner = self.vm.heap().host_payload(object, 1)?;
             if scope.exit.is_none() && owner_live(self.vm.heap(), owner) {
@@ -314,7 +314,7 @@ impl Session {
             self.end_native_region(task, scope.frame, result)?;
             self.close_scope(index)?;
         }
-        self.scopes.checked_retirement = Some(retirement);
+        self.fg.scopes.checked_retirement = Some(retirement);
         Ok(())
     }
 
@@ -337,13 +337,13 @@ impl Session {
             Err(error) => return Err(error.into()),
         }
         let mut requested = false;
-        for scope in self.scopes.live.iter_mut() {
+        for scope in self.fg.scopes.live.iter_mut() {
             if self.vm.heap().root_value(scope.root)?.same_bits(object) {
                 requested = scope.exit.is_none();
                 if requested {
                     self.vm.heap_mut().set_host_payload(object, 4, value)?;
                     scope.exit = Some(exit);
-                    self.scopes.checked_retirement = None;
+                    self.fg.scopes.checked_retirement = None;
                 }
                 break;
             }
@@ -384,12 +384,12 @@ impl Session {
                 return Err(VmError::Limit.into());
             }
             let owner = if show {
-                self.stage.id(self.vm.heap(), requested_owner)?;
+                self.fg.stage.id(self.vm.heap(), requested_owner)?;
                 requested_owner
             } else {
                 self.activity_owner(ticket.task, requested_owner)?
             };
-            self.scopes.live.reserve_one(self.vm.heap())?;
+            self.fg.scopes.live.reserve_one(self.vm.heap())?;
             let heap = self.vm.heap_mut();
             let fields = heap.alloc_dict()?;
             let object = heap.alloc_host(
@@ -407,7 +407,7 @@ impl Session {
             let root = self
                 .vm
                 .heap_mut()
-                .add_root(self.root_owner, RootKind::Host, object)?;
+                .add_root(self.fg.root_owner, RootKind::Host, object)?;
             if matches!(symbol, "reel::reading" | "reel::story::record")
                 && let Err(error) = self.begin_reading(ticket)
             {
@@ -426,16 +426,16 @@ impl Session {
                 self.vm.heap_mut().release_root(root)?;
                 return Err(error);
             }
-            self.scopes.live.push_reserved(Scope {
+            self.fg.scopes.live.push_reserved(Scope {
                 task: ticket.task,
                 frame: ticket.frame,
                 exit: None,
                 root,
             });
-            self.scopes.checked_retirement = None;
+            self.fg.scopes.checked_retirement = None;
         } else {
             let live = self
-                .scopes
+                .fg.scopes
                 .live
                 .iter()
                 .position(|s| s.task == ticket.task && s.frame == ticket.frame);
@@ -487,7 +487,7 @@ impl Session {
             return Err(AdapterError::Input("override requires a scope"));
         }
         let token = self
-            .stage
+            .fg.stage
             .create_override(self.vm.heap_mut(), [scope, node, properties])?;
         self.respond_ready(ticket, token)
     }
@@ -499,7 +499,7 @@ impl Session {
         if !is_scope(self.vm.heap(), arguments[0]) {
             return Err(AdapterError::Input("offset requires a scope"));
         }
-        let token = self.stage.create_offset(self.vm.heap_mut(), arguments)?;
+        let token = self.fg.stage.create_offset(self.vm.heap_mut(), arguments)?;
         self.respond_ready(ticket, token)
     }
 
@@ -508,8 +508,8 @@ impl Session {
         ticket: HostTicket,
     ) -> Result<(), AdapterError> {
         let token = self.vm.host_arguments(ticket)?[0];
-        self.stage.remove_layer(self.vm.heap_mut(), token)?;
-        self.activities.after_script();
+        self.fg.stage.remove_layer(self.vm.heap_mut(), token)?;
+        self.fg.activities.after_script();
         self.respond_ready(ticket, Value::NULL)
     }
 
@@ -548,7 +548,7 @@ impl Session {
         // Charge and trace registration before mounting; a failed mount keeps
         // the caller's node and the scope's ownership unchanged.
         heap.array_push(nodes, node)?;
-        if let Err(error) = self.stage.add_node(heap, parent, node, index) {
+        if let Err(error) = self.fg.stage.add_node(heap, parent, node, index) {
             heap.array_pop(nodes)?;
             return Err(error);
         }

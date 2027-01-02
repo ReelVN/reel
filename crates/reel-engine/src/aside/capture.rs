@@ -74,11 +74,11 @@ impl Session {
         let owner = self.activity_owner(ticket.task, args[2])?;
         let captures = &mut self.requests.captures;
         captures.pending.reserve_one(self.vm.heap())?;
-        let value = self.results.create_capture(&mut self.vm, owner)?;
+        let value = self.fg.results.create_capture(&mut self.vm, owner)?;
         let root = self
             .vm
             .heap_mut()
-            .add_root(self.root_owner, RootKind::Host, value)?;
+            .add_root(self.fg.root_owner, RootKind::Host, value)?;
         captures.serial += 1;
         captures.pending.push_reserved(Pending {
             request: CaptureRequest {
@@ -141,7 +141,7 @@ impl Session {
         };
         let heap = self.vm.heap_mut();
         results::finish_bytes(heap, object, result)?;
-        self.results.changed();
+        self.fg.results.changed();
         self.requests.captures.release(heap, index)?;
         Ok(true)
     }

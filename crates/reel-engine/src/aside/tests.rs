@@ -87,7 +87,7 @@ fn poll_services(vm: &mut Session) {
     vm.maintain_asset_reads(64).unwrap();
 }
 fn returned(vm: &mut Session) -> Value {
-    let id = vm.scheduler.delivery().unwrap();
+    let id = vm.fg.scheduler.delivery().unwrap();
     let value = vm.vm.delivery_value(id).unwrap();
     vm.discard_delivery().unwrap();
     value
@@ -103,9 +103,9 @@ fn setup(source: &str, context: Context) -> Session {
     // Tests exercise effective caller restrictions without forging a ticket.
     let task = vm
         .vm
-        .start(story.entry, &[], vm.root_owner, context)
+        .start(story.entry, &[], vm.fg.root_owner, context)
         .unwrap();
-    vm.scheduler.set_main(Some(task));
+    vm.fg.scheduler.set_main(Some(task));
     vm
 }
 fn collect(vm: &mut Session) {
@@ -226,8 +226,8 @@ fn malformed_duplicate_choices_leave_no_publication_or_decoder_roots() {
         );
         assert!(vm.reading.view().interaction.is_none());
         assert!(vm.reading.view().history.is_empty());
-        assert!(vm.scheduler.interaction().is_none());
-        assert!(vm.scheduler.reader().is_none());
+        assert!(vm.fg.scheduler.interaction().is_none());
+        assert!(vm.fg.scheduler.reader().is_none());
         assert_eq!(vm.vm.heap().stats().roots, before);
     }
 }
@@ -236,7 +236,7 @@ fn retained_choice_key(vm: &Session, index: usize) -> Value {
     let PendingInteractionKind::Input {
         reply: StoryInput::Choice(keys),
         ..
-    } = &vm.scheduler.interaction().unwrap().kind
+    } = &vm.fg.scheduler.interaction().unwrap().kind
     else {
         panic!("expected a pending choice");
     };
@@ -266,7 +266,7 @@ fn choice_decode_yields_with_roots_and_returns_original_key_once() {
             NativeDispatch::Decoding { work } => {
                 assert!(work <= 1);
                 assert!(vm.reading.view().interaction.is_none());
-                assert_eq!(vm.scheduler.ticket(), Some(ticket));
+                assert_eq!(vm.fg.scheduler.ticket(), Some(ticket));
                 collect(&mut vm);
             }
             NativeDispatch::Published { work, .. } => {
@@ -332,7 +332,7 @@ fn failed_pending_response_rolls_back_history_and_releases_new_key_roots() {
     let root = vm
         .vm
         .heap_mut()
-        .add_root(vm.root_owner, RootKind::Host, key)
+        .add_root(vm.fg.root_owner, RootKind::Host, key)
         .unwrap();
     vm.vm
         .respond(ticket, HostResponse::Ready(Value::NULL))
@@ -352,7 +352,7 @@ fn failed_pending_response_rolls_back_history_and_releases_new_key_roots() {
         .map(|()| staged.commit(&mut vm.reading))
         .is_err()
     );
-    assert!(vm.scheduler.interaction().is_none());
+    assert!(vm.fg.scheduler.interaction().is_none());
     assert!(vm.reading.reading().skipping());
     assert!(vm.reading.view().interaction.is_none());
     assert!(vm.reading.view().history.is_empty());
@@ -403,13 +403,13 @@ fn cancellation_cleans_host_roots_with_no_task_and_counts_holes() {
     let root = vm
         .vm
         .heap_mut()
-        .add_root(vm.root_owner, RootKind::Host, Value::NULL)
+        .add_root(vm.fg.root_owner, RootKind::Host, Value::NULL)
         .unwrap();
     vm.discard_delivery().unwrap();
     let hole = vm
         .vm
         .heap_mut()
-        .add_root(vm.root_owner, RootKind::Host, Value::NULL)
+        .add_root(vm.fg.root_owner, RootKind::Host, Value::NULL)
         .unwrap();
     vm.vm.heap_mut().release_root(hole).unwrap();
     let end = vm.vm.heap().root_slots();

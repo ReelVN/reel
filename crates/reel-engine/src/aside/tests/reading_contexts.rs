@@ -66,11 +66,11 @@ fn reading_nested_page_restores_original_models_open_speech_and_shared_delay() {
     models::drive(&mut vm, true);
     assert!(matches!(vm.reading.view().interaction,
             Some(InteractionView::Dialogue(d)) if d.text()=="child checkpoint"));
-    assert_eq!(vm.reading.parked_readings.len(), 1);
+    assert_eq!(vm.reading.fg.parked_readings.len(), 1);
     advance(&mut vm);
     assert!(matches!(vm.reading.view().interaction,
             Some(InteractionView::Dialogue(d)) if d.text()=="parent"));
-    assert!(vm.reading.parked_readings.is_empty());
+    assert!(vm.reading.fg.parked_readings.is_empty());
     assert_eq!(vm.reading.read_progress().ids().count(), 1);
     advance(&mut vm);
     assert!(
@@ -80,7 +80,7 @@ fn reading_nested_page_restores_original_models_open_speech_and_shared_delay() {
     );
     assert_eq!(vm.reading.read_progress().ids().count(), 2);
     assert_eq!(vm.reading.view().history.len(), 1);
-    assert!(vm.narratives.frames.is_empty());
+    assert!(vm.fg.narratives.frames.is_empty());
 }
 
 #[test]
@@ -99,8 +99,8 @@ fn reading_accepts_completed_main_awaits_without_confusing_scheduler_wait_with_i
     let mut vm = models::prepared(code);
     models::drive(&mut vm, true);
     assert!(has_text(&vm, "await then reading"));
-    assert!(vm.narratives.frames.is_empty());
-    assert!(vm.reading.parked_readings.is_empty());
+    assert!(vm.fg.narratives.frames.is_empty());
+    assert!(vm.reading.fg.parked_readings.is_empty());
 }
 
 #[test]
@@ -130,7 +130,7 @@ fn reading_outer_finish_handles_nested_wait_with_original_result_identity() {
     vm.click(button).unwrap();
     for _ in 0..10_000 {
         if vm
-            .scopes
+            .fg.scopes
             .live
             .iter()
             .any(|s| matches!(s.exit, Some(crate::aside::scopes::ScopeExit::Finish)))
@@ -149,19 +149,19 @@ fn reading_outer_finish_handles_nested_wait_with_original_result_identity() {
         }
     }
     assert!(
-        vm.scopes
+        vm.fg.scopes
             .live
             .iter()
             .any(|s| matches!(s.exit, Some(crate::aside::scopes::ScopeExit::Finish)))
     );
-    assert_eq!(vm.reading.parked_readings.len(), 2);
+    assert_eq!(vm.reading.fg.parked_readings.len(), 2);
     collect(&mut vm);
     models::drive(&mut vm, true);
     assert!(has_text(&vm, "saved exit"));
     assert_eq!(vm.stage().nodes().count(), 2);
     assert!(vm.reading.view().interaction.is_none());
-    assert!(vm.reading.parked_readings.is_empty());
-    assert!(vm.narratives.frames.is_empty());
+    assert!(vm.reading.fg.parked_readings.is_empty());
+    assert!(vm.fg.narratives.frames.is_empty());
 }
 
 #[test]
@@ -200,16 +200,16 @@ fn reading_scope_budget_failures_preserve_parent_for_cold_and_warm_admission() {
         );
         assert_eq!(vm.reading.reading(), before);
         assert_eq!(vm.reading.next_reading, next_id);
-        assert!(vm.reading.parked_readings.is_empty());
-        assert!(vm.narratives.frames.is_empty());
-        assert!(vm.scopes.live.is_empty());
-        assert!(vm.narratives.current.is_some());
+        assert!(vm.reading.fg.parked_readings.is_empty());
+        assert!(vm.fg.narratives.frames.is_empty());
+        assert!(vm.fg.scopes.live.is_empty());
+        assert!(vm.fg.narratives.current.is_some());
         assert_eq!(vm.vm.heap().stats().roots, roots);
         drop(reservation);
         collect(&mut vm);
         vm.dispatch(&mut None, ticket, "en", NativeBudget::Exact(32))
             .unwrap();
         models::drive(&mut vm, false);
-        assert!(vm.reading.parked_readings.is_empty());
+        assert!(vm.reading.fg.parked_readings.is_empty());
     }
 }

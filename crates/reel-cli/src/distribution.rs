@@ -10,10 +10,38 @@ use reel_package::{
 use serde::de::DeserializeOwned;
 use std::{
     collections::BTreeMap,
+    ffi::OsStr,
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
+
+fn parent_dir(path: &Path) -> io::Result<&Path> {
+    path.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("path has no parent directory: {}", path.display()),
+        )
+    })
+}
+
+fn file_name_os(path: &Path) -> io::Result<&OsStr> {
+    path.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("path has no file name: {}", path.display()),
+        )
+    })
+}
+
+fn file_name_str(path: &Path) -> io::Result<&str> {
+    file_name_os(path)?.to_str().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("path file name is not valid UTF-8: {}", path.display()),
+        )
+    })
+}
 
 use reel_player::distribution::read_manifest;
 
@@ -158,7 +186,7 @@ pub fn build_manifest(
         crate::prepare_effects::Target::for_export(target.as_str()),
     )?;
     if let Some(archive) = crate::prepare_effects::archive(&effects, directory)? {
-        let name = archive.path.file_name().unwrap().to_str().unwrap();
+        let name = file_name_str(&archive.path)?;
         manifest.resources.insert(0, name.to_owned());
         manifest.volumes.insert(0, archive.identity);
     }
@@ -186,7 +214,7 @@ pub fn pack_build(
     let destination = Destination::new(
         loaded,
         &options,
-        path.parent().unwrap().to_owned(),
+        parent_dir(&path)?.to_owned(),
         PreviousExport::Package(MAIN_PACKAGE.into()),
     )?;
     let staging = destination.staging.path();
@@ -402,8 +430,10 @@ fn finish_volume(
     file.sync_all()?;
     manifest.volumes.push(id);
     if let Some(web) = web {
-        web.ranges
-            .push([u64::from_le_bytes(id[1..9].try_into().unwrap()), len]);
+        let offset: [u8; 8] = id[1..9]
+            .try_into()
+            .map_err(|_| io::Error::other("volume identity missing index offset"))?;
+        web.ranges.push([u64::from_le_bytes(offset), len]);
     }
     Ok(())
 }
@@ -537,18 +567,18 @@ impl ResourceVolume<'_> {
     }
 
     fn writer(&mut self, id: &str) -> io::Result<&mut ArchiveWriter<File>> {
-        if self.writer.is_none() {
-            let file = File::create_new(&self.path)?;
-            let mut writer = ArchiveWriter::new(file, ArchiveKind::Resources)?.with_game_id(id)?;
-            if let Some(old) = self.previous.take() {
-                for entry in old.index.entries().take(self.matched) {
-                    writer.fingerprint(&previous_key(&old.file, entry)?)?;
-                    writer.copy_stored(entry, &mut &old.file)?;
-                }
-            }
-            self.writer = Some(writer);
+        if let Some(ref mut writer) = self.writer {
+            return Ok(writer);
         }
-        Ok(self.writer.as_mut().unwrap())
+        let file = File::create_new(&self.path)?;
+        let mut writer = ArchiveWriter::new(file, ArchiveKind::Resources)?.with_game_id(id)?;
+        if let Some(old) = self.previous.take() {
+            for entry in old.index.entries().take(self.matched) {
+                writer.fingerprint(&previous_key(&old.file, entry)?)?;
+                writer.copy_stored(entry, &mut &old.file)?;
+            }
+        }
+        Ok(self.writer.insert(writer))
     }
 
     fn finish(
@@ -567,7 +597,10 @@ impl ResourceVolume<'_> {
             return Ok(());
         }
         self.writer(&manifest.game_id)?;
-        finish_volume(self.writer.unwrap(), manifest, web)
+        let writer = self
+            .writer
+            .ok_or_else(|| io::Error::other("resource volume writer was not initialized"))?;
+        finish_volume(writer, manifest, web)
     }
 }
 
@@ -768,7 +801,7 @@ pub struct Exported {
 }
 
 fn copy(file: &Path, target: &Path) -> io::Result<u64> {
-    fs::create_dir_all(target.parent().unwrap())?;
+    fs::create_dir_all(parent_dir(target)?)?;
     if target.exists() {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
@@ -889,7 +922,7 @@ impl Destination {
         // Revalidate the destination immediately before the two local renames.
         let backup = tempfile::Builder::new()
             .prefix(".reel-previous-")
-            .tempdir_in(self.output.parent().unwrap())?;
+            .tempdir_in(parent_dir(&self.output)?)?;
         let old = backup.path().join("export");
         let replacing = Self::occupied(&self.output)?;
         if replacing {
@@ -927,7 +960,7 @@ pub const ANDROID_BUNDLE: &str = "game-unsigned.aab";
 fn package_revision(paths: &[PathBuf]) -> io::Result<String> {
     let mut id = blake3::Hasher::new();
     for path in paths {
-        id.update(path.file_name().unwrap().as_encoded_bytes());
+        id.update(file_name_os(path)?.as_encoded_bytes());
         id.update(&[0]);
         id.update(crate::input::hash_file(path)?.as_bytes());
     }
@@ -1250,7 +1283,7 @@ fn stage_export(
                 } else {
                     staging.join("resources").join(name)
                 };
-                fs::create_dir_all(path.parent().unwrap())?;
+                fs::create_dir_all(parent_dir(&path)?)?;
                 let mut file = File::create_new(&path)?;
                 resource.write(name, target, &mut file, MEMORY_BYTES)?;
                 asset_bytes += file.metadata()?.len();
