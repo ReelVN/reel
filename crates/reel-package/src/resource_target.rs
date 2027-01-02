@@ -28,15 +28,12 @@ impl ResourceDirectory {
 
     /// Select a logical asset using this session's exact, shared and common roots.
     pub fn resolve(&self, logical: &str) -> io::Result<PathBuf> {
-        const CHECK_COMMON: bool = cfg!(any(windows, target_os = "macos"));
-        match self.find(logical, CHECK_COMMON)? {
-            Some(path) => Ok(path),
-            None if CHECK_COMMON => Err(io::Error::new(
+        self.find(logical, true)?.ok_or_else(|| {
+            io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("resource not found: {logical}"),
-            )),
-            None => Ok(self.root.join(logical)),
-        }
+            )
+        })
     }
 
     /// Find an existing regular file with the exact logical spelling.
@@ -66,18 +63,47 @@ fn exact_entry(
     logical: &str,
     accept: impl FnOnce(&fs::Metadata) -> bool,
 ) -> io::Result<Option<PathBuf>> {
-    let path = directory.join(logical);
-    match fs::metadata(&path) {
-        Ok(metadata) if accept(&metadata) => {}
-        Ok(_) => return Ok(None),
-        Err(error) if missing_path(&error) => return Ok(None),
-        Err(error) => return Err(error),
+    let mut path = directory.to_path_buf();
+    let mut final_metadata = None;
+    for component in logical.split('/') {
+        path.push(component);
+        #[cfg(target_os = "vita")]
+        let metadata = fs::metadata(&path);
+        #[cfg(not(target_os = "vita"))]
+        let metadata = fs::symlink_metadata(&path);
+        match metadata {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("resource path must not contain symlinks: {}", path.display()),
+                ));
+            }
+            Ok(metadata) => final_metadata = Some(metadata),
+            Err(error) if missing_path(&error) => return Ok(None),
+            Err(error) => return Err(error),
+        }
+    }
+    let Some(metadata) = final_metadata else {
+        return Ok(None);
+    };
+    if !accept(&metadata) {
+        return Ok(None);
     }
     // Windows can open case aliases and short file names. The normalized handle
     // path returns the file's stored names without walking its ancestor directories.
     #[cfg(windows)]
-    if !path.canonicalize()?.ends_with(logical) {
-        return Ok(None);
+    {
+        let canonical_root = directory.canonicalize()?;
+        let canonical_path = path.canonicalize()?;
+        if !canonical_path.starts_with(&canonical_root) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("resource path escapes root: {}", path.display()),
+            ));
+        }
+        if !canonical_path.ends_with(logical) {
+            return Ok(None);
+        }
     }
     #[cfg(target_os = "macos")]
     if !exact_components(directory, logical)? {
@@ -92,7 +118,17 @@ fn exact_components(directory: &Path, logical: &str) -> io::Result<bool> {
     for name in logical.split('/') {
         let mut found = false;
         for entry in fs::read_dir(&parent)? {
-            if entry?.file_name() == name {
+            let entry = entry?;
+            if entry.file_name() == name {
+                if entry.file_type()?.is_symlink() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "resource path must not contain symlinks: {}",
+                            entry.path().display()
+                        ),
+                    ));
+                }
                 found = true;
                 break;
             }
@@ -256,5 +292,63 @@ mod tests {
         ] {
             assert!(ResourceTarget::parse(target).is_err(), "{target}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_and_source_directories_reject_file_directory_and_overlay_symlinks() {
+        use std::os::unix::fs::symlink;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let base = std::env::temp_dir().join(format!(
+            "reel-resource-target-symlink-{}-{id}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let root = base.join("game");
+        let outside = base.join("outside");
+        fs::create_dir_all(root.join("bg")).unwrap();
+        fs::create_dir_all(root.join("@linux/bg")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.bin"), b"secret").unwrap();
+        fs::write(root.join("bg/common.bin"), b"common").unwrap();
+
+        // File symlink in common root.
+        symlink(outside.join("secret.bin"), root.join("bg/linked.bin")).unwrap();
+        // Directory symlink in common root.
+        symlink(&outside, root.join("linked_dir")).unwrap();
+        // File symlink in overlay shadowing a valid common-root file must return InvalidData.
+        symlink(outside.join("secret.bin"), root.join("@linux/bg/common.bin")).unwrap();
+
+        let dir = ResourceTarget::parse("linux").unwrap().directory(root.clone());
+        assert_eq!(
+            dir.resolve("bg/linked.bin").unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            dir.resolve("linked_dir/secret.bin").unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            dir.resolve("bg/common.bin").unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            dir.resolve("bg/missing.bin").unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+
+        let target = ResourceTarget::parse("linux").unwrap();
+        assert_eq!(
+            target
+                .source_directories(&root, "linked_dir")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
